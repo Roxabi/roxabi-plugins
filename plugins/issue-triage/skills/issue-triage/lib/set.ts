@@ -25,25 +25,6 @@ import { formatRef, parseIssueRef } from '../../shared/domain/parse-issue-ref'
 import type { ParsedIssueRef } from '../../shared/domain/types'
 import { resolveLabelFlags, writeLabels } from './label-flags'
 
-const SET_FLAGS: Record<string, true> = {
-  '--size': true,
-  '--priority': true,
-  '--status': true,
-  '--lane': true,
-  '--type': true,
-  '--blocked-by': true,
-  '--blocks': true,
-  '--rm-blocked-by': true,
-  '--rm-blocks': true,
-  '--parent': true,
-  '--add-child': true,
-  '--rm-parent': true,
-  '--rm-child': true,
-  '--body': true,
-  '--body-file': true,
-  '--clear-body': true,
-}
-
 interface SetOptions {
   issueNumber: number
   subjectRepo?: string
@@ -89,86 +70,110 @@ function fail(message: string): never {
   process.exit(1)
 }
 
+/** Consumes a flag's operands after `args[i]` and returns the index of the last token it read. */
+type FlagHandler = (args: string[], i: number, opts: SetOptions) => number
+
+type ValueField =
+  | 'size'
+  | 'priority'
+  | 'status'
+  | 'lane'
+  | 'type'
+  | 'blockedBy'
+  | 'blocks'
+  | 'rmBlockedBy'
+  | 'rmBlocks'
+  | 'parent'
+  | 'addChild'
+  | 'rmChild'
+
+function valueFlag(flag: string, field: ValueField): [string, FlagHandler] {
+  return [
+    flag,
+    (args, i, opts) => {
+      opts[field] = requireFlagValue(args, i + 1, flag)
+      return i + 1
+    },
+  ]
+}
+
+/**
+ * Every `set` flag, registered once. Parsing dispatches on this map, and the
+ * body guards refuse exactly its keys as body text or a body path, so a new
+ * flag cannot be swallowed as an operand.
+ */
+const SET_FLAGS: ReadonlyMap<string, FlagHandler> = new Map<string, FlagHandler>([
+  valueFlag('--size', 'size'),
+  valueFlag('--priority', 'priority'),
+  valueFlag('--status', 'status'),
+  valueFlag('--lane', 'lane'),
+  valueFlag('--type', 'type'),
+  valueFlag('--blocked-by', 'blockedBy'),
+  valueFlag('--blocks', 'blocks'),
+  valueFlag('--rm-blocked-by', 'rmBlockedBy'),
+  valueFlag('--rm-blocks', 'rmBlocks'),
+  valueFlag('--parent', 'parent'),
+  valueFlag('--add-child', 'addChild'),
+  [
+    '--rm-parent',
+    (_args, i, opts) => {
+      opts.rmParent = true
+      return i
+    },
+  ],
+  valueFlag('--rm-child', 'rmChild'),
+  [
+    '--body',
+    (args, i, opts) => {
+      const value = requireFlagValue(args, i + 1, '--body')
+      if (SET_FLAGS.has(value)) {
+        fail(`Error: --body value looks like a flag (${value}); pass body text via --body-file`)
+      }
+      opts.body = value
+      opts.bodySet = true
+      return i + 1
+    },
+  ],
+  [
+    '--body-file',
+    (args, i, opts) => {
+      const path = args[i + 1]
+      if (path !== undefined && SET_FLAGS.has(path)) {
+        fail(`Error: --body-file value looks like a flag (${path})`)
+      }
+      opts.body = readFlagFile(args, i + 1, '--body-file')
+      opts.bodySet = true
+      return i + 1
+    },
+  ],
+  [
+    '--clear-body',
+    (_args, i, opts) => {
+      opts.clearBody = true
+      return i
+    },
+  ],
+])
+
 function parseArgs(args: string[]): SetOptions {
   const opts: SetOptions = { issueNumber: 0, rmParent: false, bodySet: false, clearBody: false }
 
   let i = 0
   while (i < args.length) {
     const arg = args[i]
-    switch (arg) {
-      case '--size':
-        opts.size = requireFlagValue(args, ++i, '--size')
-        break
-      case '--priority':
-        opts.priority = requireFlagValue(args, ++i, '--priority')
-        break
-      case '--status':
-        opts.status = requireFlagValue(args, ++i, '--status')
-        break
-      case '--lane':
-        opts.lane = requireFlagValue(args, ++i, '--lane')
-        break
-      case '--type':
-        opts.type = requireFlagValue(args, ++i, '--type')
-        break
-      case '--blocked-by':
-        opts.blockedBy = requireFlagValue(args, ++i, '--blocked-by')
-        break
-      case '--blocks':
-        opts.blocks = requireFlagValue(args, ++i, '--blocks')
-        break
-      case '--rm-blocked-by':
-        opts.rmBlockedBy = requireFlagValue(args, ++i, '--rm-blocked-by')
-        break
-      case '--rm-blocks':
-        opts.rmBlocks = requireFlagValue(args, ++i, '--rm-blocks')
-        break
-      case '--parent':
-        opts.parent = requireFlagValue(args, ++i, '--parent')
-        break
-      case '--add-child':
-        opts.addChild = requireFlagValue(args, ++i, '--add-child')
-        break
-      case '--rm-parent':
-        opts.rmParent = true
-        break
-      case '--rm-child':
-        opts.rmChild = requireFlagValue(args, ++i, '--rm-child')
-        break
-      case '--body': {
-        const value = requireFlagValue(args, ++i, '--body')
-        if (value in SET_FLAGS) {
-          fail(`Error: --body value looks like a flag (${value}); pass body text via --body-file`)
+    const handler = SET_FLAGS.get(arg)
+    if (handler) {
+      i = handler(args, i, opts)
+    } else if (!opts.issueNumber) {
+      if (/^\d+$/.test(arg)) {
+        opts.issueNumber = Number(arg)
+      } else {
+        const ref = parseIssueRef(arg)
+        if (ref) {
+          opts.issueNumber = ref.number
+          opts.subjectRepo = ref.repo
         }
-        opts.body = value
-        opts.bodySet = true
-        break
       }
-      case '--body-file': {
-        const path = args[i + 1]
-        if (path !== undefined && path in SET_FLAGS) {
-          fail(`Error: --body-file value looks like a flag (${path})`)
-        }
-        opts.body = readFlagFile(args, ++i, '--body-file')
-        opts.bodySet = true
-        break
-      }
-      case '--clear-body':
-        opts.clearBody = true
-        break
-      default:
-        if (!opts.issueNumber) {
-          if (/^\d+$/.test(arg)) {
-            opts.issueNumber = Number(arg)
-          } else {
-            const ref = parseIssueRef(arg)
-            if (ref) {
-              opts.issueNumber = ref.number
-              opts.subjectRepo = ref.repo
-            }
-          }
-        }
-        break
     }
     i++
   }

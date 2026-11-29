@@ -59,6 +59,8 @@ function setupMocks() {
     repo && repo !== 'Test/test-repo' ? `node-${repo.replace('/', '-')}-${num}` : `node-${num}`,
   )
   mockResolveIssueTypeId.mockResolvedValue('type-id-feat')
+  // clearAllMocks keeps implementations: a test that rejects the PATCH must not leak into the next one
+  mockUpdateIssueBody.mockResolvedValue(undefined)
   vi.spyOn(console, 'log').mockImplementation(() => {})
   // console.error spy installed here — .mock.calls still accessible when impl is () => {}
   vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -754,5 +756,67 @@ describe('issue-triage/set > body replace', () => {
     expect(exitSpy).toHaveBeenCalledWith(1)
     expect(errors.some((m) => m.includes('422'))).toBe(true)
     expect(mockSyncSizeLabel).not.toHaveBeenCalled()
+  })
+})
+
+// Every flag `set` documents. A recognised flag is never body text or a body path.
+const SET_FLAG_TOKENS = [
+  '--size',
+  '--priority',
+  '--status',
+  '--lane',
+  '--type',
+  '--blocked-by',
+  '--blocks',
+  '--rm-blocked-by',
+  '--rm-blocks',
+  '--parent',
+  '--add-child',
+  '--rm-parent',
+  '--rm-child',
+  '--body',
+  '--body-file',
+  '--clear-body',
+]
+
+describe('issue-triage/set > flag tokens as body operands', () => {
+  beforeEach(setupMocks)
+  afterEach(() => vi.restoreAllMocks())
+
+  it.each(SET_FLAG_TOKENS)('refuses %s as the --body value and writes nothing', async (token) => {
+    const exitSpy = throwingExit()
+    await setIssue(['42', '--body', token, '--size', 'S']).catch(() => {})
+    expect(exitSpy).toHaveBeenCalledWith(1)
+    expectNoMutations()
+  })
+
+  it.each(SET_FLAG_TOKENS)('refuses %s as the --body-file path and writes nothing', async (token) => {
+    const exitSpy = throwingExit()
+    const errors: string[] = []
+    vi.spyOn(console, 'error').mockImplementation((...args) => errors.push(String(args[0])))
+    await setIssue(['42', '--body-file', token, '--size', 'S']).catch(() => {})
+    expect(exitSpy).toHaveBeenCalledWith(1)
+    expect(errors).toContain(`Error: --body-file value looks like a flag (${token})`)
+    expectNoMutations()
+  })
+
+  it.each(['constructor', 'toString', '__proto__', 'hasOwnProperty'])(
+    'writes the ordinary word %s as body text',
+    async (word) => {
+      const exitSpy = throwingExit()
+      await setIssue(['42', '--body', word])
+      expect(exitSpy).not.toHaveBeenCalled()
+      expect(mockUpdateIssueBody).toHaveBeenCalledWith(42, word, 'Test/test-repo')
+    },
+  )
+
+  it('reads a --body-file path named like an object property instead of refusing it as a flag', async () => {
+    const exitSpy = throwingExit()
+    const errors: string[] = []
+    vi.spyOn(console, 'error').mockImplementation((...args) => errors.push(String(args[0])))
+    await setIssue(['42', '--body-file', 'constructor']).catch(() => {})
+    expect(exitSpy).toHaveBeenCalledWith(1)
+    expect(errors.some((m) => m.startsWith('Error: --body-file cannot read constructor'))).toBe(true)
+    expectNoMutations()
   })
 })
