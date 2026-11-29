@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.21.22 (unreleased)
+
+- Bundle the issue-triage shared types module with only `ParsedIssueRef`; the unused Dev Core dashboard and workspace models are removed.
+
 ## 0.21.21 (unreleased)
 
 - Require Oh My Pi 19.2.1 peers.
