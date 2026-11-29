@@ -23,7 +23,7 @@ import { readFlagFile, requireFlagValue } from '../../shared/domain/cli-args'
 import { EXTENDED_ISSUE_TYPES, ISSUE_TYPE_NAMES } from '../../shared/domain/issue-types'
 import { formatRef, parseIssueRef } from '../../shared/domain/parse-issue-ref'
 import type { ParsedIssueRef } from '../../shared/domain/types'
-import { type LabelFlags, resolveLabelFlags, writeLabels } from './label-flags'
+import { resolveLabelFlags, writeLabels } from './label-flags'
 
 const SET_FLAGS: Record<string, true> = {
   '--size': true,
@@ -251,8 +251,8 @@ async function resolveWrites(issueNumber: number, opts: SetOptions, type: string
     !opts.subjectRepo || refs.some((ref) => !ref.repo) ? await lookup(async () => detectGitHubRepo()) : opts.subjectRepo
   const subjectRepo = opts.subjectRepo ?? defaultRepo
 
-  const applyType = Boolean(type && !opts.subjectRepo)
-  const typeId = applyType && type ? await lookup(() => resolveIssueTypeId(subjectRepo.split('/')[0], type)) : undefined
+  // A qualified subject keeps its own repository: its type comes from that organization.
+  const typeId = type ? await lookup(() => resolveIssueTypeId(subjectRepo.split('/')[0], type)) : undefined
 
   let parentRef: ParsedIssueRef | null = null
   if (opts.rmParent) {
@@ -260,7 +260,7 @@ async function resolveWrites(issueNumber: number, opts: SetOptions, type: string
   }
 
   const needsSubject = Boolean(
-    applyType ||
+    type ||
       blockedBy.length ||
       blocks.length ||
       rmBlockedBy.length ||
@@ -295,10 +295,10 @@ async function resolveWrites(issueNumber: number, opts: SetOptions, type: string
   }
 }
 
-async function applyType(issueNumber: number, canonical: string, resolved: ResolvedWrites): Promise<void> {
+async function applyType(subject: string, canonical: string, resolved: ResolvedWrites): Promise<void> {
   if (!resolved.subjectNodeId || !resolved.typeId) fail('Error: internal: type was not resolved')
   await updateIssueIssueType(resolved.subjectNodeId, resolved.typeId)
-  console.log(`Type=${canonical} #${issueNumber}`)
+  console.log(`Type=${canonical} ${subject}`)
 }
 
 async function applyDependencies(issueNumber: number, opts: SetOptions, resolved: ResolvedWrites): Promise<void> {
@@ -409,26 +409,14 @@ export async function setIssue(args: string[]): Promise<void> {
   }
 
   // Local spelling first. A rejected value must not reach a lookup or a write.
-  if (opts.type && opts.subjectRepo) {
-    console.error(
-      `Warning: --type is not supported for cross-repo subjects (${opts.subjectRepo}#${opts.issueNumber}) — skipped`,
-    )
-  }
   const type = opts.type ? resolveType(opts.type) : undefined
-
-  const resolvedLabels = resolveLabelFlags({ priority: opts.priority, size: opts.size, lane: opts.lane })
-  const crossRepoLabels = Boolean(opts.subjectRepo && (opts.priority || opts.size || opts.lane))
-  if (crossRepoLabels) {
-    console.error(
-      `Warning: --size/--priority/--lane label sync is not supported for cross-repo subjects (${opts.subjectRepo}#${opts.issueNumber}) — skipped`,
-    )
-  }
-  const labels: LabelFlags = crossRepoLabels ? {} : resolvedLabels
+  const labels = resolveLabelFlags({ priority: opts.priority, size: opts.size, lane: opts.lane })
+  const subject = subjectStr(opts.issueNumber, opts.subjectRepo)
 
   // Remote lookups that can reject. No mutation has run.
   const resolved = await resolveWrites(opts.issueNumber, opts, type)
 
-  if (type && !opts.subjectRepo) await applyType(opts.issueNumber, type, resolved)
+  if (type) await applyType(subject, type, resolved)
   const unwritten = await writeLabels(opts.issueNumber, labels, resolved.subjectRepo)
 
   try {
@@ -436,7 +424,7 @@ export async function setIssue(args: string[]): Promise<void> {
     await applyParentChild(opts.issueNumber, opts, resolved)
   } finally {
     if (unwritten.length > 0) {
-      console.error(`Error: label not written for ${unwritten.join(', ')} on #${opts.issueNumber}`)
+      console.error(`Error: label not written for ${unwritten.join(', ')} on ${subject}`)
     }
   }
 
