@@ -411,36 +411,22 @@ describe('issue-triage/set > cross-repo subject', () => {
     expect(mockSyncStatusLabel).not.toHaveBeenCalled()
   })
 
-  it('writes the size label in the qualified subject repository', async () => {
+  it.each([
+    ['Test/test-repo#42', '--size', 'S'],
+    ['Roxabi/voiceCLI#144', '--priority', 'High'],
+    ['Roxabi/voiceCLI#144', '--lane', 'b'],
+    ['Roxabi/voiceCLI#144', '--type', 'feat'],
+  ])('refuses %s %s %s before any lookup or write', async (subject, flag, value) => {
+    // A qualified subject naming the default repository is refused too: the
+    // qualifier, not the repository, decides.
+    const exitSpy = throwingExit()
     const errors: string[] = []
     vi.spyOn(console, 'error').mockImplementation((...args) => errors.push(String(args[0])))
-    await setIssue(['Roxabi/voiceCLI#144', '--size', 'S'])
-    expect(mockSyncSizeLabel).toHaveBeenCalledWith(144, 'S', 'Roxabi/voiceCLI')
-    expect(errors).toEqual([])
-  })
-
-  it('sets the type of a foreign subject from its own organization', async () => {
-    const logs: string[] = []
-    vi.spyOn(console, 'log').mockImplementation((...args) => logs.push(String(args[0])))
-    await setIssue(['Other/voiceCLI#144', '--type', 'feat'])
-    expect(mockResolveIssueTypeId).toHaveBeenCalledWith('Other', 'feat')
-    expect(mockUpdateIssueIssueType).toHaveBeenCalledWith('node-Other-voiceCLI-144', 'type-id-feat')
-    expect(logs).toContain('Type=feat Other/voiceCLI#144')
-  })
-
-  it('applies type and labels to a qualified subject naming the default repository', async () => {
-    await setIssue(['Test/test-repo#42', '--type', 'fix', '--priority', 'High', '--lane', 'b'])
-    expect(mockResolveIssueTypeId).toHaveBeenCalledWith('Test', 'fix')
-    expect(mockUpdateIssueIssueType).toHaveBeenCalledWith('node-42', 'type-id-feat')
-    expect(mockSyncPriorityLabel).toHaveBeenCalledWith(42, 'P1 - High', 'Test/test-repo')
-    expect(mockSyncLaneLabel).toHaveBeenCalledWith(42, 'b', 'Test/test-repo')
-  })
-
-  it('writes nothing for a qualified subject whose organization lacks the type', async () => {
-    const exitSpy = throwingExit()
-    mockResolveIssueTypeId.mockRejectedValue(new Error('Issue type feat is not enabled for Roxabi'))
-    await setIssue(['Roxabi/voiceCLI#144', '--type', 'feat', '--size', 'S', '--body', 'NEW']).catch(() => {})
+    await setIssue([subject, flag, value, '--blocked-by', 'Roxabi/lyra#9']).catch(() => {})
     expect(exitSpy).toHaveBeenCalledWith(1)
+    expect(errors.some((m) => m.includes('qualified subject') && m.includes(subject))).toBe(true)
+    expect(mockGetNodeId).not.toHaveBeenCalled()
+    expect(mockResolveIssueTypeId).not.toHaveBeenCalled()
     expectNoMutations()
   })
 
@@ -597,26 +583,19 @@ describe('issue-triage/set > body replace', () => {
     expect(logs).toContain('Body #42')
   })
 
-  it('writes the labels of a qualified subject before patching its body', async () => {
+  it('patches the body of a qualified subject in its own repository', async () => {
     const logs: string[] = []
     vi.spyOn(console, 'log').mockImplementation((...args) => logs.push(String(args[0])))
-    await setIssue(['Roxabi/voiceCLI#144', '--body', 'NEW', '--size', 'S', '--priority', 'High'])
-    expect(mockSyncSizeLabel).toHaveBeenCalledWith(144, 'S', 'Roxabi/voiceCLI')
-    expect(mockSyncPriorityLabel).toHaveBeenCalledWith(144, 'P1 - High', 'Roxabi/voiceCLI')
+    await setIssue(['Roxabi/voiceCLI#144', '--body', 'NEW'])
     expect(mockUpdateIssueBody).toHaveBeenCalledWith(144, 'NEW', 'Roxabi/voiceCLI')
-    expect(mockSyncSizeLabel.mock.invocationCallOrder[0]).toBeLessThan(mockUpdateIssueBody.mock.invocationCallOrder[0])
     expect(logs).toContain('Body Roxabi/voiceCLI#144')
   })
 
-  it('keeps the body of a qualified subject when its label is missing there', async () => {
+  it('refuses a qualified body combined with labels and keeps the body', async () => {
     const exitSpy = throwingExit()
-    const errors: string[] = []
-    vi.spyOn(console, 'error').mockImplementation((...args) => errors.push(String(args[0])))
-    mockSyncSizeLabel.mockResolvedValueOnce(false)
-    await setIssue(['Roxabi/voiceCLI#144', '--body', 'NEW', '--size', 'S']).catch(() => {})
+    await setIssue(['Roxabi/voiceCLI#144', '--body', 'NEW', '--size', 'S', '--priority', 'High']).catch(() => {})
     expect(exitSpy).toHaveBeenCalledWith(1)
-    expect(mockUpdateIssueBody).not.toHaveBeenCalled()
-    expect(errors).toContain('Error: label not written for size on Roxabi/voiceCLI#144')
+    expectNoMutations()
   })
 
   it('refuses a flag token taken as --body and does not apply the following flag', async () => {

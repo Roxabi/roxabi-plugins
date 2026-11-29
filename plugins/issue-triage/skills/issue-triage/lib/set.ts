@@ -256,7 +256,6 @@ async function resolveWrites(issueNumber: number, opts: SetOptions, type: string
     !opts.subjectRepo || refs.some((ref) => !ref.repo) ? await lookup(async () => detectGitHubRepo()) : opts.subjectRepo
   const subjectRepo = opts.subjectRepo ?? defaultRepo
 
-  // A qualified subject keeps its own repository: its type comes from that organization.
   const typeId = type ? await lookup(() => resolveIssueTypeId(subjectRepo.split('/')[0], type)) : undefined
 
   let parentRef: ParsedIssueRef | null = null
@@ -417,6 +416,15 @@ export async function setIssue(args: string[]): Promise<void> {
   const type = opts.type ? resolveType(opts.type) : undefined
   const labels = resolveLabelFlags({ priority: opts.priority, size: opts.size, lane: opts.lane })
   const subject = subjectStr(opts.issueNumber, opts.subjectRepo)
+
+  // Type and labels are written only for a bare number, in the resolved repository.
+  // A qualified subject asking for them is refused before any lookup or write:
+  // skipping them would report success for a tier or type that never changed.
+  if (opts.subjectRepo && (type || opts.size || opts.priority || opts.lane)) {
+    fail(
+      `Error: --type, --size, --priority and --lane are not supported for a qualified subject (${subject}) — run set with the bare number and GITHUB_REPO=${opts.subjectRepo}`,
+    )
+  }
 
   // Remote lookups that can reject. No mutation has run.
   const resolved = await resolveWrites(opts.issueNumber, opts, type)
