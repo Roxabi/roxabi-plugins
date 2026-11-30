@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.21.25 (unreleased)
+
+- `/dev-review` reads the tier from the issue's `size:` label: in composed mode `/feature` admission has checked it against the accepted tier, and a missing or conflicting label stops the review; standalone, it is reported and the non-S evidence rules apply (#720).
+- `/ci-watch` documentation no longer cites the retired native landing guard or a watch-side disarm: the watch only observes (#720).
+
 ## 0.21.24 (unreleased)
 
 - Bundle issue-triage 0.4.7: κ rounds an exact half up to its tier, so a score of 3.5 is F-lite, not S (2026-11-28-R030), and `getNodeId` refuses a pull request (2026-11-28-R004).

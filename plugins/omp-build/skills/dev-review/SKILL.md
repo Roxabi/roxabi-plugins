@@ -2,7 +2,7 @@
 name: dev-review
 argument-hint: '[#PR]'
 description: Independent review of an open PR head — reviewer agents, findings on the PR, verdict line when approved.
-version: 0.4.6
+version: 0.4.7
 ---
 
 # Dev review
@@ -20,12 +20,13 @@ Review the current head of one open pull request with agents other than its auth
    The change is `git diff <BASE_SHA>...<HEAD>`.
 5. Check out the reviewed tree apart from the current one, without running its hooks: `git -c core.hooksPath=/dev/null worktree add --detach <dir> <HEAD>`. Every source read of the review happens there. Remove it on every exit, a stop included: `git worktree remove --force <dir>`.
 6. **Composed:** review only the host's `## Accepted Spec` snapshot for the bound issue, including inherited clauses and their source refs. Record its `spec: <digest>` value (64 lowercase hex); if the section or digest is missing or invalid, stop. If you discover a newer accepted own or inherited Spec, stop without publishing review evidence or a verdict: report the accepted change and ask the operator to rerun `/feature` for a new snapshot. A live body edit alone is not evidence of acceptance. Compare `acceptedBodySha256` with the live body hash (`(set -o pipefail; gh api repos/<owner>/<repo>/issues/<N> | jq -erj '.body | strings' | sha256sum)`). Report a mismatch or an unavailable comparison; neither changes the review scope. **Standalone:** read the unambiguous linked issue from the PR body (`Closes #N`, `References #N`, or a `UW #N` line) and use its criteria. The PR body is not proof of binding.
+7. Read the tier (`S`, `F-lite` or `F-full`) from the issue's native `size:` label: `gh issue view <N> --repo <owner/repo> --json labels`. `evidence-policy.md` applies it. **Composed:** the issue is the bound one. `/feature` admission refused this invocation unless that issue carried exactly one `size:` label equal to the accepted tier; `## Accepted Spec` does not repeat it. If the issue now has no `size:` label or several, stop without publishing review evidence or a verdict and ask the operator to rerun `/feature`. **Standalone:** the issue is the linked one from step 6. Without a linked issue, or with no `size:` label or several, say so in the review comment and apply the non-S rules.
 
 ## 2. Pick the reviewers
 
 - Choose independent, read-only reviewers from the agents available to the session. The session that wrote the change does not review it.
 - Cover adversarial review, including OWASP (e.g. `R-adversarial`). Choose specialists where the diff warrants them: architecture and data flow, security and permissions, test evidence, or CI and configuration.
-- Spawn them in one `task` batch. Give each: repository, PR number, `HEAD`, the review worktree path (read sources only there), the diff command, the requirements from step 1.6, and the checklists in this skill directory (`evidence-policy.md`, `review-blind-spots.md`, `review-smells.md`). Give `R-adversarial` the actual `Spawned roster:` if selected. Ask for factual findings only: `file:line`, blocking or non-blocking, the evidence, no fixes.
+- Spawn them in one `task` batch. Give each: repository, PR number, `HEAD`, the review worktree path (read sources only there), the diff command, the requirements from step 1.6, the tier from step 1.7, and the checklists in this skill directory (`evidence-policy.md`, `review-blind-spots.md`, `review-smells.md`). Give `R-adversarial` the actual `Spawned roster:` if selected. Ask for factual findings only: `file:line`, blocking or non-blocking, the evidence, no fixes.
 
 ## 3. Consolidate
 
