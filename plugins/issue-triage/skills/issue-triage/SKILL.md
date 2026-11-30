@@ -102,6 +102,8 @@ Every flag is canonicalised, and every lookup that can reject the command (type 
 
 On success, a body replace prints `Body #N` or `Body owner/repo#N`.
 
+A qualified subject (`set owner/repo#N`) takes body and relation flags, except `--rm-parent`. With `--type`, `--size`, `--priority` or `--lane` it exits 1 before any GitHub read or write, and names the fix: rerun with the bare number and `GITHUB_REPO=owner/repo`. Nothing is skipped and reported as success.
+
 `set` on a pull-request number rewrites the PR description: `PATCH /repos/{owner}/{repo}/issues/{n}` applies to PRs. `set` does not GET the target to refuse one.
 
 ### `create` — Create a new issue
