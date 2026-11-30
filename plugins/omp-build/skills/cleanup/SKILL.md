@@ -135,13 +135,14 @@ control, line-separator and bidirectional characters; JSON keeps the raw values.
 The skill never reinstalls, rewrites or removes anything in those venvs. Known
 limits:
 
-- An editable install that left no `direct_url.json` is not detected unless a
-  `.pth` path line names its project: `UV_NO_INSTALLER_METADATA`, and pipx with
-  it (pipx's uv backend), install through an import hook alone. uv's
-  `uv-receipt.toml` and pipx's `pipx_metadata.json` are not read. A relative
-  `.pth` line is joined only to the store spellings configured when cleanup
-  runs: an install made through a store alias (`UV_TOOL_DIR` pointing to a
-  symlink) that is no longer exported is not matched through that alias.
+- An editable install that left no `direct_url.json` (`UV_NO_INSTALLER_METADATA`,
+  also through pipx's uv backend) is detected only through a `.pth` path line:
+  one whose build backend installs it through an import hook alone is not
+  detected. uv's `uv-receipt.toml` and pipx's `pipx_metadata.json` are not
+  read. A relative `.pth` line is joined only to the store spellings configured
+  when cleanup runs: an install made through a store alias (`UV_TOOL_DIR`
+  pointing to a symlink) that is no longer exported is not matched through that
+  alias.
 - An install written between the final rescan and Git's removal of the worktree
   is not seen: neither uv nor pipx offers a lock.
 - `.pth` lines are split both as CPython 3.13+ and as older releases split them,
@@ -162,9 +163,11 @@ limits:
   that recovers an unexported custom home from its own venv (export
   `PIPX_HOME`).
 - An exported `PIPX_GLOBAL_HOME` replaces `/opt/pipx`, as it does for pipx.
-- A `.pth` written under a non-UTF-8 locale with non-ASCII bytes keeps every row
-  until it is rewritten in UTF-8; the error names the file. The scan reads paths
-  as UTF-8 only.
+- `.pth` files are read as UTF-8 only. One that is not valid UTF-8 keeps every
+  row until it is rewritten in UTF-8; the error names the file. One written
+  under a non-UTF-8 locale whose bytes also form valid UTF-8 (Latin-1 `C3 A9`,
+  for example) is read as UTF-8, unlike a Python before 3.13 under that locale:
+  its path lines can be misread and such an install can be missed.
 - macOS support stops at pipx's default home: uv's legacy macOS data store and
   a recorded path spelled in another case on case-insensitive APFS are not
   matched (set `UV_TOOL_DIR`, and install from the worktree path as Git
