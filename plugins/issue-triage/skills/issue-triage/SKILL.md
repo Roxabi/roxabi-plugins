@@ -118,10 +118,12 @@ On success, a body replace prints `Body #N` or `Body owner/repo#N`.
 | `--lane <L>` | Set lane on creation (label-only, additive). Valid: `a1`, `a2`, `a3`, `b`, `c1`, `c2`, `c3`, `d`–`o`, `standalone` — case-folded; anything else exits 1 |
 | `--status <S>` | Set status label. Valid: `Backlog`, `Analysis`, `Specs`, `In Progress`, `Review`, `Done`. Legacy — `set` rejects `--status` outright in the issues-only model |
 | `--type <T>` | Set org issueType on creation (additive). Valid: `fix`, `feat`, `docs`, `test`, `chore`, `ci`, `perf`, `epic`, `research`, `refactor`. A name outside this list exits 1 with no network call. A type the **org** has no **enabled** match for (missing or disabled in the org, or an unreachable org) also exits 1, **before** the issue is created — no issue, label, relation or body is written |
-| `--parent <REF>` | Set parent issue on creation. REF = `#N` or `owner/repo#N` |
+| `--parent <REF>` | Set parent issue on creation. Exactly one REF = `#N` or `owner/repo#N` |
 | `--add-child <REF>[,<REF>...]` | Add existing issues as children |
 | `--blocked-by <REF>[,<REF>...]` | Set blocked-by on creation |
 | `--blocks <REF>[,<REF>...]` | Set blocking on creation |
+
+Every relation reference is parsed, and every referenced issue resolved, **before** the issue is created. An entry that is not a reference, a list with no reference, more than one `--parent`, or a reference GitHub cannot resolve exits 1 and creates nothing.
 
 `create` prints `Created #N` first, then one line per write (`Type=`, `Size=`, `Parent=`, `BlockedBy=`…). A nonzero exit after `Created #N` leaves #N filed but incomplete: never create it again. Relation flags print one line per reference, so some references of one flag may already be applied. Read #N, then run `T set N` with only the missing effects; `set` does not accept `--status`.
 

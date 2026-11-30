@@ -58,8 +58,8 @@ describe('one repository per triage invocation', () => {
     expect(w.fake.created).toHaveLength(1)
     expect(w.fake.created[0]).toMatchObject({ repo: 'Fork/app', type: 'fix', parent: 70 })
     expect(w.fake.calls.filter((call) => call.op === 'read').map((call) => call.path)).toEqual([
-      '/repos/Fork/app/issues/101',
       '/repos/Fork/app/issues/70',
+      '/repos/Fork/app/issues/101',
     ])
     const calls = readFileSync(w.log, 'utf8').trim().split('\n')
     expect(calls.filter((line) => line.startsWith('repo view'))).toHaveLength(1)

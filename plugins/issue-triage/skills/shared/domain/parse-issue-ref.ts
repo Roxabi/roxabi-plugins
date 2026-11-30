@@ -41,24 +41,23 @@ export function formatRef(ref: ParsedIssueRef): string {
 }
 
 /**
- * Parse a comma-separated list of issue references.
- * Skips invalid entries (logs warning to console.error).
+ * Parse a comma-separated list of issue references given to `flag`.
+ * Blank entries are ignored. Any other entry that is not a reference, or a list
+ * with no reference at all, throws, so a command can refuse before writing.
  *
  * @example
- *   parseIssueRefs("100, #101, Roxabi/lyra#728")
+ *   parseIssueRefList("100, #101, Roxabi/lyra#728", "--blocked-by")
  *   // → [{ number: 100 }, { number: 101 }, { number: 728, repo: "Roxabi/lyra" }]
  */
-export function parseIssueRefs(input: string): ParsedIssueRef[] {
+export function parseIssueRefList(input: string, flag: string): ParsedIssueRef[] {
   const refs: ParsedIssueRef[] = []
-
   for (const part of input.split(',')) {
-    const ref = parseIssueRef(part)
-    if (ref) {
-      refs.push(ref)
-    } else {
-      console.error(`Warning: Invalid issue reference "${part.trim()}" — skipped`)
-    }
+    const trimmed = part.trim()
+    if (!trimmed) continue
+    const ref = parseIssueRef(trimmed)
+    if (!ref) throw new Error(`Invalid issue reference "${trimmed}" for ${flag}`)
+    refs.push(ref)
   }
-
+  if (refs.length === 0) throw new Error(`${flag} did not resolve to an issue reference`)
   return refs
 }
