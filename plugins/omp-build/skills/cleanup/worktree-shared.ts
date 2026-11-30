@@ -12,6 +12,9 @@ type IgnoredEntry = { path: string; kind: ArtifactKind }
 type RemovalMode = 'safe' | 'force'
 // One `git status --porcelain=v1 -z` record: its exact two-letter code, path and, for a rename or copy, source path.
 type LocalEntry = { status: string; path: string; originalPath?: string }
+// An install outside the worktree that imports from it: `source` is the `.pth` or `direct_url.json` file recording
+// `target`, the import path as recorded.
+type EditableInstall = { manager: 'uv tool' | 'pipx'; name: string; source: string; target: string }
 type Row = {
   repository: string
   commonDir: string
@@ -25,6 +28,8 @@ type Row = {
   requiresDiscardConfirmation: boolean
   ignoredEntries: IgnoredEntry[]
   requiresArtifactConfirmation: boolean
+  editableInstalls: EditableInstall[]
+  requiresEditableInstallConfirmation: boolean
   activity: 'idle' | 'active' | 'unknown'
   requiresUsageConfirmation: boolean
   warnings: string[]
@@ -38,7 +43,7 @@ type Report = {
   version: 1
   repositories: { path: string; commonDir: string }[]
   worktrees: Row[]
-  errors: { path: string; message: string; scope?: 'repository' | 'worktree' | 'orphan-scan' }[]
+  errors: { path: string; message: string; scope?: 'repository' | 'worktree' | 'orphan-scan' | 'editable-installs' }[]
   discoveryExclusions: { directoryNames: string[]; symlinks: string }
 }
 type Options = {
@@ -54,6 +59,7 @@ type Options = {
   ackUnknownUsage?: string
   ackIgnoredArtifacts?: string
   ackDiscardLocalData?: string
+  ackEditableInstalls?: string
 }
 
 // Git hooks and parent shells can redirect even `git -C`; do not inherit any Git configuration or location overrides.
@@ -84,6 +90,13 @@ const excludedDirectories = [
 const inside = (parent: string, child: string) =>
   child === parent || child.startsWith(parent === sep ? sep : parent + sep)
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
+// Human output escapes control characters, line and paragraph separators and bidirectional formatting characters, so
+// a recorded path or message cannot forge lines, terminal sequences or a reordered display.
+const printable = (text: string) =>
+  text.replace(
+    /[\p{Cc}\p{Zl}\p{Zp}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu,
+    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  )
 function command(cmd: string, args: string[], cwd: string): string {
   const result = spawnSync(cmd, args, { cwd, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
   if (result.error || result.status !== 0)
@@ -97,5 +110,5 @@ function canonical(path: string) {
   return realpathSync(resolve(path))
 }
 
-export type { ArtifactKind, Changes, IgnoredEntry, LocalEntry, Options, RemovalMode, Report, Row }
-export { canonical, command, excludedDirectories, git, inside, message, scanner }
+export type { ArtifactKind, Changes, EditableInstall, IgnoredEntry, LocalEntry, Options, RemovalMode, Report, Row }
+export { canonical, command, excludedDirectories, git, inside, message, printable, scanner }

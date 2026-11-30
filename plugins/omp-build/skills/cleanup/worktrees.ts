@@ -2,10 +2,11 @@
 import { rmdirSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import { mountPointsWithin } from './worktree-artifact-trees'
+import { describeEditableInstall, recheckEditableInstalls } from './worktree-editable-installs'
 import { applyUsage } from './worktree-inspection'
 import { inventory } from './worktree-inventory'
 import { render } from './worktree-render'
-import { git, message, type Options, type RemovalMode, type Report, type Row } from './worktree-shared'
+import { git, message, type Options, printable, type RemovalMode, type Report, type Row } from './worktree-shared'
 
 function applyValue(options: Options, key: string, value: string) {
   switch (key) {
@@ -36,6 +37,9 @@ function applyValue(options: Options, key: string, value: string) {
     case '--ack-discard-local-data':
       options.ackDiscardLocalData = value
       break
+    case '--ack-editable-installs':
+      options.ackEditableInstalls = value
+      break
     default:
       throw new Error(`unknown argument: ${key}`)
   }
@@ -50,6 +54,8 @@ function validateAcknowledgmentOptions(options: Options) {
   if (options.ackDiscardLocalData && !options.force) throw new Error('--ack-discard-local-data requires --force')
   if (options.ackDiscardLocalData && options.ackDiscardLocalData !== options.target)
     throw new Error('--ack-discard-local-data must exactly match --path')
+  if (options.ackEditableInstalls && options.ackEditableInstalls !== options.target)
+    throw new Error('--ack-editable-installs must exactly match --path')
 }
 function validateRemoveOptions(options: Options) {
   if (
@@ -76,7 +82,8 @@ function validateOptions(options: Options) {
       options.confirm ||
       options.ackUnknownUsage ||
       options.ackIgnoredArtifacts ||
-      options.ackDiscardLocalData
+      options.ackDiscardLocalData ||
+      options.ackEditableInstalls
     )
       throw new Error('removal options require remove')
     return
@@ -110,6 +117,7 @@ function consumeOption(options: Options, args: string[], seen: Set<string>, key:
     '--ack-unknown-usage',
     '--ack-ignored-artifacts',
     '--ack-discard-local-data',
+    '--ack-editable-installs',
   ]
   if (!valued.includes(key)) throw new Error(`unknown argument: ${key}`)
   const value = args.shift()
@@ -133,7 +141,8 @@ function checkAcknowledgment(required: boolean, value: string | undefined, path:
   if (required && value !== path) throw new Error(errors[0])
   if (!required && value) throw new Error(errors[1])
 }
-// Each acknowledgment is required exactly when fresh inspection requires it; usage is checked before local data.
+// Each acknowledgment is required exactly when fresh inspection requires it; usage is checked before local data, and
+// the editable-install breakage last, in either mode.
 function checkAcknowledgments(options: Options, row: Row) {
   checkAcknowledgment(row.requiresUsageConfirmation, options.ackUnknownUsage, row.path, [
     'process inspection incomplete; explicit --ack-unknown-usage EXACT_PATH is required',
@@ -146,6 +155,13 @@ function checkAcknowledgments(options: Options, row: Row) {
   checkAcknowledgment(row.requiresDiscardConfirmation, options.ackDiscardLocalData, row.path, [
     'force removal permanently deletes local data; explicit --ack-discard-local-data EXACT_PATH is required',
     '--ack-discard-local-data is unnecessary: fresh force inventory found no local data',
+  ])
+  const dependents = new Set(
+    row.editableInstalls.map((install) => `${install.manager} ${JSON.stringify(install.name)}`),
+  )
+  checkAcknowledgment(row.requiresEditableInstallConfirmation, options.ackEditableInstalls, row.path, [
+    `editable installs import from this worktree and fail once it is removed: ${[...dependents].join(', ')}; explicit --ack-editable-installs EXACT_PATH is required`,
+    '--ack-editable-installs is unnecessary: fresh inventory found no editable install importing from the worktree',
   ])
 }
 // Force tokens carry their mode as a prefix and also bind it in their digest; safe tokens are bare digests.
@@ -179,6 +195,7 @@ function removeTarget(options: Options, report: Report): Row {
   // Mount topology can change after inventory; Git's recursive removal would cross a new mount.
   if ((row.removalMode === 'force' || row.requiresArtifactConfirmation) && mountPointsWithin(row.path).length)
     throw new Error('a mount point is at or below the worktree; removal refused')
+  recheckEditableInstalls(row)
   const repo = options.repos[0]
   // Exactly one --force: Git then deletes local changes and untracked files but still refuses a locked worktree.
   if (row.removalMode === 'force') git(repo, 'worktree', 'remove', '--force', '--', row.path)
@@ -187,17 +204,24 @@ function removeTarget(options: Options, report: Report): Row {
   else throw new Error('unsupported target classification')
   return row
 }
-// A force removal reports its mode and every discarded local entry; a safe removal keeps its original output.
+// A force removal reports its mode and every discarded local entry; a safe removal keeps its original output. Either
+// also names every editable install it leaves unable to import.
 function reportRemoval(row: Row, json: boolean) {
   const force = row.removalMode === 'force'
   const discarded = force ? { removalMode: row.removalMode, localEntries: row.localEntries } : {}
-  if (json) console.log(JSON.stringify({ removed: row.path, ...discarded }))
-  else if (force) {
+  const broken = row.editableInstalls.length ? { editableInstalls: row.editableInstalls } : {}
+  if (json) {
+    console.log(JSON.stringify({ removed: row.path, ...discarded, ...broken }))
+    return
+  }
+  if (force) {
     const count = row.localEntries.length
     console.log(
       `Removed worktree with git worktree remove --force; ${count} local entries discarded: ${JSON.stringify(row.path)}`,
     )
   } else console.log(`Removed worktree directory: ${row.path}`)
+  for (const install of row.editableInstalls)
+    console.log(`Editable install now unable to import: ${describeEditableInstall(install)}`)
 }
 function main() {
   let options: Options
@@ -219,8 +243,8 @@ function main() {
   } catch (e) {
     if (options.json) console.log(JSON.stringify({ error: message(e), errors: report.errors }))
     else {
-      console.error(message(e))
-      for (const error of report.errors) console.error(`${error.path}: ${error.message}`)
+      console.error(printable(message(e)))
+      for (const error of report.errors) console.error(printable(`${error.path}: ${error.message}`))
     }
     process.exitCode = 1
   }

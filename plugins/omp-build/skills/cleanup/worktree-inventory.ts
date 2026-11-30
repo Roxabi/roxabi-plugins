@@ -1,5 +1,6 @@
 import { readdirSync, statSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
+import { applyEditableInstalls, type EditableScan, scanEditableInstalls } from './worktree-editable-installs'
 import { applyUsage, type Inspection, identity, inspectRegistered, token } from './worktree-inspection'
 import {
   canonical,
@@ -59,6 +60,7 @@ function collectRegisteredRow(
   repo: string,
   allPaths: string[],
   options: Options,
+  editable: EditableScan,
 ) {
   const path = resolve(record.worktree)
   const branch = record.branch?.replace(/^refs\/heads\//, '') || null
@@ -77,6 +79,8 @@ function collectRegisteredRow(
     requiresDiscardConfirmation: false,
     ignoredEntries: [],
     requiresArtifactConfirmation: false,
+    editableInstalls: [],
+    requiresEditableInstallConfirmation: false,
     activity: 'unknown',
     requiresUsageConfirmation: false,
     warnings: [],
@@ -93,6 +97,7 @@ function collectRegisteredRow(
   if (inside(path, resolve(process.cwd()))) row.reasons.push('current directory is inside worktree')
   if (allPaths.some((other) => other !== path && inside(path, other)))
     row.reasons.push('contains another registered worktree')
+  applyEditableInstalls(row, editable)
   try {
     inspected = inspectRegistered(row, record, repo)
   } catch (e) {
@@ -111,16 +116,24 @@ function collectRegistered(
   repo: string,
   allPaths: string[],
   options: Options,
+  editable: EditableScan,
 ) {
   // A force removal inspects and fingerprints only its exact target; every registered path still feeds the nesting
   // checks, and repository errors are still collected.
   const onlyTarget = options.command === 'remove' && options.force
   for (let index = 0; index < records.length; index++) {
     if (onlyTarget && resolve(records[index].worktree) !== options.target) continue
-    collectRegisteredRow(report, records[index], index, principal, common, repo, allPaths, options)
+    collectRegisteredRow(report, records[index], index, principal, common, repo, allPaths, options, editable)
   }
 }
-function collectOrphan(report: Report, line: string, principal: string, common: string, allPaths: string[]) {
+function collectOrphan(
+  report: Report,
+  line: string,
+  principal: string,
+  common: string,
+  allPaths: string[],
+  editable: EditableScan,
+) {
   const parts = line.split('|')
   if (parts.length < 3) throw new Error('malformed orphan scanner output')
   const [path, kind, ...details] = parts
@@ -137,6 +150,8 @@ function collectOrphan(report: Report, line: string, principal: string, common: 
     requiresDiscardConfirmation: false,
     ignoredEntries: [],
     requiresArtifactConfirmation: false,
+    editableInstalls: [],
+    requiresEditableInstallConfirmation: false,
     activity: 'unknown',
     requiresUsageConfirmation: false,
     warnings: [],
@@ -152,6 +167,7 @@ function collectOrphan(report: Report, line: string, principal: string, common: 
   if (!isAbsolute(path) || resolve(path) !== path) row.reasons.push('unsupported scanner path')
   if (inside(path, resolve(process.cwd()))) row.reasons.push('current directory is inside worktree')
   if (allPaths.some((other) => inside(path, other))) row.reasons.push('contains a registered worktree')
+  applyEditableInstalls(row, editable)
   if (!row.reasons.length) {
     try {
       id = identity(path)
@@ -166,11 +182,19 @@ function collectOrphan(report: Report, line: string, principal: string, common: 
   row.token = token(row, id)
   report.worktrees.push(row)
 }
-function collectOrphans(report: Report, repo: string, principal: string, common: string, allPaths: string[]) {
+function collectOrphans(
+  report: Report,
+  repo: string,
+  principal: string,
+  common: string,
+  allPaths: string[],
+  editable: EditableScan,
+) {
   const firstOrphan = report.worktrees.length
   try {
     const output = command('bash', [scanner], repo)
-    for (const line of output.split('\n').filter(Boolean)) collectOrphan(report, line, principal, common, allPaths)
+    for (const line of output.split('\n').filter(Boolean))
+      collectOrphan(report, line, principal, common, allPaths, editable)
   } catch (e) {
     report.errors.push({ path: repo, message: `orphan scan: ${message(e)}`, scope: 'orphan-scan' })
     for (const row of report.worktrees.slice(firstOrphan)) {
@@ -195,7 +219,13 @@ function registeredRecords(repo: string): Record<string, string>[] {
   if (!records.length) throw new Error('git returned no worktrees')
   return records
 }
-function collectRepository(report: Report, candidate: string, seen: Set<string>, options: Options) {
+function collectRepository(
+  report: Report,
+  candidate: string,
+  seen: Set<string>,
+  options: Options,
+  editable: EditableScan,
+) {
   let repo: string, common: string
   try {
     repo = canonical(candidate)
@@ -223,8 +253,8 @@ function collectRepository(report: Report, candidate: string, seen: Set<string>,
       message: 'orphan scanner cannot safely inspect repository or worktree paths containing newlines',
       scope: 'orphan-scan',
     })
-  collectRegistered(report, records, principal, common, repo, allPaths, options)
-  if (!options.scope && !unsupportedScannerPaths) collectOrphans(report, repo, principal, common, allPaths)
+  collectRegistered(report, records, principal, common, repo, allPaths, options, editable)
+  if (!options.scope && !unsupportedScannerPaths) collectOrphans(report, repo, principal, common, allPaths, editable)
 }
 function inventory(options: Options): Report {
   const report: Report = {
@@ -234,11 +264,14 @@ function inventory(options: Options): Report {
     errors: [],
     discoveryExclusions: { directoryNames: excludedDirectories, symlinks: 'not followed' },
   }
+  // One scan per inventory: every row of every repository is matched against the same observation.
+  const editable = scanEditableInstalls()
+  for (const error of editable.errors) report.errors.push({ ...error, scope: 'editable-installs' })
   const candidates = [...options.repos]
   for (const root of options.roots) discover(root, candidates, report.errors)
   if (!candidates.length && !options.roots.length) candidates.push(process.cwd())
   const seen = new Set<string>()
-  for (const candidate of candidates.sort()) collectRepository(report, candidate, seen, options)
+  for (const candidate of candidates.sort()) collectRepository(report, candidate, seen, options, editable)
   report.repositories.sort((a, b) => a.path.localeCompare(b.path))
   report.worktrees.sort((a, b) => a.path.localeCompare(b.path))
   report.errors.sort((a, b) => a.path.localeCompare(b.path) || a.message.localeCompare(b.message))

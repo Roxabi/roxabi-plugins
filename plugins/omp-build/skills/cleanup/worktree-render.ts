@@ -1,4 +1,5 @@
-import type { ArtifactKind, Options, Report, Row } from './worktree-shared'
+import { describeEditableInstall } from './worktree-editable-installs'
+import { type ArtifactKind, type Options, printable, type Report, type Row } from './worktree-shared'
 
 function renderUsageWarnings(rows: Row[]) {
   const processes = new Map<string, { name: string; observations: Set<string> }>()
@@ -45,6 +46,15 @@ function renderArtifacts(row: Row) {
   if (row.eligible && row.requiresArtifactConfirmation)
     console.log(`  Ignored artifacts present; disposability confirmation required: ${JSON.stringify(row.path)}`)
 }
+// Shown in both modes: removal leaves each listed install unable to import, whatever local data it discards.
+function renderEditableInstalls(row: Row) {
+  for (const install of row.editableInstalls)
+    console.log(`  Editable install importing from this worktree: ${describeEditableInstall(install)}`)
+  if (row.eligible && row.requiresEditableInstallConfirmation) {
+    const path = printable(JSON.stringify(row.path))
+    console.log(`  Editable installs fail to import once removed; acknowledgment required: ${path}`)
+  }
+}
 // Ignored records (`!!`) are listed above with their kinds; every other status record is listed here, so the human
 // output names every local entry a force removal deletes.
 function renderLocalEntries(row: Row) {
@@ -86,6 +96,7 @@ function render(report: Report, options: Options) {
       ].join('\t'),
     )
     renderArtifacts(row)
+    renderEditableInstalls(row)
     renderLocalEntries(row)
     if (row.requiresUsageConfirmation)
       console.log(`  Usage inspection incomplete; additional confirmation required: ${JSON.stringify(row.path)}`)
@@ -96,7 +107,7 @@ function render(report: Report, options: Options) {
     `Discovery excludes directories: ${report.discoveryExclusions.directoryNames.join(', ')}; symlinks are not followed`,
   )
   console.log('Removal tokens are reported only by inventory --json')
-  for (const error of report.errors) console.error(`${error.path}: ${error.message}`)
+  for (const error of report.errors) console.error(printable(`${error.path}: ${error.message}`))
 }
 
 export { render }

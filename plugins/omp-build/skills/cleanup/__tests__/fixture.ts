@@ -5,13 +5,19 @@ import path from 'node:path'
 /**
  * GIT_DIR/GIT_WORK_TREE beat `cwd` and a hook exports them (#532); an operator's
  * OMP_WORKTREE_DIR / OMP_WORKTREES_ROOT would point the scan at their real
- * roots. Strip both families so every suite sees only what it sets.
+ * roots, and UV_TOOL_DIR / PIPX_HOME / PIPX_GLOBAL_HOME / XDG_DATA_HOME at their
+ * real editable installs. Strip all of them so every suite sees only what it
+ * sets; the global pipx home, which does not derive from HOME, points nowhere.
  */
+const OPERATOR_ROOTS = ['UV_TOOL_DIR', 'PIPX_HOME', 'PIPX_GLOBAL_HOME', 'XDG_DATA_HOME']
 export const FIXTURE_ENV: NodeJS.ProcessEnv = {
   ...Object.fromEntries(
-    Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_') && !key.startsWith('OMP_WORKTREE')),
+    Object.entries(process.env).filter(
+      ([key]) => !key.startsWith('GIT_') && !key.startsWith('OMP_WORKTREE') && !OPERATOR_ROOTS.includes(key),
+    ),
   ),
   GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL,
+  PIPX_GLOBAL_HOME: '/nonexistent/cleanup-fixture-pipx-global',
   GIT_CONFIG_SYSTEM: '/dev/null',
   GIT_AUTHOR_NAME: 'Fixture',
   GIT_AUTHOR_EMAIL: 'fixture@example.com',
