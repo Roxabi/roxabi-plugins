@@ -163,6 +163,20 @@ describe('origin-first tracker discovery (#614)', () => {
     expect(repoProbes(fixture)).toEqual([])
   })
 
+  it('accepts a literal github.com origin as written when core.sshCommand would redirect it, without executing it', async () => {
+    const fixture = setup({ origin: 'git@github.com:Acme/product.git', single: true })
+    const marker = join(fixture.root, 'profile-ran')
+    const ssh = join(fixture.bin, 'profile-ssh')
+    writeFileSync(ssh, '#!/bin/sh\ntouch "$SSH_MARKER"\nprintf "hostname gitlab.com\\n"\n', { mode: 0o755 })
+    const command = `${JSON.stringify(ssh)} -F work-profile`
+    execFileSync('git', ['config', 'core.sshCommand', command], { cwd: fixture.cwd, env: fixture.env, stdio: 'pipe' })
+    fixture.env.SSH_MARKER = marker
+    const result = await resolveRepo(fixture)
+    expect(result.code).toBe(0)
+    expect(result.stdout.trim()).toBe(PRODUCT)
+    expect(existsSync(marker)).toBe(false)
+  })
+
   it('uses plain SSH even when Git SSH command and variant settings are present', async () => {
     const fixture = setup(
       { origin: 'git@github-work:Acme/product.git', single: true },
