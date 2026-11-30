@@ -125,7 +125,7 @@ A qualified subject (`set owner/repo#N`) takes body and relation flags, except `
 | `--blocked-by <REF>[,<REF>...]` | Set blocked-by on creation |
 | `--blocks <REF>[,<REF>...]` | Set blocking on creation |
 
-Every relation reference is parsed, and every referenced issue resolved, **before** the issue is created. A relation flag may be repeated; every occurrence counts. An entry that is not a reference, a list with no reference, more than one parent, a reference GitHub cannot resolve or that names a pull request, or one issue given to both `--parent` and `--add-child` (or to both `--blocked-by` and `--blocks`) exits 1 and creates nothing. An issue named twice within one relation, in any spelling, gets one edge.
+Every relation reference is parsed, and every referenced issue resolved, **before** the issue is created. A relation flag may be repeated; every occurrence counts. An entry that is not a reference, a list with no reference, more than one parent reference (even the same issue twice), a reference GitHub cannot resolve or that names a pull request, or one issue given to both `--parent` and `--add-child` (or to both `--blocked-by` and `--blocks`) exits 1 and creates nothing. An issue named twice within `--add-child`, `--blocked-by` or `--blocks`, in any spelling, gets one edge.
 
 `create` prints `Created #N` first, then one line per write (`Type=`, `Size=`, `Parent=`, `BlockedBy=`…). A nonzero exit after `Created #N` leaves #N filed but incomplete: never create it again. Relation flags print one line per edge, so some edges of one flag may already be applied. Read #N, then run `T set N` with only the missing effects; `set` does not accept `--status`.
 

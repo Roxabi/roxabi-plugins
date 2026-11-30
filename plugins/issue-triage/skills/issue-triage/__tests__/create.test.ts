@@ -324,7 +324,7 @@ describe('issue-triage/create > relations are parsed and bound before the issue 
     expectNothingWritten()
   })
 
-  it('writes one edge per issue when a relation names it twice, in any spelling', async () => {
+  it('keeps every occurrence of a list flag and writes one edge per issue, in any spelling', async () => {
     await createIssue([
       '--title',
       'T',
@@ -333,14 +333,18 @@ describe('issue-triage/create > relations are parsed and bound before the issue 
       '--blocked-by',
       '10',
       '--blocked-by',
-      '#10',
+      '11, #10',
     ])
     expect(mockAddSubIssue.mock.calls).toEqual([['node-99', 'node-60']])
-    expect(mockAddBlockedBy.mock.calls).toEqual([['node-99', 'node-10']])
+    expect(mockAddBlockedBy.mock.calls).toEqual([
+      ['node-99', 'node-10'],
+      ['node-99', 'node-11'],
+    ])
     expect(vi.mocked(console.log).mock.calls.map(([line]) => line)).toEqual([
       'Created #99: T',
       'Child=#60 #99',
       'BlockedBy=#10 #99',
+      'BlockedBy=#11 #99',
     ])
   })
 
