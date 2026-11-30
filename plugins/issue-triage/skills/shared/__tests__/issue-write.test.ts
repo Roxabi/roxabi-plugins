@@ -192,7 +192,7 @@ describe('calculateTier', () => {
               // The rubric in hundredths: 20 % · 25 % · 25 % · 15 % · 15 %.
               const hundredths = files * 20 + risk * 25 + architecture * 25 + unknowns * 15 + domains * 15
               const { score, tier } = calculateTier({ files, risk, architecture, unknowns, domains })
-              const nearest = score * 100 - 50 <= hundredths && hundredths < score * 100 + 50
+              const nearest = Number.isInteger(score) && score * 100 - 50 <= hundredths && hundredths < score * 100 + 50
               const expectedTier = score <= 3 ? 'S' : score <= 6 ? 'F-lite' : 'F-full'
               if (!nearest || tier !== expectedTier) {
                 mismatches.push(`${files},${risk},${architecture},${unknowns},${domains} → ${score} ${tier}`)
