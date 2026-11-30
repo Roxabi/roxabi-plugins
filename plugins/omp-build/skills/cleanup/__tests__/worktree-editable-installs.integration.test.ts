@@ -1,8 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import {
-  accessSync,
   chmodSync,
-  constants,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -10,7 +8,6 @@ import {
   realpathSync,
   renameSync,
   rmSync,
-  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
@@ -346,35 +343,27 @@ describe('editable installs importing from a worktree', () => {
     },
   )
 
-  // Another user's private directories and record, as root's `pipx install --global` leaves them under umask 077.
-  const unreachable = (paths: string[], mode: number) =>
-    paths.find((item) => {
-      try {
-        if (statSync(item).uid === process.getuid?.()) return false
-        accessSync(item, mode)
-        return false
-      } catch (e) {
-        return (e as NodeJS.ErrnoException).code === 'EACCES'
-      }
-    })
-  const privateDir = unreachable(['/root'], constants.R_OK | constants.X_OK)
-  const privateFile = unreachable(['/etc/shadow', '/etc/gshadow', '/etc/sudoers'], constants.R_OK)
-
-  it.skipIf(!privateDir || !privateFile)("skips another user's private directories, stores and records", () => {
+  it.skipIf(process.getuid?.() === 0)('refuses to clear any row when a store, venv or record cannot be read', () => {
     const target = setup()
-    directUrl(uvTools(), 'theirs', 'theirs-0.1', pathToFileURL(`${privateDir}/src`).href, true)
-    const site = venv(uvTools(), 'global')
-    mkdirSync(path.join(site, 'global-0.1.dist-info'))
-    symlinkSync(privateFile as string, path.join(site, 'global-0.1.dist-info', 'direct_url.json'))
-    // A store whose path this user cannot search, and one it cannot list.
-    for (const env of [{ PIPX_GLOBAL_HOME: `${privateDir}/pipx` }, { UV_TOOL_DIR: privateDir }]) {
-      const result = command(['inventory', '--repo', repo], true, env)
-      expect(result.status, result.stderr).toBe(0)
+    // Whoever owns it, an unreadable store, venv marker or record may hide a dependent.
+    const store = path.join(root, 'locked')
+    mkdirSync(path.join(store, 'venvs'), { recursive: true })
+    const binned = path.join(uvTools(), 'binned')
+    write(binned, 'bin/pyvenv.cfg', '')
+    const record = pth(uvTools(), 'sealed', 'sealed.pth', [`${target}/src`])
+    const locked = [store, path.join(binned, 'bin'), record]
+    for (const item of locked) chmodSync(item, 0o000)
+    try {
+      const result = command(['inventory', '--repo', repo], true, { PIPX_GLOBAL_HOME: store })
+      expect(result.status).toBe(1)
       const parsed = JSON.parse(result.stdout) as Report
-      expect(parsed.errors).toEqual([])
-      const entry = parsed.worktrees.find((item) => item.path === target) as Row
-      expect(entry.editableInstalls).toEqual([])
-      expect(entry.eligible).toBe(true)
+      expect(parsed.errors.map((error) => error.path).sort()).toEqual(
+        [path.join(store, 'venvs'), binned, record].sort(),
+      )
+      expect(new Set(parsed.errors.map((error) => error.scope))).toEqual(new Set(['editable-installs']))
+      expect(parsed.worktrees.find((item) => item.path === target)?.eligible).toBe(false)
+    } finally {
+      for (const item of locked) chmodSync(item, 0o700)
     }
   })
 

@@ -1,22 +1,11 @@
-import {
-  closeSync,
-  constants,
-  existsSync,
-  fstatSync,
-  lstatSync,
-  openSync,
-  readFileSync,
-  readlinkSync,
-  statSync,
-} from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, readlinkSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 // The records of one venv that name an editable project: `.pth` path lines and PEP 610 `direct_url.json`. A malformed
 // record throws a fixed message, never the parser's, which can quote what it read.
 
 const absent = (e: unknown) => ['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '')
-const denied = (e: unknown) => (e as NodeJS.ErrnoException).code === 'EACCES'
 // The BOM is kept: CPython before 3.13 reads it as part of a `.pth`'s first line.
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 // CPython's str.isspace() characters, and the line boundaries of str.splitlines() (3.13+) and of text-mode reads.
@@ -25,20 +14,6 @@ const PY_SPACE = /[\t-\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u
 // biome-ignore lint/suspicious/noControlCharactersInRegex: \x1c-\x1e are line boundaries for str.splitlines().
 const SPLITLINES = /\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/
 const TEXT_LINES = /\r\n|\r|\n/
-
-// Whether another user owns what denied this user access to `path`: `path` itself, or the nearest ancestor this user
-// can stat, which is the directory it cannot search. That user may keep it private, as root's `pipx install --global`
-// does under umask 077 and as a source tree under /root is: their choice, not a defect this user can repair. An entry
-// this user owns and cannot read or search stays an error.
-function foreign(path: string): boolean {
-  for (let at = path; ; at = dirname(at)) {
-    try {
-      return statSync(at).uid !== process.getuid?.()
-    } catch {
-      if (at === dirname(at)) return false
-    }
-  }
-}
 
 // The payload of the symbolic link at `path`, null for any other existing entry, undefined for a missing one.
 function linkAt(path: string): string | null | undefined {
@@ -100,15 +75,16 @@ function directUrlTargets(text: string): string[] {
   return [fileURLToPath(record.url)]
 }
 
-// Opens without blocking, so a FIFO named like a record cannot hang the scan. Python skips a .pth it cannot open or that
-// is a directory, a venv lacking a direct_url.json simply lacks it, and another user's private record is theirs
-// (`foreign`): all read as null. A record that exists but is not a regular UTF-8 file is malformed.
+// Opens without blocking, so a FIFO named like a record cannot hang the scan. A missing `.pth` (one that vanished, or a
+// dangling link Python cannot open) and a `.pth` directory are skipped as Python skips them, and a venv lacking a
+// direct_url.json simply lacks it: all read as null. Any other record that cannot be opened, or that exists but is not
+// a regular UTF-8 file, is an error, so an unreadable record keeps every row.
 function readRecord(path: string, pth = false): string | null {
   let fd: number
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK)
   } catch (e) {
-    if (pth || (absent(e) && linkAt(path) === undefined) || (denied(e) && foreign(path))) return null
+    if (absent(e) && (pth || linkAt(path) === undefined)) return null
     throw e
   }
   try {
@@ -122,4 +98,4 @@ function readRecord(path: string, pth = false): string | null {
   }
 }
 
-export { absent, denied, directUrlTargets, foreign, linkAt, pthTargets, readRecord }
+export { absent, directUrlTargets, linkAt, pthTargets, readRecord }

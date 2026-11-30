@@ -99,11 +99,7 @@ also takes the `url` of every PEP 610 `*.dist-info/direct_url.json` marked
 `"dir_info": {"editable": true}`. An install depends on a row when the walk to
 its recorded path passes through a directory entry inside the row, before or
 after each symlink, and its venv lies physically outside the row; `/wt/ab` is
-outside `/wt/a`. Another user's directory or record this user cannot search or
-read is skipped: a store, venv or record in it holds nothing to report, and a
-walk that reaches it keeps the rest of the path as recorded. Root's
-`pipx install --global` under umask 077 leaves such directories. Rows no
-install targets are unchanged.
+outside `/wt/a`. Rows no install targets are unchanged.
 
 The row lists each dependent in `editableInstalls` (`manager`, venv `name`,
 `source` file, recorded `target`) and sets `requiresEditableInstallConfirmation`;
@@ -117,18 +113,18 @@ changed during its inspection refuses the removal. Nothing locks the venvs, so
 stop `uv tool` and pipx installs while cleanup runs; one written while Git
 removes the worktree is not seen.
 
-A tool root, venv or `site-packages` directory this user owns but cannot read,
-a `pyvenv.cfg` that cannot be checked, a pipx home variable whose `~user` has no
-home, a `.pth` that opens but is a FIFO or device or is not UTF-8 (one Python
-cannot open, or a directory, is skipped), a symlink loop, a recorded path
-through a directory this user owns but cannot search (it may hide a link into a
-worktree), or a `direct_url.json` that is dangling, not a regular UTF-8 file,
-not a PEP 610 record (a `url` string and exactly one origin object), or
-editable without an absolute file URL is reported as an `editable-installs`
-error and keeps every row (`editable-install inspection incomplete`) in every
-repository until it is repaired: no row can be cleared without a complete scan.
-A record that does not parse is reported without the parser's message, which
-can quote its contents.
+A tool root, venv or `site-packages` directory that cannot be read, whoever owns
+it, a `pyvenv.cfg` that cannot be checked, a pipx home variable whose `~user` has
+no home, a `.pth` that cannot be opened or is a FIFO or device or is not UTF-8
+(a missing one, or a directory, is skipped as Python skips it), a symlink loop,
+a recorded path through a directory this user cannot search (it may hide a link
+into a worktree), or a `direct_url.json` that is dangling, unreadable, not a
+regular UTF-8 file, not a PEP 610 record (a `url` string and exactly one origin
+object), or editable without an absolute file URL is reported as an
+`editable-installs` error naming the path and keeps every row
+(`editable-install inspection incomplete`) in every repository until it is
+repaired: no row can be cleared without a complete scan. A record that does not
+parse is reported without the parser's message, which can quote its contents.
 The human dependent lines, their acknowledgment line and error messages escape
 control, line-separator and bidirectional characters; JSON keeps the raw values.
 
@@ -158,8 +154,11 @@ limits:
   only there is not seen. Neither are the temporary venvs of `pipx run` and
   `uv tool run --with-editable` under the caches, nor a `site-packages` outside
   `lib/*/` (a `lib64`-only layout).
-- Another user's private directories and records are skipped: an install of
-  theirs that reaches a worktree only through them is not seen.
+- A store or venv this user cannot read blocks cleanup, whoever owns it: for
+  example the `/opt/pipx` a root `pipx install --global` creates under umask
+  077. For the global store, run cleanup with `PIPX_GLOBAL_HOME` pointing to an
+  empty or nonexistent directory; that store is then not checked. A user store
+  is read even beside an override, so repair its permissions instead.
 
 ## Manual force mode
 

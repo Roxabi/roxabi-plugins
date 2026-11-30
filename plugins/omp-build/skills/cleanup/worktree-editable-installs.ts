@@ -1,7 +1,7 @@
 import { readdirSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
-import { absent, denied, directUrlTargets, foreign, linkAt, pthTargets, readRecord } from './worktree-editable-records'
+import { absent, directUrlTargets, linkAt, pthTargets, readRecord } from './worktree-editable-records'
 import { command, type EditableInstall, inside, message, printable, type Row } from './worktree-shared'
 
 type Manager = EditableInstall['manager']
@@ -56,21 +56,11 @@ function toolRoots(scan: EditableScan): Root[] {
   return roots
 }
 
-// The link at `next` inside the searched directory `current`, as linkAt reads it. Every directory up to `current` was
-// searched already, so a denied lstat means `current` cannot be searched: another user's reads as a missing entry.
-function linkInside(current: string, next: string): string | null | undefined {
-  try {
-    return linkAt(next)
-  } catch (e) {
-    if (denied(e) && foreign(current)) return undefined
-    throw e
-  }
-}
-
 // Every directory entry an import walks through to reach `target`, before and after each symbolic link, with `..` in a
 // link resolved after that link as the kernel does: removing the worktree breaks the import when any of them lies inside
-// it, whether the recorded path enters the worktree through a link or leaves it through one. A missing component, or
-// one inside another user's directory this user cannot search, ends the walk with the rest of the path as recorded.
+// it, whether the recorded path enters the worktree through a link or leaves it through one. A missing component ends
+// the walk with the rest of the path as recorded; a directory this user cannot search is an error, since it may hide a
+// link into a worktree.
 function traversed(target: string): string[] {
   const entries: string[] = []
   let parts = target.split(sep).filter(Boolean)
@@ -86,7 +76,7 @@ function traversed(target: string): string[] {
     }
     const next = join(current, name)
     entries.push(next)
-    const link = linkInside(current, next)
+    const link = linkAt(next)
     if (link === undefined) return [...entries, join(next, ...parts)]
     if (link === null) {
       current = next
@@ -111,14 +101,11 @@ function collect(scan: EditableScan, at: Venv, source: string, targets: (text: s
   }
 }
 
-// A missing entry, or one another user keeps private (`foreign`), holds nothing this scan can read or must report.
-const unreachable = (e: unknown, path: string) => absent(e) || (denied(e) && foreign(path))
-
 function entries(dir: string, scan: EditableScan): string[] {
   try {
     return readdirSync(dir).sort()
   } catch (e) {
-    if (!unreachable(e, dir)) scan.errors.push({ path: dir, message: message(e) })
+    if (!absent(e)) scan.errors.push({ path: dir, message: message(e) })
     return []
   }
 }
@@ -145,8 +132,7 @@ function scanVenv(scan: EditableScan, store: Store, name: string) {
     venv = realpathSync.native(join(store.physical, name))
     if (!isVenv(venv)) return
   } catch (e) {
-    if (!unreachable(e, join(store.physical, name)))
-      scan.errors.push({ path: join(store.physical, name), message: message(e) })
+    if (!absent(e)) scan.errors.push({ path: join(store.physical, name), message: message(e) })
     return
   }
   const at = { owner: { manager: store.manager, name }, venv }
@@ -173,7 +159,7 @@ function scanEditableInstalls(): EditableScan {
     try {
       physical = realpathSync.native(root)
     } catch (e) {
-      if (!unreachable(e, root)) scan.errors.push({ path: root, message: message(e) })
+      if (!absent(e)) scan.errors.push({ path: root, message: message(e) })
       continue
     }
     const known = stores.get(physical)

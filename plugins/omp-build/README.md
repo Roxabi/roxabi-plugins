@@ -696,12 +696,14 @@ outside the row, lists each dependent in `editableInstalls`; its removal, safe
 or forced, requires `--ack-editable-installs <path>`, and the executor names the
 installs it leaves unable to import. The token binds the dependents, and the
 executor scans again just before Git removes the worktree; nothing locks the
-venvs against a concurrent install. A `direct_url.json` that is unreadable,
-non-regular or malformed, a directory the operator owns but cannot read or
-search, or a `.pth` that opens but is not a regular UTF-8 file, keeps every row
-until it is repaired; another user's private directories and records are
-skipped, and a `.pth` Python cannot open, or a directory, is skipped as Python
-skips it. Detection only: those venvs are never modified.
+venvs against a concurrent install. A store, venv, directory or record that
+cannot be read or searched, whoever owns it, or a record that is not a regular
+UTF-8 file or is malformed, keeps every row until it is repaired; a missing
+`.pth`, or a directory, is skipped as Python skips it. An unreadable global
+store, such as the `/opt/pipx` a root `pipx install --global` creates under
+umask 077, can be left out by pointing `PIPX_GLOBAL_HOME` to an empty or
+nonexistent directory, at the cost of not checking it. Detection only: those
+venvs are never modified.
 
 Manual `inventory --force` is still read-only. It assesses registered or detached
 worktrees for explicit abandonment of tracked/staged changes, genuinely
