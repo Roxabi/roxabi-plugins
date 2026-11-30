@@ -87,8 +87,9 @@ function ghRepo(): string | undefined {
 function sshHostname(host: string, user?: string, port?: string): string | undefined {
   // Like gh, consult OpenSSH directly, never Git's potentially checkout-local
   // command configuration. If ssh is unavailable, only literal hosts work.
+  // OpenSSH receives the alias as spelled: a config can match on its case.
   const ssh = Bun.which('ssh')
-  if (!ssh) return host
+  if (!ssh) return host.toLowerCase()
   const args = ['-G']
   if (user) args.push('-l', user)
   if (port) args.push('-p', port)
@@ -102,9 +103,10 @@ function sshHostname(host: string, user?: string, port?: string): string | undef
 // turn Git's malformed or foreign origin into a different GitHub URL.
 const HTTPS_ORIGIN =
   /^https:\/\/(?:(?:[A-Za-z0-9._~!$&'()*+,;=:-]|%[0-9A-Fa-f]{2})+@)?([A-Za-z0-9.-]+)(?::([0-9]+))?\/((?:[A-Za-z0-9._-]|%[0-9A-Fa-f]{2})+\/(?:[A-Za-z0-9._-]|%[0-9A-Fa-f]{2})+)(\/?)$/
+// Git treats git+ssh:// and ssh+git:// as ssh://, and an SCP path may be absolute.
 const SSH_ORIGIN =
-  /^ssh:\/\/(?:((?:[A-Za-z0-9._-]|%[0-9A-Fa-f]{2})+)@)?([A-Za-z0-9._-]+)(?::([0-9]+))?\/((?:[A-Za-z0-9._-]|%[0-9A-Fa-f]{2})+\/(?:[A-Za-z0-9._-]|%[0-9A-Fa-f]{2})+)\/?$/
-const SCP_ORIGIN = /^(?:([A-Za-z0-9._-]+)@)?([A-Za-z0-9._-]+):([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)$/
+  /^(?:ssh|git\+ssh|ssh\+git):\/\/(?:((?:[A-Za-z0-9._-]|%[0-9A-Fa-f]{2})+)@)?([A-Za-z0-9._-]+)(?::([0-9]+))?\/((?:[A-Za-z0-9._-]|%[0-9A-Fa-f]{2})+\/(?:[A-Za-z0-9._-]|%[0-9A-Fa-f]{2})+)\/?$/
+const SCP_ORIGIN = /^(?:([A-Za-z0-9._-]+)@)?([A-Za-z0-9._-]+):\/?([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)$/
 
 function decodeUriPart(value: string): string | undefined {
   try {
@@ -121,7 +123,8 @@ function originRepo(url: string): string | undefined {
   const scp = https || ssh ? null : SCP_ORIGIN.exec(url)
   if (!https && !ssh && !scp) return undefined
 
-  const host = (https?.[1] ?? ssh?.[2] ?? scp?.[2] ?? '').toLowerCase()
+  const rawHost = https?.[1] ?? ssh?.[2] ?? scp?.[2] ?? ''
+  const host = rawHost.toLowerCase()
   const rawPath = https?.[3] ?? ssh?.[4] ?? scp?.[3] ?? ''
   const path = scp ? rawPath : decodeUriPart(rawPath)
   const repo = path?.replace(/\.git$/, '')
@@ -137,12 +140,15 @@ function originRepo(url: string): string | undefined {
     if (uri?.hostname !== host || uri.port !== expectedPort || uri.pathname !== `/${rawPath}${https[4]}`) {
       return undefined
     }
+    // Git refuses a credential that decodes to a line break; refuse every control character.
+    const credentials = [uri.username, uri.password].map(decodeUriPart)
+    if (credentials.some((part) => part === undefined || /\p{Cc}/u.test(part))) return undefined
     return host === 'github.com' ? repo : undefined
   }
 
   const user = ssh?.[1] ? decodeUriPart(ssh[1]) : scp?.[1]
   if (ssh?.[1] && (!user || !/^[A-Za-z0-9._-]+$/.test(user))) return undefined
-  const effectiveHost = sshHostname(host, user, port === undefined ? undefined : String(port))
+  const effectiveHost = sshHostname(rawHost, user, port === undefined ? undefined : String(port))
   return effectiveHost === 'github.com' || effectiveHost === 'ssh.github.com' ? repo : undefined
 }
 

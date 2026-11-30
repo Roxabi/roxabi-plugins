@@ -20,6 +20,9 @@ export const supportedOrigins = [
   ['GitHub SSH alias with explicit port', 'ssh://git@github-work-port:22/Acme/product.git'],
   ['GitHub SSH alias with percent-encoded username', 'ssh://%67it@github-work-port:22/Acme/product.git'],
   ['GitHub SSH alias with a percent-encoded path', 'ssh://git@github-work-port:22/%41cme/%70roduct.git'],
+  ['absolute-path GitHub SCP alias', 'git@github-work:/Acme/product.git'],
+  ['git+ssh GitHub alias', 'git+ssh://git@github-work/Acme/product.git'],
+  ['ssh+git literal GitHub host', 'ssh+git://git@github.com/Acme/product.git'],
 ] as const
 
 export const refusedOrigins = [
@@ -53,6 +56,12 @@ export const refusedOrigins = [
   ['SSH origin with the dot-dot repo name', 'ssh://git@github.com/Acme/...git'],
   ['SCP origin named only .git', 'git@github.com:Acme/.git'],
   ['HTTPS origin for a reserved .git repo', 'https://github.com/Acme/.git.git'],
+  [
+    'GitHub HTTPS with a password that decodes to a line break',
+    `https://user:${CREDENTIAL}%0A@github.com/Acme/product.git`,
+  ],
+  ['foreign alias through git+ssh', 'git+ssh://git@gitlab-work/Acme/product.git'],
+  ['absolute-path foreign SCP', 'git@gitlab.com:/acme/product.git'],
 ] as const
 
 export type RepoFixtureOptions = { origin?: string | null; single?: boolean; yamlPin?: string; yaml?: string }

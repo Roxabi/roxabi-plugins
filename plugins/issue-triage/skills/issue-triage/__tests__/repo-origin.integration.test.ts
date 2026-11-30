@@ -196,20 +196,40 @@ describe('origin-first tracker discovery (#614)', () => {
     expect(repoProbes(fixture)).toEqual([])
   })
 
-  it.each(['git@github.com:Acme/product.git', 'ssh://git@ssh.github.com:443/Acme/product.git'])(
-    'resolves literal GitHub SSH origin %s with no ssh executable on PATH',
-    async (origin) => {
-      const fixture = setup({ origin, single: true })
-      const minimalBin = join(fixture.root, 'no-ssh-bin')
-      mkdirSync(minimalBin)
-      for (const name of ['bash', 'git']) symlinkSync(`/usr/bin/${name}`, join(minimalBin, name))
-      fixture.env.PATH = minimalBin
-      const result = await resolveRepo(fixture)
+  it.each([
+    ['refuses', 'gitlab.com', 'github.com', false],
+    ['accepts', 'github.com', 'gitlab.com', true],
+  ] as const)('%s a mixed-case SSH alias by the spelling OpenSSH receives', async (_verb, mixed, lower, accepted) => {
+    const fixture = setup({ origin: 'git@GitHub-Work:Acme/product.git', single: true })
+    writeFileSync(
+      join(fixture.bin, 'ssh'),
+      `#!/bin/sh\nfor host; do :; done\ncase "$host" in\n  GitHub-Work) echo "hostname ${mixed}" ;;\n  github-work) echo "hostname ${lower}" ;;\nesac\n`,
+    )
+    const result = await resolveRepo(fixture)
+    if (accepted) {
       expect(result.code).toBe(0)
       expect(result.stdout.trim()).toBe(PRODUCT)
-      expect(result.stderr).toBe('')
-    },
-  )
+    } else {
+      expect(result.code).not.toBe(0)
+      expect(result.stderr).toContain('Set GITHUB_REPO or github_repo')
+    }
+  })
+
+  it.each([
+    'git@github.com:Acme/product.git',
+    'git@GitHub.com:Acme/product.git',
+    'ssh://git@ssh.github.com:443/Acme/product.git',
+  ])('resolves literal GitHub SSH origin %s with no ssh executable on PATH', async (origin) => {
+    const fixture = setup({ origin, single: true })
+    const minimalBin = join(fixture.root, 'no-ssh-bin')
+    mkdirSync(minimalBin)
+    for (const name of ['bash', 'git']) symlinkSync(`/usr/bin/${name}`, join(minimalBin, name))
+    fixture.env.PATH = minimalBin
+    const result = await resolveRepo(fixture)
+    expect(result.code).toBe(0)
+    expect(result.stdout.trim()).toBe(PRODUCT)
+    expect(result.stderr).toBe('')
+  })
 
   it('times out a stalled SSH alias probe, terminates its descendant, and does not call gh', async () => {
     const fixture = setup({ origin: 'git@github-work:Acme/product.git' })
@@ -223,7 +243,14 @@ describe('origin-first tracker discovery (#614)', () => {
     expect(repoProbes(fixture)).toEqual([])
     const pid = readFileSync(pidFile, 'utf8').trim()
     const child = spawnSync('ps', ['-o', 'stat=', '-p', pid], { encoding: 'utf8' })
-    if (child.status === 0) expect(child.stdout.trim()).toMatch(/^Z/)
+    expect(child.error).toBeUndefined()
+    // procps exits 1 with no output once the pid is gone; an unreaped child shows as a zombie.
+    if (child.status === 1) {
+      expect(child.stdout.trim()).toBe('')
+    } else {
+      expect(child.status).toBe(0)
+      expect(child.stdout.trim()).toMatch(/^Z/)
+    }
   })
 
   it('keeps origin without a disagreement notice when gh repo view times out', async () => {
