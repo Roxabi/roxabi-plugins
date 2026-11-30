@@ -1,7 +1,16 @@
 import { readdirSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
-import { absent, directUrlTargets, linkAt, pthTargets, readRecord, receiptTargets } from './worktree-editable-records'
+import {
+  absent,
+  directUrlTargets,
+  linkAt,
+  normalize,
+  pipxTargets,
+  pthTargets,
+  readRecord,
+  receiptTargets,
+} from './worktree-editable-records'
 import { command, type EditableInstall, inside, message, printable, type Row } from './worktree-shared'
 
 type Manager = EditableInstall['manager']
@@ -135,6 +144,7 @@ function scanVenv(scan: EditableScan, store: Store, name: string) {
     return
   }
   const at = { owner: { manager: store.manager, name }, venv }
+  const installed = new Set<string>()
   const lib = join(venv, 'lib')
   for (const python of entries(lib, scan)) {
     const site = join(lib, python, 'site-packages')
@@ -142,15 +152,20 @@ function scanVenv(scan: EditableScan, store: Store, name: string) {
     const sites = [...new Set([site, ...named])]
     for (const file of entries(site, scan)) {
       if (file.endsWith('.pth')) collect(scan, at, join(site, file), (text) => pthTargets(text, sites), true)
-      else if (file.endsWith('.dist-info')) collect(scan, at, join(site, file, 'direct_url.json'), directUrlTargets)
+      else if (file.endsWith('.dist-info')) {
+        installed.add(normalize(file.split('-')[0]))
+        collect(scan, at, join(site, file, 'direct_url.json'), directUrlTargets)
+      }
     }
   }
-  collect(scan, at, join(venv, 'uv-receipt.toml'), receiptTargets)
+  collect(scan, at, join(venv, 'uv-receipt.toml'), (text) => receiptTargets(text, installed))
+  collect(scan, at, join(venv, 'pipx_metadata.json'), pipxTargets)
 }
 
 // Reads `<root>/<venv>/lib/<python>/site-packages/` of every uv tool and pipx venv, the `.pth` path lines Python loads
-// and editable `direct_url.json` records, and each venv's uv receipt. A root reached by several spellings is read once,
-// with every spelling kept for relative `.pth` lines. Detection only: nothing in those environments is ever written.
+// and editable `direct_url.json` records, and each venv's uv receipt and pipx metadata. A root reached by several
+// spellings is read once, with every spelling kept for relative `.pth` lines. Detection only: nothing in those
+// environments is ever written.
 function scanEditableInstalls(): EditableScan {
   const scan: EditableScan = { references: [], errors: [] }
   const stores = new Map<string, Store>()

@@ -14,12 +14,14 @@ const PY_SPACE = /[\t-\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u
 const SPLITLINES = /\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/
 const TEXT_LINES = /\r\n|\r|\n/
 
-// The payload of the symbolic link at `path`, null for any other existing entry, undefined for a missing one.
+// The payload of the symbolic link at `path`, null for any other existing entry, undefined for a missing one. An entry
+// behind a directory this user cannot search, such as another user's private source tree, reads as missing too: the
+// walk keeps the rest of the path as recorded rather than failing every row.
 function linkAt(path: string): string | null | undefined {
   try {
     return lstatSync(path).isSymbolicLink() ? readlinkSync(path) : null
   } catch (e) {
-    if (absent(e)) return undefined
+    if (absent(e) || (e as NodeJS.ErrnoException).code === 'EACCES') return undefined
     throw e
   }
 }
@@ -73,24 +75,45 @@ function directUrlTargets(text: string): string[] {
   return [fileURLToPath(record.url)]
 }
 
-// uv records the tool's requirements, `--with-editable` ones included, in uv-receipt.toml, even when
-// UV_NO_INSTALLER_METADATA leaves no direct_url.json; an editable one names its project's absolute path.
-function receiptTargets(text: string): string[] {
+// PEP 503 name normalization, for receipt requirements and `<name>-<version>.dist-info` directories alike.
+const normalize = (name: string) => name.replace(/[-_.]+/g, '-').toLowerCase()
+
+// uv records the tool's requirements, overrides and constraints, `--with-editable` ones included, in uv-receipt.toml,
+// even when UV_NO_INSTALLER_METADATA leaves no direct_url.json; an editable one names its project's absolute path. A
+// requirement whose marker excluded it from this venv installed nothing, so one counts only when its distribution is
+// installed.
+function receiptTargets(text: string, installed: Set<string>): string[] {
   const receipt = parse(text, Bun.TOML.parse, 'uv-receipt.toml')
-  const requirements = isObject(receipt) && isObject(receipt.tool) ? receipt.tool.requirements : undefined
-  if (!Array.isArray(requirements)) throw new Error('uv-receipt.toml has no requirement list')
-  return requirements.flatMap((requirement) => {
-    const editable = isObject(requirement) ? requirement.editable : undefined
-    if (editable === undefined) return []
-    if (typeof editable !== 'string' || !isAbsolute(editable))
-      throw new Error('uv-receipt.toml editable requirement is not an absolute path')
-    return [editable]
+  if (!isObject(receipt) || !isObject(receipt.tool)) throw new Error('uv-receipt.toml has no tool table')
+  const lists = Object.values(receipt.tool).filter((value) => Array.isArray(value)) as unknown[][]
+  return lists.flat().flatMap((requirement) => {
+    if (!isObject(requirement) || requirement.editable === undefined) return []
+    const { name, editable } = requirement
+    if (typeof name !== 'string' || typeof editable !== 'string' || !isAbsolute(editable))
+      throw new Error('uv-receipt.toml editable requirement is not a named absolute path')
+    return installed.has(normalize(name)) ? [editable] : []
+  })
+}
+
+// pipx records its main package and every injected one in pipx_metadata.json; `--editable` in a package's pip
+// arguments marks an editable install of the absolute path pipx resolved, whichever backend installed it.
+function pipxTargets(text: string): string[] {
+  const metadata = parse(text, JSON.parse, 'pipx_metadata.json')
+  if (!isObject(metadata)) throw new Error('pipx_metadata.json is not an object')
+  const injected = isObject(metadata.injected_packages) ? Object.values(metadata.injected_packages) : []
+  return [metadata.main_package, ...injected].flatMap((entry) => {
+    if (!isObject(entry) || !Array.isArray(entry.pip_args)) return []
+    if (!entry.pip_args.some((arg) => arg === '-e' || arg === '--editable')) return []
+    const source = entry.package_or_url
+    if (typeof source !== 'string' || !isAbsolute(source))
+      throw new Error('pipx_metadata.json editable package is not an absolute path')
+    return [source]
   })
 }
 
 // Opens without blocking, so a FIFO named like a record cannot hang the scan. Python skips a .pth it cannot open or that
-// is a directory, and a venv without direct_url.json or uv-receipt.toml simply lacks that record: both read as null. A
-// record that exists but is not a regular UTF-8 file is malformed.
+// is a directory, and a venv lacking direct_url.json, uv-receipt.toml or pipx_metadata.json simply lacks that record:
+// both read as null. A record that exists but is not a regular UTF-8 file is malformed.
 function readRecord(path: string, pth: boolean): string | null {
   let fd: number
   try {
@@ -109,4 +132,4 @@ function readRecord(path: string, pth: boolean): string | null {
   }
 }
 
-export { absent, directUrlTargets, linkAt, pthTargets, readRecord, receiptTargets }
+export { absent, directUrlTargets, linkAt, normalize, pipxTargets, pthTargets, readRecord, receiptTargets }

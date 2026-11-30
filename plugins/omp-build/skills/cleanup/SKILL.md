@@ -96,12 +96,16 @@ included, split both as 3.13+ and as older releases split lines, and kept only
 when the path exists; a relative line is joined to `site-packages` as every
 spelling of the venv path names it and physically. It also takes the `url` of
 every PEP 610 `*.dist-info/direct_url.json` marked
-`"dir_info": {"editable": true}`, and every `editable` requirement of a venv's
-`uv-receipt.toml`, which uv writes even when `UV_NO_INSTALLER_METADATA` leaves
-no `direct_url.json`. An install depends on a row when the walk to its recorded
-path passes through a directory entry inside the row, before or after each
-symlink, and its venv lies physically outside the row; `/wt/ab` is outside
-`/wt/a`. Rows no install targets are unchanged.
+`"dir_info": {"editable": true}`, every `editable` entry of a venv's
+`uv-receipt.toml` (requirements, overrides, constraints) whose distribution is
+installed in the venv, and every package of a venv's `pipx_metadata.json` whose
+pip arguments hold `--editable` or `-e`; uv and pipx write those two even when
+`UV_NO_INSTALLER_METADATA` leaves only an import hook. An install depends on a
+row when the walk to its recorded path passes through a directory entry inside
+the row, before or after each symlink, and its venv lies physically outside the
+row; `/wt/ab` is outside `/wt/a`. A walk that reaches a directory this user
+cannot search, such as another user's private source tree, keeps the rest of
+the path as recorded. Rows no install targets are unchanged.
 
 The row lists each dependent in `editableInstalls` (`manager`, venv `name`,
 `source` file, recorded `target`) and sets `requiresEditableInstallConfirmation`;
@@ -118,16 +122,16 @@ removes the worktree is not seen.
 An unreadable tool root, venv or `site-packages` directory, a `pyvenv.cfg` that
 cannot be checked, a pipx home variable whose `~user` has no home, a `.pth` that
 opens but is a FIFO or device or is not UTF-8 (one Python cannot open, or a
-directory, is skipped), a symlink loop, a `uv-receipt.toml` that does not parse
-or names a relative editable path, or a `direct_url.json` that is dangling, not
-a regular UTF-8 file, not a PEP 610 record (a `url` string and exactly one
-origin object), or editable without an absolute file URL is reported as an
-`editable-installs` error and keeps every row
-(`editable-install inspection incomplete`) in every repository until it is
+directory, is skipped), a symlink loop, a `uv-receipt.toml` or
+`pipx_metadata.json` that does not parse or names a relative editable path, or a
+`direct_url.json` that is dangling, not a regular UTF-8 file, not a PEP 610
+record (a `url` string and exactly one origin object), or editable without an
+absolute file URL is reported as an `editable-installs` error and keeps every
+row (`editable-install inspection incomplete`) in every repository until it is
 repaired: no row can be cleared without a complete scan. A record that does not
 parse is reported without the parser's message, which can quote its contents.
-Human output escapes control, line-separator and bidirectional characters in
-paths and messages; JSON keeps the raw values.
+The human dependent lines, their acknowledgment line and error messages escape
+control, line-separator and bidirectional characters; JSON keeps the raw values.
 
 The skill never reinstalls, rewrites or removes anything in those venvs. Known
 limits:
@@ -140,6 +144,12 @@ limits:
 - A `.pth` written under a non-UTF-8 locale with non-ASCII bytes keeps every row
   until it is rewritten in UTF-8; the error names the file. The scan reads paths
   as UTF-8 only.
+- macOS support stops at pipx's default home: uv's legacy macOS data store and
+  a recorded path spelled in another case on case-insensitive APFS are not
+  matched (set `UV_TOOL_DIR`, and install from the worktree path as Git
+  spells it).
+- A store reached through both a uv and a pipx variable is read once and its
+  dependents are labeled with the first manager.
 
 ## Manual force mode
 

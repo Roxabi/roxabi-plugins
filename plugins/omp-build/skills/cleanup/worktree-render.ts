@@ -50,8 +50,10 @@ function renderArtifacts(row: Row) {
 function renderEditableInstalls(row: Row) {
   for (const install of row.editableInstalls)
     console.log(`  Editable install importing from this worktree: ${describeEditableInstall(install)}`)
-  if (row.eligible && row.requiresEditableInstallConfirmation)
-    console.log(`  Editable installs fail to import once removed; acknowledgment required: ${JSON.stringify(row.path)}`)
+  if (row.eligible && row.requiresEditableInstallConfirmation) {
+    const path = printable(JSON.stringify(row.path))
+    console.log(`  Editable installs fail to import once removed; acknowledgment required: ${path}`)
+  }
 }
 // Ignored records (`!!`) are listed above with their kinds; every other status record is listed here, so the human
 // output names every local entry a force removal deletes.

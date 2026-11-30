@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -37,8 +38,9 @@ type Report = { worktrees: Row[]; errors: { path: string; message: string; scope
 
 // The worktree commits a package under src/, as a project installed with `uv tool install -e .` would.
 function setup(): string {
-  // The prefix must not contain "editable": the text assertions search the row's lines for that word.
-  root = mkdtempSync(path.join(tmpdir(), 'cleanup-dependents-'))
+  // The prefix must not contain "editable": the text assertions search the row's lines for that word. Git reports the
+  // physical path, so a symlinked TMPDIR must not leak into the expected ones.
+  root = realpathSync(mkdtempSync(path.join(tmpdir(), 'cleanup-dependents-')))
   home = path.join(root, 'home')
   repo = path.join(root, 'repo')
   mkdirSync(home)
@@ -260,14 +262,44 @@ describe('editable installs importing from a worktree', () => {
     ])
   })
 
-  it('names an editable requirement from the uv receipt when uv recorded no direct_url.json', () => {
+  it('names editable uv receipt requirements and pipx packages when no direct_url.json was recorded', () => {
     const target = setup()
     // UV_NO_INSTALLER_METADATA leaves only an import hook, whose `.pth` holds no path line.
     const hook = 'import __editable___hooked_0_1_finder; __editable___hooked_0_1_finder.install()'
-    pth(uvTools(), 'hooked', '__editable__.hooked-0.1.pth', [hook])
-    const requirements = `[{ name = "hooked", editable = ${JSON.stringify(target)} }, { name = "httpx" }]`
-    const receipt = write(path.join(uvTools(), 'hooked'), 'uv-receipt.toml', `[tool]\nrequirements = ${requirements}\n`)
-    expect(row(target).editableInstalls).toEqual([{ manager: 'uv tool', name: 'hooked', source: receipt, target }])
+    const site = pth(uvTools(), 'hooked', '__editable__.hooked-0.1.pth', [hook])
+    mkdirSync(path.join(path.dirname(site), 'hooked-0.1.dist-info'))
+    mkdirSync(path.join(path.dirname(site), 'Dep_Lib-1.0.dist-info'))
+    const editable = (name: string, dir: string, extra = '') =>
+      `{ name = "${name}", editable = ${JSON.stringify(path.join(target, dir))}${extra} }`
+    // A requirement whose marker excludes this platform installs nothing, so it names no dependent.
+    const excluded = editable('mac-only', 'mac', `, marker = "sys_platform == 'darwin'"`)
+    const receipt = write(
+      path.join(uvTools(), 'hooked'),
+      'uv-receipt.toml',
+      [
+        '[tool]',
+        `requirements = [${editable('hooked', '')}, { name = "httpx" }, ${excluded}]`,
+        `overrides = [${editable('dep.lib', 'dep')}]`,
+        'entrypoints = [{ name = "hooked", install-path = "/bin/hooked", from = "hooked" }]',
+      ].join('\n'),
+    )
+    const pipx = (pkg: string, url: string, args: string[]) => ({ package: pkg, package_or_url: url, pip_args: args })
+    venv(path.join(root, 'pipx', 'venvs'), 'app')
+    const metadata = write(
+      path.join(root, 'pipx', 'venvs', 'app'),
+      'pipx_metadata.json',
+      JSON.stringify({
+        main_package: pipx('app', target, ['--editable']),
+        injected_packages: { plug: pipx('plug', `${target}/plug`, ['-e']), plain: pipx('plain', 'plain', []) },
+        pipx_metadata_version: '0.12',
+      }),
+    )
+    expect(row(target).editableInstalls).toEqual([
+      { manager: 'uv tool', name: 'hooked', source: receipt, target },
+      { manager: 'uv tool', name: 'hooked', source: receipt, target: `${target}/dep` },
+      { manager: 'pipx', name: 'app', source: metadata, target },
+      { manager: 'pipx', name: 'app', source: metadata, target: `${target}/plug` },
+    ])
   })
 
   it('joins a relative .pth line to site-packages as Python names it, through every alias of a root', () => {
@@ -305,20 +337,49 @@ describe('editable installs importing from a worktree', () => {
   })
 
   it('escapes control, separator and bidirectional characters in human output', () => {
-    const target = setup()
+    setup()
+    const odd = path.join(root, 'odd\u0085\u202e\u2028wt')
+    git(repo, home, 'worktree', 'add', '-q', '-b', 'feat/odd', odd)
+    pth(uvTools(), 'odd\u0085\u202ename', '_editable_impl_odd.pth', [`${odd}/src`])
+    const listed = command(['inventory', '--repo', repo], false)
+    expect(listed.status, listed.stderr).toBe(0)
+    const lines = listed.stdout.split('\n').filter((line) => line.startsWith('  Editable install'))
+    expect(lines).toHaveLength(2)
+    expect(lines[0]).toContain('"odd\\u0085\\u202ename"')
+    expect(lines[1]).toContain('odd\\u0085\\u202e\\u2028wt')
+    expect(lines.join('\n')).not.toMatch(/[\u0085\u202e\u2028]/)
+
     const broken = write(venv(uvTools(), 'bad\nline'), 'bad-0.1.0.dist-info/direct_url.json', '{')
-    pth(uvTools(), 'odd\u0085\u202ename', '_editable_impl_odd.pth', [`${target}/src`])
-    const result = command(['inventory', '--repo', repo], false)
-    expect(result.status).toBe(1)
-    expect(result.stderr).toContain(broken.replace('\n', '\\u000a'))
-    expect(result.stderr).not.toContain('bad\nline')
-    expect(result.stdout).toContain('"odd\\u0085\\u202ename"')
-    expect(result.stdout).not.toMatch(/[\u0085\u202e]/)
+    const failed = command(['inventory', '--repo', repo], false)
+    expect(failed.status).toBe(1)
+    expect(failed.stderr).toContain(broken.replace('\n', '\\u000a'))
+    expect(failed.stderr).not.toContain('bad\nline')
+  })
+
+  it.skipIf(process.getuid?.() === 0)('ends the walk at a directory this user cannot search', () => {
+    const target = setup()
+    // Another user's private source tree, recorded by an install this user can read.
+    const hidden = path.join(root, 'private')
+    mkdirSync(path.join(hidden, 'src'), { recursive: true })
+    directUrl(uvTools(), 'theirs', 'theirs-0.1', pathToFileURL(`${hidden}/src`).href, true)
+    chmodSync(hidden, 0o000)
+    try {
+      const entry = row(target)
+      expect(entry.editableInstalls).toEqual([])
+      expect(entry.eligible).toBe(true)
+    } finally {
+      chmodSync(hidden, 0o700)
+    }
   })
 
   it('reports a PIPX_HOME whose home directory cannot be determined', () => {
     const target = setup()
-    const result = command(['inventory', '--repo', repo], true, { PIPX_HOME: '~no-such-user-1058/pipx' })
+    // The account database answers "not found" whatever accounts the host has.
+    const bin = path.join(root, 'bin')
+    write(bin, 'getent', '#!/bin/sh\nexit 2\n')
+    chmodSync(path.join(bin, 'getent'), 0o755)
+    const env = { PIPX_HOME: '~no-such-user-1058/pipx', PATH: `${bin}:${process.env.PATH}` }
+    const result = command(['inventory', '--repo', repo], true, env)
     expect(result.status).toBe(1)
     const parsed = JSON.parse(result.stdout) as Report
     expect(parsed.errors.map((error) => [error.path, error.scope])).toEqual([
@@ -391,16 +452,24 @@ describe('editable installs importing from a worktree', () => {
     const relative = record('relurl', JSON.stringify({ url: 'file:linked', dir_info: { editable: true } }))
     const shape = record('shape', '[]')
     const flag = record('strflag', JSON.stringify({ url: pathToFileURL(target).href, dir_info: { editable: 'true' } }))
-    const receipt = (tool: string, contents: string) => {
+    const venvRecord = (tool: string, file: string, contents: string) => {
       venv(uvTools(), tool)
-      return write(path.join(uvTools(), tool), 'uv-receipt.toml', contents)
+      return write(path.join(uvTools(), tool), file, contents)
     }
-    const toml = receipt('toml', '[tool\nLEAKED_MARKER')
-    const tomlRelative = receipt('tomlrel', '[tool]\nrequirements = [{ name = "x", editable = "linked" }]\n')
+    const pipxBad = venvRecord('pipxbad', 'pipx_metadata.json', 'LEAKED_MARKER')
+    const editable = { main_package: { package: 'x', package_or_url: 'linked', pip_args: ['--editable'] } }
+    const pipxRelative = venvRecord('pipxrel', 'pipx_metadata.json', JSON.stringify(editable))
+    const toml = venvRecord('toml', 'uv-receipt.toml', '[tool]\nfoo = LEAKED_MARKER\n')
+    const tomlRelative = venvRecord(
+      'tomlrel',
+      'uv-receipt.toml',
+      '[tool]\nrequirements = [{ name = "x", editable = "y" }]',
+    )
     const result = command(['inventory', '--repo', repo])
     expect(result.status).toBe(1)
     const parsed = JSON.parse(result.stdout) as Report
-    const paths = [broken, dangling, empty, fifo, latin, noUrl, relative, shape, flag, toml, tomlRelative]
+    const paths = [broken, dangling, empty, fifo, latin, noUrl, pipxBad, pipxRelative, relative, shape, flag]
+    paths.push(toml, tomlRelative)
     expect(parsed.errors.map((error) => [error.path, error.scope])).toEqual(
       paths.map((item) => [item, 'editable-installs']),
     )
