@@ -80,8 +80,8 @@ that imports from it. Removing the worktree does not stop a process that already
 loaded the code, but every new invocation fails with `ModuleNotFoundError`, and
 a supervised service restarts in a loop.
 
-Each inventory reads, once per physical directory, the `lib/*/site-packages/`
-and `lib64/*/site-packages/` of every venv in the uv
+Each inventory reads, once per directory (device and inode), the
+`lib/*/site-packages/` and `lib64/*/site-packages/` of every venv in the uv
 tool directories (`$UV_TOOL_DIR`, `$XDG_DATA_HOME/uv/tools`,
 `~/.local/share/uv/tools`), in the `venvs/` of the pipx homes (`$PIPX_HOME`,
 `~/.local/pipx`, `$XDG_DATA_HOME/pipx`, `~/.local/share/pipx`, and macOS's
@@ -149,7 +149,11 @@ limits:
   can count as a path, which only asks for an acknowledgment Python does not
   need.
 - An install recorded by both a `.pth` path line and `direct_url.json` is listed
-  once per record.
+  once per record, and a relative `.pth` line in a venv whose `lib64` links to
+  `lib` is listed once per spelling of its target.
+- A `.pth` target reached through a symlink whose payload is not UTF-8, and a
+  store or venv whose physical path is not UTF-8, are decoded lossily: such an
+  install can be missed.
 - Other dependents are not seen: project `.venv`s, `pip install --user`, system
   or conda site-packages, `PYTHONPATH`, and the venvs of a self-managed pipx
   that recovers an unexported custom home from its own venv (export

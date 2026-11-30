@@ -136,27 +136,29 @@ function isVenv(dir: string): boolean {
   })
 }
 
-// The site-packages directories of a venv, each read once under its physical path, with every spelling Python may join
-// a relative `.pth` line to. `lib64/` holds platform packages beside `lib/` in Fedora's Python 3.15 venvs, and links to
-// `lib/` in others.
-function sitePackages(scan: EditableScan, store: Store, name: string, venv: string): Map<string, Set<string>> {
-  const sites = new Map<string, Set<string>>()
+// The site-packages directories of a venv, each read once, by device and inode, through its first spelling, with every
+// spelling Python may join a relative `.pth` line to. `lib64/` holds platform packages beside `lib/` in Fedora's
+// Python 3.15 venvs, and links to `lib/` in others. A spelled path is read as written: a canonical path decoded from a
+// name that is not UTF-8 could not reopen it.
+function sitePackages(scan: EditableScan, store: Store, name: string, venv: string) {
+  const sites = new Map<string, { site: string; spellings: Set<string> }>()
   for (const lib of ['lib', 'lib64'])
     for (const python of entries(join(venv, lib), scan)) {
       const spelled = join(venv, lib, python, 'site-packages')
-      let site: string
+      let key: string
       try {
-        site = realpathSync.native(spelled)
+        const { dev, ino } = statSync(spelled, { bigint: true })
+        key = `${dev}:${ino}`
       } catch (e) {
         if (!absent(e)) scan.errors.push({ path: spelled, message: message(e) })
         continue
       }
-      const spellings = sites.get(site) ?? new Set<string>()
-      spellings.add(spelled)
-      for (const raw of store.raws) spellings.add(resolve(`${raw}/${name}/${lib}/${python}/site-packages`))
-      sites.set(site, spellings)
+      const known = sites.get(key) ?? { site: spelled, spellings: new Set<string>() }
+      known.spellings.add(spelled)
+      for (const raw of store.raws) known.spellings.add(resolve(`${raw}/${name}/${lib}/${python}/site-packages`))
+      sites.set(key, known)
     }
-  return sites
+  return [...sites.values()]
 }
 
 // Every `*.pth` counts, dot-prefixed ones included: CPython releases before the hidden-file rule load them too.
@@ -173,7 +175,7 @@ function scanVenv(scan: EditableScan, store: Store, name: string) {
     return
   }
   const at = { owner: { manager: store.manager, name }, venv }
-  for (const [site, spellings] of sitePackages(scan, store, name, venv)) {
+  for (const { site, spellings } of sitePackages(scan, store, name, venv)) {
     const sites = [...spellings]
     for (const file of entries(site, scan)) {
       if (file.endsWith('.pth')) collect(scan, at, join(site, file), (text) => pthTargets(text, sites), true)

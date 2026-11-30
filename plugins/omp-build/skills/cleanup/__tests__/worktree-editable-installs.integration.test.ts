@@ -364,6 +364,20 @@ describe('editable installs importing from a worktree', () => {
     expect(parsed.worktrees.find((item) => item.path === target)?.eligible).toBe(false)
   })
 
+  it('reads a site-packages linked to a directory whose name is not UTF-8 through its spelled path', () => {
+    const target = setup()
+    // A decoded canonical path cannot reopen such a directory; the spelled one can.
+    const real = Buffer.from([...Buffer.from(path.join(root, 'store-')), 0xff])
+    mkdirSync(real)
+    writeFileSync(Buffer.concat([real, Buffer.from('/odd.pth')]), `${target}/src\n`)
+    const site = venv(uvTools(), 'odd')
+    rmSync(site, { recursive: true })
+    symlinkSync(real, site)
+    expect(row(target).editableInstalls).toEqual([
+      { manager: 'uv tool', name: 'odd', source: path.join(site, 'odd.pth'), target: `${target}/src` },
+    ])
+  })
+
   it('reads lib64 site-packages once, beside lib or through a lib64 link to lib', () => {
     const target = setup()
     // Fedora's Python 3.15 venvs keep platform packages in lib64/; other venvs link lib64 to lib.
