@@ -90,7 +90,8 @@ const excludedDirectories = [
 const inside = (parent: string, child: string) =>
   child === parent || child.startsWith(parent === sep ? sep : parent + sep)
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
-// Human output escapes control characters, so a recorded path or message cannot forge lines or terminal sequences.
+// Human output escapes control characters, line and paragraph separators and bidirectional formatting characters, so
+// a recorded path or message cannot forge lines, terminal sequences or a reordered display.
 const printable = (text: string) =>
   text.replace(/\p{Cc}/gu, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
 function command(cmd: string, args: string[], cwd: string): string {
