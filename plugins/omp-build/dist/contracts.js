@@ -184,7 +184,8 @@ function assertFactor(name, value) {
 function calculateTier(factors) {
   for (const name of FACTOR_NAMES)
     assertFactor(name, factors[name]);
-  const score = Math.round(factors.files * 0.2 + factors.risk * 0.25 + factors.architecture * 0.25 + factors.unknowns * 0.15 + factors.domains * 0.15);
+  const hundredths = factors.files * 20 + factors.risk * 25 + factors.architecture * 25 + factors.unknowns * 15 + factors.domains * 15;
+  const score = Math.floor((hundredths + 50) / 100);
   if (score <= 3)
     return { score, tier: "S" };
   if (score <= 6)
