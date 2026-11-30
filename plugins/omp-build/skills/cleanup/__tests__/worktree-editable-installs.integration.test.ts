@@ -270,61 +270,6 @@ describe('editable installs importing from a worktree', () => {
     ])
   })
 
-  it('names editable uv receipt requirements and pipx packages when no direct_url.json was recorded', () => {
-    const target = setup()
-    // UV_NO_INSTALLER_METADATA leaves only an import hook, whose `.pth` holds no path line.
-    const hook = 'import __editable___hooked_0_1_finder; __editable___hooked_0_1_finder.install()'
-    const site = path.dirname(pth(uvTools(), 'hooked', '__editable__.hooked-0.1.pth', [hook]))
-    write(
-      site,
-      'hooked-0.1.dist-info/RECORD',
-      '__editable__.hooked-0.1.pth,sha256=x,75\nhooked-0.1.dist-info/RECORD,,\n',
-    )
-    mkdirSync(path.join(site, 'Dep_Lib-1.0.dist-info'))
-    // A same-name alternative installed from elsewhere: a regular wheel, or one whose direct_url.json names its source.
-    write(site, 'twin-2.0.dist-info/RECORD', 'twin/__init__.py,sha256=x,0\ntwin-2.0.dist-info/RECORD,,\n')
-    directUrl(uvTools(), 'hooked', 'pinned-1.0', pathToFileURL(path.join(root, 'elsewhere')).href, false)
-    const editable = (name: string, dir: string, extra = '') =>
-      `{ name = "${name}", editable = ${JSON.stringify(path.join(target, dir))}${extra} }`
-    // A requirement whose marker excludes this platform installs nothing, or another source of the same name.
-    const marker = `, marker = "sys_platform == 'darwin'"`
-    const excluded = [editable('mac-only', 'mac', marker), editable('twin', 'twin', marker)]
-    const receipt = write(
-      path.join(uvTools(), 'hooked'),
-      'uv-receipt.toml',
-      [
-        '[tool]',
-        `requirements = [${editable('hooked', '')}, { name = "httpx" }, ${excluded.join(', ')}, { name = "twin" }]`,
-        `overrides = [${editable('dep.lib', 'dep')}, ${editable('pinned', 'pinned', marker)}]`,
-        'entrypoints = [{ name = "hooked", install-path = "/bin/hooked", from = "hooked" }]',
-      ].join('\n'),
-    )
-    // pipx installs `[...pip_args, package_or_url]`: its own --editable ends pip_args, and --pip-args can hold
-    // `-e <path>` of their own; an `[extras]` suffix is not part of the path, and a VCS URL is cloned into the venv.
-    const pipx = (pkg: string, url: string, args: string[]) => ({ package: pkg, package_or_url: url, pip_args: args })
-    venv(path.join(root, 'pipx', 'venvs'), 'app')
-    const metadata = write(
-      path.join(root, 'pipx', 'venvs', 'app'),
-      'pipx_metadata.json',
-      JSON.stringify({
-        main_package: pipx('app', `${target}[cli]`, ['--find-links', '/wheels', '-e', `${target}/extra`, '--editable']),
-        injected_packages: {
-          plug: pipx('plug', 'plug', [`--editable=${target}/plug`]),
-          plain: pipx('plain', 'plain', []),
-          vcs: pipx('vcs', 'vcs', ['-e', 'git+https://example.invalid/vcs.git#egg=vcs']),
-        },
-        pipx_metadata_version: '0.12',
-      }),
-    )
-    expect(row(target).editableInstalls).toEqual([
-      { manager: 'uv tool', name: 'hooked', source: receipt, target },
-      { manager: 'uv tool', name: 'hooked', source: receipt, target: `${target}/dep` },
-      { manager: 'pipx', name: 'app', source: metadata, target: `${target}/extra` },
-      { manager: 'pipx', name: 'app', source: metadata, target },
-      { manager: 'pipx', name: 'app', source: metadata, target: `${target}/plug` },
-    ])
-  })
-
   it('joins a relative .pth line to site-packages as Python names it, through every alias of a root', () => {
     const target = setup()
     const physical = path.join(root, 'store', 'uv')
@@ -401,7 +346,7 @@ describe('editable installs importing from a worktree', () => {
     },
   )
 
-  // Another user's private directory and record, as a root `pipx install --global` from /root leaves them.
+  // Another user's private directories and record, as root's `pipx install --global` leaves them under umask 077.
   const unreachable = (paths: string[], mode: number) =>
     paths.find((item) => {
       try {
@@ -412,17 +357,25 @@ describe('editable installs importing from a worktree', () => {
         return (e as NodeJS.ErrnoException).code === 'EACCES'
       }
     })
-  const privateDir = unreachable(['/root'], constants.X_OK)
+  const privateDir = unreachable(['/root'], constants.R_OK | constants.X_OK)
   const privateFile = unreachable(['/etc/shadow', '/etc/gshadow', '/etc/sudoers'], constants.R_OK)
 
-  it.skipIf(!privateDir || !privateFile)("skips another user's private directories and records", () => {
+  it.skipIf(!privateDir || !privateFile)("skips another user's private directories, stores and records", () => {
     const target = setup()
     directUrl(uvTools(), 'theirs', 'theirs-0.1', pathToFileURL(`${privateDir}/src`).href, true)
-    venv(uvTools(), 'global')
-    symlinkSync(privateFile as string, path.join(uvTools(), 'global', 'pipx_metadata.json'))
-    const entry = row(target)
-    expect(entry.editableInstalls).toEqual([])
-    expect(entry.eligible).toBe(true)
+    const site = venv(uvTools(), 'global')
+    mkdirSync(path.join(site, 'global-0.1.dist-info'))
+    symlinkSync(privateFile as string, path.join(site, 'global-0.1.dist-info', 'direct_url.json'))
+    // A store whose path this user cannot search, and one it cannot list.
+    for (const env of [{ PIPX_GLOBAL_HOME: `${privateDir}/pipx` }, { UV_TOOL_DIR: privateDir }]) {
+      const result = command(['inventory', '--repo', repo], true, env)
+      expect(result.status, result.stderr).toBe(0)
+      const parsed = JSON.parse(result.stdout) as Report
+      expect(parsed.errors).toEqual([])
+      const entry = parsed.worktrees.find((item) => item.path === target) as Row
+      expect(entry.editableInstalls).toEqual([])
+      expect(entry.eligible).toBe(true)
+    }
   })
 
   it('reports a PIPX_HOME whose home directory cannot be determined', () => {
@@ -505,24 +458,10 @@ describe('editable installs importing from a worktree', () => {
     const relative = record('relurl', JSON.stringify({ url: 'file:linked', dir_info: { editable: true } }))
     const shape = record('shape', '[]')
     const flag = record('strflag', JSON.stringify({ url: pathToFileURL(target).href, dir_info: { editable: 'true' } }))
-    const venvRecord = (tool: string, file: string, contents: string) => {
-      venv(uvTools(), tool)
-      return write(path.join(uvTools(), tool), file, contents)
-    }
-    const pipxBad = venvRecord('pipxbad', 'pipx_metadata.json', 'LEAKED_MARKER')
-    const editable = { main_package: { package: 'x', package_or_url: 'linked', pip_args: ['--editable'] } }
-    const pipxRelative = venvRecord('pipxrel', 'pipx_metadata.json', JSON.stringify(editable))
-    const toml = venvRecord('toml', 'uv-receipt.toml', '[tool]\nfoo = LEAKED_MARKER\n')
-    const tomlRelative = venvRecord(
-      'tomlrel',
-      'uv-receipt.toml',
-      '[tool]\nrequirements = [{ name = "x", editable = "y" }]',
-    )
     const result = command(['inventory', '--repo', repo])
     expect(result.status).toBe(1)
     const parsed = JSON.parse(result.stdout) as Report
-    const paths = [broken, dangling, empty, fifo, latin, noUrl, pipxBad, pipxRelative, relative, shape, flag]
-    paths.push(toml, tomlRelative)
+    const paths = [broken, dangling, empty, fifo, latin, noUrl, relative, shape, flag]
     expect(parsed.errors.map((error) => [error.path, error.scope])).toEqual(
       paths.map((item) => [item, 'editable-installs']),
     )

@@ -1,19 +1,7 @@
 import { readdirSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
-import {
-  absent,
-  denied,
-  directUrlTargets,
-  editableDist,
-  foreign,
-  linkAt,
-  normalize,
-  pipxTargets,
-  pthTargets,
-  readRecord,
-  receiptTargets,
-} from './worktree-editable-records'
+import { absent, denied, directUrlTargets, foreign, linkAt, pthTargets, readRecord } from './worktree-editable-records'
 import { command, type EditableInstall, inside, message, printable, type Row } from './worktree-shared'
 
 type Manager = EditableInstall['manager']
@@ -123,11 +111,14 @@ function collect(scan: EditableScan, at: Venv, source: string, targets: (text: s
   }
 }
 
+// A missing entry, or one another user keeps private (`foreign`), holds nothing this scan can read or must report.
+const unreachable = (e: unknown, path: string) => absent(e) || (denied(e) && foreign(path))
+
 function entries(dir: string, scan: EditableScan): string[] {
   try {
     return readdirSync(dir).sort()
   } catch (e) {
-    if (!absent(e)) scan.errors.push({ path: dir, message: message(e) })
+    if (!unreachable(e, dir)) scan.errors.push({ path: dir, message: message(e) })
     return []
   }
 }
@@ -154,11 +145,11 @@ function scanVenv(scan: EditableScan, store: Store, name: string) {
     venv = realpathSync.native(join(store.physical, name))
     if (!isVenv(venv)) return
   } catch (e) {
-    if (!absent(e)) scan.errors.push({ path: join(store.physical, name), message: message(e) })
+    if (!unreachable(e, join(store.physical, name)))
+      scan.errors.push({ path: join(store.physical, name), message: message(e) })
     return
   }
   const at = { owner: { manager: store.manager, name }, venv }
-  const dists = new Map<string, string>()
   const lib = join(venv, 'lib')
   for (const python of entries(lib, scan)) {
     const site = join(lib, python, 'site-packages')
@@ -166,21 +157,14 @@ function scanVenv(scan: EditableScan, store: Store, name: string) {
     const sites = [...new Set([site, ...named])]
     for (const file of entries(site, scan)) {
       if (file.endsWith('.pth')) collect(scan, at, join(site, file), (text) => pthTargets(text, sites), true)
-      else if (file.endsWith('.dist-info')) {
-        dists.set(normalize(file.split('-')[0]), join(site, file))
-        collect(scan, at, join(site, file, 'direct_url.json'), directUrlTargets)
-      }
+      else if (file.endsWith('.dist-info')) collect(scan, at, join(site, file, 'direct_url.json'), directUrlTargets)
     }
   }
-  const installedEditable = (dist: string) => editableDist(dists.get(normalize(dist)))
-  collect(scan, at, join(venv, 'uv-receipt.toml'), (text) => receiptTargets(text, installedEditable))
-  collect(scan, at, join(venv, 'pipx_metadata.json'), pipxTargets)
 }
 
-// Reads `<root>/<venv>/lib/<python>/site-packages/` of every uv tool and pipx venv, the `.pth` path lines Python loads
-// and editable `direct_url.json` records, and each venv's uv receipt and pipx metadata. A root reached by several
-// spellings is read once, with every spelling kept for relative `.pth` lines. Detection only: nothing in those
-// environments is ever written.
+// Reads `<root>/<venv>/lib/<python>/site-packages/` of every uv tool and pipx venv: the `.pth` path lines Python loads
+// and editable `direct_url.json` records. A root reached by several spellings is read once, with every spelling kept
+// for relative `.pth` lines. Detection only: nothing in those environments is ever written.
 function scanEditableInstalls(): EditableScan {
   const scan: EditableScan = { references: [], errors: [] }
   const stores = new Map<string, Store>()
@@ -189,7 +173,7 @@ function scanEditableInstalls(): EditableScan {
     try {
       physical = realpathSync.native(root)
     } catch (e) {
-      if (!absent(e)) scan.errors.push({ path: root, message: message(e) })
+      if (!unreachable(e, root)) scan.errors.push({ path: root, message: message(e) })
       continue
     }
     const known = stores.get(physical)
