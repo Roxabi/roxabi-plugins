@@ -151,6 +151,56 @@ describe('calculateTier', () => {
     expect(calculateTier(factors)).toEqual(expected)
   })
 
+  // Exact decimal ties that left-to-right binary64 addition puts just below
+  // the half (3.4999999999999996), next to non-ties on both tier boundaries.
+  it.each([
+    [
+      { files: 4, risk: 3, architecture: 3, unknowns: 2, domains: 6 },
+      { score: 4, tier: 'F-lite' },
+    ],
+    [
+      { files: 1, risk: 3, architecture: 3, unknowns: 6, domains: 6 },
+      { score: 4, tier: 'F-lite' },
+    ],
+    [
+      { files: 3, risk: 3, architecture: 3, unknowns: 5, domains: 4 },
+      { score: 3, tier: 'S' },
+    ],
+    [
+      { files: 3, risk: 4, architecture: 10, unknowns: 7, domains: 9 },
+      { score: 7, tier: 'F-full' },
+    ],
+    [
+      { files: 3, risk: 5, architecture: 9, unknowns: 9, domains: 7 },
+      { score: 7, tier: 'F-full' },
+    ],
+    [
+      { files: 3, risk: 6, architecture: 6, unknowns: 10, domains: 9 },
+      { score: 6, tier: 'F-lite' },
+    ],
+  ])('rounds an exact half up and its neighbours to the nearest score %#', (factors, expected) => {
+    expect(calculateTier(factors)).toEqual(expected)
+  })
+
+  it('rounds every valid factor tuple to the nearest score, halves up, and maps its tier', () => {
+    const mismatches: string[] = []
+    for (let files = 1; files <= 10; files++)
+      for (let risk = 1; risk <= 10; risk++)
+        for (let architecture = 1; architecture <= 10; architecture++)
+          for (let unknowns = 1; unknowns <= 10; unknowns++)
+            for (let domains = 1; domains <= 10; domains++) {
+              // The rubric in hundredths: 20 % · 25 % · 25 % · 15 % · 15 %.
+              const hundredths = files * 20 + risk * 25 + architecture * 25 + unknowns * 15 + domains * 15
+              const { score, tier } = calculateTier({ files, risk, architecture, unknowns, domains })
+              const nearest = Number.isInteger(score) && score * 100 - 50 <= hundredths && hundredths < score * 100 + 50
+              const expectedTier = score <= 3 ? 'S' : score <= 6 ? 'F-lite' : 'F-full'
+              if (!nearest || tier !== expectedTier) {
+                mismatches.push(`${files},${risk},${architecture},${unknowns},${domains} → ${score} ${tier}`)
+              }
+            }
+    expect(mismatches).toEqual([])
+  })
+
   it('rejects factors outside integral 1..10', () => {
     expect(() => calculateTier({ files: 0, risk: 1, architecture: 1, unknowns: 1, domains: 1 })).toThrow(/files/)
     expect(() => calculateTier({ files: 1, risk: 1.5, architecture: 1, unknowns: 1, domains: 1 })).toThrow(/risk/)

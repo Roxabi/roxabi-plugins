@@ -24,6 +24,7 @@ import { EXTENDED_ISSUE_TYPES, ISSUE_TYPE_NAMES } from '../../shared/domain/issu
 import { formatRef, parseIssueRef } from '../../shared/domain/parse-issue-ref'
 import type { ParsedIssueRef } from '../../shared/domain/types'
 import { resolveLabelFlags, writeLabels } from './label-flags'
+import { type BoundRef, bindRefs, requireRefs } from './relation-refs'
 
 interface SetOptions {
   issueNumber: number
@@ -44,11 +45,6 @@ interface SetOptions {
   body?: string
   bodySet: boolean
   clearBody: boolean
-}
-
-interface BoundRef {
-  ref: ParsedIssueRef
-  nodeId: string
 }
 
 interface ResolvedWrites {
@@ -209,37 +205,12 @@ function resolveType(input: string): string {
   return canonical
 }
 
-/**
- * Parse every relation token here. Shared `parseIssueRefs` warn-and-skips, which
- * would let a body PATCH land after a bad ref. `create` keeps that skip.
- */
-function requireRefs(input: string, flag: string): ParsedIssueRef[] {
-  const refs: ParsedIssueRef[] = []
-  for (const part of input.split(',')) {
-    const trimmed = part.trim()
-    if (!trimmed) continue
-    const ref = parseIssueRef(trimmed)
-    if (!ref) fail(`Error: Invalid issue reference "${trimmed}" for ${flag}`)
-    refs.push(ref)
-  }
-  if (refs.length === 0) fail(`Error: ${flag} did not resolve to an issue reference`)
-  return refs
-}
-
 async function lookup<T>(work: () => Promise<T>): Promise<T> {
   try {
     return await work()
   } catch (error) {
     fail(`Error: ${(error as Error).message}`)
   }
-}
-
-async function bindRefs(refs: ParsedIssueRef[], defaultRepo: string): Promise<BoundRef[]> {
-  const bound: BoundRef[] = []
-  for (const ref of refs) {
-    bound.push({ ref, nodeId: await lookup(() => getNodeId(ref.number, ref.repo ?? defaultRepo)) })
-  }
-  return bound
 }
 
 async function resolveWrites(issueNumber: number, opts: SetOptions, type: string | undefined): Promise<ResolvedWrites> {

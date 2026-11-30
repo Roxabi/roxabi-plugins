@@ -14,8 +14,10 @@ import {
 } from '../../shared/adapters/github-adapter'
 import { readFlagFile, requireFlagValue } from '../../shared/domain/cli-args'
 import { EXTENDED_ISSUE_TYPES, ISSUE_TYPE_NAMES } from '../../shared/domain/issue-types'
-import { formatRef, parseIssueRefs } from '../../shared/domain/parse-issue-ref'
+import { formatRef } from '../../shared/domain/parse-issue-ref'
+import type { ParsedIssueRef } from '../../shared/domain/types'
 import { type LabelFlags, resolveLabelFlags, writeLabels } from './label-flags'
+import { type BoundRef, bindRefs, requireRefs } from './relation-refs'
 
 interface CreateOptions {
   title: string
@@ -26,14 +28,22 @@ interface CreateOptions {
   status?: string
   lane?: string
   type?: string
-  parent?: string
-  blockedBy?: string
-  blocks?: string
-  addChild?: string
+  /** Relation flags may repeat: every occurrence is kept, then parsed and bound before the POST. */
+  parent: string[]
+  blockedBy: string[]
+  blocks: string[]
+  addChild: string[]
+}
+
+interface Relations {
+  parent?: BoundRef
+  children: BoundRef[]
+  blockedBy: BoundRef[]
+  blocks: BoundRef[]
 }
 
 function parseArgs(args: string[]): CreateOptions {
-  const opts: CreateOptions = { title: '' }
+  const opts: CreateOptions = { title: '', parent: [], blockedBy: [], blocks: [], addChild: [] }
 
   let i = 0
   while (i < args.length) {
@@ -70,16 +80,16 @@ function parseArgs(args: string[]): CreateOptions {
         opts.type = requireFlagValue(args, ++i, '--type')
         break
       case '--parent':
-        opts.parent = requireFlagValue(args, ++i, '--parent')
+        opts.parent.push(requireFlagValue(args, ++i, '--parent'))
         break
       case '--blocked-by':
-        opts.blockedBy = requireFlagValue(args, ++i, '--blocked-by')
+        opts.blockedBy.push(requireFlagValue(args, ++i, '--blocked-by'))
         break
       case '--blocks':
-        opts.blocks = requireFlagValue(args, ++i, '--blocks')
+        opts.blocks.push(requireFlagValue(args, ++i, '--blocks'))
         break
       case '--add-child':
-        opts.addChild = requireFlagValue(args, ++i, '--add-child')
+        opts.addChild.push(requireFlagValue(args, ++i, '--add-child'))
         break
       default:
         console.error(`Error: Unknown option '${arg}'`)
@@ -119,43 +129,65 @@ async function applyType(issueNumber: number, nodeId: string, canonical: string,
   console.log(`Type=${canonical} #${issueNumber}`)
 }
 
-async function applyRelationships(
-  nodeId: string,
-  issueNumber: number,
-  opts: CreateOptions,
-  repo: string,
-): Promise<void> {
-  if (opts.parent) {
-    const parentRef = parseIssueRefs(opts.parent)[0]
-    if (parentRef) {
-      const parentNodeId = await getNodeId(parentRef.number, parentRef.repo ?? repo)
-      await addSubIssue(parentNodeId, nodeId)
-      console.log(`Parent=${formatRef(parentRef)} #${issueNumber}`)
-    }
+function refuse(message: string): never {
+  console.error(`Error: ${message}`)
+  process.exit(1)
+}
+
+/** Every occurrence of a repeatable relation flag, each parsed strictly. */
+function flagRefs(values: string[], flag: string): ParsedIssueRef[] {
+  return values.flatMap((value) => requireRefs(value, flag))
+}
+
+/** One edge per issue: a reference repeated within a relation, in any spelling, is applied once. */
+function unique(bound: BoundRef[]): BoundRef[] {
+  return bound.filter((entry, i) => bound.findIndex((other) => other.nodeId === entry.nodeId) === i)
+}
+
+/** One issue on both sides of a relation pair is a cycle: refuse it before the issue exists. */
+function refuseOverlap(a: BoundRef[], b: BoundRef[], flags: string): void {
+  const both = a.find((entry) => b.some((other) => other.nodeId === entry.nodeId))
+  if (both) refuse(`${formatRef(both.ref)} is given to both ${flags}`)
+}
+
+/**
+ * Parse every relation flag and resolve every related issue before the issue
+ * exists: a malformed, empty, unresolvable or contradictory request creates nothing.
+ */
+async function resolveRelations(opts: CreateOptions, repo: string): Promise<Relations> {
+  const parentRefs = flagRefs(opts.parent, '--parent')
+  if (parentRefs.length > 1) refuse('--parent takes exactly one issue reference')
+  const childRefs = flagRefs(opts.addChild, '--add-child')
+  const blockedByRefs = flagRefs(opts.blockedBy, '--blocked-by')
+  const blocksRefs = flagRefs(opts.blocks, '--blocks')
+  const parents = await bindRefs(parentRefs, repo)
+  const children = unique(await bindRefs(childRefs, repo))
+  const blockedBy = unique(await bindRefs(blockedByRefs, repo))
+  const blocks = unique(await bindRefs(blocksRefs, repo))
+  refuseOverlap(parents, children, '--parent and --add-child')
+  refuseOverlap(blockedBy, blocks, '--blocked-by and --blocks')
+  return { parent: parents[0], children, blockedBy, blocks }
+}
+
+async function applyRelationships(nodeId: string, issueNumber: number, relations: Relations): Promise<void> {
+  if (relations.parent) {
+    await addSubIssue(relations.parent.nodeId, nodeId)
+    console.log(`Parent=${formatRef(relations.parent.ref)} #${issueNumber}`)
   }
 
-  if (opts.addChild) {
-    for (const childRef of parseIssueRefs(opts.addChild)) {
-      const childNodeId = await getNodeId(childRef.number, childRef.repo ?? repo)
-      await addSubIssue(nodeId, childNodeId)
-      console.log(`Child=${formatRef(childRef)} #${issueNumber}`)
-    }
+  for (const child of relations.children) {
+    await addSubIssue(nodeId, child.nodeId)
+    console.log(`Child=${formatRef(child.ref)} #${issueNumber}`)
   }
 
-  if (opts.blockedBy) {
-    for (const ref of parseIssueRefs(opts.blockedBy)) {
-      const blockingNodeId = await getNodeId(ref.number, ref.repo ?? repo)
-      await addBlockedBy(nodeId, blockingNodeId)
-      console.log(`BlockedBy=${formatRef(ref)} #${issueNumber}`)
-    }
+  for (const blocker of relations.blockedBy) {
+    await addBlockedBy(nodeId, blocker.nodeId)
+    console.log(`BlockedBy=${formatRef(blocker.ref)} #${issueNumber}`)
   }
 
-  if (opts.blocks) {
-    for (const ref of parseIssueRefs(opts.blocks)) {
-      const blockedNodeId = await getNodeId(ref.number, ref.repo ?? repo)
-      await addBlockedBy(blockedNodeId, nodeId)
-      console.log(`Blocks=${formatRef(ref)} #${issueNumber}`)
-    }
+  for (const blocked of relations.blocks) {
+    await addBlockedBy(blocked.nodeId, nodeId)
+    console.log(`Blocks=${formatRef(blocked.ref)} #${issueNumber}`)
   }
 }
 
@@ -170,7 +202,8 @@ export async function createIssue(args: string[]): Promise<void> {
   // Canonicalise every flag ahead of createGitHubIssue: a rejected value must
   // not leave a created, half-triaged issue behind (#525). The static list
   // rejects a typo without network; the org lookup (#626) refuses a type the
-  // org does not carry before the first write.
+  // org does not carry, and every relation is parsed and bound, before the
+  // first write.
   const type = opts.type ? resolveType(opts.type) : undefined
   const flags: LabelFlags = resolveLabelFlags({
     priority: opts.priority,
@@ -180,6 +213,7 @@ export async function createIssue(args: string[]): Promise<void> {
   })
   const repo = detectGitHubRepo()
   const typeId = type ? await resolveOrgTypeId(type, repo) : undefined
+  const relations = await resolveRelations(opts, repo)
 
   const labels = opts.labels
     ?.split(',')
@@ -200,7 +234,7 @@ export async function createIssue(args: string[]): Promise<void> {
   // `finally`: a throw from the relationship writes must not swallow the
   // report of a label that never landed.
   try {
-    await applyRelationships(nodeId, issueNumber, opts, repo)
+    await applyRelationships(nodeId, issueNumber, relations)
   } finally {
     if (unwritten.length > 0) {
       console.error(`Error: label not written for ${unwritten.join(', ')} on #${issueNumber}`)

@@ -252,6 +252,157 @@ describe('issue-triage/create > relationships', () => {
   })
 })
 
+describe('issue-triage/create > relations are parsed and bound before the issue exists', () => {
+  beforeEach(() => {
+    setupMocks()
+    vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
+      throw new Error(`process.exit:${code}`)
+    }) as never)
+  })
+  afterEach(() => vi.restoreAllMocks())
+
+  function expectNothingWritten() {
+    expect(mockCreateGitHubIssue).not.toHaveBeenCalled()
+    expect(mockAddSubIssue).not.toHaveBeenCalled()
+    expect(mockAddBlockedBy).not.toHaveBeenCalled()
+    expect(mockUpdateIssueIssueType).not.toHaveBeenCalled()
+    expect(mockSyncSizeLabel).not.toHaveBeenCalled()
+  }
+
+  it.each([
+    ['a malformed parent', ['--parent', 'abc'], 'Error: Invalid issue reference "abc" for --parent'],
+    [
+      'a valid ref mixed with an invalid one',
+      ['--parent', '50', '--blocked-by', '10,abc'],
+      'Error: Invalid issue reference "abc" for --blocked-by',
+    ],
+    [
+      'a ref without a number',
+      ['--add-child', 'Roxabi/lyra#'],
+      'Error: Invalid issue reference "Roxabi/lyra#" for --add-child',
+    ],
+    ['a delimiter-only list', ['--blocks', ' , '], 'Error: --blocks did not resolve to an issue reference'],
+    ['two parents', ['--parent', '50,51'], 'Error: --parent takes exactly one issue reference'],
+    ['a second --parent', ['--parent', '50', '--parent', '51'], 'Error: --parent takes exactly one issue reference'],
+    [
+      'a malformed parent before a valid one',
+      ['--parent', 'bad', '--parent', '50'],
+      'Error: Invalid issue reference "bad" for --parent',
+    ],
+    [
+      'a malformed ref in an earlier occurrence of a list flag',
+      ['--blocked-by', 'abc', '--blocked-by', '10'],
+      'Error: Invalid issue reference "abc" for --blocked-by',
+    ],
+  ])('refuses %s with exit 1 before any lookup or write', async (_case, relation, message) => {
+    await expect(createIssue(['--title', 'T', '--size', 'S', ...relation])).rejects.toThrow('process.exit:1')
+    expect(console.error).toHaveBeenCalledWith(message)
+    expect(mockGetNodeId).not.toHaveBeenCalled()
+    expectNothingWritten()
+  })
+
+  it.each([
+    ['beside a valid parent', ['--parent', '50', '--blocks', '404']],
+    ['in an earlier occurrence of a list flag', ['--blocked-by', '404', '--blocked-by', '50']],
+  ])('refuses an unresolvable ref %s with exit 1 before the issue is created', async (_case, relation) => {
+    mockGetNodeId.mockImplementation(async (num: number) => {
+      if (num === 404) throw new Error('Could not resolve to an Issue with the number of 404.')
+      return `node-${num}`
+    })
+    await expect(createIssue(['--title', 'T', '--size', 'S', ...relation])).rejects.toThrow('process.exit:1')
+    expect(mockGetNodeId).toHaveBeenCalledWith(404, 'Test/test-repo')
+    expect(console.error).toHaveBeenCalledWith('Error: Could not resolve to an Issue with the number of 404.')
+    expectNothingWritten()
+  })
+
+  it.each([
+    [['--parent', '50', '--add-child', 'Test/test-repo#50'], 'Error: #50 is given to both --parent and --add-child'],
+    [['--blocked-by', '10', '--blocks', '#10'], 'Error: #10 is given to both --blocked-by and --blocks'],
+  ])('refuses one issue on both sides of %j before the issue is created', async (relation, message) => {
+    await expect(createIssue(['--title', 'T', '--size', 'S', ...relation])).rejects.toThrow('process.exit:1')
+    expect(console.error).toHaveBeenCalledWith(message)
+    expectNothingWritten()
+  })
+
+  it('keeps every occurrence of a list flag and writes one edge per issue, in any spelling', async () => {
+    await createIssue([
+      '--title',
+      'T',
+      '--add-child',
+      '60, Test/test-repo#60',
+      '--blocked-by',
+      '10',
+      '--blocked-by',
+      '11, #10',
+    ])
+    expect(mockAddSubIssue.mock.calls).toEqual([['node-99', 'node-60']])
+    expect(mockAddBlockedBy.mock.calls).toEqual([
+      ['node-99', 'node-10'],
+      ['node-99', 'node-11'],
+    ])
+    expect(vi.mocked(console.log).mock.calls.map(([line]) => line)).toEqual([
+      'Created #99: T',
+      'Child=#60 #99',
+      'BlockedBy=#10 #99',
+      'BlockedBy=#11 #99',
+    ])
+  })
+
+  it('binds every related issue before the POST, then writes every edge with its receipt', async () => {
+    await createIssue([
+      '--title',
+      'Graph',
+      '--parent',
+      '50',
+      '--add-child',
+      '60, Roxabi/lyra#61',
+      '--blocked-by',
+      '10',
+      '--blocks',
+      'Roxabi/voiceCLI#94',
+    ])
+    const created = mockCreateGitHubIssue.mock.invocationCallOrder[0]
+    const lookups = mockGetNodeId.mock.calls.map(([num], i) => [
+      num,
+      mockGetNodeId.mock.invocationCallOrder[i] < created,
+    ])
+    expect(lookups).toEqual([
+      [50, true],
+      [60, true],
+      [61, true],
+      [10, true],
+      [94, true],
+      [99, false],
+    ])
+    expect(mockAddSubIssue.mock.calls).toEqual([
+      ['node-50', 'node-99'],
+      ['node-99', 'node-60'],
+      ['node-99', 'node-61'],
+    ])
+    expect(mockAddBlockedBy.mock.calls).toEqual([
+      ['node-99', 'node-10'],
+      ['node-94', 'node-99'],
+    ])
+    expect(vi.mocked(console.log).mock.calls.map(([line]) => line)).toEqual([
+      'Created #99: Graph',
+      'Parent=#50 #99',
+      'Child=#60 #99',
+      'Child=Roxabi/lyra#61 #99',
+      'BlockedBy=#10 #99',
+      'Blocks=Roxabi/voiceCLI#94 #99',
+    ])
+  })
+
+  it('keeps the receipts of the edges written before a mutation GitHub rejects after the POST', async () => {
+    mockAddBlockedBy.mockRejectedValueOnce(new Error('GitHub refused the dependency'))
+    await expect(createIssue(['--title', 'T', '--parent', '50', '--blocked-by', '10,11'])).rejects.toThrow(
+      'GitHub refused the dependency',
+    )
+    expect(mockCreateGitHubIssue).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(console.log).mock.calls.map(([line]) => line)).toEqual(['Created #99: T', 'Parent=#50 #99'])
+  })
+})
+
 describe('issue-triage/create > options and error handling', () => {
   beforeEach(setupMocks)
   afterEach(() => vi.restoreAllMocks())

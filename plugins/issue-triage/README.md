@@ -42,7 +42,7 @@ Triggers: `"triage"` | `"create issue"` | `"set size"` | `"set priority"` | `"bl
 /issue-triage create --title "..." --size S --priority Medium --type feat --lane b --parent 163
 ```
 
-`set --body` / `--body-file` replaces the issue body and prints `Body #N` or `Body owner/repo#N`. An empty body is refused; `--clear-body` is the only clear. A pull-request number rewrites the PR description (`PATCH /repos/{owner}/{repo}/issues/{n}`); `set` does not GET the target to refuse one.
+`set --body` / `--body-file` replaces the issue body and prints `Body #N` or `Body owner/repo#N`. An empty body is refused; `--clear-body` is the only clear. A pull-request number rewrites the PR description (`PATCH /repos/{owner}/{repo}/issues/{n}`); a body or label change does not GET the target to refuse one. With `--type` or a relation flag, a pull-request subject exits 1 before any write.
 
 Adopt a repository. `init` writes `docs/agents/issue-tracker.md` only when that file is absent, at the git toplevel. An existing contract is kept (`contract: keep-existing`) and is the label vocabulary: a `Label | Colour` table, or canonical names in the template list. A contract that does not parse prints `vocabulary: none parsed from docs/agents/issue-tracker.md` and exits non-zero. `--repo` other than the local repo is refused. Missing labels are created in the contract's colours; an existing label is never recoloured, and a case mismatch is reported instead of created.
 
