@@ -37,7 +37,7 @@ Review the current head of one open pull request with agents other than its auth
 ## 4. Publish on the PR
 
 1. Re-read the PR. If its head is no longer `HEAD` or its base is no longer `BASE`, stop: the review is stale; run `/dev-review` again.
-2. Post one comment (`gh pr comment <PR> --body-file <file>`). First line: `## Review — head <HEAD> base <BASE> spec <digest>` in composed mode, copying the digest from step 1.6; `## Review — head <HEAD> base <BASE>` standalone. Then list the reviewers and findings (blocking first) with `file:line`. The last line is exactly `Verdict: approve` or `Verdict: request changes`. `/dev-fix` reads this format. Keep it public-safe: no secrets, private paths, raw logs or client data.
+2. Post one comment (`gh pr comment <PR> --body-file <file>`). First line: `## Review — head <HEAD> base <BASE> spec <digest>` in composed mode, copying the digest from step 1.6; `## Review — head <HEAD> base <BASE>` standalone. Second line: `Tier: <S|F-lite|F-full>`, the tier applied from step 1.7, or `Tier: none` when a standalone review applied the non-S rules without one. Then list the reviewers and findings (blocking first) with `file:line`. The last line is exactly `Verdict: approve` or `Verdict: request changes`. `/dev-fix` reads this format. Keep it public-safe: no secrets, private paths, raw logs or client data.
 3. On approve, post a second comment whose only line is:
 
    ```text
