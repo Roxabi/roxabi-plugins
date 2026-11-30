@@ -2,7 +2,7 @@
 
 ## 0.21.25 (unreleased)
 
-- `/dev-review` reads the tier from the issue's `size:` label and names it on a `Tier:` line of the review comment. In composed mode `/feature` admission has checked the label against the accepted tier, a missing or conflicting label stops the review, and `/feature` lands only when the approving review's tier is still the issue's label. Standalone, a missing label is reported and the non-S evidence rules apply (#720).
+- `/dev-review` reads the tier from the issue's `size:` label and names it on a `Tier:` line of the review comment. In composed mode `/feature` admission has checked the label against the accepted tier, a missing or conflicting label stops the review, and `/feature` compares the approving review's `Tier:` line with the label just before `land`. A label restored between that comparison and `land`'s own recheck is a documented known limit. Standalone, a missing label is reported and the non-S evidence rules apply (#720).
 - `/ci-watch` documentation no longer cites the retired native landing guard or a watch-side disarm: the watch only observes (#720).
 
 ## 0.21.24 (unreleased)
