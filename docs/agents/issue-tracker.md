@@ -142,7 +142,7 @@ never remove either label from the workflow's issues)
 Tier: `size:S` `size:F-lite` `size:F-full` · `epic`
 Priority: `P0-critical` `P1-high` `P2-medium` `P3-low` (legacy `priority:P2`,
 `priority:P3`, `priority: low` exist; prefer the `PN-` form; meaning: [Priority](#priority))
-Pipeline: `reviewed` (gates auto-merge) · `autorelease: pending` /
+Pipeline: `reviewed` (arms GitHub native auto-merge; the `PR_Main` checks still gate the merge) · `autorelease: pending` /
 `autorelease: tagged` (written by release automation, never by hand)
 
 Tracker vocabulary (what `issue-triage init` creates when missing; it never recolours an existing label):
