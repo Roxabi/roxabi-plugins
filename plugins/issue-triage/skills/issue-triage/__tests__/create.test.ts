@@ -283,6 +283,17 @@ describe('issue-triage/create > relations are parsed and bound before the issue 
     ],
     ['a delimiter-only list', ['--blocks', ' , '], 'Error: --blocks did not resolve to an issue reference'],
     ['two parents', ['--parent', '50,51'], 'Error: --parent takes exactly one issue reference'],
+    ['a second --parent', ['--parent', '50', '--parent', '51'], 'Error: --parent takes exactly one issue reference'],
+    [
+      'a malformed parent before a valid one',
+      ['--parent', 'bad', '--parent', '50'],
+      'Error: Invalid issue reference "bad" for --parent',
+    ],
+    [
+      'a malformed ref in an earlier occurrence of a list flag',
+      ['--blocked-by', 'abc', '--blocked-by', '10'],
+      'Error: Invalid issue reference "abc" for --blocked-by',
+    ],
   ])('refuses %s with exit 1 before any lookup or write', async (_case, relation, message) => {
     await expect(createIssue(['--title', 'T', '--size', 'S', ...relation])).rejects.toThrow('process.exit:1')
     expect(console.error).toHaveBeenCalledWith(message)
@@ -290,16 +301,47 @@ describe('issue-triage/create > relations are parsed and bound before the issue 
     expectNothingWritten()
   })
 
-  it('refuses an unresolvable ref with exit 1 before the issue is created', async () => {
+  it.each([
+    ['beside a valid parent', ['--parent', '50', '--blocks', '404']],
+    ['in an earlier occurrence of a list flag', ['--blocked-by', '404', '--blocked-by', '50']],
+  ])('refuses an unresolvable ref %s with exit 1 before the issue is created', async (_case, relation) => {
     mockGetNodeId.mockImplementation(async (num: number) => {
       if (num === 404) throw new Error('Could not resolve to an Issue with the number of 404.')
       return `node-${num}`
     })
-    await expect(createIssue(['--title', 'T', '--size', 'S', '--parent', '50', '--blocks', '404'])).rejects.toThrow(
-      'process.exit:1',
-    )
+    await expect(createIssue(['--title', 'T', '--size', 'S', ...relation])).rejects.toThrow('process.exit:1')
+    expect(mockGetNodeId).toHaveBeenCalledWith(404, 'Test/test-repo')
     expect(console.error).toHaveBeenCalledWith('Error: Could not resolve to an Issue with the number of 404.')
     expectNothingWritten()
+  })
+
+  it.each([
+    [['--parent', '50', '--add-child', 'Test/test-repo#50'], 'Error: #50 is given to both --parent and --add-child'],
+    [['--blocked-by', '10', '--blocks', '#10'], 'Error: #10 is given to both --blocked-by and --blocks'],
+  ])('refuses one issue on both sides of %j before the issue is created', async (relation, message) => {
+    await expect(createIssue(['--title', 'T', '--size', 'S', ...relation])).rejects.toThrow('process.exit:1')
+    expect(console.error).toHaveBeenCalledWith(message)
+    expectNothingWritten()
+  })
+
+  it('writes one edge per issue when a relation names it twice, in any spelling', async () => {
+    await createIssue([
+      '--title',
+      'T',
+      '--add-child',
+      '60, Test/test-repo#60',
+      '--blocked-by',
+      '10',
+      '--blocked-by',
+      '#10',
+    ])
+    expect(mockAddSubIssue.mock.calls).toEqual([['node-99', 'node-60']])
+    expect(mockAddBlockedBy.mock.calls).toEqual([['node-99', 'node-10']])
+    expect(vi.mocked(console.log).mock.calls.map(([line]) => line)).toEqual([
+      'Created #99: T',
+      'Child=#60 #99',
+      'BlockedBy=#10 #99',
+    ])
   })
 
   it('binds every related issue before the POST, then writes every edge with its receipt', async () => {

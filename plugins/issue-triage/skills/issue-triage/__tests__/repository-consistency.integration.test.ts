@@ -70,7 +70,8 @@ describe('one repository per triage invocation', () => {
 
   it.each([
     ['a malformed ref beside a valid parent', '--parent 70 --blocked-by abc', 'Invalid issue reference "abc"'],
-    ['an unresolvable ref', '--parent 70 --blocks 999', 'Error: '],
+    ['a malformed ref in an earlier occurrence', '--blocked-by abc --blocked-by 70', 'Invalid issue reference "abc"'],
+    ['an unresolvable ref', '--parent 70 --blocks 999', 'Failed to get node ID for #999 (404)'],
   ])('create refuses %s before the issue POST, writing nothing', async (_case, relations, message) => {
     const w = await world()
     const result = await run(

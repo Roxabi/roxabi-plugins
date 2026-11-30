@@ -98,13 +98,13 @@ Every priority change carries a comment that names the trigger and the evidence,
 | `--body-file <path>` | Replace the issue body with the file's bytes. A missing file, an empty or whitespace-only file, or a path that is a known `set` flag exits 1 and writes nothing. Last of `--body` / `--body-file` wins |
 | `--clear-body` | Write an empty body. The only clear. Combined with `--body` or `--body-file`, exits 1 and writes nothing |
 
-Every flag is canonicalised, and every lookup that can reject the command (type id, parent / child / blocked-by node id, a relation token that does not parse) is resolved, **before** the first write. A rejected value leaves the issue untouched, including the body. The body `PATCH` is the last write. A rejected `PATCH` exits non-zero and names the HTTP status; it does not roll back label or relation writes that already landed in that invocation. A label that the repository does not carry is reported and exits 1 **after** the dependency and parent/child writes, and **before** the body `PATCH`. A flag given no value (`--priority` with nothing after it, or `--priority "$UNSET"`) exits 1 rather than being ignored.
+Every flag is canonicalised, and every lookup that can reject the command (type id, parent / child / blocked-by node id, a pull request where an issue is required, a relation token that does not parse) is resolved, **before** the first write. A rejected value leaves the issue untouched, including the body. The body `PATCH` is the last write. A rejected `PATCH` exits non-zero and names the HTTP status; it does not roll back label or relation writes that already landed in that invocation. A label that the repository does not carry is reported and exits 1 **after** the dependency and parent/child writes, and **before** the body `PATCH`. A flag given no value (`--priority` with nothing after it, or `--priority "$UNSET"`) exits 1 rather than being ignored.
 
 On success, a body replace prints `Body #N` or `Body owner/repo#N`.
 
 A qualified subject (`set owner/repo#N`) takes body and relation flags, except `--rm-parent`. With `--type`, `--size`, `--priority` or `--lane` it exits 1 before any GitHub read or write, and names the fix: rerun with the bare number and `GITHUB_REPO=owner/repo`. Nothing is skipped and reported as success.
 
-`set` on a pull-request number rewrites the PR description: `PATCH /repos/{owner}/{repo}/issues/{n}` applies to PRs. `set` does not GET the target to refuse one.
+`set` on a pull-request number rewrites the PR description: `PATCH /repos/{owner}/{repo}/issues/{n}` applies to PRs, and a body or label change does not GET the target to refuse one. With `--type` or a relation flag, a pull-request subject exits 1 before any write; so does a pull request given as a relation target.
 
 ### `create` — Create a new issue
 
@@ -125,9 +125,9 @@ A qualified subject (`set owner/repo#N`) takes body and relation flags, except `
 | `--blocked-by <REF>[,<REF>...]` | Set blocked-by on creation |
 | `--blocks <REF>[,<REF>...]` | Set blocking on creation |
 
-Every relation reference is parsed, and every referenced issue resolved, **before** the issue is created. An entry that is not a reference, a list with no reference, more than one `--parent`, or a reference GitHub cannot resolve exits 1 and creates nothing.
+Every relation reference is parsed, and every referenced issue resolved, **before** the issue is created. A relation flag may be repeated; every occurrence counts. An entry that is not a reference, a list with no reference, more than one parent, a reference GitHub cannot resolve or that names a pull request, or one issue given to both `--parent` and `--add-child` (or to both `--blocked-by` and `--blocks`) exits 1 and creates nothing. An issue named twice within one relation, in any spelling, gets one edge.
 
-`create` prints `Created #N` first, then one line per write (`Type=`, `Size=`, `Parent=`, `BlockedBy=`…). A nonzero exit after `Created #N` leaves #N filed but incomplete: never create it again. Relation flags print one line per reference, so some references of one flag may already be applied. Read #N, then run `T set N` with only the missing effects; `set` does not accept `--status`.
+`create` prints `Created #N` first, then one line per write (`Type=`, `Size=`, `Parent=`, `BlockedBy=`…). A nonzero exit after `Created #N` leaves #N filed but incomplete: never create it again. Relation flags print one line per edge, so some edges of one flag may already be applied. Read #N, then run `T set N` with only the missing effects; `set` does not accept `--status`.
 
 ### Cross-repo create
 

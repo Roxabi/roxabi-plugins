@@ -97,7 +97,11 @@ export async function ghGraphQL(query: string, variables: Record<string, unknown
   return json
 }
 
-/** Get issue node ID via REST API. */
+/**
+ * Get an issue's node ID via the REST API. A pull request shares the issues
+ * endpoint, but the issue-type, sub-issue and dependency mutations take issue
+ * IDs, so a pull request is refused here, before any mutation uses its node ID.
+ */
 export async function getNodeId(issueNumber: number | string, repo?: string): Promise<string> {
   const repoSlug = repo ?? detectGitHubRepo()
   const res = await fetch(`${GITHUB_API}/repos/${repoSlug}/issues/${issueNumber}`, {
@@ -107,7 +111,8 @@ export async function getNodeId(issueNumber: number | string, repo?: string): Pr
     const text = await res.text()
     throw new GitHubApiError(`Failed to get node ID for #${issueNumber} (${res.status}): ${text}`, res.status)
   }
-  const data = (await res.json()) as { node_id: string }
+  const data = (await res.json()) as { node_id: string; pull_request?: unknown }
+  if (data.pull_request) throw new GitHubApiError(`${repoSlug}#${issueNumber} is a pull request, not an issue`)
   return data.node_id
 }
 

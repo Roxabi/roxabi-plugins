@@ -2,7 +2,7 @@
 
 ## 0.21.24 (unreleased)
 
-- Bundle issue-triage 0.4.7: κ rounds an exact half up to its tier, so a score of 3.5 is F-lite, not S (2026-11-28-R030).
+- Bundle issue-triage 0.4.7: κ rounds an exact half up to its tier, so a score of 3.5 is F-lite, not S (2026-11-28-R030), and `getNodeId` refuses a pull request (2026-11-28-R004).
 
 ## 0.21.23 (unreleased)
 
