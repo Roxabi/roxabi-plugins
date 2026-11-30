@@ -276,7 +276,11 @@ describe('issue-triage/create > relations are parsed and bound before the issue 
       ['--parent', '50', '--blocked-by', '10,abc'],
       'Error: Invalid issue reference "abc" for --blocked-by',
     ],
-    ['a ref without a number', ['--add-child', 'Roxabi/lyra#'], 'Error: Invalid issue reference "Roxabi/lyra#" for --add-child'],
+    [
+      'a ref without a number',
+      ['--add-child', 'Roxabi/lyra#'],
+      'Error: Invalid issue reference "Roxabi/lyra#" for --add-child',
+    ],
     ['a delimiter-only list', ['--blocks', ' , '], 'Error: --blocks did not resolve to an issue reference'],
     ['two parents', ['--parent', '50,51'], 'Error: --parent takes exactly one issue reference'],
   ])('refuses %s with exit 1 before any lookup or write', async (_case, relation, message) => {
@@ -312,7 +316,10 @@ describe('issue-triage/create > relations are parsed and bound before the issue 
       'Roxabi/voiceCLI#94',
     ])
     const created = mockCreateGitHubIssue.mock.invocationCallOrder[0]
-    const lookups = mockGetNodeId.mock.calls.map(([num], i) => [num, mockGetNodeId.mock.invocationCallOrder[i] < created])
+    const lookups = mockGetNodeId.mock.calls.map(([num], i) => [
+      num,
+      mockGetNodeId.mock.invocationCallOrder[i] < created,
+    ])
     expect(lookups).toEqual([
       [50, true],
       [60, true],
