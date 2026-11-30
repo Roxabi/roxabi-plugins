@@ -83,8 +83,10 @@ a supervised service restarts in a loop.
 Each inventory reads, once, the `lib/*/site-packages/` of every venv under
 `${UV_TOOL_DIR:-${XDG_DATA_HOME:-~/.local/share}/uv/tools}` and under
 `$PIPX_HOME/venvs` (unset: both `~/.local/pipx/venvs` and
-`${XDG_DATA_HOME:-~/.local/share}/pipx/venvs`). It takes every path line of a
-`*.pth` file, joined to `site-packages` as Python does, and the `url` of every
+`${XDG_DATA_HOME:-~/.local/share}/pipx/venvs`). Like the tools, it expands a
+leading `~` in `PIPX_HOME` only and resolves `..` after any symlink before it.
+It takes the path lines Python loads from `*.pth` files (not dot-prefixed
+files, not paths that do not exist), and the `url` of every
 `*.dist-info/direct_url.json` marked `"dir_info": {"editable": true}`. An
 install depends on a row when the walk to its recorded path passes through a
 directory entry inside the row, before or after each symlink; `/wt/ab` is
@@ -96,10 +98,13 @@ the human inventory prints an `Editable install importing from this worktree`
 line per dependent under the row. Eligibility is unchanged, but removal requires
 `--ack-editable-installs "<path>"` in safe and force mode and for orphan shells,
 and the executor names the dependents it leaves broken. The token binds the
-dependents, so one that appears or vanishes stales the selection. An unreadable
-directory or record, a malformed `direct_url.json` or a path that cannot be
-walked keeps every row (`editable-install inspection incomplete`) and is
-reported as an `editable-installs` error.
+dependents, so one that appears or vanishes stales the selection, and the
+executor scans again just before removing: a dependent that changed during its
+inspection refuses the removal. An unreadable directory, a record that is not a
+regular file, a malformed `direct_url.json` or an editable one without a file
+URL, or a path that cannot be walked is reported as an `editable-installs` error
+and keeps every row (`editable-install inspection incomplete`) in every
+repository until it is repaired: no row can be cleared without a complete scan.
 
 The skill never reinstalls, rewrites or removes anything in those venvs. It does
 not see other dependents: project `.venv`s, `pip install --user`, system or

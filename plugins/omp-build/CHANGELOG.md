@@ -2,7 +2,7 @@
 
 ## 0.21.25 (unreleased)
 
-- `cleanup` detects editable installs outside a worktree that import from it (#1058): `uv tool` and pipx venvs, through `*.pth` path lines and editable `direct_url.json` records, symlinks followed both ways. The inventory row names each dependent; removal, safe or forced, requires `--ack-editable-installs <path>`, and the executor names the installs it leaves unable to import. An unreadable or malformed record keeps every row. Detection only: the dependent environments are never modified. Rows no editable install targets are unchanged.
+- `cleanup` detects editable installs outside a worktree that import from it (#1058): `uv tool` and pipx venvs, through the `*.pth` path lines Python loads and editable `direct_url.json` records, symlinks followed both ways. The inventory row names each dependent; removal, safe or forced, requires `--ack-editable-installs <path>`, the executor scans again just before removing, and it names the installs it leaves unable to import. An unreadable, non-regular or malformed record keeps every row until it is repaired. Detection only: the dependent environments are never modified. Rows no editable install targets are unchanged.
 
 ## 0.21.24 (unreleased)
 

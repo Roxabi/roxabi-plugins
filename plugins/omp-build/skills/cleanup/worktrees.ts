@@ -2,7 +2,7 @@
 import { rmdirSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import { mountPointsWithin } from './worktree-artifact-trees'
-import { describeEditableInstall } from './worktree-editable-installs'
+import { describeEditableInstall, recheckEditableInstalls } from './worktree-editable-installs'
 import { applyUsage } from './worktree-inspection'
 import { inventory } from './worktree-inventory'
 import { render } from './worktree-render'
@@ -192,6 +192,7 @@ function removeTarget(options: Options, report: Report): Row {
     if (row.activity === 'active') throw new Error('target is protected: used by a same-user process')
   }
   checkAcknowledgments(options, row)
+  recheckEditableInstalls(row)
   // Mount topology can change after inventory; Git's recursive removal would cross a new mount.
   if ((row.removalMode === 'force' || row.requiresArtifactConfirmation) && mountPointsWithin(row.path).length)
     throw new Error('a mount point is at or below the worktree; removal refused')

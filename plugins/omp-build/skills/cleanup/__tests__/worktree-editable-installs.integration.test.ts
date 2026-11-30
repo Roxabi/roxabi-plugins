@@ -1,5 +1,14 @@
-import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -66,10 +75,10 @@ function directUrl(base: string, tool: string, dist: string, url: string, editab
   return write(sitePackages(base, tool), `${dist}.dist-info/direct_url.json`, JSON.stringify(record))
 }
 
-function command(args: string[], json = true) {
+function command(args: string[], json = true, env: NodeJS.ProcessEnv = {}) {
   return spawnSync('bun', [CLI, ...args, ...(json ? ['--json'] : [])], {
     cwd: root,
-    env: { ...FIXTURE_ENV, HOME: home, UV_TOOL_DIR: uvTools(), PIPX_HOME: path.join(root, 'pipx') },
+    env: { ...FIXTURE_ENV, HOME: home, UV_TOOL_DIR: uvTools(), PIPX_HOME: path.join(root, 'pipx'), ...env },
     encoding: 'utf8',
   })
 }
@@ -99,11 +108,11 @@ function textBlock(target: string): string[] {
   return block
 }
 
-function remove(target: string, entry: Row, extra: string[] = [], force = false) {
+function remove(target: string, entry: Row, extra: string[] = [], force = false, env: NodeJS.ProcessEnv = {}) {
   const args = ['remove', ...(force ? ['--force'] : []), '--repo', repo, '--path', target]
   args.push('--expect', entry.token, '--confirm', target)
   if (entry.requiresUsageConfirmation) args.push('--ack-unknown-usage', target)
-  return command([...args, ...extra])
+  return command([...args, ...extra], true, env)
 }
 
 const ack = (target: string) => ['--ack-editable-installs', target]
@@ -151,9 +160,28 @@ describe('editable installs importing from a worktree', () => {
     expect(entry.eligible).toBe(true)
   })
 
+  it('reads the uv and pipx roots the tools use: `..` after a symlink and a leading `~`', () => {
+    const target = setup()
+    // uv keeps `hop/..` unnormalized, so the kernel follows `hop` first and reaches deep/uv-real, not uv-real.
+    mkdirSync(path.join(root, 'deep', 'x'), { recursive: true })
+    symlinkSync(path.join(root, 'deep', 'x'), path.join(root, 'hop'))
+    const uv = pth(path.join(root, 'deep', 'uv-real'), 'dotted', '_editable_impl_dotted.pth', [`${target}/src`])
+    pth(path.join(root, 'uv-real'), 'decoy', '_editable_impl_decoy.pth', [`${target}/src`])
+    const pipx = pth(path.join(home, 'pipx-home', 'venvs'), 'tilde', '_editable_impl_tilde.pth', [`${target}/src`])
+    const env = { UV_TOOL_DIR: `${root}/hop/../uv-real`, PIPX_HOME: '~/pipx-home' }
+    const result = command(['inventory', '--repo', repo], true, env)
+    expect(result.status, result.stderr).toBe(0)
+    const entry = (JSON.parse(result.stdout) as Report).worktrees.find((item) => item.path === target)
+    expect(entry?.editableInstalls).toEqual([
+      { manager: 'uv tool', name: 'dotted', source: uv, target: `${target}/src` },
+      { manager: 'pipx', name: 'tilde', source: pipx, target: `${target}/src` },
+    ])
+  })
+
   it('changes nothing for a worktree that editable installs outside it do not target', () => {
     const target = setup()
     mkdirSync(path.join(root, 'elsewhere', 'src'), { recursive: true })
+    mkdirSync(`${target}b/src`, { recursive: true })
     pth(uvTools(), 'other', '_editable_impl_other.pth', [path.join(root, 'elsewhere', 'src')])
     // A sibling whose path merely starts with the worktree path is outside it.
     pth(uvTools(), 'sibling', '_editable_impl_sibling.pth', [`${target}b/src`])
@@ -172,11 +200,25 @@ describe('editable installs importing from a worktree', () => {
     expect(JSON.parse(removed.stdout)).toEqual({ removed: target })
   })
 
+  it('ignores .pth entries Python does not load: hidden files and missing paths', () => {
+    const target = setup()
+    pth(uvTools(), 'hidden', '.backup.pth', [`${target}/src`])
+    pth(uvTools(), 'stale', '_editable_impl_stale.pth', [`${target}/missing`])
+    const entry = row(target)
+    expect(entry.editableInstalls).toEqual([])
+    expect(entry.requiresEditableInstallConfirmation).toBe(false)
+  })
+
   it('matches a recorded path that reaches the worktree through a symlink, or leaves it through one', () => {
     const target = setup()
     const alias = path.join(root, 'alias')
     symlinkSync(target, alias)
     const entering = pth(uvTools(), 'aliased', '_editable_impl_aliased.pth', [`${alias}/src`])
+    // `via -> bridge/../src` reaches <worktree>/src: the kernel follows `bridge` before applying `..`. The payload is a
+    // literal string; path.join would collapse it to `src`.
+    symlinkSync(path.join(target, 'src'), path.join(root, 'bridge'))
+    symlinkSync('bridge/../src', path.join(root, 'via'))
+    const bridged = pth(uvTools(), 'bridged', '_editable_impl_bridged.pth', [path.join(root, 'via')])
     mkdirSync(path.join(root, 'elsewhere', 'pkg'), { recursive: true })
     symlinkSync(path.join(root, 'elsewhere'), path.join(target, 'vendored'))
     const leaving = pth(uvTools(), 'vendored', '_editable_impl_vendored.pth', [`${target}/vendored/pkg`])
@@ -184,6 +226,7 @@ describe('editable installs importing from a worktree', () => {
     const entry = inventory.worktrees.find((item) => item.path === target)
     expect(entry?.editableInstalls).toEqual([
       { manager: 'uv tool', name: 'aliased', source: entering, target: `${alias}/src` },
+      { manager: 'uv tool', name: 'bridged', source: bridged, target: path.join(root, 'via') },
       { manager: 'uv tool', name: 'vendored', source: leaving, target: `${target}/vendored/pkg` },
     ])
   })
@@ -205,17 +248,77 @@ describe('editable installs importing from a worktree', () => {
     expect(existsSync(target)).toBe(false)
   })
 
-  it('keeps every worktree when an editable-install record cannot be read', () => {
+  it('keeps every worktree when an editable-install record is unreadable, malformed or not a file', () => {
     const target = setup()
     const broken = write(sitePackages(uvTools(), 'broken'), 'broken-0.1.0.dist-info/direct_url.json', '{')
+    const record = JSON.stringify({ dir_info: { editable: true } })
+    const noUrl = write(sitePackages(uvTools(), 'nourl'), 'nourl-0.1.0.dist-info/direct_url.json', record)
+    // With no writer, a blocking read of this FIFO would hang the inventory.
+    const fifo = path.join(sitePackages(uvTools(), 'fifo'), 'stuck.pth')
+    mkdirSync(path.dirname(fifo), { recursive: true })
+    execFileSync('mkfifo', [fifo])
     const result = command(['inventory', '--repo', repo])
     expect(result.status).toBe(1)
     const parsed = JSON.parse(result.stdout) as Report
-    expect(parsed.errors).toEqual([{ path: broken, message: expect.any(String), scope: 'editable-installs' }])
+    expect(parsed.errors.map((error) => [error.path, error.scope])).toEqual([
+      [broken, 'editable-installs'],
+      [fifo, 'editable-installs'],
+      [noUrl, 'editable-installs'],
+    ])
     const entry = parsed.worktrees.find((item) => item.path === target) as Row
     expect(entry.eligible).toBe(false)
     expect(entry.reasons).toContain('editable-install inspection incomplete')
-    expect(remove(target, entry, ack(target)).status).not.toBe(0)
+    const refused = remove(target, entry)
+    expect(refused.status).not.toBe(0)
+    expect(JSON.parse(refused.stdout).error).toContain('editable-install inspection incomplete')
     expect(existsSync(target)).toBe(true)
+  })
+
+  it('stales the selection when another dependent appears after inventory', () => {
+    const target = setup()
+    pth(uvTools(), 'demo', '_editable_impl_demo.pth', [`${target}/src`])
+    const entry = row(target)
+    pth(uvTools(), 'late', '_editable_impl_late.pth', [`${target}/src`])
+    const refused = remove(target, entry, ack(target))
+    expect(refused.status).not.toBe(0)
+    expect(JSON.parse(refused.stdout).error).toContain('inventory token is stale')
+    expect(existsSync(target)).toBe(true)
+  })
+
+  it('refuses when a dependent appears while removal inspects the worktree', () => {
+    const target = setup()
+    const late = path.join(sitePackages(uvTools(), 'late'), '_editable_impl_late.pth')
+    mkdirSync(path.dirname(late), { recursive: true })
+    const entry = row(target)
+    expect(entry.requiresEditableInstallConfirmation).toBe(false)
+    // A git wrapper publishes the install once removal has scanned the venvs and lists the worktrees.
+    const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim()
+    const bin = path.join(root, 'bin')
+    const script = `#!/bin/sh\ncase " $* " in *" worktree list "*) printf '%s\\n' "$LATE_TARGET" > "$LATE_PTH" ;; esac\n`
+    write(bin, 'git', `${script}exec ${JSON.stringify(realGit)} "$@"\n`)
+    chmodSync(path.join(bin, 'git'), 0o755)
+    const env = { PATH: `${bin}:${process.env.PATH}`, LATE_PTH: late, LATE_TARGET: `${target}/src` }
+    const refused = remove(target, entry, [], false, env)
+    expect(refused.status).not.toBe(0)
+    expect(JSON.parse(refused.stdout).error).toContain('editable installs changed during removal')
+    expect(existsSync(late)).toBe(true)
+    expect(existsSync(target)).toBe(true)
+  })
+
+  it('requires the acknowledgment to remove an empty orphan shell an install targets', () => {
+    setup()
+    const shell = path.join(home, '.omp', 'wt', 'repo', 'shell')
+    mkdirSync(shell, { recursive: true })
+    const source = directUrl(uvTools(), 'demo', 'demo-0.1.0', pathToFileURL(shell).href, true)
+    const install = { manager: 'uv tool', name: 'demo', source, target: shell }
+    const entry = row(shell)
+    expect(entry.eligible).toBe(true)
+    expect(entry.editableInstalls).toEqual([install])
+    expect(remove(shell, entry).status).not.toBe(0)
+    expect(existsSync(shell)).toBe(true)
+    const removed = remove(shell, entry, ack(shell))
+    expect(removed.status, removed.stderr || removed.stdout).toBe(0)
+    expect(JSON.parse(removed.stdout)).toEqual({ removed: shell, editableInstalls: [install] })
+    expect(existsSync(shell)).toBe(false)
   })
 })
