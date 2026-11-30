@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -169,7 +170,7 @@ describe('editable installs importing from a worktree', () => {
     expect(entry.eligible).toBe(true)
   })
 
-  it('reads the uv and pipx roots the tools use: `..` after a symlink and a leading `~`', () => {
+  it('reads the uv and pipx roots the tools use: `..` after a symlink, a leading `~`, the global home', () => {
     const target = setup()
     // uv keeps `hop/..` unnormalized, so the kernel follows `hop` first and reaches deep/uv-real, not uv-real.
     mkdirSync(path.join(root, 'deep', 'x'), { recursive: true })
@@ -177,13 +178,15 @@ describe('editable installs importing from a worktree', () => {
     const uv = pth(path.join(root, 'deep', 'uv-real'), 'dotted', '_editable_impl_dotted.pth', [`${target}/src`])
     pth(path.join(root, 'uv-real'), 'decoy', '_editable_impl_decoy.pth', [`${target}/src`])
     const pipx = pth(path.join(home, 'pipx-home', 'venvs'), 'tilde', '_editable_impl_tilde.pth', [`${target}/src`])
-    const env = { UV_TOOL_DIR: `${root}/hop/../uv-real`, PIPX_HOME: '~/pipx-home' }
+    const global = pth(path.join(root, 'global', 'venvs'), 'shared', '_editable_impl_shared.pth', [`${target}/src`])
+    const env = { UV_TOOL_DIR: `${root}/hop/../uv-real`, PIPX_HOME: '~/pipx-home', PIPX_GLOBAL_HOME: `${root}/global` }
     const result = command(['inventory', '--repo', repo], true, env)
     expect(result.status, result.stderr).toBe(0)
     const entry = (JSON.parse(result.stdout) as Report).worktrees.find((item) => item.path === target)
     expect(entry?.editableInstalls).toEqual([
       { manager: 'uv tool', name: 'dotted', source: uv, target: `${target}/src` },
       { manager: 'pipx', name: 'tilde', source: pipx, target: `${target}/src` },
+      { manager: 'pipx', name: 'shared', source: global, target: `${target}/src` },
     ])
   })
 
@@ -211,13 +214,15 @@ describe('editable installs importing from a worktree', () => {
 
   it('ignores what Python does not load from an outside venv', () => {
     const target = setup()
-    pth(uvTools(), 'hidden', '.backup.pth', [`${target}/src`])
     pth(uvTools(), 'stale', '_editable_impl_stale.pth', [`${target}/missing`])
+    // A whitespace run inside a long line must not make right-stripping quadratic: a backtracking strip outlasts the
+    // subprocess bound on a line this long, while a linear one takes milliseconds.
+    pth(uvTools(), 'long', '_long.pth', [`/x${' '.repeat(1_000_000)}y`])
     // uv skips dot-prefixed names, and Python treats no directory without pyvenv.cfg as a venv.
     write(venv(uvTools(), '.retired'), 'broken-0.1.0.dist-info/direct_url.json', '{')
     pth(uvTools(), 'plain', '_editable_impl_plain.pth', [`${target}/src`])
     rmSync(path.join(uvTools(), 'plain', 'pyvenv.cfg'))
-    // A venv inside the worktree is removed with it.
+    // A venv physically inside the worktree is removed with it.
     pth(path.join(target, '.pipx', 'venvs'), 'inner', 'pipx_shared.pth', [`${target}/src`])
     const result = command(['inventory', '--repo', repo], true, { PIPX_HOME: path.join(target, '.pipx') })
     expect(result.status, result.stderr).toBe(0)
@@ -226,6 +231,26 @@ describe('editable installs importing from a worktree', () => {
     const entry = parsed.worktrees.find((item) => item.path === target) as Row
     expect(entry.editableInstalls).toEqual([])
     expect(entry.requiresEditableInstallConfirmation).toBe(false)
+  })
+
+  it('counts the .pth lines any CPython release loads, in a venv marked beside its interpreter too', () => {
+    const target = setup()
+    // Releases before the hidden-file rule read dot-prefixed files.
+    const hidden = pth(uvTools(), 'hidden', '.legacy.pth', [`${target}/src`])
+    // 3.13+ splits at U+2028 (str.splitlines()); older releases read the line whole.
+    const split = pth(uvTools(), 'split', '_split.pth', [`/nonexistent\u2028${target}/src`])
+    const whole = path.join(root, 'a\u2028b')
+    symlinkSync(path.join(target, 'src'), whole)
+    const unsplit = pth(uvTools(), 'unsplit', '_unsplit.pth', [whole])
+    const marked = pth(uvTools(), 'marked', '_marked.pth', [`${target}/src`])
+    mkdirSync(path.join(uvTools(), 'marked', 'bin'))
+    renameSync(path.join(uvTools(), 'marked', 'pyvenv.cfg'), path.join(uvTools(), 'marked', 'bin', 'pyvenv.cfg'))
+    expect(row(target).editableInstalls).toEqual([
+      { manager: 'uv tool', name: 'hidden', source: hidden, target: `${target}/src` },
+      { manager: 'uv tool', name: 'marked', source: marked, target: `${target}/src` },
+      { manager: 'uv tool', name: 'split', source: split, target: `${target}/src` },
+      { manager: 'uv tool', name: 'unsplit', source: unsplit, target: whole },
+    ])
   })
 
   it('joins a relative .pth line to site-packages as Python names it through a symlinked root', () => {
@@ -242,6 +267,29 @@ describe('editable installs importing from a worktree', () => {
     expect(result.status, result.stderr).toBe(0)
     const entry = (JSON.parse(result.stdout) as Report).worktrees.find((item) => item.path === target)
     expect(entry?.editableInstalls).toEqual([{ manager: 'uv tool', name: 'rel', source, target: `${target}/src` }])
+  })
+
+  it('keeps a dependent whose venv the worktree only names through a symlink', () => {
+    const target = setup()
+    const store = path.join(root, 'store-out')
+    mkdirSync(store)
+    const link = path.join(target, 'tools-link')
+    symlinkSync(store, link)
+    pth(link, 'outside', '_editable_impl_outside.pth', [`${target}/src`])
+    const source = path.join(store, 'outside', 'lib', 'python3.12', 'site-packages', '_editable_impl_outside.pth')
+    const result = command(['inventory', '--repo', repo], true, { UV_TOOL_DIR: link })
+    expect(result.status, result.stderr).toBe(0)
+    const entry = (JSON.parse(result.stdout) as Report).worktrees.find((item) => item.path === target)
+    expect(entry?.editableInstalls).toEqual([{ manager: 'uv tool', name: 'outside', source, target: `${target}/src` }])
+  })
+
+  it('escapes control characters in human diagnostics', () => {
+    setup()
+    const broken = write(venv(uvTools(), 'bad\nline'), 'bad-0.1.0.dist-info/direct_url.json', '{')
+    const result = command(['inventory', '--repo', repo], false)
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain(broken.replace('\n', '\\u000a'))
+    expect(result.stderr).not.toContain('bad\nline')
   })
 
   it('reports a PIPX_HOME whose home directory cannot be determined', () => {
@@ -307,6 +355,8 @@ describe('editable installs importing from a worktree', () => {
     const dangling = path.join(venv(uvTools(), 'dangling'), 'dangling-0.1.0.dist-info', 'direct_url.json')
     mkdirSync(path.dirname(dangling))
     symlinkSync(path.join(root, 'nowhere.json'), dangling)
+    // PEP 610 requires `url` and one origin object; an import hook in a .pth can still load the project.
+    const empty = record('empty', '{}')
     // With no writer, a blocking read of this FIFO would hang the inventory.
     const fifo = path.join(venv(uvTools(), 'fifo'), 'stuck.pth')
     execFileSync('mkfifo', [fifo])
@@ -319,7 +369,7 @@ describe('editable installs importing from a worktree', () => {
     const result = command(['inventory', '--repo', repo])
     expect(result.status).toBe(1)
     const parsed = JSON.parse(result.stdout) as Report
-    const paths = [broken, dangling, fifo, latin, noUrl, relative, shape, flag]
+    const paths = [broken, dangling, empty, fifo, latin, noUrl, relative, shape, flag]
     expect(parsed.errors.map((error) => [error.path, error.scope])).toEqual(
       paths.map((item) => [item, 'editable-installs']),
     )

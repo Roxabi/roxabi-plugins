@@ -6,7 +6,7 @@ import { describeEditableInstall, recheckEditableInstalls } from './worktree-edi
 import { applyUsage } from './worktree-inspection'
 import { inventory } from './worktree-inventory'
 import { render } from './worktree-render'
-import { git, message, type Options, type RemovalMode, type Report, type Row } from './worktree-shared'
+import { git, message, type Options, printable, type RemovalMode, type Report, type Row } from './worktree-shared'
 
 function applyValue(options: Options, key: string, value: string) {
   switch (key) {
@@ -243,8 +243,8 @@ function main() {
   } catch (e) {
     if (options.json) console.log(JSON.stringify({ error: message(e), errors: report.errors }))
     else {
-      console.error(message(e))
-      for (const error of report.errors) console.error(`${error.path}: ${error.message}`)
+      console.error(printable(message(e)))
+      for (const error of report.errors) console.error(printable(`${error.path}: ${error.message}`))
     }
     process.exitCode = 1
   }

@@ -685,11 +685,11 @@ and kind, so an entry that appears or vanishes stales the selection. Ignore
 rules are never edited to unlock a row.
 
 Every inventory also reads the `site-packages` of each `uv tool` and pipx venv
-(`UV_TOOL_DIR`, `PIPX_HOME` or their XDG defaults, resolved as the tools do):
-the `*.pth` path lines CPython loads and editable `direct_url.json` records. A
-row whose directory one of those recorded paths walks into, before or after a
-symlink, from a venv outside the row, lists each dependent in
-`editableInstalls`; its removal, safe or forced, requires
+(`UV_TOOL_DIR`, `PIPX_HOME`, `PIPX_GLOBAL_HOME` or their defaults, resolved as
+the tools do): the `*.pth` path lines CPython loads and editable
+`direct_url.json` records. A row whose directory one of those recorded paths
+walks into, before or after a symlink, from a venv physically outside the row,
+lists each dependent in `editableInstalls`; its removal, safe or forced, requires
 `--ack-editable-installs <path>`, and the executor names the installs it leaves
 unable to import. The token binds the dependents, and the executor scans again
 just before Git removes the worktree; nothing locks the venvs against a

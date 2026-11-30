@@ -1,5 +1,5 @@
 import { describeEditableInstall } from './worktree-editable-installs'
-import type { ArtifactKind, Options, Report, Row } from './worktree-shared'
+import { type ArtifactKind, type Options, printable, type Report, type Row } from './worktree-shared'
 
 function renderUsageWarnings(rows: Row[]) {
   const processes = new Map<string, { name: string; observations: Set<string> }>()
@@ -105,7 +105,7 @@ function render(report: Report, options: Options) {
     `Discovery excludes directories: ${report.discoveryExclusions.directoryNames.join(', ')}; symlinks are not followed`,
   )
   console.log('Removal tokens are reported only by inventory --json')
-  for (const error of report.errors) console.error(`${error.path}: ${error.message}`)
+  for (const error of report.errors) console.error(printable(`${error.path}: ${error.message}`))
 }
 
 export { render }

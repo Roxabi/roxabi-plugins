@@ -90,6 +90,9 @@ const excludedDirectories = [
 const inside = (parent: string, child: string) =>
   child === parent || child.startsWith(parent === sep ? sep : parent + sep)
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
+// Human output escapes control characters, so a recorded path or message cannot forge lines or terminal sequences.
+const printable = (text: string) =>
+  text.replace(/\p{Cc}/gu, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
 function command(cmd: string, args: string[], cwd: string): string {
   const result = spawnSync(cmd, args, { cwd, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
   if (result.error || result.status !== 0)
@@ -104,4 +107,4 @@ function canonical(path: string) {
 }
 
 export type { ArtifactKind, Changes, EditableInstall, IgnoredEntry, LocalEntry, Options, RemovalMode, Report, Row }
-export { canonical, command, excludedDirectories, git, inside, message, scanner }
+export { canonical, command, excludedDirectories, git, inside, message, printable, scanner }

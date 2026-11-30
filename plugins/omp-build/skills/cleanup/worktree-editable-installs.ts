@@ -17,25 +17,22 @@ import { fileURLToPath } from 'node:url'
 import { command, type EditableInstall, inside, message, type Row } from './worktree-shared'
 
 type Manager = EditableInstall['manager']
-// One recorded import path of an editable install: every directory entry an import walks through to reach it, and
-// the venv's directory, physical and as Python names it.
-type Reference = { install: EditableInstall; traversed: string[]; venv: string[] }
+// One recorded import path of an editable install: every directory entry an import walks through to reach it, and the
+// physical directory of its venv.
+type Reference = { install: EditableInstall; traversed: string[]; venv: string }
 type EditableScan = { references: Reference[]; errors: { path: string; message: string }[] }
 type Root = { manager: Manager; root: string }
 // One site-packages directory: the physical path read, and the spellings relative `.pth` lines are joined to.
-type Site = { owner: Pick<EditableInstall, 'manager' | 'name'>; venv: string[]; physical: string; sites: string[] }
+type Site = { owner: Pick<EditableInstall, 'manager' | 'name'>; venv: string; physical: string; sites: string[] }
 
 const absent = (e: unknown) => ['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '')
-// Messages can quote recorded paths; escaped control characters cannot forge lines in the human output.
-const note = (e: unknown) =>
-  message(e).replace(/\p{Cc}/gu, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
 const utf8 = new TextDecoder('utf-8', { fatal: true })
-// CPython's str.isspace() and str.splitlines() sets, which differ from JavaScript's `\s` and line terminators.
-const PY_SPACE = '[\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]'
-const PY_BLANK = new RegExp(`^${PY_SPACE}*$`)
-const PY_TRAILING = new RegExp(`${PY_SPACE}+$`)
+// CPython's str.isspace() characters, and the line boundaries of str.splitlines() (3.13+) and of text-mode reads.
+// biome-ignore lint/suspicious/noControlCharactersInRegex: \x1c-\x1f are whitespace for str.isspace().
+const PY_SPACE = /[\t-\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/
 // biome-ignore lint/suspicious/noControlCharactersInRegex: \x1c-\x1e are line boundaries for str.splitlines().
-const PY_LINES = /\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/
+const SPLITLINES = /\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/
+const TEXT_LINES = /\r\n|\r|\n/
 
 // pipx expands `~` and `~user` as Python's expanduser does: $HOME, or the account database. An unknown user is an
 // error, as it is for pipx.
@@ -50,7 +47,8 @@ function expandUser(path: string, home: string): string {
 
 // Venv roots as uv and pipx choose them on Linux, kept unnormalized: both make a relative override absolute without
 // collapsing `..`, so the scan resolves them as the kernel does. pipx keeps using a legacy ~/.local/pipx home when it
-// exists, so both of its defaults are read unless PIPX_HOME chooses one.
+// exists, so both of its defaults are read unless PIPX_HOME chooses one; `pipx install --global` venvs live under
+// PIPX_GLOBAL_HOME. A self-managed pipx that recovers an unexported custom home from its own venv is not followed.
 function toolRoots(scan: EditableScan): Root[] {
   const home = homedir()
   const xdg = process.env.XDG_DATA_HOME
@@ -58,13 +56,17 @@ function toolRoots(scan: EditableScan): Root[] {
   const absolute = (path: string) => (isAbsolute(path) ? path : `${process.cwd()}/${path}`)
   const uvDir = process.env.UV_TOOL_DIR
   const roots: Root[] = [{ manager: 'uv tool', root: uvDir ? absolute(uvDir) : `${data}/uv/tools` }]
-  const pipxDir = process.env.PIPX_HOME
-  try {
-    const homes = pipxDir ? [absolute(expandUser(pipxDir, home))] : [`${home}/.local/pipx`, `${data}/pipx`]
-    for (const pipx of homes) roots.push({ manager: 'pipx', root: `${pipx}/venvs` })
-  } catch (e) {
-    scan.errors.push({ path: pipxDir ?? '', message: note(e) })
+  const pipxHomes = (variable: string, defaults: string[]) => {
+    const value = process.env[variable]
+    try {
+      for (const pipx of value ? [absolute(expandUser(value, home))] : defaults)
+        roots.push({ manager: 'pipx', root: `${pipx}/venvs` })
+    } catch (e) {
+      scan.errors.push({ path: value ?? '', message: message(e) })
+    }
   }
+  pipxHomes('PIPX_HOME', [`${home}/.local/pipx`, `${data}/pipx`])
+  pipxHomes('PIPX_GLOBAL_HOME', ['/opt/pipx'])
   return roots
 }
 
@@ -110,14 +112,24 @@ function traversed(target: string): string[] {
   return entries
 }
 
-// CPython 3.12+ site.addpackage: skip comment and blank lines, execute `import` lines, and add every other line,
-// right-stripped and joined to the site-packages directory, when that path exists. Python joins relative lines to the
-// directory as its interpreter path names it, which a symlinked root makes differ from the physical one: both count.
+// str.rstrip() without a backtracking regex, so a long whitespace run inside a line stays linear.
+function rstrip(line: string): string {
+  let end = line.length
+  while (end > 0 && PY_SPACE.test(line[end - 1])) end--
+  return line.slice(0, end)
+}
+
+// The paths CPython's site.addpackage adds from a `.pth`, across releases: comment, blank and `import` lines are
+// skipped; every other line is right-stripped, joined to site-packages and kept when that path exists. 3.13+ splits
+// with str.splitlines(), older releases split text-mode lines, so both splittings count. Python joins a relative line
+// to site-packages as its interpreter path names it, which a symlinked root makes differ from the physical path: both
+// count.
 function pthTargets(text: string, sites: string[]): string[] {
   const targets = new Set<string>()
-  for (const line of text.split(PY_LINES)) {
-    if (line.startsWith('#') || PY_BLANK.test(line) || /^import[ \t]/.test(line)) continue
-    for (const site of sites) targets.add(resolve(site, line.replace(PY_TRAILING, '')))
+  for (const line of new Set([...text.split(SPLITLINES), ...text.split(TEXT_LINES)])) {
+    const path = rstrip(line)
+    if (line.startsWith('#') || !path || /^import[ \t]/.test(line)) continue
+    for (const site of sites) targets.add(resolve(site, path))
   }
   return [...targets].filter((target) => existsSync(target))
 }
@@ -125,18 +137,19 @@ function pthTargets(text: string, sites: string[]): string[] {
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
-// PEP 610: a JSON object whose optional `dir_info.editable` Boolean marks an editable install of the project at `url`,
-// an absolute file URL. Any other shape is malformed, so it cannot clear a row.
+// PEP 610: a JSON object with a string `url` and exactly one of vcs_info, archive_info and dir_info. A `dir_info` whose
+// `editable` Boolean is true marks an editable install of the project at `url`, an absolute file URL. Any other shape
+// is malformed, so it cannot clear a row.
 function directUrlTargets(text: string): string[] {
   const record: unknown = JSON.parse(text)
-  if (!isObject(record)) throw new Error('direct_url.json is not a JSON object')
+  const kinds = isObject(record) ? ['vcs_info', 'archive_info', 'dir_info'].filter((key) => key in record) : []
+  if (!isObject(record) || typeof record.url !== 'string' || kinds.length !== 1 || !isObject(record[kinds[0]]))
+    throw new Error('direct_url.json is not a PEP 610 record')
   const info = record.dir_info
-  if (info === undefined) return []
-  if (!isObject(info) || !['boolean', 'undefined'].includes(typeof info.editable))
-    throw new Error('direct_url.json has a malformed dir_info')
+  if (!isObject(info)) return []
+  if (!['boolean', 'undefined'].includes(typeof info.editable)) throw new Error('dir_info.editable is not a Boolean')
   if (!info.editable) return []
-  if (typeof record.url !== 'string' || !/^file:(\/\/[^/]*)?\//.test(record.url))
-    throw new Error('editable install record has no absolute file URL')
+  if (!/^file:(\/\/[^/]*)?\//.test(record.url)) throw new Error('editable install record has no absolute file URL')
   return [fileURLToPath(record.url)]
 }
 
@@ -161,9 +174,9 @@ function readRecord(path: string, pth: boolean): string | null {
   }
 }
 
+// Every `*.pth` counts, dot-prefixed ones included: CPython releases before the hidden-file rule load them too.
 function collectFile(scan: EditableScan, at: Site, file: string) {
-  // CPython's site.addsitedir reads only `*.pth` names that do not start with a dot.
-  const pth = file.endsWith('.pth') && !file.startsWith('.')
+  const pth = file.endsWith('.pth')
   if (!pth && !file.endsWith('.dist-info')) return
   const source = pth ? join(at.physical, file) : join(at.physical, file, 'direct_url.json')
   try {
@@ -172,7 +185,7 @@ function collectFile(scan: EditableScan, at: Site, file: string) {
     for (const target of pth ? pthTargets(text, at.sites) : directUrlTargets(text))
       scan.references.push({ install: { ...at.owner, source, target }, traversed: traversed(target), venv: at.venv })
   } catch (e) {
-    scan.errors.push({ path: source, message: note(e) })
+    scan.errors.push({ path: source, message: message(e) })
   }
 }
 
@@ -180,41 +193,55 @@ function entries(dir: string, scan: EditableScan): string[] {
   try {
     return readdirSync(dir).sort()
   } catch (e) {
-    if (!absent(e)) scan.errors.push({ path: dir, message: note(e) })
+    if (!absent(e)) scan.errors.push({ path: dir, message: message(e) })
     return []
   }
 }
 
-// A directory is a venv when Python treats it as one: it holds a pyvenv.cfg file. Dot-prefixed names are the tools'
-// bookkeeping (uv's .lock, .gitignore, .cache) and no distribution name starts with a dot.
+// Python treats a directory as a venv when pyvenv.cfg sits beside its interpreter's directory or inside it.
+function isVenv(dir: string): boolean {
+  return ['pyvenv.cfg', join('bin', 'pyvenv.cfg')].some((cfg) => {
+    try {
+      return statSync(join(dir, cfg)).isFile()
+    } catch (e) {
+      if (absent(e)) return false
+      throw e
+    }
+  })
+}
+
+// Dot-prefixed names are the tools' bookkeeping (uv's .lock, .gitignore, .cache); no distribution name starts with one.
 function scanVenv(scan: EditableScan, manager: Manager, root: { physical: string; raw: string }, name: string) {
   if (name.startsWith('.')) return
   const named = resolve(`${root.raw}/${name}`)
-  let physical: string
+  let venv: string
   try {
-    physical = realpathSync.native(join(root.physical, name))
-    if (!statSync(join(physical, 'pyvenv.cfg')).isFile()) return
+    venv = realpathSync.native(join(root.physical, name))
+    if (!isVenv(venv)) return
   } catch (e) {
-    if (!absent(e)) scan.errors.push({ path: join(root.physical, name), message: note(e) })
+    if (!absent(e)) scan.errors.push({ path: join(root.physical, name), message: message(e) })
     return
   }
-  const lib = join(physical, 'lib')
+  const lib = join(venv, 'lib')
   for (const python of entries(lib, scan)) {
     const site = join(lib, python, 'site-packages')
     const sites = [...new Set([site, join(named, 'lib', python, 'site-packages')])]
-    const at = { owner: { manager, name }, venv: [physical, named], physical: site, sites }
+    const at = { owner: { manager, name }, venv, physical: site, sites }
     for (const file of entries(site, scan)) collectFile(scan, at, file)
   }
 }
 
-function scanRoot(scan: EditableScan, { manager, root: raw }: Root) {
+// A root reached twice, such as a PIPX_HOME that is also the global home, is read once.
+function scanRoot(scan: EditableScan, { manager, root: raw }: Root, seen: Set<string>) {
   let physical: string
   try {
     physical = realpathSync.native(raw)
   } catch (e) {
-    if (!absent(e)) scan.errors.push({ path: raw, message: note(e) })
+    if (!absent(e)) scan.errors.push({ path: raw, message: message(e) })
     return
   }
+  if (seen.has(physical)) return
+  seen.add(physical)
   for (const name of entries(physical, scan)) scanVenv(scan, manager, { physical, raw }, name)
 }
 
@@ -222,15 +249,17 @@ function scanRoot(scan: EditableScan, { manager, root: raw }: Root) {
 // and editable `direct_url.json` records. Detection only: nothing in those environments is ever written.
 function scanEditableInstalls(): EditableScan {
   const scan: EditableScan = { references: [], errors: [] }
-  for (const root of toolRoots(scan)) scanRoot(scan, root)
+  const seen = new Set<string>()
+  for (const root of toolRoots(scan)) scanRoot(scan, root, seen)
   return scan
 }
 
-// The installs whose import walk enters `path`, from venvs outside it; `/wt/a` never matches `/wt/ab`. A venv inside
-// the worktree is removed with it, under the worktree's own local-data checks.
+// The installs whose import walk enters `path`, from venvs physically outside it; `/wt/a` never matches `/wt/ab`. A
+// venv inside the worktree is removed with it, under the worktree's own local-data checks; one the worktree only names
+// through a symlink survives the removal and stays a dependent.
 function dependentsOf(path: string, scan: EditableScan): EditableInstall[] {
   return scan.references
-    .filter((ref) => !ref.venv.some((venv) => inside(path, venv)) && ref.traversed.some((entry) => inside(path, entry)))
+    .filter((ref) => !inside(path, ref.venv) && ref.traversed.some((entry) => inside(path, entry)))
     .map((ref) => ref.install)
 }
 

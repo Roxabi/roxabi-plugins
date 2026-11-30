@@ -81,19 +81,22 @@ loaded the code, but every new invocation fails with `ModuleNotFoundError`, and
 a supervised service restarts in a loop.
 
 Each inventory reads, once, the `lib/*/site-packages/` of every venv under
-`${UV_TOOL_DIR:-${XDG_DATA_HOME:-~/.local/share}/uv/tools}` and under
+`${UV_TOOL_DIR:-${XDG_DATA_HOME:-~/.local/share}/uv/tools}`, under
 `$PIPX_HOME/venvs` (unset: both `~/.local/pipx/venvs` and
-`${XDG_DATA_HOME:-~/.local/share}/pipx/venvs`). Like the tools, it expands `~`
-and `~user` in `PIPX_HOME` only and resolves `..` after any symlink before it. A
-venv is a directory with a `pyvenv.cfg` whose name does not start with a dot.
-It takes the path lines CPython 3.12+ loads from `*.pth` files (not
-dot-prefixed files, not paths that do not exist; a relative line is joined to
-`site-packages` both as the venv path names it and physically), and the `url`
-of every `*.dist-info/direct_url.json` marked `"dir_info": {"editable": true}`.
-An install depends on a row when the walk to its recorded path passes through a
+`${XDG_DATA_HOME:-~/.local/share}/pipx/venvs`) and under
+`${PIPX_GLOBAL_HOME:-/opt/pipx}/venvs` (`pipx install --global`). Like the
+tools, it expands `~` and `~user` in the pipx variables only and resolves `..`
+after any symlink before it. A venv is a directory whose name does not start
+with a dot and that holds `pyvenv.cfg` or `bin/pyvenv.cfg`. It takes every path
+line some CPython release loads from a `*.pth` file, dot-prefixed files
+included, split both as 3.13+ and as older releases split lines, and kept only
+when the path exists; a relative line is joined to `site-packages` both as the
+venv path names it and physically. It also takes the `url` of every PEP 610
+`*.dist-info/direct_url.json` marked `"dir_info": {"editable": true}`. An
+install depends on a row when the walk to its recorded path passes through a
 directory entry inside the row, before or after each symlink, and its venv lies
-outside the row; `/wt/ab` is outside `/wt/a`. Rows no install targets are
-unchanged.
+physically outside the row; `/wt/ab` is outside `/wt/a`. Rows no install targets
+are unchanged.
 
 The row lists each dependent in `editableInstalls` (`manager`, venv `name`,
 `source` file, recorded `target`) and sets `requiresEditableInstallConfirmation`;
@@ -108,17 +111,19 @@ stop `uv tool` and pipx installs while cleanup runs; one written while Git
 removes the worktree is not seen.
 
 An unreadable tool root, venv or `site-packages` directory, a `pyvenv.cfg` that
-cannot be checked, a `PIPX_HOME` whose `~user` has no home, a `.pth` that opens
-but is a FIFO or device or is not UTF-8 (one Python cannot open, or a directory,
-is skipped), a symlink loop, or a `direct_url.json` that is dangling, not a
-regular UTF-8 file, not a PEP 610 object, or editable without an absolute file
-URL is reported as an `editable-installs` error and keeps every row
+cannot be checked, a pipx home variable whose `~user` has no home, a `.pth` that
+opens but is a FIFO or device or is not UTF-8 (one Python cannot open, or a
+directory, is skipped), a symlink loop, or a `direct_url.json` that is dangling,
+not a regular UTF-8 file, not a PEP 610 record (a `url` string and exactly one
+origin object), or editable without an absolute file URL is reported as an
+`editable-installs` error and keeps every row
 (`editable-install inspection incomplete`) in every repository until it is
 repaired: no row can be cleared without a complete scan.
 
 The skill never reinstalls, rewrites or removes anything in those venvs. It does
 not see other dependents: project `.venv`s, `pip install --user`, system or
-conda site-packages, or `PYTHONPATH`.
+conda site-packages, `PYTHONPATH`, or the venvs of a self-managed pipx that
+recovers an unexported custom home from its own venv (export `PIPX_HOME`).
 
 ## Manual force mode
 
