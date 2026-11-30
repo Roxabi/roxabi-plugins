@@ -154,6 +154,9 @@ limits:
 - A `.pth` target reached through a symlink whose payload is not UTF-8, and a
   store or venv whose physical path is not UTF-8, are decoded lossily: such an
   install can be missed.
+- `lib/` and `lib64/` site-packages that share a device and inode are read once,
+  through `lib/`: a bind mount of one onto the other with a file overlaid in
+  one view only (`lib64/`) hides what only that view holds.
 - Other dependents are not seen: project `.venv`s, `pip install --user`, system
   or conda site-packages, `PYTHONPATH`, and the venvs of a self-managed pipx
   that recovers an unexported custom home from its own venv (export
