@@ -23,26 +23,7 @@ import { readFlagFile, requireFlagValue } from '../../shared/domain/cli-args'
 import { EXTENDED_ISSUE_TYPES, ISSUE_TYPE_NAMES } from '../../shared/domain/issue-types'
 import { formatRef, parseIssueRef } from '../../shared/domain/parse-issue-ref'
 import type { ParsedIssueRef } from '../../shared/domain/types'
-import { type LabelFlags, resolveLabelFlags, writeLabels } from './label-flags'
-
-const SET_FLAGS: Record<string, true> = {
-  '--size': true,
-  '--priority': true,
-  '--status': true,
-  '--lane': true,
-  '--type': true,
-  '--blocked-by': true,
-  '--blocks': true,
-  '--rm-blocked-by': true,
-  '--rm-blocks': true,
-  '--parent': true,
-  '--add-child': true,
-  '--rm-parent': true,
-  '--rm-child': true,
-  '--body': true,
-  '--body-file': true,
-  '--clear-body': true,
-}
+import { resolveLabelFlags, writeLabels } from './label-flags'
 
 interface SetOptions {
   issueNumber: number
@@ -89,86 +70,110 @@ function fail(message: string): never {
   process.exit(1)
 }
 
+/** Consumes a flag's operands after `args[i]` and returns the index of the last token it read. */
+type FlagHandler = (args: string[], i: number, opts: SetOptions) => number
+
+type ValueField =
+  | 'size'
+  | 'priority'
+  | 'status'
+  | 'lane'
+  | 'type'
+  | 'blockedBy'
+  | 'blocks'
+  | 'rmBlockedBy'
+  | 'rmBlocks'
+  | 'parent'
+  | 'addChild'
+  | 'rmChild'
+
+function valueFlag(flag: string, field: ValueField): [string, FlagHandler] {
+  return [
+    flag,
+    (args, i, opts) => {
+      opts[field] = requireFlagValue(args, i + 1, flag)
+      return i + 1
+    },
+  ]
+}
+
+/**
+ * Every `set` flag, registered once. Parsing dispatches on this map, and the
+ * body guards refuse exactly its keys as body text or a body path, so a new
+ * flag cannot be swallowed as an operand.
+ */
+const SET_FLAGS: ReadonlyMap<string, FlagHandler> = new Map<string, FlagHandler>([
+  valueFlag('--size', 'size'),
+  valueFlag('--priority', 'priority'),
+  valueFlag('--status', 'status'),
+  valueFlag('--lane', 'lane'),
+  valueFlag('--type', 'type'),
+  valueFlag('--blocked-by', 'blockedBy'),
+  valueFlag('--blocks', 'blocks'),
+  valueFlag('--rm-blocked-by', 'rmBlockedBy'),
+  valueFlag('--rm-blocks', 'rmBlocks'),
+  valueFlag('--parent', 'parent'),
+  valueFlag('--add-child', 'addChild'),
+  [
+    '--rm-parent',
+    (_args, i, opts) => {
+      opts.rmParent = true
+      return i
+    },
+  ],
+  valueFlag('--rm-child', 'rmChild'),
+  [
+    '--body',
+    (args, i, opts) => {
+      const value = requireFlagValue(args, i + 1, '--body')
+      if (SET_FLAGS.has(value)) {
+        fail(`Error: --body value looks like a flag (${value}); pass body text via --body-file`)
+      }
+      opts.body = value
+      opts.bodySet = true
+      return i + 1
+    },
+  ],
+  [
+    '--body-file',
+    (args, i, opts) => {
+      const path = args[i + 1]
+      if (path !== undefined && SET_FLAGS.has(path)) {
+        fail(`Error: --body-file value looks like a flag (${path})`)
+      }
+      opts.body = readFlagFile(args, i + 1, '--body-file')
+      opts.bodySet = true
+      return i + 1
+    },
+  ],
+  [
+    '--clear-body',
+    (_args, i, opts) => {
+      opts.clearBody = true
+      return i
+    },
+  ],
+])
+
 function parseArgs(args: string[]): SetOptions {
   const opts: SetOptions = { issueNumber: 0, rmParent: false, bodySet: false, clearBody: false }
 
   let i = 0
   while (i < args.length) {
     const arg = args[i]
-    switch (arg) {
-      case '--size':
-        opts.size = requireFlagValue(args, ++i, '--size')
-        break
-      case '--priority':
-        opts.priority = requireFlagValue(args, ++i, '--priority')
-        break
-      case '--status':
-        opts.status = requireFlagValue(args, ++i, '--status')
-        break
-      case '--lane':
-        opts.lane = requireFlagValue(args, ++i, '--lane')
-        break
-      case '--type':
-        opts.type = requireFlagValue(args, ++i, '--type')
-        break
-      case '--blocked-by':
-        opts.blockedBy = requireFlagValue(args, ++i, '--blocked-by')
-        break
-      case '--blocks':
-        opts.blocks = requireFlagValue(args, ++i, '--blocks')
-        break
-      case '--rm-blocked-by':
-        opts.rmBlockedBy = requireFlagValue(args, ++i, '--rm-blocked-by')
-        break
-      case '--rm-blocks':
-        opts.rmBlocks = requireFlagValue(args, ++i, '--rm-blocks')
-        break
-      case '--parent':
-        opts.parent = requireFlagValue(args, ++i, '--parent')
-        break
-      case '--add-child':
-        opts.addChild = requireFlagValue(args, ++i, '--add-child')
-        break
-      case '--rm-parent':
-        opts.rmParent = true
-        break
-      case '--rm-child':
-        opts.rmChild = requireFlagValue(args, ++i, '--rm-child')
-        break
-      case '--body': {
-        const value = requireFlagValue(args, ++i, '--body')
-        if (value in SET_FLAGS) {
-          fail(`Error: --body value looks like a flag (${value}); pass body text via --body-file`)
+    const handler = SET_FLAGS.get(arg)
+    if (handler) {
+      i = handler(args, i, opts)
+    } else if (!opts.issueNumber) {
+      if (/^\d+$/.test(arg)) {
+        opts.issueNumber = Number(arg)
+      } else {
+        const ref = parseIssueRef(arg)
+        if (ref) {
+          opts.issueNumber = ref.number
+          opts.subjectRepo = ref.repo
         }
-        opts.body = value
-        opts.bodySet = true
-        break
       }
-      case '--body-file': {
-        const path = args[i + 1]
-        if (path !== undefined && path in SET_FLAGS) {
-          fail(`Error: --body-file value looks like a flag (${path})`)
-        }
-        opts.body = readFlagFile(args, ++i, '--body-file')
-        opts.bodySet = true
-        break
-      }
-      case '--clear-body':
-        opts.clearBody = true
-        break
-      default:
-        if (!opts.issueNumber) {
-          if (/^\d+$/.test(arg)) {
-            opts.issueNumber = Number(arg)
-          } else {
-            const ref = parseIssueRef(arg)
-            if (ref) {
-              opts.issueNumber = ref.number
-              opts.subjectRepo = ref.repo
-            }
-          }
-        }
-        break
     }
     i++
   }
@@ -251,8 +256,7 @@ async function resolveWrites(issueNumber: number, opts: SetOptions, type: string
     !opts.subjectRepo || refs.some((ref) => !ref.repo) ? await lookup(async () => detectGitHubRepo()) : opts.subjectRepo
   const subjectRepo = opts.subjectRepo ?? defaultRepo
 
-  const applyType = Boolean(type && !opts.subjectRepo)
-  const typeId = applyType && type ? await lookup(() => resolveIssueTypeId(subjectRepo.split('/')[0], type)) : undefined
+  const typeId = type ? await lookup(() => resolveIssueTypeId(subjectRepo.split('/')[0], type)) : undefined
 
   let parentRef: ParsedIssueRef | null = null
   if (opts.rmParent) {
@@ -260,7 +264,7 @@ async function resolveWrites(issueNumber: number, opts: SetOptions, type: string
   }
 
   const needsSubject = Boolean(
-    applyType ||
+    type ||
       blockedBy.length ||
       blocks.length ||
       rmBlockedBy.length ||
@@ -295,10 +299,10 @@ async function resolveWrites(issueNumber: number, opts: SetOptions, type: string
   }
 }
 
-async function applyType(issueNumber: number, canonical: string, resolved: ResolvedWrites): Promise<void> {
+async function applyType(subject: string, canonical: string, resolved: ResolvedWrites): Promise<void> {
   if (!resolved.subjectNodeId || !resolved.typeId) fail('Error: internal: type was not resolved')
   await updateIssueIssueType(resolved.subjectNodeId, resolved.typeId)
-  console.log(`Type=${canonical} #${issueNumber}`)
+  console.log(`Type=${canonical} ${subject}`)
 }
 
 async function applyDependencies(issueNumber: number, opts: SetOptions, resolved: ResolvedWrites): Promise<void> {
@@ -409,26 +413,23 @@ export async function setIssue(args: string[]): Promise<void> {
   }
 
   // Local spelling first. A rejected value must not reach a lookup or a write.
-  if (opts.type && opts.subjectRepo) {
-    console.error(
-      `Warning: --type is not supported for cross-repo subjects (${opts.subjectRepo}#${opts.issueNumber}) — skipped`,
-    )
-  }
   const type = opts.type ? resolveType(opts.type) : undefined
+  const labels = resolveLabelFlags({ priority: opts.priority, size: opts.size, lane: opts.lane })
+  const subject = subjectStr(opts.issueNumber, opts.subjectRepo)
 
-  const resolvedLabels = resolveLabelFlags({ priority: opts.priority, size: opts.size, lane: opts.lane })
-  const crossRepoLabels = Boolean(opts.subjectRepo && (opts.priority || opts.size || opts.lane))
-  if (crossRepoLabels) {
-    console.error(
-      `Warning: --size/--priority/--lane label sync is not supported for cross-repo subjects (${opts.subjectRepo}#${opts.issueNumber}) — skipped`,
+  // Type and labels are written only for a bare number, in the resolved repository.
+  // A qualified subject asking for them is refused before any lookup or write:
+  // skipping them would report success for a tier or type that never changed.
+  if (opts.subjectRepo && (type || opts.size || opts.priority || opts.lane)) {
+    fail(
+      `Error: --type, --size, --priority and --lane are not supported for a qualified subject (${subject}) — run set with the bare number and GITHUB_REPO=${opts.subjectRepo}`,
     )
   }
-  const labels: LabelFlags = crossRepoLabels ? {} : resolvedLabels
 
   // Remote lookups that can reject. No mutation has run.
   const resolved = await resolveWrites(opts.issueNumber, opts, type)
 
-  if (type && !opts.subjectRepo) await applyType(opts.issueNumber, type, resolved)
+  if (type) await applyType(subject, type, resolved)
   const unwritten = await writeLabels(opts.issueNumber, labels, resolved.subjectRepo)
 
   try {
@@ -436,7 +437,7 @@ export async function setIssue(args: string[]): Promise<void> {
     await applyParentChild(opts.issueNumber, opts, resolved)
   } finally {
     if (unwritten.length > 0) {
-      console.error(`Error: label not written for ${unwritten.join(', ')} on #${opts.issueNumber}`)
+      console.error(`Error: label not written for ${unwritten.join(', ')} on ${subject}`)
     }
   }
 
