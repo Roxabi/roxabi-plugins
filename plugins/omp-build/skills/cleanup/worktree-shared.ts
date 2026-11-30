@@ -93,7 +93,10 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 // Human output escapes control characters, line and paragraph separators and bidirectional formatting characters, so
 // a recorded path or message cannot forge lines, terminal sequences or a reordered display.
 const printable = (text: string) =>
-  text.replace(/\p{Cc}/gu, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
+  text.replace(
+    /[\p{Cc}\p{Zl}\p{Zp}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu,
+    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  )
 function command(cmd: string, args: string[], cwd: string): string {
   const result = spawnSync(cmd, args, { cwd, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
   if (result.error || result.status !== 0)
