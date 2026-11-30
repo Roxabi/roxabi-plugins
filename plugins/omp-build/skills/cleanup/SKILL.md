@@ -111,9 +111,9 @@ line per dependent under the row. Eligibility is unchanged, but removal requires
 and the executor names the dependents it leaves broken. The token binds the
 dependents, so one that appears or vanishes stales the selection, and the
 executor scans again just before Git removes the worktree: a dependent that
-changed during its inspection refuses the removal. Nothing locks the venvs, so
-stop `uv tool` and pipx installs while cleanup runs; one written while Git
-removes the worktree is not seen.
+changed during its inspection refuses the removal. Cleanup takes neither uv's
+tool-store lock nor pipx's per-venv lock, so stop `uv tool` and pipx installs
+while cleanup runs; one written while Git removes the worktree is not seen.
 
 A tool root, venv or `site-packages` directory that cannot be read, whoever owns
 it, an entry name in one of them that is not UTF-8 (named with its bytes in
@@ -139,16 +139,18 @@ limits:
   also through pipx's uv backend) is detected only through a `.pth` path line:
   one whose build backend installs it through an import hook alone is not
   detected. uv's `uv-receipt.toml` and pipx's `pipx_metadata.json` are not
-  read. A relative `.pth` line is joined only to the store spellings configured
-  when cleanup runs: an install made through a store alias (`UV_TOOL_DIR`
-  pointing to a symlink) that is no longer exported is not matched through that
-  alias.
+  read. A relative `.pth` line is joined to the venv's physical path and to the
+  store spellings configured when cleanup runs: an install made through a store
+  alias (`UV_TOOL_DIR` pointing to a symlink) that is no longer exported is not
+  matched through that alias.
 - An install written between the final rescan and Git's removal of the worktree
-  is not seen: neither uv nor pipx offers a lock.
+  is not seen: cleanup takes neither uv's tool-store lock nor pipx's per-venv
+  lock.
 - `.pth` lines are split both as CPython 3.13+ and as older releases split them,
   whatever the venv's version: a line one release reads as part of a comment
-  can count as a path, which only asks for an acknowledgment Python does not
-  need.
+  can count as a path: it asks for an acknowledgment Python does not need, or,
+  when that path cannot be checked (a directory this user cannot search), keeps
+  every row.
 - An install recorded by both a `.pth` path line and `direct_url.json` is listed
   once per record, and a relative `.pth` line in a venv whose `lib64` links to
   `lib` is listed once per spelling of its target.
@@ -178,7 +180,8 @@ limits:
   parsed, and standalone `*.egg-link` files are not read: an install recorded
   only there is not seen. Neither are the temporary venvs of `pipx run` and
   `uv tool run --with-editable` under the caches.
-- A store or venv this user cannot read blocks cleanup, whoever owns it: for
+- A store this user cannot list, or a venv it cannot search or whose `lib`,
+  `lib64` or `site-packages` it cannot list, blocks cleanup, whoever owns it: for
   example the `/opt/pipx` a root `pipx install --global` creates under umask
   077. For the global store, run cleanup with `PIPX_GLOBAL_HOME` pointing to an
   empty or nonexistent directory; that store is then not checked. A user store

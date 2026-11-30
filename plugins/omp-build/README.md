@@ -696,8 +696,9 @@ recorded paths walks into, before or after a symlink, from a venv physically
 outside the row, lists each dependent in `editableInstalls`; its removal, safe
 or forced, requires `--ack-editable-installs <path>`, and the executor names the
 installs it leaves unable to import. The token binds the dependents, and the
-executor scans again just before Git removes the worktree; nothing locks the
-venvs against a concurrent install. A store, venv, directory or record that
+executor scans again just before Git removes the worktree; cleanup takes neither
+uv's nor pipx's lock against a concurrent install. A store, venv, directory or
+record that
 cannot be read or searched, whoever owns it, an entry name that is not UTF-8, a
 `.pth` path line whose existence cannot be checked, or a record that is not a
 regular UTF-8 file or is malformed, keeps every row until it is repaired; a
