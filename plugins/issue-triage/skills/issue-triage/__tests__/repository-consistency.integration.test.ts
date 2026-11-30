@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -66,6 +66,25 @@ describe('one repository per triage invocation', () => {
     expect(calls.filter((line) => line.startsWith('issue edit'))).toEqual([
       expect.stringContaining('--repo github.com/Fork/app'),
     ])
+  })
+
+  it.each([
+    ['a malformed ref beside a valid parent', '--parent 70 --blocked-by abc', 'Invalid issue reference "abc"'],
+    ['an unresolvable ref', '--parent 70 --blocks 999', 'Error: '],
+  ])('create refuses %s before the issue POST, writing nothing', async (_case, relations, message) => {
+    const w = await world()
+    const result = await run(
+      `bun --no-env-file ${JSON.stringify(w.script)} create --title test --size S ${relations}`,
+      w.checkoutDir,
+      w.env,
+    )
+    expect(result.code, result.stderr).toBe(1)
+    expect(result.stderr).toContain(message)
+    expect(result.stdout).not.toContain('Created #')
+    expect(w.fake.created).toEqual([])
+    expect(w.fake.calls.filter((call) => call.op !== 'read')).toEqual([])
+    const calls = existsSync(w.log) ? readFileSync(w.log, 'utf8') : ''
+    expect(calls).not.toContain('issue edit')
   })
 
   it('set keeps the detected repository for type, relation, labels and body', async () => {
