@@ -1,3 +1,4 @@
+import { describeEditableInstall } from './worktree-editable-installs'
 import type { ArtifactKind, Options, Report, Row } from './worktree-shared'
 
 function renderUsageWarnings(rows: Row[]) {
@@ -45,6 +46,13 @@ function renderArtifacts(row: Row) {
   if (row.eligible && row.requiresArtifactConfirmation)
     console.log(`  Ignored artifacts present; disposability confirmation required: ${JSON.stringify(row.path)}`)
 }
+// Shown in both modes: removal leaves each listed install unable to import, whatever local data it discards.
+function renderEditableInstalls(row: Row) {
+  for (const install of row.editableInstalls)
+    console.log(`  Editable install importing from this worktree: ${describeEditableInstall(install)}`)
+  if (row.eligible && row.requiresEditableInstallConfirmation)
+    console.log(`  Editable installs fail to import once removed; acknowledgment required: ${JSON.stringify(row.path)}`)
+}
 // Ignored records (`!!`) are listed above with their kinds; every other status record is listed here, so the human
 // output names every local entry a force removal deletes.
 function renderLocalEntries(row: Row) {
@@ -86,6 +94,7 @@ function render(report: Report, options: Options) {
       ].join('\t'),
     )
     renderArtifacts(row)
+    renderEditableInstalls(row)
     renderLocalEntries(row)
     if (row.requiresUsageConfirmation)
       console.log(`  Usage inspection incomplete; additional confirmation required: ${JSON.stringify(row.path)}`)

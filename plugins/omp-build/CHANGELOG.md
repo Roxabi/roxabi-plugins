@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.21.25 (unreleased)
+
+- `cleanup` detects editable installs outside a worktree that import from it (#1058): `uv tool` and pipx venvs, through `*.pth` path lines and editable `direct_url.json` records, symlinks followed both ways. The inventory row names each dependent; removal, safe or forced, requires `--ack-editable-installs <path>`, and the executor names the installs it leaves unable to import. An unreadable or malformed record keeps every row. Detection only: the dependent environments are never modified. Rows no editable install targets are unchanged.
+
 ## 0.21.24 (unreleased)
 
 - Bundle issue-triage 0.4.7: κ rounds an exact half up to its tier, so a score of 3.5 is F-lite, not S (2026-11-28-R030), and `getNodeId` refuses a pull request (2026-11-28-R004).

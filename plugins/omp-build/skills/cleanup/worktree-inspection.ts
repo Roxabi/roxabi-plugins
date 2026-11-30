@@ -110,9 +110,11 @@ function identity(path: string): { dev: string; ino: string } {
   return { dev: String(s.dev), ino: String(s.ino) }
 }
 // Binding the ignored-entry manifest stales a safe selection when an artifact root or protected entry appears or
-// vanishes; content changes inside a listed root are covered by its whole-subtree approval. A force token carries its
-// mode as a prefix and also binds the exact status output (renames included), the index stages, object IDs and flags,
-// and the whole-tree metadata fingerprint, so any observed change after inventory stales the force selection.
+// vanishes; content changes inside a listed root are covered by its whole-subtree approval. Binding the editable
+// installs stales it when a dependent appears or vanishes, so an acknowledgment covers only the dependents shown. A
+// force token carries its mode as a prefix and also binds the exact status output (renames included), the index
+// stages, object IDs and flags, and the whole-tree metadata fingerprint, so any observed change after inventory stales
+// the force selection.
 function token(row: Row, id: unknown, evidence?: Evidence): string {
   const facts = {
     commonDir: row.commonDir,
@@ -122,6 +124,7 @@ function token(row: Row, id: unknown, evidence?: Evidence): string {
     kind: row.kind,
     id,
     ignoredEntries: row.ignoredEntries,
+    editableInstalls: row.editableInstalls,
   }
   if (row.removalMode === 'safe') return sha256(JSON.stringify(facts))
   return `force-${sha256(JSON.stringify({ ...facts, removalMode: row.removalMode, evidence: evidence ?? null }))}`

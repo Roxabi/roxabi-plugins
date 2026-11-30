@@ -3,7 +3,7 @@ name: cleanup
 disable-model-invocation: true
 argument-hint: '[--all | --repo <path> | --root <path>] [--scope <#N>] [--report-only] [--force]'
 description: OMP-only — inventory worktrees and remove explicitly selected paths, with an opt-in manual local-data discard mode, while preserving every branch.
-version: 0.4.0
+version: 0.5.0
 ---
 
 # Worktree Cleanup
@@ -29,6 +29,9 @@ entered automatically or from a review/correction loop.
 - Recognized ignored artifacts make an otherwise removable worktree a
   conditional candidate. It is never selected automatically, and removal
   deletes those artifacts with the worktree.
+- An editable install outside the worktree that imports from it makes removal
+  require a path-bound acknowledgment naming that install, in every mode.
+  Detection only: the skill never reinstalls or modifies that environment.
 - Branch maintenance, GitHub labels and CI cancellation require separate
   operator mandates; none belongs to this workflow. No fetch or prune is run.
 - `--yes` is rejected. CLI confirmation arguments name the selected path;
@@ -69,6 +72,38 @@ before selection. In safe mode, any `protected` entry or walk finding keeps the
 worktree, and the allowlist has no repository override. The safe token binds
 every reported path and kind, so an entry that appears or vanishes stales the
 selection; changes inside a reported directory do not.
+
+## Editable installs
+
+`uv tool install -e` and `pipx install -e` leave a venv outside the worktree
+that imports from it. Removing the worktree does not stop a process that already
+loaded the code, but every new invocation fails with `ModuleNotFoundError`, and
+a supervised service restarts in a loop.
+
+Each inventory reads, once, the `lib/*/site-packages/` of every venv under
+`${UV_TOOL_DIR:-${XDG_DATA_HOME:-~/.local/share}/uv/tools}` and under
+`$PIPX_HOME/venvs` (unset: both `~/.local/pipx/venvs` and
+`${XDG_DATA_HOME:-~/.local/share}/pipx/venvs`). It takes every path line of a
+`*.pth` file, joined to `site-packages` as Python does, and the `url` of every
+`*.dist-info/direct_url.json` marked `"dir_info": {"editable": true}`. An
+install depends on a row when the walk to its recorded path passes through a
+directory entry inside the row, before or after each symlink; `/wt/ab` is
+outside `/wt/a`. Rows no install targets are unchanged.
+
+The row lists each dependent in `editableInstalls` (`manager`, venv `name`,
+`source` file, recorded `target`) and sets `requiresEditableInstallConfirmation`;
+the human inventory prints an `Editable install importing from this worktree`
+line per dependent under the row. Eligibility is unchanged, but removal requires
+`--ack-editable-installs "<path>"` in safe and force mode and for orphan shells,
+and the executor names the dependents it leaves broken. The token binds the
+dependents, so one that appears or vanishes stales the selection. An unreadable
+directory or record, a malformed `direct_url.json` or a path that cannot be
+walked keeps every row (`editable-install inspection incomplete`) and is
+reported as an `editable-installs` error.
+
+The skill never reinstalls, rewrites or removes anything in those venvs. It does
+not see other dependents: project `.venv`s, `pip install --user`, system or
+conda site-packages, or `PYTHONPATH`.
 
 ## Manual force mode
 
@@ -142,6 +177,7 @@ that no worktrees exist.
 
 Present repository, exact path, branch or detached HEAD, local-change state,
 ignored entries grouped by kind with their exact paths (`ignoredEntries`),
+editable installs importing from the worktree (`editableInstalls`),
 process-usage evidence, eligibility, warnings and preservation reasons. Include
 `removalMode`, `localEntries` and `requiresDiscardConfirmation` in manual mode.
 Include retained and unknown rows, not only removable candidates. A detached
@@ -169,16 +205,21 @@ registered worktree also removes its own reflogs. Do not promise preservation of
 reflog-only commits. For a row with `requiresArtifactConfirmation`, list its
 exact ignored entries by kind and warn that their entire contents are deleted
 unread, including any manual dependency patch, secret, state, export,
-build/test evidence or non-Git checkout inside them.
+build/test evidence or non-Git checkout inside them. For a row with
+`requiresEditableInstallConfirmation`, name each dependent install and warn
+that removal leaves it unable to import until it is reinstalled from another
+checkout; the skill does not reinstall it.
 
 Wait for a genuine human reply identifying the rows. For artifact rows, that
 same reply must also state that the entire listed artifacts of those exact rows
 are disposable, for example: "rows 2 and 5; all their listed artifacts are
 disposable, no dependency patches, checkouts, build evidence or other unique
-data to keep". A row whose
-artifacts are not explicitly confirmed is kept. An earlier request to improve
-this skill, a broad cleanup request, an inventory request, a token or a CLI flag
-is neither consent to remove anything nor artifact approval. A noneligible row
+data to keep". A row whose artifacts are not explicitly confirmed is kept. A
+row with editable installs needs the same reply to accept that each named
+install breaks, for example "row 3; uv tool demo may break"; otherwise it is
+kept. An earlier request to improve this skill, a broad cleanup request, an
+inventory request, a token or a CLI flag is neither consent to remove anything
+nor artifact or breakage approval. A noneligible row
 cannot be overridden. Manual force requires its own fresh force inventory and
 the additional local-data approval described above, not reuse of a safe row.
 
@@ -203,9 +244,11 @@ bun --no-env-file "$T" remove \
 For a row requiring the additional usage confirmation, append
 `--ack-unknown-usage "<path>"` only after that separate exact confirmation. For
 a row requiring artifact confirmation, append `--ack-ignored-artifacts "<path>"`
-only after the human confirmed that row's artifacts are disposable. Both flags
-are path-bound selection data, not proof of human consent; the executor rejects
-either one when fresh inspection does not require it.
+only after the human confirmed that row's artifacts are disposable. For a row
+requiring editable-install confirmation, in either mode, append
+`--ack-editable-installs "<path>"` only after the human accepted that its named
+installs break. These flags are path-bound selection data, not proof of human
+consent; the executor rejects each one when fresh inspection does not require it.
 
 For a manually selected force row, use the token from `inventory --force`:
 
@@ -234,11 +277,12 @@ candidates and obtain a new selection instead.
 
 ## 4. Report
 
-Report actual removals with the mode and local data discarded alongside,
-refusals and retained paths; explicitly say branches, labels and CI were
-untouched. A failed command is not a successful removal, nor proof that the path
-is untouched: Git removal is not atomic and may leave a partially removed
-directory. Report the observed error and current state; never escalate or retry
+Report actual removals with the mode and local data discarded alongside, every
+editable install the executor reports as unable to import, refusals and
+retained paths; explicitly say branches, labels and CI were untouched. A failed
+command is not a successful removal, nor proof that the path is untouched: Git
+removal is not atomic and may leave a partially removed directory. Report the
+observed error and current state; never escalate or retry
 with additional force or raw deletion. No installation refresh or subsequent
 maintenance operation is implied.
 
