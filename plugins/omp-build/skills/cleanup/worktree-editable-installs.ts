@@ -3,7 +3,10 @@ import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import {
   absent,
+  denied,
   directUrlTargets,
+  editableDist,
+  foreign,
   linkAt,
   normalize,
   pipxTargets,
@@ -65,10 +68,21 @@ function toolRoots(scan: EditableScan): Root[] {
   return roots
 }
 
+// The link at `next` inside the searched directory `current`, as linkAt reads it. Every directory up to `current` was
+// searched already, so a denied lstat means `current` cannot be searched: another user's reads as a missing entry.
+function linkInside(current: string, next: string): string | null | undefined {
+  try {
+    return linkAt(next)
+  } catch (e) {
+    if (denied(e) && foreign(current)) return undefined
+    throw e
+  }
+}
+
 // Every directory entry an import walks through to reach `target`, before and after each symbolic link, with `..` in a
 // link resolved after that link as the kernel does: removing the worktree breaks the import when any of them lies inside
-// it, whether the recorded path enters the worktree through a link or leaves it through one. A missing component ends
-// the walk with the rest of the path as recorded.
+// it, whether the recorded path enters the worktree through a link or leaves it through one. A missing component, or
+// one inside another user's directory this user cannot search, ends the walk with the rest of the path as recorded.
 function traversed(target: string): string[] {
   const entries: string[] = []
   let parts = target.split(sep).filter(Boolean)
@@ -84,7 +98,7 @@ function traversed(target: string): string[] {
     }
     const next = join(current, name)
     entries.push(next)
-    const link = linkAt(next)
+    const link = linkInside(current, next)
     if (link === undefined) return [...entries, join(next, ...parts)]
     if (link === null) {
       current = next
@@ -144,7 +158,7 @@ function scanVenv(scan: EditableScan, store: Store, name: string) {
     return
   }
   const at = { owner: { manager: store.manager, name }, venv }
-  const installed = new Set<string>()
+  const dists = new Map<string, string>()
   const lib = join(venv, 'lib')
   for (const python of entries(lib, scan)) {
     const site = join(lib, python, 'site-packages')
@@ -153,12 +167,13 @@ function scanVenv(scan: EditableScan, store: Store, name: string) {
     for (const file of entries(site, scan)) {
       if (file.endsWith('.pth')) collect(scan, at, join(site, file), (text) => pthTargets(text, sites), true)
       else if (file.endsWith('.dist-info')) {
-        installed.add(normalize(file.split('-')[0]))
+        dists.set(normalize(file.split('-')[0]), join(site, file))
         collect(scan, at, join(site, file, 'direct_url.json'), directUrlTargets)
       }
     }
   }
-  collect(scan, at, join(venv, 'uv-receipt.toml'), (text) => receiptTargets(text, installed))
+  const installedEditable = (dist: string) => editableDist(dists.get(normalize(dist)))
+  collect(scan, at, join(venv, 'uv-receipt.toml'), (text) => receiptTargets(text, installedEditable))
   collect(scan, at, join(venv, 'pipx_metadata.json'), pipxTargets)
 }
 

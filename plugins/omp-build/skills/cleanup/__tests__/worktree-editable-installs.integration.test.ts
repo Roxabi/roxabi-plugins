@@ -1,6 +1,8 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import {
+  accessSync,
   chmodSync,
+  constants,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -8,6 +10,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
@@ -254,7 +257,12 @@ describe('editable installs importing from a worktree', () => {
     const marked = pth(uvTools(), 'marked', '_marked.pth', [`${target}/src`])
     mkdirSync(path.join(uvTools(), 'marked', 'bin'))
     renameSync(path.join(uvTools(), 'marked', 'pyvenv.cfg'), path.join(uvTools(), 'marked', 'bin', 'pyvenv.cfg'))
+    // Releases before 3.13 keep a leading BOM in the first line.
+    const bom = pth(uvTools(), 'bom', '_bom.pth', ['\ufeffbom'])
+    const named = path.join(path.dirname(bom), '\ufeffbom')
+    symlinkSync(path.join(target, 'src'), named)
     expect(row(target).editableInstalls).toEqual([
+      { manager: 'uv tool', name: 'bom', source: bom, target: named },
       { manager: 'uv tool', name: 'hidden', source: hidden, target: `${target}/src` },
       { manager: 'uv tool', name: 'marked', source: marked, target: `${target}/src` },
       { manager: 'uv tool', name: 'split', source: split, target: `${target}/src` },
@@ -266,37 +274,52 @@ describe('editable installs importing from a worktree', () => {
     const target = setup()
     // UV_NO_INSTALLER_METADATA leaves only an import hook, whose `.pth` holds no path line.
     const hook = 'import __editable___hooked_0_1_finder; __editable___hooked_0_1_finder.install()'
-    const site = pth(uvTools(), 'hooked', '__editable__.hooked-0.1.pth', [hook])
-    mkdirSync(path.join(path.dirname(site), 'hooked-0.1.dist-info'))
-    mkdirSync(path.join(path.dirname(site), 'Dep_Lib-1.0.dist-info'))
+    const site = path.dirname(pth(uvTools(), 'hooked', '__editable__.hooked-0.1.pth', [hook]))
+    write(
+      site,
+      'hooked-0.1.dist-info/RECORD',
+      '__editable__.hooked-0.1.pth,sha256=x,75\nhooked-0.1.dist-info/RECORD,,\n',
+    )
+    mkdirSync(path.join(site, 'Dep_Lib-1.0.dist-info'))
+    // A same-name alternative installed from elsewhere: a regular wheel, or one whose direct_url.json names its source.
+    write(site, 'twin-2.0.dist-info/RECORD', 'twin/__init__.py,sha256=x,0\ntwin-2.0.dist-info/RECORD,,\n')
+    directUrl(uvTools(), 'hooked', 'pinned-1.0', pathToFileURL(path.join(root, 'elsewhere')).href, false)
     const editable = (name: string, dir: string, extra = '') =>
       `{ name = "${name}", editable = ${JSON.stringify(path.join(target, dir))}${extra} }`
-    // A requirement whose marker excludes this platform installs nothing, so it names no dependent.
-    const excluded = editable('mac-only', 'mac', `, marker = "sys_platform == 'darwin'"`)
+    // A requirement whose marker excludes this platform installs nothing, or another source of the same name.
+    const marker = `, marker = "sys_platform == 'darwin'"`
+    const excluded = [editable('mac-only', 'mac', marker), editable('twin', 'twin', marker)]
     const receipt = write(
       path.join(uvTools(), 'hooked'),
       'uv-receipt.toml',
       [
         '[tool]',
-        `requirements = [${editable('hooked', '')}, { name = "httpx" }, ${excluded}]`,
-        `overrides = [${editable('dep.lib', 'dep')}]`,
+        `requirements = [${editable('hooked', '')}, { name = "httpx" }, ${excluded.join(', ')}, { name = "twin" }]`,
+        `overrides = [${editable('dep.lib', 'dep')}, ${editable('pinned', 'pinned', marker)}]`,
         'entrypoints = [{ name = "hooked", install-path = "/bin/hooked", from = "hooked" }]',
       ].join('\n'),
     )
+    // pipx installs `[...pip_args, package_or_url]`: its own --editable ends pip_args, and --pip-args can hold
+    // `-e <path>` of their own; an `[extras]` suffix is not part of the path, and a VCS URL is cloned into the venv.
     const pipx = (pkg: string, url: string, args: string[]) => ({ package: pkg, package_or_url: url, pip_args: args })
     venv(path.join(root, 'pipx', 'venvs'), 'app')
     const metadata = write(
       path.join(root, 'pipx', 'venvs', 'app'),
       'pipx_metadata.json',
       JSON.stringify({
-        main_package: pipx('app', target, ['--editable']),
-        injected_packages: { plug: pipx('plug', `${target}/plug`, ['-e']), plain: pipx('plain', 'plain', []) },
+        main_package: pipx('app', `${target}[cli]`, ['--find-links', '/wheels', '-e', `${target}/extra`, '--editable']),
+        injected_packages: {
+          plug: pipx('plug', 'plug', [`--editable=${target}/plug`]),
+          plain: pipx('plain', 'plain', []),
+          vcs: pipx('vcs', 'vcs', ['-e', 'git+https://example.invalid/vcs.git#egg=vcs']),
+        },
         pipx_metadata_version: '0.12',
       }),
     )
     expect(row(target).editableInstalls).toEqual([
       { manager: 'uv tool', name: 'hooked', source: receipt, target },
       { manager: 'uv tool', name: 'hooked', source: receipt, target: `${target}/dep` },
+      { manager: 'pipx', name: 'app', source: metadata, target: `${target}/extra` },
       { manager: 'pipx', name: 'app', source: metadata, target },
       { manager: 'pipx', name: 'app', source: metadata, target: `${target}/plug` },
     ])
@@ -356,20 +379,50 @@ describe('editable installs importing from a worktree', () => {
     expect(failed.stderr).not.toContain('bad\nline')
   })
 
-  it.skipIf(process.getuid?.() === 0)('ends the walk at a directory this user cannot search', () => {
+  it.skipIf(process.getuid?.() === 0)(
+    'refuses to clear a row through a directory this user owns but cannot search',
+    () => {
+      const target = setup()
+      // The recorded path may be an alias into the worktree; only its owner can tell, so the scan is incomplete.
+      const hidden = path.join(root, 'private')
+      mkdirSync(hidden)
+      symlinkSync(target, path.join(hidden, 'link'))
+      const source = directUrl(uvTools(), 'mine', 'mine-0.1', pathToFileURL(`${hidden}/link/src`).href, true)
+      chmodSync(hidden, 0o000)
+      try {
+        const result = command(['inventory', '--repo', repo])
+        expect(result.status).toBe(1)
+        const parsed = JSON.parse(result.stdout) as Report
+        expect(parsed.errors.map((error) => [error.path, error.scope])).toEqual([[source, 'editable-installs']])
+        expect(parsed.worktrees.find((item) => item.path === target)?.eligible).toBe(false)
+      } finally {
+        chmodSync(hidden, 0o700)
+      }
+    },
+  )
+
+  // Another user's private directory and record, as a root `pipx install --global` from /root leaves them.
+  const unreachable = (paths: string[], mode: number) =>
+    paths.find((item) => {
+      try {
+        if (statSync(item).uid === process.getuid?.()) return false
+        accessSync(item, mode)
+        return false
+      } catch (e) {
+        return (e as NodeJS.ErrnoException).code === 'EACCES'
+      }
+    })
+  const privateDir = unreachable(['/root'], constants.X_OK)
+  const privateFile = unreachable(['/etc/shadow', '/etc/gshadow', '/etc/sudoers'], constants.R_OK)
+
+  it.skipIf(!privateDir || !privateFile)("skips another user's private directories and records", () => {
     const target = setup()
-    // Another user's private source tree, recorded by an install this user can read.
-    const hidden = path.join(root, 'private')
-    mkdirSync(path.join(hidden, 'src'), { recursive: true })
-    directUrl(uvTools(), 'theirs', 'theirs-0.1', pathToFileURL(`${hidden}/src`).href, true)
-    chmodSync(hidden, 0o000)
-    try {
-      const entry = row(target)
-      expect(entry.editableInstalls).toEqual([])
-      expect(entry.eligible).toBe(true)
-    } finally {
-      chmodSync(hidden, 0o700)
-    }
+    directUrl(uvTools(), 'theirs', 'theirs-0.1', pathToFileURL(`${privateDir}/src`).href, true)
+    venv(uvTools(), 'global')
+    symlinkSync(privateFile as string, path.join(uvTools(), 'global', 'pipx_metadata.json'))
+    const entry = row(target)
+    expect(entry.editableInstalls).toEqual([])
+    expect(entry.eligible).toBe(true)
   })
 
   it('reports a PIPX_HOME whose home directory cannot be determined', () => {

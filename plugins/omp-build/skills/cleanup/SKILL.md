@@ -97,15 +97,20 @@ when the path exists; a relative line is joined to `site-packages` as every
 spelling of the venv path names it and physically. It also takes the `url` of
 every PEP 610 `*.dist-info/direct_url.json` marked
 `"dir_info": {"editable": true}`, every `editable` entry of a venv's
-`uv-receipt.toml` (requirements, overrides, constraints) whose distribution is
-installed in the venv, and every package of a venv's `pipx_metadata.json` whose
-pip arguments hold `--editable` or `-e`; uv and pipx write those two even when
-`UV_NO_INSTALLER_METADATA` leaves only an import hook. An install depends on a
-row when the walk to its recorded path passes through a directory entry inside
-the row, before or after each symlink, and its venv lies physically outside the
-row; `/wt/ab` is outside `/wt/a`. A walk that reaches a directory this user
-cannot search, such as another user's private source tree, keeps the rest of
-the path as recorded. Rows no install targets are unchanged.
+`uv-receipt.toml` (requirements, overrides, constraints) whose distribution the
+venv installed editable (no `direct_url.json`, and a top-level `.pth` in its
+`RECORD`: a marker can exclude an entry, and a same-name alternative can
+install another source), and every `-e`/`--editable` operand of a venv's
+`pipx_metadata.json`, read as pipx runs `[...pip_args, package_or_url]` (an
+`[extras]` suffix split off, a VCS URL ignored); uv and pipx write those two
+even when `UV_NO_INSTALLER_METADATA` leaves only an import hook. An install
+depends on a row when the walk to its recorded path passes through a directory
+entry inside the row, before or after each symlink, and its venv lies
+physically outside the row; `/wt/ab` is outside `/wt/a`. Another user's
+directory this user cannot search ends the walk with the rest of the path as
+recorded, and another user's record this user cannot read is skipped: a root
+`pipx install --global` keeps its `pipx_metadata.json` owner-only. Rows no
+install targets are unchanged.
 
 The row lists each dependent in `editableInstalls` (`manager`, venv `name`,
 `source` file, recorded `target`) and sets `requiresEditableInstallConfirmation`;
@@ -122,12 +127,14 @@ removes the worktree is not seen.
 An unreadable tool root, venv or `site-packages` directory, a `pyvenv.cfg` that
 cannot be checked, a pipx home variable whose `~user` has no home, a `.pth` that
 opens but is a FIFO or device or is not UTF-8 (one Python cannot open, or a
-directory, is skipped), a symlink loop, a `uv-receipt.toml` or
-`pipx_metadata.json` that does not parse or names a relative editable path, or a
-`direct_url.json` that is dangling, not a regular UTF-8 file, not a PEP 610
-record (a `url` string and exactly one origin object), or editable without an
-absolute file URL is reported as an `editable-installs` error and keeps every
-row (`editable-install inspection incomplete`) in every repository until it is
+directory, is skipped), a symlink loop, a recorded path through a directory
+this user owns but cannot search (it may hide a link into a worktree), a
+`uv-receipt.toml` or `pipx_metadata.json` that does not parse or names a
+relative editable path, or a `direct_url.json` that is dangling, not a regular
+UTF-8 file, not a PEP 610 record (a `url` string and exactly one origin
+object), or editable without an absolute file URL is reported as an
+`editable-installs` error and keeps every row
+(`editable-install inspection incomplete`) in every repository until it is
 repaired: no row can be cleared without a complete scan. A record that does not
 parse is reported without the parser's message, which can quote its contents.
 The human dependent lines, their acknowledgment line and error messages escape
@@ -150,6 +157,17 @@ limits:
   spells it).
 - A store reached through both a uv and a pipx variable is read once and its
   dependents are labeled with the first manager.
+- Executable `.pth` hooks and generated finder modules are neither run nor
+  parsed, and standalone `*.egg-link` files are not read: an install recorded
+  only there is not seen. Neither are the temporary venvs of `pipx run` and
+  `uv tool run --with-editable` under the caches, nor a `site-packages` outside
+  `lib/*/` (a `lib64`-only layout).
+- Several editable entries of one installed distribution under different
+  markers all count.
+- Another user's private directories and records are skipped: an install of
+  theirs that reaches a worktree only through them is not seen.
+- A relative `-e` path passed through pipx's `--pip-args` keeps every row: the
+  directory it was relative to is not recorded.
 
 ## Manual force mode
 

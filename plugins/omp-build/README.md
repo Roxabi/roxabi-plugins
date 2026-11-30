@@ -685,10 +685,11 @@ and kind, so an entry that appears or vanishes stales the selection. Ignore
 rules are never edited to unlock a row.
 
 Every inventory also reads the `site-packages` of each `uv tool` and pipx venv
-(`UV_TOOL_DIR`, `PIPX_HOME`, `PIPX_GLOBAL_HOME`, with the default stores read
-beside an override, resolved as the tools do): the `*.pth` path lines CPython
-loads, editable `direct_url.json` records, the editable entries of uv receipts
-whose distribution is installed and the editable packages of
+(`UV_TOOL_DIR`, `PIPX_HOME`, `PIPX_GLOBAL_HOME`, resolved as the tools do; the
+default user stores are read beside an override, while `PIPX_GLOBAL_HOME`
+replaces `/opt/pipx` as it does for pipx): the `*.pth` path lines CPython loads,
+editable `direct_url.json` records, the editable entries of uv receipts whose
+distribution the venv installed editable and the `-e`/`--editable` operands of
 `pipx_metadata.json`. A row whose directory one of those recorded paths walks
 into, before or after a symlink, from a venv physically outside the row, lists
 each dependent in `editableInstalls`; its removal, safe or forced, requires
@@ -696,9 +697,10 @@ each dependent in `editableInstalls`; its removal, safe or forced, requires
 unable to import. The token binds the dependents, and the executor scans again
 just before Git removes the worktree; nothing locks the venvs against a
 concurrent install. A `direct_url.json`, `uv-receipt.toml` or
-`pipx_metadata.json` that is unreadable, non-regular or malformed, or a `.pth`
-that opens but is not a regular UTF-8 file, keeps every row until it is
-repaired; a `.pth` Python cannot open, or a directory, is skipped as Python
+`pipx_metadata.json` that is unreadable, non-regular or malformed, or a recorded
+path through a directory the operator owns but cannot search, keeps every row
+until it is repaired; another user's private records and directories are
+skipped, and a `.pth` Python cannot open, or a directory, is skipped as Python
 skips it. Detection only: those venvs are never modified.
 
 Manual `inventory --force` is still read-only. It assesses registered or detached
