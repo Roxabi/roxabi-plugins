@@ -2,7 +2,7 @@
 
 ## Behavioural proof
 
-- For non-S work, the success-criterion-to-test matrix must cover every success criterion. A missing matrix or unmet behavioural criterion blocks approval. The only `NO TEST` reasons are `infra-not-wired`, `prompt-logic-only`, `ui-manual-only`, and `out-of-scope`.
+- For non-S work, the success-criterion-to-test matrix must cover every success criterion. The tier comes from `SKILL.md` § 1, step 7. A missing matrix or unmet behavioural criterion blocks approval. The only `NO TEST` reasons are `infra-not-wired`, `prompt-logic-only`, `ui-manual-only`, and `out-of-scope`.
 - For a browser criterion touching `frontend.path` or `shared.ui`, `ui-manual-only` is not sufficient when the base or head stack declares `commands.test_e2e`. Otherwise require a `### Browser check <criterion>` in the PR body with `- Steps:`, an HTTP(S) `- URL:`, and a concrete `- Observed:` result credibly performed for this head.
 - Require evidence of consumer-visible behaviour at the candidate head. For a bug fix, a test should fail on the original scenario and pass after the fix. A test that still passes with the relevant guard removed does not prove the guard. Source-text, wiring-copy and mock-echo assertions do not prove behaviour.
 - An allowed `NO TEST` reason still needs applicable evidence in place of a test. It does not excuse a safety invariant or count as a passing test.

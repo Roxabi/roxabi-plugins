@@ -207,10 +207,10 @@ rm -rf "$DIR"
 | 4-6 | **F-lite** | `size:F-lite` |
 | 7-10 | **F-full** | `size:F-full` |
 
-The label is the **only** source of the review tier — `R-dev-review` reads τ from
-the issue, so an issue created without a `size:` label silently downgrades its own
-review to `F-lite`. What each tier costs downstream is the project contract's to
-state, not this skill's: `docs/agents/issue-tracker.md` § Tier is mandatory.
+The label is the **only** source of the tier. An issue without exactly one `size:`
+label has none, and omp-build's `/feature` refuses to deliver it until one is set.
+What each tier costs downstream is the project contract's to state, not this
+skill's: `docs/agents/issue-tracker.md` § Tier is mandatory.
 
 κ is advisory. Human judgment overrides. → ask userif score ≠ intuition.
 

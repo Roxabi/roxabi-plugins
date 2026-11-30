@@ -1,8 +1,13 @@
 # Changelog
 
+## 0.21.26 (unreleased)
+
+- `cleanup` detects editable installs outside a worktree that import from it (#1058): `uv tool` and pipx venvs (user and `--global`, default stores read beside an exported override), through the `*.pth` path lines CPython loads, editable PEP 610 `direct_url.json` records, the editable requirements of `uv-receipt.toml` whose distribution is installed and the editable packages of `pipx_metadata.json`, symlinks followed both ways. The inventory row names each dependent; removal, safe or forced, requires `--ack-editable-installs <path>`, the executor scans again just before Git removes the worktree, and it names the installs it leaves unable to import. A record that opens but is unreadable, non-regular or malformed keeps every row until it is repaired; a `.pth` Python cannot open, or a directory, is skipped as Python skips it. Detection only: the dependent environments are never modified. Rows no editable install targets are unchanged. Human dependent lines and error messages escape control, line-separator and bidirectional characters.
+
 ## 0.21.25 (unreleased)
 
-- `cleanup` detects editable installs outside a worktree that import from it (#1058): `uv tool` and pipx venvs (user and `--global`, default stores read beside an exported override), through the `*.pth` path lines CPython loads, editable PEP 610 `direct_url.json` records and the editable requirements of `uv-receipt.toml`, symlinks followed both ways. The inventory row names each dependent; removal, safe or forced, requires `--ack-editable-installs <path>`, the executor scans again just before Git removes the worktree, and it names the installs it leaves unable to import. A record that opens but is unreadable, non-regular or malformed keeps every row until it is repaired; a `.pth` Python cannot open is skipped as Python skips it. Detection only: the dependent environments are never modified. Rows no editable install targets are unchanged. Human output escapes control, line-separator and bidirectional characters.
+- `/dev-review` reads the tier from the issue's `size:` label and names it on a `Tier:` line of the review comment. In composed mode `/feature` admission has checked the label against the accepted tier, a missing or conflicting label stops the review, and `/feature` compares the approving review's `Tier:` line with the label just before `land`. A label restored between that comparison and `land`'s own recheck is a documented known limit. Standalone, a missing label is reported and the non-S evidence rules apply (#720).
+- `/ci-watch` documentation no longer cites the retired native landing guard or a watch-side disarm: the watch only observes (#720).
 
 ## 0.21.24 (unreleased)
 
