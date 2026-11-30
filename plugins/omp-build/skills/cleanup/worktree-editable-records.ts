@@ -1,4 +1,4 @@
-import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, readlinkSync } from 'node:fs'
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readlinkSync, statSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -32,6 +32,18 @@ function rstrip(line: string): string {
   return line.slice(0, end)
 }
 
+// Whether CPython's os.path.exists would see `path`. Only a missing path, or one too long for the kernel to resolve for
+// any user, drops a line: a denied check is an error, since the interpreter's user may reach a path this user cannot.
+function exists(path: string): boolean {
+  try {
+    statSync(path)
+    return true
+  } catch (e) {
+    if (absent(e) || (e as NodeJS.ErrnoException).code === 'ENAMETOOLONG') return false
+    throw e
+  }
+}
+
 // The paths CPython's site.addpackage adds from a `.pth`, across releases: comment, blank and `import` lines are
 // skipped; every other line is right-stripped, joined to site-packages and kept when that path exists. 3.13+ drops a
 // leading BOM and splits with str.splitlines(); older releases keep the BOM and split text-mode lines. Python joins a
@@ -45,7 +57,7 @@ function pthTargets(text: string, sites: string[]): string[] {
     if (line.startsWith('#') || !path || /^import[ \t]/.test(line)) continue
     for (const site of sites) targets.add(resolve(site, path))
   }
-  return [...targets].filter((target) => existsSync(target))
+  return [...targets].filter(exists)
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> =>

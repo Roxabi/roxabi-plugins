@@ -101,13 +101,27 @@ function collect(scan: EditableScan, at: Venv, source: string, targets: (text: s
   }
 }
 
+// Names are read as bytes and decoded strictly, a leading BOM kept: a name that is not UTF-8 cannot be reopened from
+// its decoded string, so it is reported with its bytes in hex rather than missed.
+const NAME = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+
 function entries(dir: string, scan: EditableScan): string[] {
+  let names: Buffer[]
   try {
-    return readdirSync(dir).sort()
+    names = readdirSync(dir, { encoding: 'buffer' })
   } catch (e) {
     if (!absent(e)) scan.errors.push({ path: dir, message: message(e) })
     return []
   }
+  const decoded: string[] = []
+  for (const name of names) {
+    try {
+      decoded.push(NAME.decode(name))
+    } catch {
+      scan.errors.push({ path: join(dir, name.toString()), message: `file name is not UTF-8: ${name.toString('hex')}` })
+    }
+  }
+  return decoded.sort()
 }
 
 // Python treats a directory as a venv when pyvenv.cfg sits beside its interpreter's directory or inside it.
@@ -120,6 +134,29 @@ function isVenv(dir: string): boolean {
       throw e
     }
   })
+}
+
+// The site-packages directories of a venv, each read once under its physical path, with every spelling Python may join
+// a relative `.pth` line to. `lib64/` holds platform packages beside `lib/` in Fedora's Python 3.15 venvs, and links to
+// `lib/` in others.
+function sitePackages(scan: EditableScan, store: Store, name: string, venv: string): Map<string, Set<string>> {
+  const sites = new Map<string, Set<string>>()
+  for (const lib of ['lib', 'lib64'])
+    for (const python of entries(join(venv, lib), scan)) {
+      const spelled = join(venv, lib, python, 'site-packages')
+      let site: string
+      try {
+        site = realpathSync.native(spelled)
+      } catch (e) {
+        if (!absent(e)) scan.errors.push({ path: spelled, message: message(e) })
+        continue
+      }
+      const spellings = sites.get(site) ?? new Set<string>()
+      spellings.add(spelled)
+      for (const raw of store.raws) spellings.add(resolve(`${raw}/${name}/${lib}/${python}/site-packages`))
+      sites.set(site, spellings)
+    }
+  return sites
 }
 
 // Every `*.pth` counts, dot-prefixed ones included: CPython releases before the hidden-file rule load them too.
@@ -136,11 +173,8 @@ function scanVenv(scan: EditableScan, store: Store, name: string) {
     return
   }
   const at = { owner: { manager: store.manager, name }, venv }
-  const lib = join(venv, 'lib')
-  for (const python of entries(lib, scan)) {
-    const site = join(lib, python, 'site-packages')
-    const named = store.raws.map((raw) => resolve(`${raw}/${name}/lib/${python}/site-packages`))
-    const sites = [...new Set([site, ...named])]
+  for (const [site, spellings] of sitePackages(scan, store, name, venv)) {
+    const sites = [...spellings]
     for (const file of entries(site, scan)) {
       if (file.endsWith('.pth')) collect(scan, at, join(site, file), (text) => pthTargets(text, sites), true)
       else if (file.endsWith('.dist-info')) collect(scan, at, join(site, file, 'direct_url.json'), directUrlTargets)
@@ -148,9 +182,9 @@ function scanVenv(scan: EditableScan, store: Store, name: string) {
   }
 }
 
-// Reads `<root>/<venv>/lib/<python>/site-packages/` of every uv tool and pipx venv: the `.pth` path lines Python loads
-// and editable `direct_url.json` records. A root reached by several spellings is read once, with every spelling kept
-// for relative `.pth` lines. Detection only: nothing in those environments is ever written.
+// Reads `<root>/<venv>/lib{,64}/<python>/site-packages/` of every uv tool and pipx venv: the `.pth` path lines Python
+// loads and editable `direct_url.json` records. A root reached by several spellings is read once, with every spelling
+// kept for relative `.pth` lines. Detection only: nothing in those environments is ever written.
 function scanEditableInstalls(): EditableScan {
   const scan: EditableScan = { references: [], errors: [] }
   const stores = new Map<string, Store>()

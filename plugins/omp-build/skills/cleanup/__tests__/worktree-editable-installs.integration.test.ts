@@ -322,7 +322,7 @@ describe('editable installs importing from a worktree', () => {
   })
 
   it.skipIf(process.getuid?.() === 0)(
-    'refuses to clear a row through a directory this user owns but cannot search',
+    'refuses to clear a row through a directory this user owns but cannot search, from either record',
     () => {
       const target = setup()
       // The recorded path may be an alias into the worktree; only its owner can tell, so the scan is incomplete.
@@ -330,18 +330,58 @@ describe('editable installs importing from a worktree', () => {
       mkdirSync(hidden)
       symlinkSync(target, path.join(hidden, 'link'))
       const source = directUrl(uvTools(), 'mine', 'mine-0.1', pathToFileURL(`${hidden}/link/src`).href, true)
+      // A denied check of a .pth line is not a missing path: the line may name the worktree.
+      const line = pth(uvTools(), 'veiled', 'veiled.pth', [`${hidden}/link/src`])
       chmodSync(hidden, 0o000)
       try {
         const result = command(['inventory', '--repo', repo])
         expect(result.status).toBe(1)
         const parsed = JSON.parse(result.stdout) as Report
-        expect(parsed.errors.map((error) => [error.path, error.scope])).toEqual([[source, 'editable-installs']])
+        expect(parsed.errors.map((error) => [error.path, error.scope])).toEqual([
+          [source, 'editable-installs'],
+          [line, 'editable-installs'],
+        ])
         expect(parsed.worktrees.find((item) => item.path === target)?.eligible).toBe(false)
       } finally {
         chmodSync(hidden, 0o700)
       }
     },
   )
+
+  it('refuses to clear any row when a site-packages name is not UTF-8', () => {
+    const target = setup()
+    // CPython loads a .pth whatever bytes name it; a decoded name cannot reopen it.
+    const site = venv(uvTools(), 'bytes')
+    const name = Buffer.from([...Buffer.from('local-'), 0xff, ...Buffer.from('.pth')])
+    writeFileSync(Buffer.concat([Buffer.from(`${site}/`), name]), `${target}/src\n`)
+    const result = command(['inventory', '--repo', repo])
+    expect(result.status).toBe(1)
+    const parsed = JSON.parse(result.stdout) as Report
+    expect(parsed.errors.map((error) => [error.path, error.scope])).toEqual([
+      [path.join(site, name.toString()), 'editable-installs'],
+    ])
+    expect(parsed.errors[0].message).toContain(name.toString('hex'))
+    expect(parsed.worktrees.find((item) => item.path === target)?.eligible).toBe(false)
+  })
+
+  it('reads lib64 site-packages once, beside lib or through a lib64 link to lib', () => {
+    const target = setup()
+    // Fedora's Python 3.15 venvs keep platform packages in lib64/; other venvs link lib64 to lib.
+    const split = path.join(root, 'pipx', 'venvs', 'split')
+    write(split, 'pyvenv.cfg', 'home = /usr/bin\n')
+    mkdirSync(path.join(split, 'lib', 'python3.15', 'site-packages'), { recursive: true })
+    const site64 = path.join(split, 'lib64', 'python3.15', 'site-packages')
+    const url = { url: pathToFileURL(target).href, dir_info: { editable: true } }
+    const record = write(site64, 'split-0.1.dist-info/direct_url.json', JSON.stringify(url))
+    const line = write(site64, 'split.pth', `${target}/src\n`)
+    const linked = pth(uvTools(), 'linked64', 'linked.pth', [`${target}/src`])
+    symlinkSync('lib', path.join(uvTools(), 'linked64', 'lib64'))
+    expect(row(target).editableInstalls).toEqual([
+      { manager: 'uv tool', name: 'linked64', source: linked, target: `${target}/src` },
+      { manager: 'pipx', name: 'split', source: record, target },
+      { manager: 'pipx', name: 'split', source: line, target: `${target}/src` },
+    ])
+  })
 
   it.skipIf(process.getuid?.() === 0)('refuses to clear any row when a store, venv or record cannot be read', () => {
     const target = setup()

@@ -80,7 +80,8 @@ that imports from it. Removing the worktree does not stop a process that already
 loaded the code, but every new invocation fails with `ModuleNotFoundError`, and
 a supervised service restarts in a loop.
 
-Each inventory reads, once, the `lib/*/site-packages/` of every venv in the uv
+Each inventory reads, once per physical directory, the `lib/*/site-packages/`
+and `lib64/*/site-packages/` of every venv in the uv
 tool directories (`$UV_TOOL_DIR`, `$XDG_DATA_HOME/uv/tools`,
 `~/.local/share/uv/tools`), in the `venvs/` of the pipx homes (`$PIPX_HOME`,
 `~/.local/pipx`, `$XDG_DATA_HOME/pipx`, `~/.local/share/pipx`, and macOS's
@@ -93,8 +94,9 @@ by several spellings is read once. A venv is a directory whose name does not
 start with a dot and that holds `pyvenv.cfg` or `bin/pyvenv.cfg`. It takes every
 path line some CPython release loads from a `*.pth` file, dot-prefixed files
 included, split both as 3.13+ and as older releases split lines (those keep a
-leading BOM), and kept only when the path exists; a relative line is joined to
-`site-packages` as every spelling of the venv path names it and physically. It
+leading BOM), and kept only when the path exists (a path too long for the kernel
+cannot); a relative line is joined to `site-packages` as every spelling of the
+venv path names it and physically. It
 also takes the `url` of every PEP 610 `*.dist-info/direct_url.json` marked
 `"dir_info": {"editable": true}`. An install depends on a row when the walk to
 its recorded path passes through a directory entry inside the row, before or
@@ -114,9 +116,11 @@ stop `uv tool` and pipx installs while cleanup runs; one written while Git
 removes the worktree is not seen.
 
 A tool root, venv or `site-packages` directory that cannot be read, whoever owns
-it, a `pyvenv.cfg` that cannot be checked, a pipx home variable whose `~user` has
-no home, a `.pth` that cannot be opened or is a FIFO or device or is not UTF-8
-(a missing one, or a directory, is skipped as Python skips it), a symlink loop,
+it, an entry name in one of them that is not UTF-8 (named with its bytes in
+hex), a `pyvenv.cfg` that cannot be checked, a pipx home variable whose `~user`
+has no home, a `.pth` that cannot be opened or is a FIFO or device or is not
+UTF-8 (a missing one, or a directory, is skipped as Python skips it), a `.pth`
+path line whose existence cannot be checked, a symlink loop,
 a recorded path through a directory this user cannot search (it may hide a link
 into a worktree), or a `direct_url.json` that is dangling, unreadable, not a
 regular UTF-8 file, not a PEP 610 record (a `url` string and exactly one origin
@@ -134,7 +138,18 @@ limits:
 - An editable install that left no `direct_url.json` is not detected unless a
   `.pth` path line names its project: `UV_NO_INSTALLER_METADATA`, and pipx with
   it (pipx's uv backend), install through an import hook alone. uv's
-  `uv-receipt.toml` and pipx's `pipx_metadata.json` are not read.
+  `uv-receipt.toml` and pipx's `pipx_metadata.json` are not read. A relative
+  `.pth` line is joined only to the store spellings configured when cleanup
+  runs: an install made through a store alias (`UV_TOOL_DIR` pointing to a
+  symlink) that is no longer exported is not matched through that alias.
+- An install written between the final rescan and Git's removal of the worktree
+  is not seen: neither uv nor pipx offers a lock.
+- `.pth` lines are split both as CPython 3.13+ and as older releases split them,
+  whatever the venv's version: a line one release reads as part of a comment
+  can count as a path, which only asks for an acknowledgment Python does not
+  need.
+- An install recorded by both a `.pth` path line and `direct_url.json` is listed
+  once per record.
 - Other dependents are not seen: project `.venv`s, `pip install --user`, system
   or conda site-packages, `PYTHONPATH`, and the venvs of a self-managed pipx
   that recovers an unexported custom home from its own venv (export
@@ -152,8 +167,7 @@ limits:
 - Executable `.pth` hooks and generated finder modules are neither run nor
   parsed, and standalone `*.egg-link` files are not read: an install recorded
   only there is not seen. Neither are the temporary venvs of `pipx run` and
-  `uv tool run --with-editable` under the caches, nor a `site-packages` outside
-  `lib/*/` (a `lib64`-only layout).
+  `uv tool run --with-editable` under the caches.
 - A store or venv this user cannot read blocks cleanup, whoever owns it: for
   example the `/opt/pipx` a root `pipx install --global` creates under umask
   077. For the global store, run cleanup with `PIPX_GLOBAL_HOME` pointing to an

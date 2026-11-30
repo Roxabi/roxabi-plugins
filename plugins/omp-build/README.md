@@ -684,7 +684,8 @@ rejected where fresh inspection finds none. The token binds every reported path
 and kind, so an entry that appears or vanishes stales the selection. Ignore
 rules are never edited to unlock a row.
 
-Every inventory also reads the `site-packages` of each `uv tool` and pipx venv
+Every inventory also reads the `lib/*/` and `lib64/*/` `site-packages` of each
+`uv tool` and pipx venv
 (`UV_TOOL_DIR`, `PIPX_HOME`, `PIPX_GLOBAL_HOME`, resolved as the tools do; the
 default user stores are read beside an override, while `PIPX_GLOBAL_HOME`
 replaces `/opt/pipx` as it does for pipx): the `*.pth` path lines CPython loads
@@ -697,8 +698,10 @@ or forced, requires `--ack-editable-installs <path>`, and the executor names the
 installs it leaves unable to import. The token binds the dependents, and the
 executor scans again just before Git removes the worktree; nothing locks the
 venvs against a concurrent install. A store, venv, directory or record that
-cannot be read or searched, whoever owns it, or a record that is not a regular
-UTF-8 file or is malformed, keeps every row until it is repaired; a missing
+cannot be read or searched, whoever owns it, an entry name that is not UTF-8, a
+`.pth` path line whose existence cannot be checked, or a record that is not a
+regular UTF-8 file or is malformed, keeps every row until it is repaired; a
+missing
 `.pth`, or a directory, is skipped as Python skips it. An unreadable global
 store, such as the `/opt/pipx` a root `pipx install --global` creates under
 umask 077, can be left out by pointing `PIPX_GLOBAL_HOME` to an empty or
