@@ -83,14 +83,17 @@ a supervised service restarts in a loop.
 Each inventory reads, once, the `lib/*/site-packages/` of every venv under
 `${UV_TOOL_DIR:-${XDG_DATA_HOME:-~/.local/share}/uv/tools}` and under
 `$PIPX_HOME/venvs` (unset: both `~/.local/pipx/venvs` and
-`${XDG_DATA_HOME:-~/.local/share}/pipx/venvs`). Like the tools, it expands a
-leading `~` in `PIPX_HOME` only and resolves `..` after any symlink before it.
-It takes the path lines Python loads from `*.pth` files (not dot-prefixed
-files, not paths that do not exist), and the `url` of every
-`*.dist-info/direct_url.json` marked `"dir_info": {"editable": true}`. An
-install depends on a row when the walk to its recorded path passes through a
-directory entry inside the row, before or after each symlink; `/wt/ab` is
-outside `/wt/a`. Rows no install targets are unchanged.
+`${XDG_DATA_HOME:-~/.local/share}/pipx/venvs`). Like the tools, it expands `~`
+and `~user` in `PIPX_HOME` only and resolves `..` after any symlink before it. A
+venv is a directory with a `pyvenv.cfg` whose name does not start with a dot.
+It takes the path lines CPython 3.12+ loads from `*.pth` files (not
+dot-prefixed files, not paths that do not exist; a relative line is joined to
+`site-packages` both as the venv path names it and physically), and the `url`
+of every `*.dist-info/direct_url.json` marked `"dir_info": {"editable": true}`.
+An install depends on a row when the walk to its recorded path passes through a
+directory entry inside the row, before or after each symlink, and its venv lies
+outside the row; `/wt/ab` is outside `/wt/a`. Rows no install targets are
+unchanged.
 
 The row lists each dependent in `editableInstalls` (`manager`, venv `name`,
 `source` file, recorded `target`) and sets `requiresEditableInstallConfirmation`;
@@ -99,12 +102,19 @@ line per dependent under the row. Eligibility is unchanged, but removal requires
 `--ack-editable-installs "<path>"` in safe and force mode and for orphan shells,
 and the executor names the dependents it leaves broken. The token binds the
 dependents, so one that appears or vanishes stales the selection, and the
-executor scans again just before removing: a dependent that changed during its
-inspection refuses the removal. An unreadable directory, a record that is not a
-regular file, a malformed `direct_url.json` or an editable one without a file
-URL, or a path that cannot be walked is reported as an `editable-installs` error
-and keeps every row (`editable-install inspection incomplete`) in every
-repository until it is repaired: no row can be cleared without a complete scan.
+executor scans again just before Git removes the worktree: a dependent that
+changed during its inspection refuses the removal. Nothing locks the venvs, so
+stop `uv tool` and pipx installs while cleanup runs; one written while Git
+removes the worktree is not seen.
+
+An unreadable tool root, venv or `site-packages` directory, a `pyvenv.cfg` that
+cannot be checked, a `PIPX_HOME` whose `~user` has no home, a `.pth` that opens
+but is a FIFO or device or is not UTF-8 (one Python cannot open, or a directory,
+is skipped), a symlink loop, or a `direct_url.json` that is dangling, not a
+regular UTF-8 file, not a PEP 610 object, or editable without an absolute file
+URL is reported as an `editable-installs` error and keeps every row
+(`editable-install inspection incomplete`) in every repository until it is
+repaired: no row can be cleared without a complete scan.
 
 The skill never reinstalls, rewrites or removes anything in those venvs. It does
 not see other dependents: project `.venv`s, `pip install --user`, system or

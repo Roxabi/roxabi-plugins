@@ -192,10 +192,10 @@ function removeTarget(options: Options, report: Report): Row {
     if (row.activity === 'active') throw new Error('target is protected: used by a same-user process')
   }
   checkAcknowledgments(options, row)
-  recheckEditableInstalls(row)
   // Mount topology can change after inventory; Git's recursive removal would cross a new mount.
   if ((row.removalMode === 'force' || row.requiresArtifactConfirmation) && mountPointsWithin(row.path).length)
     throw new Error('a mount point is at or below the worktree; removal refused')
+  recheckEditableInstalls(row)
   const repo = options.repos[0]
   // Exactly one --force: Git then deletes local changes and untracked files but still refuses a locked worktree.
   if (row.removalMode === 'force') git(repo, 'worktree', 'remove', '--force', '--', row.path)
