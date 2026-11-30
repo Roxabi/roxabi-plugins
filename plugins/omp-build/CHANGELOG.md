@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.21.24 (unreleased)
+
+- Bundle issue-triage 0.4.7: κ rounds an exact half up to its tier, so a score of 3.5 is F-lite, not S (2026-11-28-R030).
+
 ## 0.21.23 (unreleased)
 
 - Bundle issue-triage 0.4.6 with origin-first tracker resolution (#614).
