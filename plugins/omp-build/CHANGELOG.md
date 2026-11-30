@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.21.23 (unreleased)
+
+- Bundle issue-triage 0.4.6 with origin-first tracker resolution (#614).
+
 ## 0.21.22 (unreleased)
 
 - Bundle the issue-triage shared types module with only `ParsedIssueRef`; the unused Dev Core dashboard and workspace models are removed.
