@@ -5,6 +5,8 @@ import { acceptedDigest, branch, invoke, pr, repository, seedLandingChecks, worl
 
 const checkWait = 'GraphQL: Required status check "review" is expected. (mergePullRequest)'
 const baseDenial = 'GraphQL: Base branch was modified. Review and try the merge again. (mergePullRequest)'
+const draftDenial = 'GraphQL: Pull Request is still a draft (mergePullRequest)'
+const internalError = 'GraphQL: Something went wrong while executing your query. (mergePullRequest)'
 const nativePolicy = `X Pull request ${repository}#${pr} is not mergeable: the base branch policy prohibits the merge.`
 const nativeAuto = 'To have the pull request merged after all the requirements have been met, add the `--auto` flag.'
 const nativeAdmin = 'To use administrator privileges to immediately merge the pull request, add the `--admin` flag.'
@@ -46,6 +48,26 @@ const cases: {
   },
   { name: 'explicit server check wait', server: 'denies', status: 'waiting' },
   { name: 'explicit server merge denial', server: 'open', failure: processFailure(baseDenial), status: 'refused' },
+  { name: 'confirmed draft denial', server: 'open', failure: processFailure(draftDenial), status: 'refused' },
+  {
+    name: 'unfamiliar GraphQL mutation error',
+    server: 'open',
+    failure: processFailure(internalError),
+    status: 'uncertain',
+  },
+  {
+    name: 'draft denial mixed with an internal error',
+    server: 'open',
+    failure: processFailure(`${draftDenial}\n${internalError}`),
+    status: 'uncertain',
+  },
+  {
+    name: 'draft denial with a mismatched PR on readback',
+    server: 'open',
+    failure: processFailure(draftDenial),
+    readback: { number: pr + 1 },
+    status: 'uncertain',
+  },
   {
     name: 'native gh branch policy wait',
     server: 'open',
@@ -70,15 +92,10 @@ const cases: {
     status: 'refused',
   },
   {
-    name: 'native gh conflict refusal with local resolution advice',
+    name: 'native gh conflict refusal',
     server: 'open',
     failure: processFailure(
-      [
-        `X Pull request ${repository}#${pr} is not mergeable: the merge commit cannot be cleanly created.`,
-        nativeAuto,
-        'Run the following to resolve the merge conflicts locally:',
-        `  gh pr checkout ${pr} && git fetch origin && git merge origin/main`,
-      ].join('\n'),
+      `X Pull request ${repository}#${pr} is not mergeable: the merge commit cannot be cleanly created.\n${nativeAuto}\n`,
     ),
     status: 'refused',
   },

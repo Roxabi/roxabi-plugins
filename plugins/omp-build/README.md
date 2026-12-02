@@ -480,6 +480,7 @@ If GitHub's merge response is lost, `land` checks the same PR, head, branch and 
 
 - GitHub pins the merge head, not the base or Spec. The base or accepted Spec can still change after `land`'s final reads.
 - The CLI checks that the admission Spec is still current, not which Spec the review covered. `/dev-review` writes the digest in its evidence header and `/feature` re-reviews when it differs.
+- If readback does not confirm a merge, unfamiliar `gh` responses remain `uncertain`, not `waiting` or `refused`.
 
 Exit 0 emits one JSON status: `pushed`, `already-published`, `created`, `existing`, `merged` or `finished`. Exit 1 emits `refused`, `waiting` or `uncertain` with a reason; observe before retrying. Exit 2 is a usage error on stderr, with no effect.
 
