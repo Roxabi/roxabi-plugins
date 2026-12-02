@@ -123,7 +123,8 @@ async function stageProposal(
   form: Extract<FramingForm, { kind: 'proposal' }>,
   actual: SubmitActual,
 ): Promise<FramingSubmissionResult> {
-  const decisions = decisionProblem(lease, actual.ctx, form.decisions, null)
+  const leaf = lease.shape === 'leaf' && form.aggregate.kind === 'uw'
+  const decisions = decisionProblem(lease, actual.ctx, form.decisions, leaf ? 'leaf-proposal' : null)
   if (decisions) return submission(lease, 'refused', [decisions])
   if (form.aggregate.kind === 'wayfinder') {
     const entries = registeredQuestionEntries(lease, actual.ctx)

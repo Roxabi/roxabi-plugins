@@ -12,6 +12,7 @@ import {
   EMPTY_LEAF_GRILLING,
   RETRY_ONCE,
   resolveExportRetryDecision,
+  restageAfterExportQuestion,
   submit,
 } from './feature-framing-controller-drivers.ts'
 import { type World, world, writtenBoundary } from './feature-framing-controller-world.ts'
@@ -245,10 +246,12 @@ async function conversion(mode: Mode) {
   w.runtime.idle = true
   await w.controller.act(capturing)
   assertSourceDisplay(mode, display, details, root.target, originalRetry)
-  if (mode === 'stale') expect(w.statuses.at(-1)).toContain('framing-source-changed')
-  else if (mode === 'decline') expect(w.statuses.at(-1)).toContain('operator-confirmation-declined')
-  else expect(w.controller.view()?.phase).toEqual(ready)
   assertUnwritten(beforeActionBody)
+  if (mode === 'stale') expect(w.statuses.at(-1)).toContain('framing-source-changed')
+  else if (mode === 'decline') {
+    expect(w.statuses.at(-1)).toContain('operator-confirmation-declined')
+    await restageAfterExportQuestion(w, proposal, assertUnwritten)
+  } else expect(w.controller.view()?.phase).toEqual(ready)
   if (mode !== 'accept') {
     expect(boundary.native.count('create')).toBe(1)
     return
@@ -277,7 +280,7 @@ async function conversion(mode: Mode) {
 
 it.each<{ mode: Mode; name: string }>([
   { mode: 'accept', name: 'a complete selected Leaf needs no question and publishes the exact proposal after defer' },
-  { mode: 'decline', name: 'refusing a complete selected Leaf does not write' },
+  { mode: 'decline', name: 'a declined questionless Leaf needs fresh cited evidence to restage after a new question' },
   { mode: 'stale', name: 'changing the selected issue invalidates a staged Leaf before confirmation' },
   { mode: 'ambiguous', name: 'an ambiguous selected Leaf needs genuine cited evidence before staging and deferring' },
 ])('$name', ({ mode }) => conversion(mode))

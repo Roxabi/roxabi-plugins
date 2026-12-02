@@ -76,6 +76,37 @@ export async function resolveExportRetryDecision(w: World, proposal: unknown, as
   return decision
 }
 
+export async function restageAfterExportQuestion(w: World, proposal: object, assertUnwritten: () => void) {
+  const call = 'call-export-outcome'
+  const question = 'Should the recorded export outcome include terminal failures?'
+  const decision = {
+    questionEntryId: 'q-export-outcome',
+    answerEntryId: 'u-export-outcome',
+    decision: 'Record success and terminal failure.',
+  }
+  w.runtime.idle = false
+  expect((await submit(w, { kind: 'question', question }, call)).status).toBe('waiting')
+  w.entries.push(questionEntry(decision.questionEntryId, call))
+  const unanswered = await submit(w, proposal)
+  expect(unanswered.status).toBe('waiting')
+  expect(codes(unanswered)).toEqual(['framing-answer-pending'])
+  assertUnwritten()
+
+  w.entries.push(userEntry(decision.answerEntryId, 'Yes, record the terminal failure too.'))
+  expect((await submit(w, proposal)).status).toBe('refused')
+  expect(codes(await submit(w, { ...proposal, decisions: [decision] }))).toEqual(['framing-proposal-staged'])
+  const staged = w.controller.view()?.phase
+  expect(staged?.kind).toBe('proposal-ready')
+  assertUnwritten()
+
+  w.runtime.idle = true
+  w.runtime.choices.push('defer')
+  await w.controller.act(w.ctx())
+  expect(w.runtime.confirms).toBe(2)
+  expect(w.controller.view()?.phase).toEqual(staged)
+  assertUnwritten()
+}
+
 export async function leafInterview(w: World) {
   await begun(w)
   const decision = await answeredQuestion(w, 'grill')
