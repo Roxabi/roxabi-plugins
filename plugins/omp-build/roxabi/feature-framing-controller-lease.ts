@@ -80,6 +80,7 @@ export type LeaseState = {
   token: Readonly<{ value: string; revision: number; stage: FramingStage }> | null
   shape: 'leaf' | 'parent' | null
   designed: boolean
+  grillingReportedUnresolved: boolean
   questions: RegisteredQuestion[]
   decisions: Record<FramingStage, AcceptedDecision[]>
   terms: AcceptedTerm[]

@@ -38,7 +38,8 @@ function stageFormProblem(
       'framing-stage-order',
       `Expected the ${lease.stage} result; stages are never skipped or repeated`,
     )
-  if (form.unresolved.length > 0)
+  if (form.unresolved.length > 0) {
+    if (stage === 'grilling') lease.grillingReportedUnresolved = true
     return submission(lease, 'waiting', [
       framingDiagnostic(
         lease,
@@ -46,8 +47,17 @@ function stageFormProblem(
         'Ask every unresolved decision as one numbered question form, then wait for the operator',
       ),
     ])
-  const problem = decisionProblem(lease, actual.ctx, form.decisions, stage)
-  if (problem) return submission(lease, 'refused', [problem])
+  }
+  const questionlessLeaf =
+    form.kind === 'grilling' &&
+    form.shape === 'leaf' &&
+    form.decisions.length === 0 &&
+    !lease.grillingReportedUnresolved &&
+    !lease.questions.some((question) => question.kind === 'question' && question.stage === stage)
+  if (!questionlessLeaf) {
+    const problem = decisionProblem(lease, actual.ctx, form.decisions, stage)
+    if (problem) return submission(lease, 'refused', [problem])
+  }
   const terms = stageTerms(form)
   const known = [...lease.terms.map((item) => item.term), ...terms.map((item) => item.term)]
   if (new Set(known).size !== known.length)

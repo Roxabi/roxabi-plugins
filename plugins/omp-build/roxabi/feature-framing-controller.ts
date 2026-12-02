@@ -177,6 +177,7 @@ export function createFeatureFramingController(host: FeatureFramingControllerHos
       token: null,
       shape: null,
       designed: false,
+      grillingReportedUnresolved: false,
       questions: [],
       decisions: { grilling: [], 'domain-modeling': [], 'codebase-design': [] },
       terms: [],
