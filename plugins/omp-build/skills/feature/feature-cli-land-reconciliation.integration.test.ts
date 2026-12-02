@@ -50,6 +50,30 @@ const cases: {
   { name: 'explicit server merge denial', server: 'open', failure: processFailure(baseDenial), status: 'refused' },
   { name: 'confirmed draft denial', server: 'open', failure: processFailure(draftDenial), status: 'refused' },
   {
+    name: 'confirmed head modification denial',
+    server: 'open',
+    failure: processFailure('GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)'),
+    status: 'refused',
+  },
+  {
+    name: 'confirmed integration access denial',
+    server: 'open',
+    failure: processFailure('GraphQL: Resource not accessible by integration (mergePullRequest)'),
+    status: 'refused',
+  },
+  {
+    name: 'confirmed not-mergeable wait',
+    server: 'open',
+    failure: processFailure('GraphQL: Pull Request is not mergeable (mergePullRequest)'),
+    status: 'waiting',
+  },
+  {
+    name: 'confirmed not-mergeable wait with lowercase and final period',
+    server: 'open',
+    failure: processFailure('GraphQL: Pull request is not mergeable. (mergePullRequest)'),
+    status: 'waiting',
+  },
+  {
     name: 'unfamiliar GraphQL mutation error',
     server: 'open',
     failure: processFailure(internalError),

@@ -25,9 +25,11 @@ function mutationDenial(stderr: string): Denial {
   const response = /^GraphQL: ([^\r\n]+) \(mergePullRequest\)$/.exec(stderr)?.[1]
   if (!response) return null
   if (/^Required status check "[^"\r\n]+" is (?:expected|pending|failing)\.$/.test(response)) return 'waiting'
+  if (/^Pull request is not mergeable\.?$/i.test(response)) return 'waiting'
   if (
     response === 'Pull Request is still a draft' ||
-    response === 'Base branch was modified. Review and try the merge again.'
+    /^(?:Base|Head) branch was modified\. Review and try the merge again\.$/.test(response) ||
+    response === 'Resource not accessible by integration'
   )
     return 'refused'
   return null
