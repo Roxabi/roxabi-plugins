@@ -46,11 +46,26 @@ export function decisionProblem(
   lease: LeaseState,
   ctx: ExtensionContext,
   decisions: readonly { questionEntryId: string; answerEntryId: string }[],
-  stage: FramingStage | null,
+  stage: FramingStage | 'leaf-proposal' | null,
 ): UwDiagnostic | null {
   const entries = registeredQuestionEntries(lease, ctx)
-  const valid = validateFramingDecisionReferences(ctx, decisions, new Set(entries.keys()))
+  const evidence =
+    stage === 'leaf-proposal' && lease.decisions.grilling.length > 0
+      ? [...lease.decisions.grilling, ...decisions]
+      : decisions
+  const valid = validateFramingDecisionReferences(ctx, evidence, new Set(entries.keys()))
   if (!valid.ok) return asUwDiagnostics(lease, valid.diagnostics)[0] ?? null
+  if (stage === 'leaf-proposal') {
+    // Grilling may be complete when the operator reopens a proposal and asks for a clarification.
+    const cited = new Set(evidence.map(({ questionEntryId }) => entries.get(questionEntryId)?.toolCallId))
+    return lease.questions.some((q) => q.stage === 'grilling' && q.kind === 'question' && !cited.has(q.toolCallId))
+      ? framingDiagnostic(
+          lease,
+          'framing-stage-decision-missing',
+          'Cite the operator’s answer to each grilling question',
+        )
+      : null
+  }
   if (
     stage !== null &&
     !decisions.some((item) => {

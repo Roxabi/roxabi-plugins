@@ -5,20 +5,54 @@ import { dispose } from '../../skills/feature/testing/goal/goal-scenario-sandbox
 import { installed, numberOf } from '../../testing/framing-runtime-fixture.ts'
 import { operatorDialogUi } from '../../testing/operator-dialog-ui.ts'
 import { createInput } from '../../testing/uw-operations-fixture.ts'
-import { answeredQuestion, begun, codes, submit } from './feature-framing-controller-drivers.ts'
-import { world, writtenBoundary } from './feature-framing-controller-world.ts'
+import type { UwRead } from '../uw-contract.ts'
+import {
+  begun,
+  codes,
+  EMPTY_LEAF_GRILLING,
+  RETRY_ONCE,
+  resolveExportRetryDecision,
+  restageAfterExportQuestion,
+  submit,
+} from './feature-framing-controller-drivers.ts'
+import { type World, world, writtenBoundary } from './feature-framing-controller-world.ts'
 
 afterEach(() => {
   vi.unstubAllEnvs()
   dispose()
 })
 
-function assertSourceDisplay(
-  mode: 'accept' | 'decline' | 'stale',
-  summary: string[],
-  details: string[],
-  target: string,
-) {
+type Mode = 'accept' | 'decline' | 'stale' | 'ambiguous'
+const CHOICES: Record<Mode, World['runtime']['choices']> = {
+  accept: ['defer', 'confirm'],
+  decline: ['refuse'],
+  stale: ['confirm'],
+  ambiguous: ['defer'],
+}
+
+function assertPublishedProposal(written: UwRead, digest: string) {
+  expect(written.admission.aggregate).toMatchObject({ status: 'complete' })
+  if (written.parsed.status !== 'conformant' || !written.identity.ok)
+    throw new Error(`Expected rewritten specification and ledger: ${JSON.stringify(written.admission)}`)
+  const intent = written.histories
+    .flatMap((history) => history.operations)
+    .find(
+      (operation) => operation.record?.kind === 'framing-receipt' && operation.record.payload.phase === 'intent',
+    )?.record
+  expect(intent).toMatchObject({
+    kind: 'framing-receipt',
+    payload: { root: written.uw, proposalDigest: digest },
+  })
+  expect(written.parsed.snapshot.spec.criteria).toEqual([
+    { id: 'C1', statement: 'Keep export' },
+    { id: 'C2', statement: RETRY_ONCE },
+    { id: 'C4', statement: 'Record export outcome' },
+  ])
+  expect(written.identity.value.retired.has('C3')).toBe(true)
+  expect(written.identity.value.allocations.has('C4')).toBe(true)
+}
+
+function assertSourceDisplay(mode: Mode, summary: string[], details: string[], target: string, originalRetry: string) {
   if (mode === 'stale') {
     expect(summary).toEqual([])
     expect(details).toEqual([])
@@ -26,19 +60,21 @@ function assertSourceDisplay(
   }
   const shown = summary.join('\n').replace(/\s+/g, '')
   const audit = details.join('\n').replace(/\s+/g, '')
-  for (const fact of [target, 'Export requests', 'Keep export', 'Retry failed exports once', 'Record export outcome'])
+  for (const fact of [target, 'Export requests', 'Keep export', RETRY_ONCE, 'Record export outcome'])
     expect(shown).toContain(fact.replace(/\s+/g, ''))
-  for (const fact of ['Retry export', 'Remove obsolete format', 'Conservé', 'Reformulé', 'Retiré', 'Ajouté']) {
+  for (const fact of [originalRetry, 'Remove obsolete format', 'Conservé', 'Reformulé', 'Retiré', 'Ajouté']) {
     const text = fact.replace(/\s+/g, '')
     expect(shown).not.toContain(text)
     expect(audit).toContain(text)
   }
 }
 
-async function conversion(mode: 'accept' | 'decline' | 'stale') {
+async function conversion(mode: Mode) {
   const boundary = writtenBoundary()
   const creator = await installed(boundary.native)
   const initial = createInput()
+  const title = 'Export requests: record outcomes and leave the obsolete format unchanged'
+  const originalRetry = mode === 'ambiguous' ? 'Retry export' : 'On failure, retry the export once'
   const criteria = [
     { kind: 'new' as const, draftKey: 'keep', statement: 'Keep export' },
     { kind: 'new' as const, draftKey: 'retry', statement: 'Retry export' },
@@ -47,7 +83,7 @@ async function conversion(mode: 'accept' | 'decline' | 'stale') {
   const created = await creator.operations.create({
     ...initial,
     repository: 'acme/app',
-    title: 'Export requests',
+    title,
     draft: { ...initial.draft, criteria },
     normalization: criteria.map((criterion) => ({
       kind: 'new' as const,
@@ -62,7 +98,7 @@ async function conversion(mode: 'accept' | 'decline' | 'stale') {
   if (created.status !== 'created') throw new Error(`Cannot create source issue: ${JSON.stringify(created)}`)
   const root = created.value.uw
   const number = numberOf(root)
-  const nativeBody = '# Acceptance Criteria\n- C1: Keep export\n- C2: Retry export\n- C3: Remove obsolete format'
+  const nativeBody = `# Acceptance Criteria\n- C1: Keep export\n- C2: ${originalRetry}\n- C3: Remove obsolete format`
   await boundary.native.gh('/fixture', [
     'api',
     '--method',
@@ -91,6 +127,7 @@ async function conversion(mode: 'accept' | 'decline' | 'stale') {
     uw: creator.operations,
   })
   expect(selection).toEqual({ kind: 'framing', source: { kind: 'issue', uw: root } })
+  if (selection.kind !== 'framing') throw new Error('Expected selected issue to enter framing')
   const [kept, reworded, removed] = source.parsed.analysis.criterionSources
   if (!kept || !reworded || !removed) throw new Error('Expected three source obligation spans')
   const sectionText = { origin: 'Origin', context: 'Context', change: 'Change' }
@@ -130,20 +167,16 @@ async function conversion(mode: 'accept' | 'decline' | 'stale') {
       },
     })),
   ]
+  const issue = boundary.native.issues.get(number)
+  if (!issue) throw new Error('Missing selected native issue')
+  const beforeCommit = boundary.native.writes.length
   const w = world({ written: boundary })
-  await begun(w, { kind: 'issue', uw: root })
-  const interview = await answeredQuestion(w, 'same-issue')
-  expect(
-    (
-      await submit(w, {
-        kind: 'grilling',
-        shape: 'leaf',
-        unresolved: [],
-        decisions: [interview],
-        terms: [],
-      })
-    ).status,
-  ).toBe('accepted')
+  const assertUnwritten = (body = nativeBody) => {
+    expect(boundary.native.writes.slice(beforeCommit)).toEqual([])
+    expect(issue.body).toBe(body)
+    expect(w.continued).toEqual([])
+  }
+  await begun(w, selection.source)
   const proposal = {
     kind: 'proposal',
     decisions: [],
@@ -159,11 +192,11 @@ async function conversion(mode: 'accept' | 'decline' | 'stale') {
         {
           kind: 'uw',
           slot: { kind: 'selected', key: 'root' },
-          title: 'Export requests',
+          title,
           draft: {
             criteria: [
               { kind: 'existing', id: 'C1', statement: 'Keep export' },
-              { kind: 'existing', id: 'C2', statement: 'Retry failed exports once' },
+              { kind: 'existing', id: 'C2', statement: RETRY_ONCE },
               { kind: 'new', draftKey: 'audit', statement: 'Record export outcome' },
             ],
             invariants: [],
@@ -180,15 +213,19 @@ async function conversion(mode: 'accept' | 'decline' | 'stale') {
       ],
     },
   }
-  expect(codes(await submit(w, proposal))).toEqual(['framing-proposal-staged'])
-  if (mode === 'stale') {
-    const issue = boundary.native.issues.get(number)
-    if (!issue) throw new Error('Missing selected native issue')
-    issue.body += '\nA concurrent edit after proposal staging'
-  }
-  const beforeCommit = boundary.native.writes.length
+  const interview = mode === 'ambiguous' ? [await resolveExportRetryDecision(w, proposal, assertUnwritten)] : []
+  expect((await submit(w, { ...EMPTY_LEAF_GRILLING, decisions: interview })).status).toBe('accepted')
+  expect(codes(await submit(w, { ...proposal, decisions: interview }))).toEqual(['framing-proposal-staged'])
+  const ready = w.controller.view()?.phase
+  if (ready?.kind !== 'proposal-ready') throw new Error('Expected the exact proposal to be ready')
+  expect(w.runtime.confirms).toBe(0)
+  assertUnwritten()
+
+  if (mode === 'stale') issue.body += '\nA concurrent edit after proposal staging'
+  const beforeActionBody = issue.body
   const display: string[] = []
   const details: string[] = []
+  w.runtime.choices.push(...CHOICES[mode])
   const context = w.ctx()
   const capturing = {
     ...context,
@@ -197,7 +234,9 @@ async function conversion(mode: 'accept' | 'decline' | 'stale') {
       ...operatorDialogUi(
         async () => {
           w.runtime.confirms += 1
-          return mode === 'decline' ? 'refuse' : 'confirm'
+          const choice = w.runtime.choices.shift()
+          if (!choice) throw new Error('Unexpected extra operator prompt')
+          return choice
         },
         (text) => display.push(text),
         (text) => details.push(text),
@@ -206,14 +245,19 @@ async function conversion(mode: 'accept' | 'decline' | 'stale') {
   }
   w.runtime.idle = true
   await w.controller.act(capturing)
-  assertSourceDisplay(mode, display, details, root.target)
+  assertSourceDisplay(mode, display, details, root.target, originalRetry)
+  assertUnwritten(beforeActionBody)
+  if (mode === 'stale') expect(w.statuses.at(-1)).toContain('framing-source-changed')
+  else if (mode === 'decline') {
+    expect(w.statuses.at(-1)).toContain('operator-confirmation-declined')
+    await restageAfterExportQuestion(w, proposal, assertUnwritten)
+  } else expect(w.controller.view()?.phase).toEqual(ready)
   if (mode !== 'accept') {
-    expect(boundary.native.writes.slice(beforeCommit)).toEqual([])
     expect(boundary.native.count('create')).toBe(1)
-    expect(w.controller.view()?.pendingMove).toBeFalsy()
-    expect(w.continued).toEqual([])
     return
   }
+  await w.controller.act(w.ctx())
+  expect(w.runtime.confirms).toBe(2)
   const pending = w.controller.view()?.pendingMove
   if (!pending) throw new Error(`Expected same-issue handoff: ${w.statuses.at(-1)}`)
   expect(pending.root).toEqual(root)
@@ -222,16 +266,8 @@ async function conversion(mode: 'accept' | 'decline' | 'stale') {
     boundary.native.writes.slice(beforeCommit).some((write) => write.kind === 'patch' && write.issue === number),
   ).toBe(true)
   const written = await creator.operations.readUw(root)
-  expect(written.admission.aggregate).toMatchObject({ status: 'complete' })
-  if (written.parsed.status !== 'conformant' || !written.identity.ok)
-    throw new Error(`Expected rewritten specification and ledger: ${JSON.stringify(written.admission)}`)
-  expect(written.parsed.snapshot.spec.criteria).toEqual([
-    { id: 'C1', statement: 'Keep export' },
-    { id: 'C2', statement: 'Retry failed exports once' },
-    { id: 'C4', statement: 'Record export outcome' },
-  ])
-  expect(written.identity.value.retired.has('C3')).toBe(true)
-  expect(written.identity.value.allocations.has('C4')).toBe(true)
+  assertPublishedProposal(written, ready.digest)
+  expect(written.accepted.status).toBe('absent')
   w.location.cwd = pending.destination
   w.runtime.answers.push(true)
   await w.controller.act(w.ctx())
@@ -242,4 +278,9 @@ async function conversion(mode: 'accept' | 'decline' | 'stale') {
   expect(boundary.native.count('create')).toBe(1)
 }
 
-it.each(['accept', 'decline', 'stale'] as const)('%s: accounts for all four decisions on the same issue', conversion)
+it.each<{ mode: Mode; name: string }>([
+  { mode: 'accept', name: 'a complete selected Leaf needs no question and publishes the exact proposal after defer' },
+  { mode: 'decline', name: 'a declined questionless Leaf needs fresh cited evidence to restage after a new question' },
+  { mode: 'stale', name: 'changing the selected issue invalidates a staged Leaf before confirmation' },
+  { mode: 'ambiguous', name: 'an ambiguous selected Leaf needs genuine cited evidence before staging and deferring' },
+])('$name', ({ mode }) => conversion(mode))

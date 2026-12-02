@@ -36,13 +36,82 @@ export async function answeredQuestion(w: World, entry: string) {
   return { questionEntryId: `q-${entry}`, answerEntryId: `u-${entry}`, decision: `Decision ${entry}` }
 }
 
+export const EMPTY_LEAF_GRILLING = { kind: 'grilling', shape: 'leaf', unresolved: [], decisions: [], terms: [] }
+export const RETRY_ONCE = 'Retry failed exports once'
+
+export async function resolveExportRetryDecision(w: World, proposal: unknown, assertUnwritten: () => void) {
+  const question = 'How many times should a failed export be retried?'
+  const unresolved = await submit(w, { ...EMPTY_LEAF_GRILLING, unresolved: [question] })
+  expect(unresolved.status).toBe('waiting')
+  expect(codes(unresolved)).toEqual(['framing-decisions-unresolved'])
+  expect((await submit(w, EMPTY_LEAF_GRILLING)).status).not.toBe('accepted')
+  expect((await submit(w, proposal)).status).not.toBe('accepted')
+  assertUnwritten()
+
+  const call = 'call-export-retry'
+  expect((await submit(w, { kind: 'question', question }, call)).status).toBe('waiting')
+  const decision = { questionEntryId: 'q-retry', answerEntryId: 'u-retry', decision: RETRY_ONCE }
+  const synthetic = { ...decision, answerEntryId: 'synthetic-retry' }
+  w.entries.push(
+    questionEntry(decision.questionEntryId, call),
+    userEntry(synthetic.answerEntryId, 'Once', { synthetic: true }),
+  )
+  const waiting = await submit(w, { ...EMPTY_LEAF_GRILLING, decisions: [synthetic] })
+  expect(waiting.status).toBe('waiting')
+  expect(codes(waiting)).toEqual(['framing-answer-pending'])
+  w.runtime.idle = true
+  await w.controller.act(w.ctx())
+  expect(w.runtime.confirms).toBe(0)
+  assertUnwritten()
+  w.runtime.idle = false
+
+  w.entries.push(userEntry(decision.answerEntryId, 'Retry failed exports once, then stop.'))
+  const missing = await submit(w, EMPTY_LEAF_GRILLING)
+  expect(missing.status).toBe('refused')
+  expect(codes(missing)).toEqual(['framing-stage-decision-missing'])
+  const invalid = await submit(w, { ...EMPTY_LEAF_GRILLING, decisions: [synthetic] })
+  expect(invalid.status).toBe('refused')
+  expect(codes(invalid)).toEqual(['framing-material-entry-shape'])
+  assertUnwritten()
+  return decision
+}
+
+export async function restageAfterExportQuestion(w: World, proposal: object, assertUnwritten: () => void) {
+  const call = 'call-export-outcome'
+  const question = 'Should the recorded export outcome include terminal failures?'
+  const decision = {
+    questionEntryId: 'q-export-outcome',
+    answerEntryId: 'u-export-outcome',
+    decision: 'Record success and terminal failure.',
+  }
+  w.runtime.idle = false
+  expect((await submit(w, { kind: 'question', question }, call)).status).toBe('waiting')
+  w.entries.push(questionEntry(decision.questionEntryId, call))
+  const unanswered = await submit(w, proposal)
+  expect(unanswered.status).toBe('waiting')
+  expect(codes(unanswered)).toEqual(['framing-answer-pending'])
+  assertUnwritten()
+
+  w.entries.push(userEntry(decision.answerEntryId, 'Yes, record the terminal failure too.'))
+  expect((await submit(w, proposal)).status).toBe('refused')
+  expect(codes(await submit(w, { ...proposal, decisions: [decision] }))).toEqual(['framing-proposal-staged'])
+  const staged = w.controller.view()?.phase
+  expect(staged?.kind).toBe('proposal-ready')
+  assertUnwritten()
+
+  w.runtime.idle = true
+  w.runtime.choices.push('defer')
+  await w.controller.act(w.ctx())
+  expect(w.runtime.confirms).toBe(2)
+  expect(w.controller.view()?.phase).toEqual(staged)
+  assertUnwritten()
+}
+
 export async function leafInterview(w: World) {
   await begun(w)
   const decision = await answeredQuestion(w, 'grill')
   const grilling = await submit(w, {
-    kind: 'grilling',
-    shape: 'leaf',
-    unresolved: [],
+    ...EMPTY_LEAF_GRILLING,
     decisions: [decision],
     terms: [{ term: 'queue', meaning: 'FIFO request buffer' }],
   })

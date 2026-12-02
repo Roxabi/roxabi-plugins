@@ -70,7 +70,7 @@ describe('root framing controller', () => {
     expect(codes(refused)).toEqual(['framing-root-required'])
   })
 
-  test('a registered question waits for a genuine operator answer, not an agent or synthetic echo', async () => {
+  test('a directly registered Leaf question needs a genuine answer cited in the grilling result', async () => {
     const w = world()
     await begun(w)
     expect((await submit(w, { kind: 'question', question: 'FIFO or priority?' }, 'call-q1')).status).toBe('waiting')
@@ -89,6 +89,10 @@ describe('root framing controller', () => {
     )
     expect(codes(await submit(w, grilling('echo')))).toEqual(['framing-answer-pending'])
     w.entries.push(userEntry('u1', 'FIFO please'))
+    expect(await submit(w, { ...grilling('u1'), decisions: [] })).toMatchObject({
+      status: 'refused',
+      diagnostics: [expect.objectContaining({ code: 'framing-stage-decision-missing' })],
+    })
     expect((await submit(w, grilling('echo'))).status).toBe('refused')
     expect((await submit(w, grilling('u1'))).status).toBe('accepted')
     const index = retainedIndex(w)
