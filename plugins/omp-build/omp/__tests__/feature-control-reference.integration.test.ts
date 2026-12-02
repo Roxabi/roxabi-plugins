@@ -37,21 +37,34 @@ function observedNativeIssue() {
   return { ...native, git, uwOperations, effects, abandon, host: installed({ uwOperations }) }
 }
 
-it.each(['new', 'material-decision'] as const)('refuses %s free text before opening an intake', async (control) => {
-  const { host, calls, git, uwOperations } = observedNativeIssue()
-  const ctx = contextOf(session())
+const controls = ['new', 'material-decision'] as const
+const invalidReferences = [
+  'banane',
+  '#0',
+  'fixture/widgets#0',
+  '#0910',
+  '#9007199254740992',
+  'fixture/widgets#9007199254740992',
+]
 
-  await host.command(`${control} banane`, ctx)
+it.each(controls.flatMap((control) => invalidReferences.map((reference) => ({ control, reference }))))(
+  'refuses $control $reference before opening intake',
+  async ({ control, reference }) => {
+    const { host, calls, git, uwOperations } = observedNativeIssue()
+    const ctx = contextOf(session())
 
-  expect(host.messages).toEqual([expect.stringContaining(`feature-stopped: feature-${control}-reference-invalid:`)])
-  expect(host.messages[0]).toContain(`use /feature ${control} #123 or /feature ${control} owner/repo#123`)
-  expect(host.userMessages).toEqual([])
-  expect(host.procedureReads()).toBe(0)
-  expect(await host.admits('bash', ctx)).toBe(true)
-  expect(uwOperations).not.toHaveBeenCalled()
-  expect(git).not.toHaveBeenCalled()
-  expect(calls).toEqual([])
-})
+    await host.command(`${control} ${reference}`, ctx)
+
+    expect(host.messages).toEqual([expect.stringContaining(`feature-stopped: feature-${control}-reference-invalid:`)])
+    expect(host.messages[0]).toContain(`use /feature ${control} #123 or /feature ${control} owner/repo#123`)
+    expect(host.userMessages).toEqual([])
+    expect(host.procedureReads()).toBe(0)
+    expect(await host.admits('bash', ctx)).toBe(true)
+    expect(uwOperations).not.toHaveBeenCalled()
+    expect(git).not.toHaveBeenCalled()
+    expect(calls).toEqual([])
+  },
+)
 
 it.each([
   ['new #910', 'successor-mandate-missing'],
@@ -75,15 +88,18 @@ it.each([
   for (const effect of Object.values(effects)) expect(effect).not.toHaveBeenCalled()
 })
 
-it.each(['banane', '  ship  the billing export '])('still starts a free-text interview for %s', async (text) => {
-  const { host, calls, git } = observedNativeIssue()
+it.each(['banane', '#banane', '  ship  the billing export '])(
+  'still starts a free-text interview for %s',
+  async (text) => {
+    const { host, calls, git } = observedNativeIssue()
 
-  await host.command(text, contextOf(session()))
+    await host.command(text, contextOf(session()))
 
-  expect(host.userMessages).toEqual([{ content: text, options: { attribution: 'user' } }])
-  expect(calls).toEqual([])
-  expect(git).not.toHaveBeenCalled()
-})
+    expect(host.userMessages).toEqual([{ content: text, options: { attribution: 'user' } }])
+    expect(calls).toEqual([])
+    expect(git).not.toHaveBeenCalled()
+  },
+)
 
 it('still starts an issue interview when the unframed issue is selected normally', async () => {
   const { host, rejected } = observedNativeIssue()

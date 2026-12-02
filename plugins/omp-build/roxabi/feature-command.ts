@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import type { FeatureCommandHost, FeatureControl, ParsedFeatureCommand } from './feature-contract.ts'
-import { issueReference } from './feature-selection.ts'
+import { classifyIssueReference } from './prepare-canonical-checkout.ts'
 
 type FeatureInitHost = Pick<FeatureCommandHost, 'cwd' | 'send' | 'exec' | 'git'>
 
@@ -27,10 +27,19 @@ export function exactFeatureReferenceRequired(control: 'new' | 'material-decisio
   return `feature-${control}-reference-invalid: use ${command} #123 or ${command} owner/repo#123`
 }
 
+export function isExactFeatureReference(reference: string): boolean {
+  const parsed = classifyIssueReference(reference)
+  if ('reason' in parsed || !Number.isSafeInteger(parsed.number) || parsed.number < 1) return false
+  if (parsed.repository !== null) return true
+  // Local references are forwarded as typed; the native resolver does not accept leading zeroes.
+  const local = reference.trim()
+  return local[local.startsWith('#') ? 1 : 0] !== '0'
+}
+
 function parseControlCommand(control: FeatureControl | 'pause', tokens: string[]): ParsedFeatureCommand {
   const token = tokens[1]
   if (control === 'new' || control === 'material-decision') {
-    if (token === undefined || !issueReference(token))
+    if (token === undefined || !isExactFeatureReference(token))
       return { ok: false, reason: exactFeatureReferenceRequired(control) }
     if (tokens.length !== 2) {
       const reason =

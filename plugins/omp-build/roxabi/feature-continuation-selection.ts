@@ -38,14 +38,15 @@ function parentDeliveryStop(authority: FeatureAuthority, read: UwRead | null): C
     : null
 }
 
-export async function selectFeatureMandate(
+export async function selectFeatureMandate<BeforeCheckout extends { kind: string } = never>(
   control: FeatureControl,
   exactMandateRef: ScopedRecordRef | undefined,
   authority: FeatureAuthority,
   uw?: UwOperations,
   reader: UwReadPort | undefined = uw,
   owned?: () => boolean,
-): Promise<SelectedFeature | ContinueFeatureResult> {
+  beforeCheckout?: (selected: SelectedFeature) => Promise<BeforeCheckout | null>,
+): Promise<SelectedFeature | ContinueFeatureResult | BeforeCheckout> {
   const { context, identity, scope } = authority
   const number = scopeNumber(scope)
   if (number === 0) return { kind: 'blocked', reason: 'issue-unreadable' }
@@ -68,6 +69,9 @@ export async function selectFeatureMandate(
   const selected = await finishSelection(authority, updated, exactMandateRef, issue, number, uwRead, reader)
   if ('kind' in selected) return selected
   if (owned?.() === false) return { kind: 'blocked', reason: 'continuation-owner-revoked' }
+  const resumed = await beforeCheckout?.(selected)
+  if (owned?.() === false) return { kind: 'blocked', reason: 'continuation-owner-revoked' }
+  if (resumed != null) return resumed
   const prepared = await prepareSelectionSession(control, selected, branch, sessionCwd, updated)
   return prepared ?? selected
 }

@@ -1,6 +1,7 @@
 import { isAbsolute } from 'node:path'
 import {
   canonicalValueDigest,
+  effectiveMandateRole,
   type MandateRecord,
   resolveSpecEffective,
   type SpecEffective,
@@ -33,7 +34,13 @@ export type FeatureReady = {
   pr?: BoundPull
 }
 
-export type Admission = ContinueFeatureResult | FeatureReady
+export type FeatureFinish = Pick<FeatureReady, 'repository' | 'issue' | 'mandate'> & {
+  kind: 'finish-ready'
+  cwd: string
+  pr: Pick<BoundPull, 'number' | 'head'>
+}
+
+export type Admission = ContinueFeatureResult | FeatureReady | FeatureFinish
 
 function blocked(reason: string): ContinueFeatureResult {
   return { kind: 'blocked', reason }
@@ -104,10 +111,61 @@ export async function admitFeature(input: ContinueFeatureInput, classified?: () 
     }))
   }
   const reader = input.read ?? input.uw
-  const selected = await selectFeatureMandate(control, undefined, authority, input.uw, reader, input.owned)
+  const { identity } = authority
+  const principal =
+    control === 'select' && authority.selection.status === 'applicable' && identity.ok && identity.onPrincipal
+      ? identity.sessionTop
+      : null
+  const beforeCheckout =
+    principal !== null && isAbsolute(principal)
+      ? (selected: SelectedFeature) => admitPrincipalFinish(selected, principal)
+      : undefined
+  const selected = await selectFeatureMandate(
+    control,
+    undefined,
+    authority,
+    input.uw,
+    reader,
+    input.owned,
+    beforeCheckout,
+  )
   if ('kind' in selected) return selected
   classified?.()
   return admitSelectedFeature(input, selected)
+}
+
+/** `finish` rechecks the live mandate and completion proof but does not need the feature branch. */
+async function admitPrincipalFinish(
+  selected: SelectedFeature,
+  cwd: string,
+): Promise<FeatureFinish | ContinueFeatureResult | null> {
+  const { authority, mandate, acceptedSpec } = selected
+  const { selection, scope } = authority
+  if (selection.status !== 'applicable' || mandate === null || acceptedSpec === null) return null
+  if (
+    selection.mandate.recordId !== mandate.recordId ||
+    mandate.repository !== scope.repository ||
+    mandate.target !== scope.target ||
+    effectiveMandateRole(mandate.payload.role, acceptedSpec) !== 'feature'
+  ) {
+    return null
+  }
+  const observation = await assembleObservationBase(selected)
+  if ('kind' in observation) return observation
+  const pr = observedBoundPull(mandate, observation)
+  if (pr === undefined) return null
+  if ('kind' in pr) return pr
+  if (pr.state !== 'MERGED') return null
+  const effective = readySpec(observation, acceptedSpec)
+  if ('kind' in effective) return effective
+  return {
+    kind: 'finish-ready',
+    repository: scope.repository,
+    issue: selected.number,
+    mandate: mandate.recordId,
+    cwd,
+    pr,
+  }
 }
 
 async function admitSelectedFeature(input: ContinueFeatureInput, selected: SelectedFeature): Promise<Admission> {

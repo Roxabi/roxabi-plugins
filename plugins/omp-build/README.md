@@ -74,6 +74,8 @@ The thin `/feature` handler resolves the issue, manages framing and operator con
 
 Re-running `/feature <reference>` re-observes Git and GitHub and can continue under the same live mandate after a session stop. Stop on ambiguous, divergent, closed-unmerged or uncertain delivery until the facts are reconciled. [Parent delivery is suspended](#parent-uw-delivery).
 
+From the principal checkout, re-entering an exact bound and merged PR hands off only guarded `finish` without preparing a feature checkout or asking for `/move`, even if the feature branch was deleted. An open PR still requires the canonical worktree.
+
 ### Controls
 
 `parseFeatureCommand` is the word list. `new` and `material-decision` take an issue reference (`123`, `#123` or `owner/repo#123`), never a free-text subject. An invalid reference gets a usage error, not a framing interview. Routine transitions do not ask again; explicit material decisions require genuine operator confirmation. There is no per-PR merge approval.
@@ -455,7 +457,7 @@ A spent native bound remains visible to historical readers. It is not the compos
 
 #### Trusted Feature delivery CLI
 
-Run from the canonical worktree using the installed skill directory reported by the host, not the candidate's copy:
+Run from the canonical worktree using the installed skill directory reported by the host, not the candidate's copy. `finish` can also run from the principal checkout:
 
 ```sh
 bash "<skill dir>/trusted-bun.sh" "<skill dir>/feature-cli.ts" <sub> --repo <owner/repo> --issue <N> --mandate <recordId> [args]

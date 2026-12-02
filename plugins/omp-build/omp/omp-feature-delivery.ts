@@ -11,7 +11,7 @@ import {
 import { featureSpecDigest } from '../roxabi/feature-spec-digest.ts'
 import { hostPluginPin } from './host-plugin-pin.ts'
 import { type OmpBuildExtensionApi, reportFeatureTerminalStatus } from './omp-controller'
-import type { Admission, FeatureReady } from './omp-feature-admission.ts'
+import type { Admission, FeatureFinish, FeatureReady } from './omp-feature-admission.ts'
 import type { FeatureOperationReportGuard } from './omp-feature-composition.ts'
 import { stageFeatureDelivery } from './omp-feature-run.ts'
 import type { FeatureFramingRuntime } from './omp-framing-runtime.ts'
@@ -29,11 +29,16 @@ export async function deliverAdmission(
 ): Promise<void> {
   const { pi, framing, skillsDir } = composition
   if (!guard.isCurrent()) return
-  if (result.kind === 'ready') {
+  if (result.kind === 'ready' || result.kind === 'finish-ready') {
     if (body === undefined) return
     const delivery = stageFeatureDelivery(pi, ctx, operator, result)
     try {
-      await sendSkillMessage(pi, join(skillsDir, 'feature'), body, featureContext(result, delivery.id))
+      const directory = join(skillsDir, 'feature')
+      if (result.kind === 'finish-ready') {
+        await sendSkillMessage(pi, directory, finishOnlyInstructions, finishContext(result, delivery.id))
+      } else {
+        await sendSkillMessage(pi, directory, body, featureContext(result, delivery.id))
+      }
     } catch (error) {
       delivery.discard()
       throw error
@@ -47,6 +52,31 @@ export async function deliverAdmission(
     return
   }
   reportAdmissionStop(pi, ctx, input, result)
+}
+
+const finishOnlyInstructions = [
+  'Finish only. Use `finish-cwd:` without checking out or moving to a feature worktree.',
+  'Set `FEATURE_SKILL_DIR` to the installed skill directory below and run the guarded delivery CLI:',
+  '```sh',
+  'bash "$FEATURE_SKILL_DIR/trusted-bun.sh" "$FEATURE_SKILL_DIR/feature-cli.ts" finish \\',
+  '  --repo <repository> --issue <issue> --mandate <mandate> --pr <pr>',
+  '```',
+  'Do not plan, edit, push, open a PR, review or land. Report the verified completion or the CLI refusal; do not retry an uncertain effect.',
+].join('\n')
+
+function finishContext({ repository, issue, mandate, cwd, pr }: FeatureFinish, deliveryId: string): string {
+  return [
+    '## Feature context',
+    `repository: ${repository}`,
+    `issue: ${issue}`,
+    `mandate: ${mandate}`,
+    `finish-cwd: ${cwd}`,
+    `delivery: ${deliveryId}`,
+    `pr: ${pr.number}`,
+    'pr-state: MERGED',
+    `pr-head: ${pr.head}`,
+    `next: Run guarded finish --pr ${pr.number}.`,
+  ].join('\n')
 }
 
 function featureContext(result: FeatureReady, deliveryId: string): string {

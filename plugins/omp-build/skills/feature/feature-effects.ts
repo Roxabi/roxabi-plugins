@@ -211,7 +211,7 @@ async function land(
   const exact = observed?.head === head && observed.branch === live.branch && observed.base === live.base
   if (exact && observed.state === 'MERGED')
     return { status: 'merged' as const, ...details, mergeCommit: observed.mergeCommit }
-  const status = exact && observed.state === 'OPEN' ? mergeDenial(failure) : null
+  const status = exact && observed.state === 'OPEN' ? mergeDenial(failure, details) : null
   return status === null
     ? { status: 'uncertain' as const, reason: 'merge-unconfirmed', ...details }
     : { status, reason: 'merge-refused', ...details }

@@ -5,6 +5,10 @@ import { acceptedDigest, branch, invoke, pr, repository, seedLandingChecks, worl
 
 const checkWait = 'GraphQL: Required status check "review" is expected. (mergePullRequest)'
 const baseDenial = 'GraphQL: Base branch was modified. Review and try the merge again. (mergePullRequest)'
+const nativePolicy = `X Pull request ${repository}#${pr} is not mergeable: the base branch policy prohibits the merge.`
+const nativeAuto = 'To have the pull request merged after all the requirements have been met, add the `--auto` flag.'
+const nativeAdmin = 'To use administrator privileges to immediately merge the pull request, add the `--admin` flag.'
+const nativePolicyBlock = `${nativePolicy}\n${nativeAuto}\n${nativeAdmin}\n`
 
 function processFailure(stderr: string, command = 'gh pr merge', signal: string | null = null) {
   return Object.assign(new Error(`Command failed: ${command}\n${stderr}`), { code: signal ? null : 1, signal, stderr })
@@ -42,6 +46,85 @@ const cases: {
   },
   { name: 'explicit server check wait', server: 'denies', status: 'waiting' },
   { name: 'explicit server merge denial', server: 'open', failure: processFailure(baseDenial), status: 'refused' },
+  {
+    name: 'native gh branch policy wait',
+    server: 'open',
+    failure: processFailure(nativePolicyBlock),
+    status: 'waiting',
+  },
+  {
+    name: 'native gh colored branch policy wait',
+    server: 'open',
+    failure: processFailure(nativePolicyBlock.replace('X ', '\u001b[0;31mX\u001b[0m ')),
+    status: 'waiting',
+  },
+  {
+    name: 'native gh outdated head refusal',
+    server: 'open',
+    failure: processFailure(
+      nativePolicyBlock.replace(
+        'the base branch policy prohibits the merge.',
+        'the head branch is not up to date with the base branch.',
+      ),
+    ),
+    status: 'refused',
+  },
+  {
+    name: 'native gh conflict refusal with local resolution advice',
+    server: 'open',
+    failure: processFailure(
+      [
+        `X Pull request ${repository}#${pr} is not mergeable: the merge commit cannot be cleanly created.`,
+        nativeAuto,
+        'Run the following to resolve the merge conflicts locally:',
+        `  gh pr checkout ${pr} && git fetch origin && git merge origin/main`,
+      ].join('\n'),
+    ),
+    status: 'refused',
+  },
+  {
+    name: 'native gh wait belongs to the wrong PR',
+    server: 'open',
+    failure: processFailure(nativePolicyBlock.replace(`#${pr} `, `#${pr + 1} `)),
+    status: 'uncertain',
+  },
+  {
+    name: 'native gh wait belongs to the wrong repository',
+    server: 'open',
+    failure: processFailure(nativePolicyBlock.replace(repository, 'acme/other')),
+    status: 'uncertain',
+  },
+  {
+    name: 'native gh policy line lacks the native period',
+    server: 'open',
+    failure: processFailure(`${nativePolicy.slice(0, -1)}\n${nativeAuto}\n${nativeAdmin}`),
+    status: 'uncertain',
+  },
+  {
+    name: 'native gh policy line followed by a network error',
+    server: 'open',
+    failure: processFailure(`${nativePolicy}\nconnection reset`),
+    status: 'uncertain',
+  },
+  {
+    name: 'native gh policy block also contains a command echo',
+    server: 'open',
+    failure: processFailure(`${nativePolicyBlock}gh pr merge ${pr}`),
+    status: 'uncertain',
+  },
+  {
+    name: 'native gh wait from an interrupted process',
+    server: 'open',
+    failure: processFailure(nativePolicyBlock, 'gh pr merge', 'SIGTERM'),
+    status: 'uncertain',
+  },
+  {
+    name: 'native gh wait with a retargeted PR on readback',
+    server: 'open',
+    failure: processFailure(nativePolicyBlock),
+    readback: { baseRefName: 'staging' },
+    status: 'uncertain',
+  },
   { name: 'denial with unreadable PR', server: 'denies', readback: 'unavailable', status: 'uncertain' },
   { name: 'acknowledged merge with unreadable PR', server: 'merges', readback: 'unavailable', status: 'uncertain' },
   { name: 'merge on wrong PR', server: 'merges', readback: { number: pr + 1 }, status: 'uncertain' },

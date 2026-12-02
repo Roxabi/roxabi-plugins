@@ -3,7 +3,7 @@ import type { DecodedHistory } from '../engine/history-schema.ts'
 import type { ScopedRecordRef } from '../engine/record-references.ts'
 import type { MandateSelection } from '../engine/workflow-mandate.ts'
 import { causalRefusal } from './causal-refusal.ts'
-import { exactFeatureReferenceRequired } from './feature-command.ts'
+import { exactFeatureReferenceRequired, isExactFeatureReference } from './feature-command.ts'
 import { mandateParentHistories } from './feature-context.ts'
 import type { ContinueFeatureInput, ContinueFeatureResult } from './feature-contract.ts'
 import { asHistory } from './feature-delivery-facts.ts'
@@ -56,15 +56,18 @@ function authorityFraming(
   input: ContinueFeatureInput,
   exactMandateRef: ScopedRecordRef | undefined,
 ): ContinueFeatureResult | null {
-  if (exactMandateRef !== undefined || issueReference(input.reference)) return null
-  switch (input.control) {
+  if (exactMandateRef !== undefined) return null
+  const { control, reference } = input
+  if (control === 'new' || control === 'material-decision') {
+    if (isExactFeatureReference(reference)) return null
+    return { kind: 'blocked', reason: exactFeatureReferenceRequired(control) }
+  }
+  if (issueReference(reference)) return null
+  switch (control) {
     case 'select':
-      return { kind: 'framing', source: { kind: 'free-text', acceptedArgs: input.reference } }
+      return { kind: 'framing', source: { kind: 'free-text', acceptedArgs: reference } }
     case 'abandon':
       return { kind: 'blocked', reason: 'abandon-uncertain' }
-    case 'new':
-    case 'material-decision':
-      return { kind: 'blocked', reason: exactFeatureReferenceRequired(input.control) }
     case 'continue':
       return { kind: 'blocked', reason: 'feature-reference-invalid' }
   }

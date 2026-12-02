@@ -10,6 +10,8 @@ version: 0.1.23
 
 Start only with the installed command's appended `## Feature context`, `## Accepted Spec` and skill directory. A bare skill read grants no authority. Work in the named worktree. Plan, implement and review against the criteria, invariants, exclusions and inherited clauses in `## Accepted Spec`. Its `spec: <digest>` binds the effective accepted Spec snapshot taken by host admission for this `/feature` invocation. Report a live issue body that differs; treat it as a proposal, not as requirements. Scope every GitHub query to the named repository.
 
+If the host instead hands off a finish-only context with `finish-cwd:`, use that directory even when the feature worktree and branch are gone. Run the guarded `finish` command for the exact PR shown. Do not prepare a checkout or resume implementation.
+
 Before planning or implementing, read the repository's default branch with `gh repo view <owner>/<repo> --json defaultBranchRef --jq '.defaultBranchRef.name'`. If unavailable or different from `base` in `## Feature context`, stop and report why: composed delivery and its required review verdict target only the default branch.
 
 ## Continue from facts
@@ -49,7 +51,7 @@ A current review is the latest review evidence comment by a writer (see [../dev-
 
 ## Delivery CLI
 
-Run in the canonical worktree. Set `FEATURE_SKILL_DIR` to the absolute directory in the host banner; use the installed files, never a copy from the candidate:
+Run from the canonical worktree, except that `finish` can run from the principal checkout named by a finish-only handoff. Set `FEATURE_SKILL_DIR` to the absolute directory in the host banner; use the installed files, never a copy from the candidate:
 
 ```sh
 bash "$FEATURE_SKILL_DIR/trusted-bun.sh" "$FEATURE_SKILL_DIR/feature-cli.ts" \

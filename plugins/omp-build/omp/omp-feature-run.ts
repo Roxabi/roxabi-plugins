@@ -14,7 +14,8 @@ import type { FeatureReady } from './omp-feature-admission.ts'
 import { rootContext } from './omp-feature-session.ts'
 
 type AgentMessage = MessageStartEvent['message']
-type Delivery = Pick<FeatureReady, 'repository' | 'issue' | 'mandate'> & {
+type DeliveryScope = Pick<FeatureReady, 'repository' | 'issue' | 'mandate'>
+type Delivery = DeliveryScope & {
   origin: FramingOrigin
   operator: FramingOperator
 }
@@ -30,7 +31,7 @@ export function stageFeatureDelivery(
   pi: OmpBuildExtensionApi,
   ctx: ExtensionContext,
   operator: FramingOperator,
-  { repository, issue, mandate }: FeatureReady,
+  { repository, issue, mandate }: DeliveryScope,
 ) {
   let state = runs.get(pi)
   if (state === undefined) {
