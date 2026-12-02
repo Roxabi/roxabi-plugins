@@ -15,6 +15,18 @@ export function specEntrySelection(
 ): ContinueFeatureResult | null {
   const held = read?.admission.aggregate
   if (held?.status === 'held') return { kind: 'blocked', reason: held.code, diagnostics: held.diagnostics }
+  if (control === 'new' && authority.selection.status === 'refused' && authority.selection.reason === 'missing') {
+    return {
+      kind: 'blocked',
+      reason: 'successor-mandate-missing',
+      diagnostics: [
+        {
+          code: 'successor-mandate-missing',
+          message: `No prior mandate exists. To start this issue, use /feature ${authority.scope.target}.`,
+        },
+      ],
+    }
+  }
   if (!needsInitialSpec(control, authority.selection)) return null
   if (read === null) return { kind: 'blocked', reason: 'uw-read-required' }
   if (control !== 'new') return initialFramingSelection(authority.scope, read)

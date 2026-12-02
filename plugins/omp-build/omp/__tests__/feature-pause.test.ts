@@ -125,7 +125,7 @@ function readyFeature(delivery: { pr?: number } = { pr: 54 }) {
     kind: 'ready',
     repository: 'acme/widgets',
     issue: 12,
-    ...delivery,
+    ...(delivery.pr === undefined ? {} : { pr: { number: delivery.pr, head: 'a'.repeat(40), state: 'OPEN' as const } }),
     mandate: 'mandate-12',
     base: 'main',
     branch: 'feat/12',

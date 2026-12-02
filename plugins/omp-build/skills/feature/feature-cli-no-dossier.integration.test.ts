@@ -17,7 +17,7 @@ const verdictScript = fileURLToPath(new URL('../../../../scripts/review-verdict.
 
 type Comment = { id: number; updated_at: string; body: string }
 
-async function selectFeature(box: Box, cwd: string) {
+async function selectFeature(box: Box, cwd: string, moveTo?: string) {
   type Command = (args: string, ctx: ExtensionCommandContext) => Promise<void>
   const commands = new Map<string, Command>()
   const messages: string[] = []
@@ -71,9 +71,32 @@ async function selectFeature(box: Box, cwd: string) {
     resolvePin.mockRestore()
     vi.unstubAllEnvs()
   }
+  if (moveTo !== undefined) {
+    expect(messages).toEqual([])
+    expect(terminal).toEqual([`session-cwd ${moveTo}\n/move ${moveTo}`])
+    return ''
+  }
   expect(terminal).toEqual([])
   expect(messages).toHaveLength(1)
-  return messages[0]?.split('\n## Feature context\n')[1] ?? ''
+  return messages[0] ?? ''
+}
+
+function deleteMergedCheckout(box: Box, cwd: string) {
+  git(box, box.principal, ['--git-dir', box.origin, 'update-ref', '-d', ref])
+  git(box, box.principal, ['worktree', 'remove', cwd])
+  git(box, box.principal, ['update-ref', '-d', ref])
+  git(box, box.principal, ['update-ref', '-d', `refs/remotes/origin/${branch}`])
+}
+
+function expectPrincipalFinishOnly(box: Box, removedPath: string, resumed: string) {
+  const { principal, origin } = box
+  expect(resumed).toContain(`finish-cwd: ${principal}\n`)
+  expect(resumed).toContain('trusted-bun.sh" "$FEATURE_SKILL_DIR/feature-cli.ts" finish')
+  expect(resumed).not.toMatch(/## (Accepted Spec|Plan and implement)|^worktree:|\/move /m)
+  expect(existsSync(removedPath)).toBe(false)
+  expect(git(box, principal, ['worktree', 'list', '--porcelain']).match(/^worktree /gm)).toHaveLength(1)
+  expect(git(box, principal, ['for-each-ref', '--format=%(refname)', ref, `refs/remotes/origin/${branch}`])).toBe('')
+  expect(git(box, principal, ['--git-dir', origin, 'for-each-ref', '--format=%(refname)', ref])).toBe('')
 }
 
 it.each(['approval', 'correction'] as const)('composes delivery after %s without an action dossier', async (flow) => {
@@ -119,9 +142,11 @@ it.each(['approval', 'correction'] as const)('composes delivery after %s without
       writeSim(f.box, (state) => Object.assign(state.issues['42'] ?? {}, { state: 'CLOSED', stateReason: 'COMPLETED' }))
       return '{}'
     }
-    return f.gh(cwd, args)
+    const response = await f.gh(cwd, args)
+    if (flow === 'correction' && args[0] === 'pr' && args[1] === 'merge') throw new Error('merge acknowledgement lost')
+    return response
   }
-  const delivery = (command: string, args: string[]) => invoke(f, command, args, { gh, mandate })
+  const delivery = (command: string, args: string[], cwd = f.cwd) => invoke(f, command, args, { cwd, gh, mandate })
 
   // Exercise the real push and binding publication without seeding a PR or an action history.
   f.bare('update-ref', '-d', ref)
@@ -129,6 +154,14 @@ it.each(['approval', 'correction'] as const)('composes delivery after %s without
   expect(await delivery('open-pr', ['--tip', f.tip])).toMatchObject({ code: 0, status: 'created', pr: 100 })
   const bindingComments = readSim(f.box).prs[pr]?.comments.map(({ body }) => body)
   expect(bindingComments).toHaveLength(1)
+  if (flow === 'approval') {
+    // An open PR still requires the live checkout; moving is not permission to reuse a previous cut.
+    await selectFeature(f.box, f.box.principal, f.cwd)
+    const open = await selectFeature(f.box, f.cwd)
+    expect(open).toContain(`worktree: ${f.cwd}\n`)
+    expect(open).toMatch(/^pr-state: OPEN$/m)
+    expect(open).not.toMatch(/^finish-cwd:/m)
+  }
 
   // /dev-review and /dev-fix are session procedures, not executable agents. Supply their
   // documented wire artifacts, passing them through the same PR the CLI actually bound.
@@ -206,20 +239,40 @@ it.each(['approval', 'correction'] as const)('composes delivery after %s without
     mergeCommit,
   })
   expect(f.bare('show', '-s', '--format=%P', 'main')).toBe(`${f.base} ${head}`)
+  const finishCwd = flow === 'correction' ? f.box.principal : f.cwd
+  if (flow === 'correction') deleteMergedCheckout(f.box, f.cwd)
+  const callsBeforeResume = readSim(f.box).calls.length
+  const resumed = await selectFeature(f.box, finishCwd)
+  if (flow === 'correction') expectPrincipalFinishOnly(f.box, f.cwd, resumed)
+  expect(resumed).toContain(`mandate: ${mandate}\n`)
+  expect(resumed).toMatch(/^pr-state: MERGED$/m)
+  expect(resumed).toContain(`pr-head: ${head}\n`)
+  expect(resumed).toMatch(/^next: .*finish --pr 100\b/m)
+  const resumedPr = /^pr: (\d+)$/m.exec(resumed)?.[1]
+  if (resumedPr !== pr) throw new Error(`Expected bound merged PR ${pr} in the handoff: ${resumed}`)
   const merged = readSim(f.box)
+  const discovery = merged.calls
+    .slice(callsBeforeResume)
+    .filter(
+      ([command, sub, ...args]) =>
+        command === 'pr' && sub === 'list' && args.includes('--head') && args.includes(branch),
+    )
+  expect(discovery).toHaveLength(1)
   expect(merged.prs[pr]).toMatchObject({
     state: 'MERGED',
     baseRefName: 'main',
     headRefOid: head,
     mergeCommit: { oid: mergeCommit, parents: [f.base, head] },
   })
-  expect(merged.calls.filter(([command, sub]) => command === 'pr' && sub === 'merge')).toEqual([
-    ['pr', 'merge', pr, '--repo', repository, '--merge', '--match-head-commit', head],
-  ])
+  const mergeCalls = (calls: string[][]) => calls.filter(([command, sub]) => command === 'pr' && sub === 'merge')
+  const oneMerge = [['pr', 'merge', pr, '--repo', repository, '--merge', '--match-head-commit', head]]
+  expect(mergeCalls(merged.calls)).toEqual(oneMerge)
   expect(merged.issues['42']?.state).toBe('OPEN')
-  expect(await delivery('finish', ['--pr', pr])).toMatchObject({ code: 0, status: 'finished', head })
+  const resumedCwd = /^finish-cwd: (.+)$/m.exec(resumed)?.[1] ?? f.cwd
+  expect(await delivery('finish', ['--pr', resumedPr], resumedCwd)).toMatchObject({ code: 0, status: 'finished', head })
 
   const final = readSim(f.box)
+  expect(mergeCalls(final.calls)).toEqual(oneMerge)
   expect(final.issues['42']).toMatchObject({ state: 'CLOSED', stateReason: 'COMPLETED', comments: issueComments })
   expect(final.prs[pr]?.comments.map(({ body }) => body)).toEqual([...(bindingComments ?? []), ...posted])
   expect(existsSync(join(f.box.root, 'session-artifacts', 'local', 'omp-build', 'actions'))).toBe(false)

@@ -1,13 +1,13 @@
 import { isAbsolute } from 'node:path'
 import {
   canonicalValueDigest,
+  effectiveMandateRole,
   type MandateRecord,
-  readNativePullRequestFacts,
   resolveSpecEffective,
   type SpecEffective,
   selectWorkflowBinding,
 } from '../dist/contracts.js'
-import { type FeatureAuthority, resolveFeatureAuthority } from '../roxabi/feature-continuation-admission.ts'
+import { resolveFeatureAuthority } from '../roxabi/feature-continuation-admission.ts'
 import { revokeFeatureMandate } from '../roxabi/feature-continuation-controls.ts'
 import {
   assembleObservationBase,
@@ -16,8 +16,9 @@ import {
 import { type SelectedFeature, selectFeatureMandate } from '../roxabi/feature-continuation-selection.ts'
 import type { ContinueFeatureInput, ContinueFeatureResult } from '../roxabi/feature-contract.ts'
 import { requireMandateCheckout } from '../roxabi/feature-selection.ts'
-import { withRoxabiGitHubPolicy } from '../roxabi/github-policy.ts'
 import { acceptOwnMaterialDecision } from '../roxabi/workflow-material-decision.ts'
+
+type BoundPull = { number: number; head: string; state: 'OPEN' | 'MERGED' }
 
 export type FeatureReady = {
   kind: 'ready'
@@ -30,10 +31,16 @@ export type FeatureReady = {
   acceptedSpec: SpecEffective
   acceptedBodySha256: string
   liveIssueBodyDiffers: boolean
-  pr?: number
+  pr?: BoundPull
 }
 
-export type Admission = ContinueFeatureResult | FeatureReady
+export type FeatureFinish = Pick<FeatureReady, 'repository' | 'issue' | 'mandate'> & {
+  kind: 'finish-ready'
+  cwd: string
+  pr: Pick<BoundPull, 'number' | 'head'>
+}
+
+export type Admission = ContinueFeatureResult | FeatureReady | FeatureFinish
 
 function blocked(reason: string): ContinueFeatureResult {
   return { kind: 'blocked', reason }
@@ -50,31 +57,41 @@ function deliveryStop(observation: FeatureAdmissionObservation): ContinueFeature
   return null
 }
 
-async function boundOpenPr(
-  authority: FeatureAuthority,
+function observedBoundPull(
   mandate: MandateRecord,
-  observation: FeatureAdmissionObservation,
-) {
-  const { delivery, evidence } = observation
-  if (delivery === null || delivery.branch !== mandate.payload.branch || delivery.base !== mandate.payload.base)
-    return undefined
+  { delivery, evidence }: FeatureAdmissionObservation,
+): BoundPull | ContinueFeatureResult | undefined {
+  if (delivery === null) return undefined
+  const { number, head, state, branch, base, scope, binding: observedBinding } = delivery
+  if (state === 'CLOSED') {
+    return {
+      kind: 'blocked',
+      reason: 'pr-discovery-closed',
+      diagnostics: [
+        { code: 'pr-discovery-closed', message: `PR #${number} closed without merging. Inspect it before resuming.` },
+      ],
+    }
+  }
+  if (scope.repository !== mandate.repository || branch !== mandate.payload.branch || base !== mandate.payload.base)
+    return blocked('binding-mismatch')
   const binding = selectWorkflowBinding({
-    pullRequest: delivery.scope,
+    pullRequest: scope,
     histories: evidence.causal.histories,
-    native: { branch: delivery.branch, base: delivery.base },
+    native: { branch, base },
   })
+  if (binding.status === 'absent') return observedBinding === null ? undefined : blocked('binding-mismatch')
+  if (binding.status !== 'bound') {
+    return { kind: 'blocked', reason: binding.status, diagnostics: binding.diagnostics }
+  }
   if (
-    binding.status !== 'bound' ||
+    observedBinding === null ||
+    binding.binding.recordId !== observedBinding.recordId ||
     binding.mandateRecord.recordId !== mandate.recordId ||
     binding.mandateRecord.repository !== mandate.repository ||
     binding.mandateRecord.target !== mandate.target
   )
-    return undefined
-  const { context, scope } = authority
-  const live = await readNativePullRequestFacts(scope.repository, delivery.number, withRoxabiGitHubPolicy(context))
-  return live.state === 'OPEN' && live.branch === delivery.branch && live.base === delivery.base
-    ? delivery.number
-    : undefined
+    return blocked('binding-mismatch')
+  return { number, head, state }
 }
 
 export async function admitFeature(input: ContinueFeatureInput, classified?: () => void): Promise<Admission> {
@@ -94,10 +111,61 @@ export async function admitFeature(input: ContinueFeatureInput, classified?: () 
     }))
   }
   const reader = input.read ?? input.uw
-  const selected = await selectFeatureMandate(control, undefined, authority, input.uw, reader, input.owned)
+  const { identity } = authority
+  const principal =
+    control === 'select' && authority.selection.status === 'applicable' && identity.ok && identity.onPrincipal
+      ? identity.sessionTop
+      : null
+  const beforeCheckout =
+    principal !== null && isAbsolute(principal)
+      ? (selected: SelectedFeature) => admitPrincipalFinish(selected, principal)
+      : undefined
+  const selected = await selectFeatureMandate(
+    control,
+    undefined,
+    authority,
+    input.uw,
+    reader,
+    input.owned,
+    beforeCheckout,
+  )
   if ('kind' in selected) return selected
   classified?.()
   return admitSelectedFeature(input, selected)
+}
+
+/** `finish` rechecks the live mandate and completion proof but does not need the feature branch. */
+async function admitPrincipalFinish(
+  selected: SelectedFeature,
+  cwd: string,
+): Promise<FeatureFinish | ContinueFeatureResult | null> {
+  const { authority, mandate, acceptedSpec } = selected
+  const { selection, scope } = authority
+  if (selection.status !== 'applicable' || mandate === null || acceptedSpec === null) return null
+  if (
+    selection.mandate.recordId !== mandate.recordId ||
+    mandate.repository !== scope.repository ||
+    mandate.target !== scope.target ||
+    effectiveMandateRole(mandate.payload.role, acceptedSpec) !== 'feature'
+  ) {
+    return null
+  }
+  const observation = await assembleObservationBase(selected)
+  if ('kind' in observation) return observation
+  const pr = observedBoundPull(mandate, observation)
+  if (pr === undefined) return null
+  if ('kind' in pr) return pr
+  if (pr.state !== 'MERGED') return null
+  const effective = readySpec(observation, acceptedSpec)
+  if ('kind' in effective) return effective
+  return {
+    kind: 'finish-ready',
+    repository: scope.repository,
+    issue: selected.number,
+    mandate: mandate.recordId,
+    cwd,
+    pr,
+  }
 }
 
 async function admitSelectedFeature(input: ContinueFeatureInput, selected: SelectedFeature): Promise<Admission> {
@@ -118,7 +186,8 @@ async function admitSelectedFeature(input: ContinueFeatureInput, selected: Selec
   if ('kind' in effective) return effective
   const { base, branch } = mandate.payload
   if (base === null || branch === null) return blocked('mandate-checkout-unreadable')
-  const pr = await boundOpenPr(issueAuthority, mandate, observation)
+  const pr = observedBoundPull(mandate, observation)
+  if (pr !== undefined && 'kind' in pr) return pr
   return {
     kind: 'ready',
     repository: scope.repository,

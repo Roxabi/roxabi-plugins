@@ -61,7 +61,7 @@ Symlinking into `~/.omp/agent/agents/` is not supported — use `link` (or the c
 
 ## Process
 
-The thin `/feature` handler resolves the issue, manages framing and operator controls, selects or establishes the applicable mandate, and prepares the canonical worktree. When ready, it sends the installed [feature instructions](skills/feature/SKILL.md), the skill directory, and `## Feature context`: repository, issue, mandate, branch, base, worktree and the bound open PR if observed. A bare skill read grants no delivery authority.
+The thin `/feature` handler resolves the issue, manages framing and operator controls, selects or establishes the applicable mandate, and prepares the canonical worktree. When ready, it sends the installed [feature instructions](skills/feature/SKILL.md), the skill directory, and `## Feature context`: repository, issue, mandate, branch, base and worktree. When admission observes the PR bound to this mandate, the handoff identifies its number and state without a second lookup. This is guidance for the next step, not authority to write. A bare skill read grants no delivery authority.
 
 `/promote` prepares the technical changelog and any existing user-facing release source together; its [release-artifact procedure](skills/promote/references/release-artifacts.md) defines discovery, sourced N/A and the pre-finalize and post-deploy gates.
 
@@ -74,16 +74,18 @@ The thin `/feature` handler resolves the issue, manages framing and operator con
 
 Re-running `/feature <reference>` re-observes Git and GitHub and can continue under the same live mandate after a session stop. Stop on ambiguous, divergent, closed-unmerged or uncertain delivery until the facts are reconciled. [Parent delivery is suspended](#parent-uw-delivery).
 
+From the principal checkout, re-entering an exact bound and merged PR hands off only guarded `finish` without preparing a feature checkout or asking for `/move`, even if the feature branch was deleted. An open PR still requires the canonical worktree.
+
 ### Controls
 
-`parseFeatureCommand` is the word list. Routine transitions do not ask again; explicit material decisions require genuine operator confirmation. There is no per-PR merge approval.
+`parseFeatureCommand` is the word list. `new` and `material-decision` take an issue reference (`123`, `#123` or `owner/repo#123`), never a free-text subject. An invalid reference gets a usage error, not a framing interview. Routine transitions do not ask again; explicit material decisions require genuine operator confirmation. There is no per-PR merge approval.
 
 | Command | Boundary |
 |---|---|
 | `/feature <reference>` | Publishes or reuses the applicable leaf mandate, then hands off to the composition instructions. Re-entry re-observes Git and GitHub. |
 | `/feature pause <reference>` | Stops only the running Feature for that reference. If no Feature matches, nothing changes. No remote write, PR disarm or mandate change. |
 | `/feature abandon <reference>` | Publishes and reads back the exact mandate's `operator-control: abandon` revocation, even if its Accepted Spec is unreadable or missing. It does not disarm PRs or renew the mandate. |
-| `/feature new <reference>` | Explicit successor over the authenticated own abandoned mandate tip. It names the antecedent, publishes `select-successor` and preserves a compatible existing PR. Historical framing is not current authority, ancestor revocation is not own abandonment, and `/feature <reference>` never renews a mandate. `new init` is this control, not init. |
+| `/feature new <reference>` | Explicit successor over the authenticated own abandoned mandate tip. It names the antecedent, publishes `select-successor` and preserves a compatible existing PR. Historical framing is not current authority, ancestor revocation is not own abandonment, and `/feature <reference>` never renews a mandate. |
 | `/feature material-decision <reference>` | Opens the genuine operator-confirmation route for the exact authenticated material or unknown assessment. An `accept`/`reject` argv suffix is not authority and is refused. `/uw accept-material` uses the same acceptance chain. |
 | `/feature init` | Preview of the invoking checkout; not framing or mandate preparation. |
 
@@ -455,7 +457,7 @@ A spent native bound remains visible to historical readers. It is not the compos
 
 #### Trusted Feature delivery CLI
 
-Run from the canonical worktree using the installed skill directory reported by the host, not the candidate's copy:
+Run from the canonical worktree using the installed skill directory reported by the host, not the candidate's copy. `finish` can also run from the principal checkout:
 
 ```sh
 bash "<skill dir>/trusted-bun.sh" "<skill dir>/feature-cli.ts" <sub> --repo <owner/repo> --issue <N> --mandate <recordId> [args]
@@ -472,10 +474,13 @@ On approval, `/dev-review` posts `review-verdict v1 head=<sha> approve evidence=
 | `land --pr <N> --head <sha> --spec <digest>` | Verify the bound PR, recheck the live mandate and effective accepted Spec, and reread the PR's base and head. The digest comes from the host's admission snapshot; a mismatch returns `spec-changed` without merging. The active base rules must pin `review` to one App and must not require a merge queue. Attempt `gh pr merge <N> --repo <owner/repo> --merge --match-head-commit <sha>` once and read back the merge. GitHub enforces `review` + `ci` on that head; no auto-merge, bypass or `reviewed` label. |
 | `finish --pr <N>` | Verify the bound leaf PR is merged and that its exact merged head has a successful `review` check from the App pinned by the base rules, or admissible historical structured-review proof. Use that proof in `closeLinked` to calculate completion and confirm closure. |
 
+If GitHub's merge response is lost, `land` checks the same PR, head, branch and base. A confirmed merge returns `merged`; if the outcome cannot be established it returns `uncertain`. Neither result sends another merge request.
+
 **Known limits**
 
 - GitHub pins the merge head, not the base or Spec. The base or accepted Spec can still change after `land`'s final reads.
 - The CLI checks that the admission Spec is still current, not which Spec the review covered. `/dev-review` writes the digest in its evidence header and `/feature` re-reviews when it differs.
+- If readback does not confirm a merge, unfamiliar `gh` responses remain `uncertain`, not `waiting` or `refused`.
 
 Exit 0 emits one JSON status: `pushed`, `already-published`, `created`, `existing`, `merged` or `finished`. Exit 1 emits `refused`, `waiting` or `uncertain` with a reason; observe before retrying. Exit 2 is a usage error on stderr, with no effect.
 

@@ -247,7 +247,7 @@ function mergeIntoOrigin(state: State, pr: Pull): void {
 export function mergeCheckedHead(state: State, pr: Pull): void {
   if (pr.state !== 'OPEN') fail(`gh: PR #${pr.number} is not open`)
   const missing = missingBranchCheck(state, pr)
-  if (missing !== undefined) fail(`gh: required status check "${missing}" is not successful on ${pr.headRefOid}`)
+  if (missing !== undefined) fail(`GraphQL: Required status check "${missing}" is expected. (mergePullRequest)`)
   mergeIntoOrigin(state, pr)
 }
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.21.28 (unreleased)
+
+- `land` checks the bound PR after a lost merge response. It reports a verified merge or an uncertain outcome without submitting a second merge request.
+- Re-entering `/feature` uses the PR state already observed during admission. A merged, bound PR goes to guarded `finish`, not another merge.
+- `/feature new` and `/feature material-decision` report an invalid issue reference instead of starting a framing interview.
+
 ## 0.21.27 (unreleased)
 
 - `/feature` can stage a fully determined Leaf without a clarification round. A registered grilling question still needs the operator's reply and a cited decision, unresolved decisions still block staging, and only the operator can confirm GitHub publication.

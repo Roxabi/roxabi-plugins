@@ -16,9 +16,8 @@ import { readGitHubHistory } from '../github/transport.ts'
 import { diagnostic, type GitHubOptions } from '../github/types.ts'
 import { scopeNumber } from '../github-native/issue-facts.ts'
 import { readNativePullRequestFacts } from './native-facts.ts'
-import type { WorkflowBindingRead } from './types.ts'
+import type { NativePullRequestFacts, WorkflowBindingRead } from './types.ts'
 
-type NativePullRequestFacts = { branch: string; base: string; head: string; baseTip: string }
 type BoundSelection = Extract<WorkflowBindingSelection, { status: 'bound' }>
 
 export type InitialBindingResolution =

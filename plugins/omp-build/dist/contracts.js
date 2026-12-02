@@ -27361,7 +27361,8 @@ async function readBoundWorkflow(prScope, options) {
           pullRequest: prScope,
           linkedIssueScopes: [selected.mandateRecord.payload.ownSpec.uw]
         },
-        observed: { head: pullRequest.head, baseTip: pullRequest.baseTip }
+        observed: { head: pullRequest.head, baseTip: pullRequest.baseTip },
+        state: pullRequest.state
       }
     };
   } catch (error) {

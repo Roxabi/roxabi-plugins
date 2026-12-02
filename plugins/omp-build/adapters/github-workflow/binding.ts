@@ -60,6 +60,7 @@ async function readBoundWorkflow(
           linkedIssueScopes: [selected.mandateRecord.payload.ownSpec.uw],
         },
         observed: { head: pullRequest.head, baseTip: pullRequest.baseTip },
+        state: pullRequest.state,
       },
     }
   } catch (error) {

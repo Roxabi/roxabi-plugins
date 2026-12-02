@@ -10,11 +10,15 @@ version: 0.1.23
 
 Start only with the installed command's appended `## Feature context`, `## Accepted Spec` and skill directory. A bare skill read grants no authority. Work in the named worktree. Plan, implement and review against the criteria, invariants, exclusions and inherited clauses in `## Accepted Spec`. Its `spec: <digest>` binds the effective accepted Spec snapshot taken by host admission for this `/feature` invocation. Report a live issue body that differs; treat it as a proposal, not as requirements. Scope every GitHub query to the named repository.
 
+If the host instead hands off a finish-only context with `finish-cwd:`, use that directory even when the feature worktree and branch are gone. Run the guarded `finish` command for the exact PR shown. Do not prepare a checkout or resume implementation.
+
 Before planning or implementing, read the repository's default branch with `gh repo view <owner>/<repo> --json defaultBranchRef --jq '.defaultBranchRef.name'`. If unavailable or different from `base` in `## Feature context`, stop and report why: composed delivery and its required review verdict target only the default branch.
 
 ## Continue from facts
 
-Compare local, remote and PR tips against the selected base. Look for matching PRs (including closed ones) by repository, branch and base, never by title. A PR number in context is a hint; the CLI confirms bindings.
+`pr:`, `pr-state:` and `pr-head:` identify the exact bound PR as observed at admission. They are resume hints, not authority to write. Follow the matching row below; the CLI independently checks live authority and PR facts before effects.
+
+Without those fields, no PR binding was attested; that does not prove that no PR exists. Compare local, remote and PR tips against the selected base. Look for matching PRs (including closed ones) by repository, branch and base, never by title.
 
 A current review is the latest review evidence comment by a writer (see [../dev-fix/SKILL.md](../dev-fix/SKILL.md)) for the bound PR. Its header must match the live head/base and the `spec: <digest>` in `## Accepted Spec`. A missing or different digest, including on an existing approval, requires a new composed `/dev-review`; never select an older matching comment.
 
@@ -26,7 +30,8 @@ A current review is the latest review evidence comment by a writer (see [../dev-
 | Bound open PR with a completed current review; clean local branch has unpushed correction commits | Follow composed `/dev-fix`'s resume branch to verify and publish the existing tip without redoing work. |
 | Bound open PR, current blocking review or failing CI | Follow composed `/dev-fix` only after completing a review of this head. If already pushed, review the new head. |
 | Current approval and no red checks | Observe checks on the exact approved SHA. If the verdict was not published, rerun review. If behind the selected base, integrate locally only from a clean checkout and with a completed current review; stop on conflicts or scope change. Use the PR-bound correction push and review the new head. |
-| Bound PR merged | Skip to `finish`. |
+| `pr-state: MERGED` for the bound PR | Go directly to guarded `finish --pr <N>` using the context PR number. Do not rediscover a PR, inspect the implementation diff, or review or land again. If `finish` refuses or cannot establish the current facts, report the reason and stop. |
+| Closed without merge, merged without an exact binding, or binding cannot be verified | Stop and report the observed facts; do not finish, open a replacement PR, or take another delivery effect. |
 
 ## Plan and implement
 
@@ -46,7 +51,7 @@ A current review is the latest review evidence comment by a writer (see [../dev-
 
 ## Delivery CLI
 
-Run in the canonical worktree. Set `FEATURE_SKILL_DIR` to the absolute directory in the host banner; use the installed files, never a copy from the candidate:
+Run from the canonical worktree, except that `finish` can run from the principal checkout named by a finish-only handoff. Set `FEATURE_SKILL_DIR` to the absolute directory in the host banner; use the installed files, never a copy from the candidate:
 
 ```sh
 bash "$FEATURE_SKILL_DIR/trusted-bun.sh" "$FEATURE_SKILL_DIR/feature-cli.ts" \
