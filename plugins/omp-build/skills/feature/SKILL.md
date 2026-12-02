@@ -14,7 +14,9 @@ Before planning or implementing, read the repository's default branch with `gh r
 
 ## Continue from facts
 
-Compare local, remote and PR tips against the selected base. Look for matching PRs (including closed ones) by repository, branch and base, never by title. A PR number in context is a hint; the CLI confirms bindings.
+`pr:`, `pr-state:` and `pr-head:` identify the exact bound PR as observed at admission. They are resume hints, not authority to write. Follow the matching row below; the CLI independently checks live authority and PR facts before effects.
+
+Without those fields, no PR binding was attested; that does not prove that no PR exists. Compare local, remote and PR tips against the selected base. Look for matching PRs (including closed ones) by repository, branch and base, never by title.
 
 A current review is the latest review evidence comment by a writer (see [../dev-fix/SKILL.md](../dev-fix/SKILL.md)) for the bound PR. Its header must match the live head/base and the `spec: <digest>` in `## Accepted Spec`. A missing or different digest, including on an existing approval, requires a new composed `/dev-review`; never select an older matching comment.
 
@@ -26,7 +28,8 @@ A current review is the latest review evidence comment by a writer (see [../dev-
 | Bound open PR with a completed current review; clean local branch has unpushed correction commits | Follow composed `/dev-fix`'s resume branch to verify and publish the existing tip without redoing work. |
 | Bound open PR, current blocking review or failing CI | Follow composed `/dev-fix` only after completing a review of this head. If already pushed, review the new head. |
 | Current approval and no red checks | Observe checks on the exact approved SHA. If the verdict was not published, rerun review. If behind the selected base, integrate locally only from a clean checkout and with a completed current review; stop on conflicts or scope change. Use the PR-bound correction push and review the new head. |
-| Bound PR merged | Skip to `finish`. |
+| `pr-state: MERGED` for the bound PR | Go directly to guarded `finish --pr <N>` using the context PR number. Do not rediscover a PR, inspect the implementation diff, or review or land again. If `finish` refuses or cannot establish the current facts, report the reason and stop. |
+| Closed without merge, merged without an exact binding, or binding cannot be verified | Stop and report the observed facts; do not finish, open a replacement PR, or take another delivery effect. |
 
 ## Plan and implement
 

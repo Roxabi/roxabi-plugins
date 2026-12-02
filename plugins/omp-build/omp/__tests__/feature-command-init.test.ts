@@ -56,10 +56,10 @@ describe('feature command grammar', () => {
     expect(parseFeatureCommand('#12')).toEqual({ ok: true, control: 'select', reference: '12' })
     expect(parseFeatureCommand('pause #12')).toEqual({ ok: true, control: 'pause', reference: '12' })
     expect(parseFeatureCommand('abandon #12')).toEqual({ ok: true, control: 'abandon', reference: '12' })
-    expect(parseFeatureCommand('new feature-subject')).toEqual({
+    expect(parseFeatureCommand('new fixture/widgets#12')).toEqual({
       ok: true,
       control: 'new',
-      reference: 'feature-subject',
+      reference: 'fixture/widgets#12',
     })
     expect(parseFeatureCommand('material-decision #9')).toEqual({
       ok: true,
@@ -89,7 +89,10 @@ describe('feature init route', () => {
       control: 'init',
       args: ['--approve', 'abc', '--operator-approval', 'ship it'],
     })
-    expect(parseFeatureCommand('new init')).toEqual({ ok: true, control: 'new', reference: 'init' })
+    expect(parseFeatureCommand('new init')).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining('feature-new-reference-invalid'),
+    })
     expect(parseFeatureCommand("init --operator-approval 'unterminated")).toEqual({
       ok: false,
       reason: 'feature-init-invalid',

@@ -60,7 +60,16 @@ function featureContext(result: FeatureReady, deliveryId: string): string {
     `base: ${base}`,
     `worktree: ${worktree}`,
     `delivery: ${deliveryId}`,
-    ...(pr === undefined ? [] : [`pr: ${pr}`]),
+    ...(pr === undefined
+      ? []
+      : [
+          `pr: ${pr.number}`,
+          `pr-state: ${pr.state}`,
+          `pr-head: ${pr.head}`,
+          pr.state === 'MERGED'
+            ? `next: Run guarded finish --pr ${pr.number}; do not plan, implement, review or land again.`
+            : 'next: Observe the bound open PR and continue from its live head and current review/check facts.',
+        ]),
     '',
     acceptedSpecContext(result),
   ].join('\n')

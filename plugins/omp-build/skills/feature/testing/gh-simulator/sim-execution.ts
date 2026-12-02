@@ -12,9 +12,14 @@ export type SimCommandResult = {
 
 function failureText(argv: string[], error: unknown): string {
   const message = error instanceof Error ? error.message : String(error)
-  return message.startsWith('match-head-commit') || message.startsWith('auto-merge') || message.startsWith('gh:')
-    ? message
-    : `gh: ${message}\n${argv.join(' ')}`
+  if (
+    message.startsWith('match-head-commit') ||
+    message.startsWith('auto-merge') ||
+    message.startsWith('gh:') ||
+    message.startsWith('GraphQL:')
+  )
+    return message
+  return `gh: ${message}\n${argv.join(' ')}`
 }
 
 export function executeSimCommand(argv: string[], input: SimCommandInput): SimCommandResult {

@@ -119,7 +119,9 @@ it.each(['approval', 'correction'] as const)('composes delivery after %s without
       writeSim(f.box, (state) => Object.assign(state.issues['42'] ?? {}, { state: 'CLOSED', stateReason: 'COMPLETED' }))
       return '{}'
     }
-    return f.gh(cwd, args)
+    const response = await f.gh(cwd, args)
+    if (flow === 'correction' && args[0] === 'pr' && args[1] === 'merge') throw new Error('merge acknowledgement lost')
+    return response
   }
   const delivery = (command: string, args: string[]) => invoke(f, command, args, { gh, mandate })
 
@@ -206,6 +208,13 @@ it.each(['approval', 'correction'] as const)('composes delivery after %s without
     mergeCommit,
   })
   expect(f.bare('show', '-s', '--format=%P', 'main')).toBe(`${f.base} ${head}`)
+  const resumed = await selectFeature(f.box, f.cwd)
+  expect(resumed).toContain(`mandate: ${mandate}\n`)
+  expect(resumed).toMatch(/^pr-state: MERGED$/m)
+  expect(resumed).toContain(`pr-head: ${head}\n`)
+  expect(resumed).toMatch(/^next: .*finish --pr 100\b/m)
+  const resumedPr = /^pr: (\d+)$/m.exec(resumed)?.[1]
+  if (resumedPr !== pr) throw new Error(`Expected bound merged PR ${pr} in the handoff: ${resumed}`)
   const merged = readSim(f.box)
   expect(merged.prs[pr]).toMatchObject({
     state: 'MERGED',
@@ -217,7 +226,7 @@ it.each(['approval', 'correction'] as const)('composes delivery after %s without
     ['pr', 'merge', pr, '--repo', repository, '--merge', '--match-head-commit', head],
   ])
   expect(merged.issues['42']?.state).toBe('OPEN')
-  expect(await delivery('finish', ['--pr', pr])).toMatchObject({ code: 0, status: 'finished', head })
+  expect(await delivery('finish', ['--pr', resumedPr])).toMatchObject({ code: 0, status: 'finished', head })
 
   const final = readSim(f.box)
   expect(final.issues['42']).toMatchObject({ state: 'CLOSED', stateReason: 'COMPLETED', comments: issueComments })

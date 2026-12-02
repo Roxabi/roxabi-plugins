@@ -12,6 +12,7 @@ import { featureOrigin, pushFeatureTip, readFeatureRemote } from '../../roxabi/f
 import { withRoxabiGitHubPolicy } from '../../roxabi/github-policy.ts'
 import { createInstalledUwOperations } from '../../roxabi/uw-installed-operations.ts'
 import type { GitRunner } from '../../roxabi/workflow-checkout.ts'
+import { mergeDenial } from './feature-merge-denial.ts'
 import { findOpenPr, openPr } from './workflow-pr.js'
 
 export const SHA = /^[0-9a-f]{40}$/
@@ -196,31 +197,24 @@ async function land(
   if (current.base !== live.base || current.branch !== live.branch) throw new Error('pr-coordinates-mismatch')
   if (current.state !== 'OPEN' || current.head !== head) throw new Error('pr-head-changed')
   // GitHub pins the head, not the base; a retarget after this last read is still possible.
+  let failure: unknown
   try {
     await gh(cwd, ['pr', 'merge', String(pr), '--repo', repository, '--merge', '--match-head-commit', head])
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    console.error(message)
-    const waiting = /required status check|checks? (?:are |is )?(?:pending|expected|failing)|not mergeable/i.test(
-      message,
-    )
-    return { status: waiting ? ('waiting' as const) : ('refused' as const), reason: 'merge-refused', ...details }
-  }
-  const mergeCommit = await confirmedMerge(runtime, live, pr, head)
-  return mergeCommit === null
-    ? { status: 'uncertain' as const, reason: 'merge-unconfirmed', ...details }
-    : { status: 'merged' as const, ...details, mergeCommit }
-}
-
-async function confirmedMerge({ cwd, gh }: Runtime, live: Live, pr: number, head: string): Promise<string | null> {
-  try {
-    const merged = await readFeaturePr(cwd, gh, live.scope.repository, pr)
-    if (merged.state === 'MERGED' && merged.head === head && merged.branch === live.branch && merged.base === live.base)
-      return merged.mergeCommit
-  } catch (error) {
+    failure = error
     console.error(messageOf(error))
   }
-  return null
+  const observed = await readFeaturePr(cwd, gh, repository, pr).catch((error: unknown) => {
+    console.error(messageOf(error))
+    return null
+  })
+  const exact = observed?.head === head && observed.branch === live.branch && observed.base === live.base
+  if (exact && observed.state === 'MERGED')
+    return { status: 'merged' as const, ...details, mergeCommit: observed.mergeCommit }
+  const status = exact && observed.state === 'OPEN' ? mergeDenial(failure) : null
+  return status === null
+    ? { status: 'uncertain' as const, reason: 'merge-unconfirmed', ...details }
+    : { status, reason: 'merge-refused', ...details }
 }
 
 async function finish(

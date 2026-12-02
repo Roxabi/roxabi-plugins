@@ -4,6 +4,7 @@ import type { Diagnostic, Json, Scope } from '../../engine/record-values.ts'
 import type { ReviewClassCatalogues } from '../../engine/review-class-catalogue.ts'
 import type { UwCompletionObservation } from '../../engine/uw-completion-types.ts'
 import type { UwGraphObservation } from '../../engine/uw-graph.ts'
+import type { WorkflowBindingRecord } from '../../engine/workflow-control.ts'
 
 export type LinkedIssueAssociation =
   | { status: 'linked'; scope: Scope; number: number }
@@ -94,12 +95,14 @@ export type WorkflowBindingRead =
   | {
       ok: true
       value: {
-        binding: CanonicalRecord
+        binding: WorkflowBindingRecord
         history: DecodedHistory
         histories: DecodedHistory[]
         parentScopes: Scope[]
         native: Extract<LandingFactsRead, { ok: true }>['native']
         observed: { head: string; baseTip: string }
+        /** Native state from the same observation as head and baseTip. */
+        state: NativePullRequestFacts['state']
         /** Same fresh graph observation exposed by LandingFactsRead without re-reading GitHub. */
         uwGraph: UwGraphObservation
       }

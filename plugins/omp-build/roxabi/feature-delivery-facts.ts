@@ -1,6 +1,7 @@
 // Source: plugins/omp-build/roxabi/workflow.ts:1029-1139,1199-1315
 
 import type { Gh } from '../adapters/github/types.ts'
+import type { NativePullRequestFacts } from '../adapters/github-workflow/types.ts'
 import {
   decodedHistorySchema,
   type GitHubOptions,
@@ -10,11 +11,11 @@ import {
 import { inheritObservedGitPins } from '../engine/historical-git-pins.ts'
 import { inheritObservedRecordPins } from '../engine/historical-record-pins.ts'
 import type { DecodedHistory } from '../engine/history-schema.ts'
+import type { WorkflowBindingRecord } from '../engine/workflow-control.ts'
 import { causalRefusal } from './causal-refusal.ts'
 import { explicitParentHistories } from './feature-context.ts'
 import { discoverDeliveryPr } from './feature-delivery-discovery.ts'
-import type { Contracts, History, Scope, WorkflowEvidence } from './feature-engine.ts'
-import { isRecord, payload } from './feature-engine.ts'
+import { type Contracts, type History, payload, type Scope, type WorkflowEvidence } from './feature-engine.ts'
 import { composeObservedUwCausalContext, readFreshUwCausalContext } from './fix-uw-histories.ts'
 import { withRoxabiGitHubPolicy } from './github-policy.ts'
 import type { UwRead } from './uw-contract.ts'
@@ -23,6 +24,8 @@ export type Delivery = {
   number: number
   scope: Scope
   head: string
+  state: NativePullRequestFacts['state']
+  binding: WorkflowBindingRecord | null
   branch: string
   base: string
   history: History
@@ -51,14 +54,6 @@ export function historyForScope(histories: readonly unknown[], scope: Scope): De
   return null
 }
 
-export function boundEnds(binding: { kind: string; payload: unknown }): { branch: string; base: string } | null {
-  if (binding.kind !== 'workflow-binding' || !isRecord(binding.payload)) return null
-  const branch = binding.payload.branch
-  const base = binding.payload.base
-  if (typeof branch !== 'string' || branch.length === 0 || typeof base !== 'string' || base.length === 0) return null
-  return { branch, base }
-}
-
 type Chantier =
   | { ok: true; evidence: WorkflowEvidence; delivery: Delivery | null }
   | { ok: false; reason: string; diagnostics?: readonly { code: string; message: string }[] }
@@ -67,6 +62,8 @@ type BoundFacts = {
   pullRequest: History
   parents: History[]
   head: string
+  state: Delivery['state']
+  binding: WorkflowBindingRecord
   branch: string
   base: string
 }
@@ -111,13 +108,23 @@ async function readBoundFacts(scope: Scope, policy: GitHubPolicy, requireIssue: 
   const issue = asHistory(binding.value.history)
   const pullRequest = historyForScope(binding.value.histories, scope)
   const parents = boundParents(binding.value.histories, binding.value.parentScopes)
-  const ends = boundEnds(binding.value.binding)
-  const head = binding.value.observed.head
+  const { binding: record, native, observed, state } = binding.value
   if ((requireIssue && issue === null) || pullRequest === null || parents === null) {
     return { status: 'error', reason: 'binding-incomplete' }
   }
-  if (!/^[0-9a-f]{40}$/.test(head) || ends === null) return { status: 'error', reason: 'native-metadata-unreadable' }
-  return { status: 'ok', value: { issue, pullRequest, parents, head, branch: ends.branch, base: ends.base } }
+  return {
+    status: 'ok',
+    value: {
+      issue,
+      pullRequest,
+      parents,
+      head: observed.head,
+      state,
+      binding: record,
+      branch: native.branch,
+      base: native.base,
+    },
+  }
 }
 
 function deliveryFromBound(
@@ -130,6 +137,8 @@ function deliveryFromBound(
     number,
     scope,
     head: facts.head,
+    state: facts.state,
+    binding: facts.binding,
     branch: facts.branch,
     base: facts.base,
     history: facts.pullRequest,
@@ -191,6 +200,8 @@ async function discoverIssueDelivery(
         number: discovered.number,
         scope,
         head: native.head,
+        state: native.state,
+        binding: null,
         branch: native.branch,
         base: native.base,
         history: history.histories[0],
