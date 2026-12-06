@@ -590,7 +590,7 @@ The plugin arms its guard chain **in-process**, through `omp.extensions` → `om
 
 The scan **fails open** above `SECURITY_SCAN_MAX_BYTES` (256 KB): a payload larger than the ceiling is not scanned at all. Once `dev-core` is uninstalled there is no second layer behind this one.
 
-The SQL rule scans uppercase `SELECT … FROM`, `INSERT INTO`, `UPDATE … SET`, and `DELETE FROM` template literals with interpolation. Templates tagged `sql` or `*.sql` are exempt. The scanner receives content rather than a target path, so test files are not exempt.
+The SQL rule lexes the content into template literals (comments and strings skipped, nested templates followed, hashline `+` prefixes removed) and blocks an untagged one that interpolates and starts with uppercase `SELECT … FROM`, `INSERT [OR …] INTO`, `UPDATE … SET` or `DELETE FROM`. Templates tagged `sql`, `Prisma.sql` or `sql<T>` are exempt. Lowercase SQL is not scanned and regex literals are not lexed. The scanner receives content rather than a target path, so test files are not exempt. An installed `dev-core` keeps its older, broader SQL pattern and can still refuse an edit this rule allows.
 
 Guards are **off** unless the project declares the host-neutral contract (`.dev/stack.yml` or `.dev/dev-core.yml`); without it the interceptor is a no-op and warns once per cwd.
 

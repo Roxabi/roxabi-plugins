@@ -160,10 +160,30 @@ describe('OMP omp-build hooks', () => {
       `db.prepare(\`SELECT * FROM users WHERE id = ${id}\`)`,
       `db.exec(\`DELETE FROM t WHERE name = '${name}'\`)`,
       `db.prepare(\`INSERT INTO users (id) VALUES (${id})\`)`,
+      `db.prepare(\`INSERT OR REPLACE INTO users (id) VALUES (${id})\`)`,
       `db.prepare(\`UPDATE main.users SET name = ${name} WHERE id = ?\`)`,
+      `db.prepare(\`UPDATE "legacy users" SET name = ${name}\`)`,
+      `db.prepare(\`UPDATE OR REPLACE users AS u SET name = ${name}\`)`,
       `db.prepare(\`SELECT ${id}\nFROM users\`)`,
+      `db.prepare(\`SELECT ${'$'}{flag ? \`a\` : \`b\`} FROM t WHERE id = ${id}\`)`,
+      `// sql\ndb.prepare(\`SELECT * FROM t WHERE id = ${id}\`)`,
+      `/* sql */ db.prepare(\`SELECT * FROM t WHERE id = ${id}\`)`,
+      `sql.raw(\`SELECT * FROM t WHERE id = ${id}\`)`,
+      `const q = "\`"; db.prepare(\`SELECT * FROM t WHERE id = ${id}\`)`,
     ])('blocks plain interpolated SQL: %s', (content) => {
       expect(scanSecurityContent(content)).toBe(SQL_REASON)
+    })
+
+    it('blocks interpolated SQL spread over hashline edit lines', () => {
+      const content = `[src/q.ts#1A2B]\nPUT 3.=4:\n+db.prepare(\`\n+  SELECT * FROM t\n+  WHERE id = ${id}\`)`
+      expect(scanSecurityContent(content)).toBe(SQL_REASON)
+    })
+
+    it.each([
+      `[src/q.ts#1A2B]\nPUT 3.=4:\n+const q = sql\n+  \`SELECT * FROM t WHERE id = ${id}\``,
+      `const q = sql\n  \`SELECT * FROM t WHERE id = ${id}\``,
+    ])('allows an sql tag split from its template across lines: %s', (content) => {
+      expect(scanSecurityContent(content)).toBeNull()
     })
 
     it.each([
@@ -171,6 +191,8 @@ describe('OMP omp-build hooks', () => {
       `\`selected ${id}\``,
       `sql\`SELECT * FROM t WHERE id = ${id}\``,
       `Prisma.sql \`SELECT * FROM t WHERE id = ${id}\``,
+      `sql<number>\`SELECT count(*) FROM t WHERE id = ${id}\``,
+      `sql<{ id: number; tags: Array<string> }>\`SELECT id, tags FROM t WHERE id = ${id}\``,
       `\`SELECT a value ${id}\``,
       `\`SELECT * FROM t\`; \`unrelated ${id}\``,
     ])('allows non-SQL or parameterized templates: %s', (content) => {
