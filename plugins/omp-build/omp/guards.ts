@@ -122,16 +122,31 @@ export function extractShellCommand(input: { command?: unknown; cmd?: unknown })
   return typeof command === 'string' ? command : ''
 }
 
+/** True when the template literal opening at `backtick` carries an `sql` tag (`sql`, `Prisma.sql`), which parameterizes. */
+function isSqlTagged(content: string, backtick: number): boolean {
+  let tagEnd = backtick
+  while (tagEnd > 0 && /\s/.test(content.charAt(tagEnd - 1))) tagEnd--
+  if (content.slice(tagEnd - 3, tagEnd) !== 'sql') return false
+  return tagEnd === 3 || !/[\w$]/.test(content.charAt(tagEnd - 4))
+}
+
+function matchesRule(rule: (typeof SECURITY_PATTERNS)[number], content: string): boolean {
+  rule.pattern.lastIndex = 0
+  if (rule.id !== 'sql-injection') return rule.pattern.test(content)
+  for (const match of content.matchAll(rule.pattern)) {
+    if (!isSqlTagged(content, match.index)) return true
+  }
+  return false
+}
+
 export function scanSecurityContent(content: string): string | null {
   if (!content) return null
   if (Buffer.byteLength(content, 'utf8') > SECURITY_SCAN_MAX_BYTES) return null
 
   for (const rule of SECURITY_PATTERNS) {
+    const hit = matchesRule(rule, content)
     rule.pattern.lastIndex = 0
-    if (rule.pattern.test(content)) {
-      return rule.message
-    }
-    rule.pattern.lastIndex = 0
+    if (hit) return rule.message
   }
 
   return null

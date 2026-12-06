@@ -17,7 +17,7 @@ const SECURITY_PATTERNS = [
   },
   {
     id: 'sql-injection',
-    pattern: /`SELECT.*\$\{|`INSERT.*\$\{|`UPDATE.*\$\{|`DELETE.*\$\{/gi,
+    pattern: /`(?=[^`]*\$\{)\s*(?:SELECT\b[^`]*?\bFROM\b|INSERT\s+INTO\b|UPDATE\s+[\w$."]+\s+SET\b|DELETE\s+FROM\b)/g,
     message: 'BLOCKED: Potential SQL injection via template literal interpolation',
   },
   {

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.21.29 (unreleased)
+
+- The SQL injection guard blocks uppercase `SELECT … FROM`, `INSERT INTO`, `UPDATE … SET` and `DELETE FROM` template literals that interpolate, and skips `sql`-tagged templates. Prose templates such as `` `Updated ${n} rows` `` pass. Lowercase SQL is not scanned, and test files get no exemption because the scanner sees content without a path.
+
 ## 0.21.28 (unreleased)
 
 - `land` checks the bound PR after a lost merge response. It reports a verified merge or an uncertain outcome without submitting a second merge request.
