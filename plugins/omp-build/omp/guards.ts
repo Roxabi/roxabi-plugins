@@ -123,12 +123,31 @@ export function extractShellCommand(input: { command?: unknown; cmd?: unknown })
   return typeof command === 'string' ? command : ''
 }
 
+/** Text before a backtick that ends in an `sql`, `Prisma.sql` or `sql<T>` tag, hashline `+` prefixes allowed. */
+const RAW_SQL_TAG = /(?:^|[^\w$])sql\s*(?:<[^`]*>)?[\s+]*$/
+
+/**
+ * SQL rule: an untagged template literal that interpolates and has a SQL shape. Each
+ * template the lexer finds is checked, and so is the text after every backtick up to
+ * the next: an edit fragment can start inside a template and throw the lexer off, and
+ * the per-backtick scan keeps that from hiding a later query.
+ */
+function matchesSqlTemplate(pattern: RegExp, content: string): boolean {
+  const lexed = scanTemplateLiterals(content).some(
+    (template) => template.interpolates && !template.sqlTagged && pattern.test(template.literal),
+  )
+  if (lexed) return true
+  const segments = content.replace(/\n\+/g, '\n').split('`')
+  for (let k = 1; k < segments.length; k++) {
+    const text = segments[k] ?? ''
+    if (text.includes('${') && pattern.test(text) && !RAW_SQL_TAG.test(segments[k - 1] ?? '')) return true
+  }
+  return false
+}
+
 function matchesRule(rule: (typeof SECURITY_PATTERNS)[number], content: string): boolean {
   rule.pattern.lastIndex = 0
-  if (rule.id !== 'sql-injection') return rule.pattern.test(content)
-  return scanTemplateLiterals(content).some(
-    (template) => template.interpolates && !template.sqlTagged && rule.pattern.test(template.literal),
-  )
+  return rule.id === 'sql-injection' ? matchesSqlTemplate(rule.pattern, content) : rule.pattern.test(content)
 }
 
 export function scanSecurityContent(content: string): string | null {

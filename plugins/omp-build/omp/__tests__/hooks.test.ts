@@ -180,6 +180,15 @@ describe('OMP omp-build hooks', () => {
     })
 
     it.each([
+      `    WHERE org_id = ?\n  \`).all(orgId)\ndb.prepare(\`SELECT * FROM t WHERE id = ${id}\`)`,
+      `[src/p.ts#1A2B]\nPUT >4:\n++Run \\\`npm test\\\` first.\nPUT >9:\n++db.prepare(\`SELECT * FROM t WHERE id = ${id}\`)`,
+      `const re = /'/\ndb.prepare(\`SELECT * FROM t WHERE id = ${id}\`)`,
+      `<p>Matches /api/* routes</p>\ndb.prepare(\`SELECT * FROM t WHERE id = ${id}\`)`,
+    ])('blocks a query after a fragment that throws the lexer off: %s', (content) => {
+      expect(scanSecurityContent(content)).toBe(SQL_REASON)
+    })
+
+    it.each([
       `[src/q.ts#1A2B]\nPUT 3.=4:\n+const q = sql\n+  \`SELECT * FROM t WHERE id = ${id}\``,
       `const q = sql\n  \`SELECT * FROM t WHERE id = ${id}\``,
     ])('allows an sql tag split from its template across lines: %s', (content) => {

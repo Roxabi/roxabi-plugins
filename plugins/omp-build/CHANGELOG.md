@@ -2,7 +2,7 @@
 
 ## 0.21.29 (unreleased)
 
-- The SQL injection guard checks each template literal on its own: a small lexer skips comments and strings, follows nested templates, and reads hashline `edit` bodies without their `+` prefixes. It blocks an untagged template that interpolates and starts with uppercase `SELECT … FROM`, `INSERT [OR …] INTO`, `UPDATE … SET` or `DELETE FROM`; `sql`, `Prisma.sql` and `sql<T>` templates pass, and so do prose templates such as `` `Updated ${n} rows` ``. Lowercase SQL is not scanned, regex literals are not lexed, and test files get no exemption because the scanner sees content without a path.
+- The SQL injection guard checks template literals instead of any backtick followed by `select|insert|update|delete` in any case. It blocks an untagged template that interpolates and starts with uppercase `SELECT … FROM`, `INSERT [OR …] INTO`, `UPDATE … SET` or `DELETE FROM`, found either by a small lexer (comments and strings skipped, nested templates followed, hashline `+` prefixes removed) or in the text after any backtick. `sql`, `Prisma.sql` and `sql<T>` templates pass, and so do prose templates such as `` `Updated ${n} rows` ``. Lowercase SQL is not scanned; test files get no exemption.
 
 ## 0.21.28 (unreleased)
 

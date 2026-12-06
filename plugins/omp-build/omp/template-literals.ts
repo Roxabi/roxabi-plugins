@@ -2,7 +2,9 @@
  * Template literals in tool content, found by a small JavaScript lexer that skips
  * comments and string literals and follows `${…}` interpolations, nested templates
  * included. Hashline `edit` bodies are read with their `+` line prefixes removed.
- * Regex literals are not recognised: a quote or backtick inside one is lexed as code.
+ * The lexer assumes complete source: an edit fragment that starts inside a template,
+ * or a regex literal holding a quote or backtick, throws it off. guards.ts pairs it
+ * with a per-backtick scan for that reason.
  */
 
 /** One template literal: its text with each `${…}` replaced by `?`, and its tag. */
