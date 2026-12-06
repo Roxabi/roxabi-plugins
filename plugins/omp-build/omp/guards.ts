@@ -11,6 +11,7 @@ import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, parse, resolve } from 'node:path'
 import type * as ContractPaths from '../hooks/lib/contract-paths.cjs'
+import { scanTemplateLiterals } from './template-literals'
 
 const require = createRequire(import.meta.url)
 
@@ -122,16 +123,49 @@ export function extractShellCommand(input: { command?: unknown; cmd?: unknown })
   return typeof command === 'string' ? command : ''
 }
 
+/** Text before a backtick that ends in an `sql`, `Prisma.sql` or `sql<T>` tag. */
+const RAW_SQL_TAG = /(?:^|[^\w$])sql\s*(?:<[^`\n=]*>)?\s*$/
+
+/** True when the text before a backtick ends in an sql tag that is not inside a `//` comment. */
+function rawSqlTagged(before: string): boolean {
+  const tag = RAW_SQL_TAG.exec(before)
+  if (!tag) return false
+  const lineStart = before.lastIndexOf('\n', tag.index) + 1
+  return !before.slice(lineStart, tag.index + 1).includes('//')
+}
+
+/**
+ * SQL rule: an untagged template literal that interpolates and has a SQL shape. Each
+ * template the lexer finds is checked, and so is the text after every backtick up to
+ * the next: an edit fragment can start inside a template and throw the lexer off, and
+ * the per-backtick scan keeps that from hiding a later query.
+ */
+function matchesSqlTemplate(pattern: RegExp, content: string): boolean {
+  const lexed = scanTemplateLiterals(content).some(
+    (template) => template.interpolates && !template.sqlTagged && pattern.test(template.literal),
+  )
+  if (lexed) return true
+  const segments = content.replace(/\n\+/g, '\n').split('`')
+  for (let k = 1; k < segments.length; k++) {
+    const text = segments[k] ?? ''
+    if (text.includes('${') && pattern.test(text) && !rawSqlTagged(segments[k - 1] ?? '')) return true
+  }
+  return false
+}
+
+function matchesRule(rule: (typeof SECURITY_PATTERNS)[number], content: string): boolean {
+  rule.pattern.lastIndex = 0
+  return rule.id === 'sql-injection' ? matchesSqlTemplate(rule.pattern, content) : rule.pattern.test(content)
+}
+
 export function scanSecurityContent(content: string): string | null {
   if (!content) return null
   if (Buffer.byteLength(content, 'utf8') > SECURITY_SCAN_MAX_BYTES) return null
 
   for (const rule of SECURITY_PATTERNS) {
+    const hit = matchesRule(rule, content)
     rule.pattern.lastIndex = 0
-    if (rule.pattern.test(content)) {
-      return rule.message
-    }
-    rule.pattern.lastIndex = 0
+    if (hit) return rule.message
   }
 
   return null

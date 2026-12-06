@@ -16,8 +16,11 @@ const SECURITY_PATTERNS = [
     message: 'BLOCKED: Potential hardcoded secret detected',
   },
   {
+    // Tested against each untagged, interpolating template literal's text (`${…}` → `?`),
+    // as lexed by omp/template-literals.ts — not against the raw content.
     id: 'sql-injection',
-    pattern: /`SELECT.*\$\{|`INSERT.*\$\{|`UPDATE.*\$\{|`DELETE.*\$\{/gi,
+    pattern:
+      /^\s*(?:SELECT\b[\s\S]*?\bFROM\b|INSERT\s+(?:OR\s+[A-Z]+\s+)?INTO\b|UPDATE\b[\s\S]*?\bSET\b|DELETE\s+FROM\b)/,
     message: 'BLOCKED: Potential SQL injection via template literal interpolation',
   },
   {

@@ -590,11 +590,13 @@ The plugin arms its guard chain **in-process**, through `omp.extensions` → `om
 
 The scan **fails open** above `SECURITY_SCAN_MAX_BYTES` (256 KB): a payload larger than the ceiling is not scanned at all. Once `dev-core` is uninstalled there is no second layer behind this one.
 
+The SQL rule blocks an untagged template literal that interpolates and starts with uppercase `SELECT … FROM`, `INSERT [OR …] INTO`, `UPDATE … SET` or `DELETE FROM`. It checks each template a small lexer finds (comments and strings skipped, nested templates followed, hashline `+` prefixes removed), and also the text after every backtick up to the next, so an edit fragment that throws the lexer off rarely hides a later query; such a fragment still hides a `SELECT` whose column list holds a nested template. Templates tagged `sql`, `Prisma.sql` or `sql<T>` are exempt. Lowercase SQL is not scanned. Test files get no exemption: the rule scans content the same way whatever the target path. An installed `dev-core` keeps its older, broader SQL pattern and can still refuse an edit this rule allows.
+
 Guards are **off** unless the project declares the host-neutral contract (`.dev/stack.yml` or `.dev/dev-core.yml`); without it the interceptor is a no-op and warns once per cwd.
 
 The guards and authored review agents are maintained locally. omp-build does not resolve files through a sibling plugin at runtime.
 
-> **Known caveat, this slice only.** While both this plugin and `dev-core` are installed, both interceptors see the same `tool_call` and reach the same verdict — the snapshots are byte-identical and read the same escape hatch. Expect the refusal, and the no-contract warning, to be reported **once per plugin**: each extension owns a private warned-cwd set, so neither dedupes the other.
+> **Known caveat, this slice only.** While both this plugin and `dev-core` are installed, both interceptors see the same `tool_call`. Their verdicts match except on SQL, where `dev-core` keeps the older, broader pattern. Expect a refusal both raise, and the no-contract warning, to be reported **once per plugin**: each extension owns a private warned-cwd set, so neither dedupes the other.
 
 ## Worktree bootstrap
 

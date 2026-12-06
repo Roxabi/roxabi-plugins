@@ -151,6 +151,81 @@ describe('OMP omp-build hooks', () => {
     })
   })
 
+  describe('SQL security scan', () => {
+    const SQL_REASON = 'BLOCKED: Potential SQL injection via template literal interpolation'
+    const id = '$' + '{id}'
+    const name = '$' + '{name}'
+
+    it.each([
+      `db.prepare(\`SELECT * FROM users WHERE id = ${id}\`)`,
+      `db.exec(\`DELETE FROM t WHERE name = '${name}'\`)`,
+      `db.prepare(\`INSERT INTO users (id) VALUES (${id})\`)`,
+      `db.prepare(\`INSERT OR REPLACE INTO users (id) VALUES (${id})\`)`,
+      `db.prepare(\`UPDATE main.users SET name = ${name} WHERE id = ?\`)`,
+      `db.prepare(\`UPDATE "legacy users" SET name = ${name}\`)`,
+      `db.prepare(\`UPDATE OR REPLACE users AS u SET name = ${name}\`)`,
+      `db.prepare(\`SELECT ${id}\nFROM users\`)`,
+      `db.prepare(\`SELECT ${'$'}{flag ? \`a\` : \`b\`} FROM t WHERE id = ${id}\`)`,
+      `// sql\ndb.prepare(\`SELECT * FROM t WHERE id = ${id}\`)`,
+      `/* sql */ db.prepare(\`SELECT * FROM t WHERE id = ${id}\`)`,
+      `sql.raw(\`SELECT * FROM t WHERE id = ${id}\`)`,
+      `const q = "\`"; db.prepare(\`SELECT * FROM t WHERE id = ${id}\`)`,
+    ])('blocks plain interpolated SQL: %s', (content) => {
+      expect(scanSecurityContent(content)).toBe(SQL_REASON)
+    })
+
+    it('blocks interpolated SQL spread over hashline edit lines', () => {
+      const content = `[src/q.ts#1A2B]\nPUT 3.=4:\n+db.prepare(\`\n+  SELECT * FROM t\n+  WHERE id = ${id}\`)`
+      expect(scanSecurityContent(content)).toBe(SQL_REASON)
+    })
+
+    it.each([
+      `    WHERE org_id = ?\n  \`).all(orgId)\ndb.prepare(\`SELECT * FROM t WHERE id = ${id}\`)`,
+      `[src/p.ts#1A2B]\nPUT >4:\n++Run \\\`npm test\\\` first.\nPUT >9:\n++db.prepare(\`SELECT * FROM t WHERE id = ${id}\`)`,
+      `const re = /'/\ndb.prepare(\`SELECT * FROM t WHERE id = ${id}\`)`,
+      `<p>Matches /api/* routes</p>\ndb.prepare(\`SELECT * FROM t WHERE id = ${id}\`)`,
+    ])('blocks a query after a fragment that throws the lexer off: %s', (content) => {
+      expect(scanSecurityContent(content)).toBe(SQL_REASON)
+    })
+
+    it.each([
+      `db.prepare(\n  // plain sql\n  \`SELECT * FROM t WHERE id = ${id}\`)`,
+      `const q = sql + \`SELECT * FROM t WHERE id = ${id}\``,
+      `if (sql < limit) run(() => \`SELECT * FROM t WHERE id = ${id}\`)`,
+    ])('does not take sql-like text for a tag after a fragment that throws the lexer off: %s', (query) => {
+      expect(scanSecurityContent(`    WHERE org_id = ?\n  \`).all(orgId)\n${query}`)).toBe(SQL_REASON)
+    })
+
+    it.each([
+      `[src/q.ts#1A2B]\nPUT 3.=4:\n+const q = sql\n+  \`SELECT * FROM t WHERE id = ${id}\``,
+      `const q = sql\n  \`SELECT * FROM t WHERE id = ${id}\``,
+    ])('allows an sql tag split from its template across lines: %s', (content) => {
+      expect(scanSecurityContent(content)).toBeNull()
+    })
+
+    it.each([
+      `\`Updated ${id} rows\``,
+      `\`selected ${id}\``,
+      `sql\`SELECT * FROM t WHERE id = ${id}\``,
+      `Prisma.sql \`SELECT * FROM t WHERE id = ${id}\``,
+      `sql<number>\`SELECT count(*) FROM t WHERE id = ${id}\``,
+      `sql<{ id: number; tags: Array<string> }>\`SELECT id, tags FROM t WHERE id = ${id}\``,
+      `\`SELECT a value ${id}\``,
+      `\`SELECT * FROM t\`; \`unrelated ${id}\``,
+    ])('allows non-SQL or parameterized templates: %s', (content) => {
+      expect(scanSecurityContent(content)).toBeNull()
+    })
+
+    it('still blocks a plain query following a tagged query', () => {
+      const content = `sql\`SELECT * FROM t WHERE id = ${id}\`; db.prepare(\`SELECT * FROM t WHERE id = ${id}\`)`
+      expect(scanSecurityContent(content)).toBe(SQL_REASON)
+    })
+
+    it('does not exempt unrelated tags', () => {
+      expect(scanSecurityContent(`rawSql\`SELECT * FROM t WHERE id = ${id}\``)).toBe(SQL_REASON)
+    })
+  })
+
   describe('extension interceptor', () => {
     type ToolCallHandler = (
       event: { toolName: string; input: Record<string, unknown> },
