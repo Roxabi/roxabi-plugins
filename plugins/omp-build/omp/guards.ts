@@ -123,8 +123,16 @@ export function extractShellCommand(input: { command?: unknown; cmd?: unknown })
   return typeof command === 'string' ? command : ''
 }
 
-/** Text before a backtick that ends in an `sql`, `Prisma.sql` or `sql<T>` tag, hashline `+` prefixes allowed. */
-const RAW_SQL_TAG = /(?:^|[^\w$])sql\s*(?:<[^`]*>)?[\s+]*$/
+/** Text before a backtick that ends in an `sql`, `Prisma.sql` or `sql<T>` tag. */
+const RAW_SQL_TAG = /(?:^|[^\w$])sql\s*(?:<[^`\n=]*>)?\s*$/
+
+/** True when the text before a backtick ends in an sql tag that is not inside a `//` comment. */
+function rawSqlTagged(before: string): boolean {
+  const tag = RAW_SQL_TAG.exec(before)
+  if (!tag) return false
+  const lineStart = before.lastIndexOf('\n', tag.index) + 1
+  return !before.slice(lineStart, tag.index + 1).includes('//')
+}
 
 /**
  * SQL rule: an untagged template literal that interpolates and has a SQL shape. Each
@@ -140,7 +148,7 @@ function matchesSqlTemplate(pattern: RegExp, content: string): boolean {
   const segments = content.replace(/\n\+/g, '\n').split('`')
   for (let k = 1; k < segments.length; k++) {
     const text = segments[k] ?? ''
-    if (text.includes('${') && pattern.test(text) && !RAW_SQL_TAG.test(segments[k - 1] ?? '')) return true
+    if (text.includes('${') && pattern.test(text) && !rawSqlTagged(segments[k - 1] ?? '')) return true
   }
   return false
 }

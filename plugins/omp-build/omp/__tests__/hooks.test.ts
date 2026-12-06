@@ -189,6 +189,14 @@ describe('OMP omp-build hooks', () => {
     })
 
     it.each([
+      `db.prepare(\n  // plain sql\n  \`SELECT * FROM t WHERE id = ${id}\`)`,
+      `const q = sql + \`SELECT * FROM t WHERE id = ${id}\``,
+      `if (sql < limit) run(() => \`SELECT * FROM t WHERE id = ${id}\`)`,
+    ])('does not take sql-like text for a tag after a fragment that throws the lexer off: %s', (query) => {
+      expect(scanSecurityContent(`    WHERE org_id = ?\n  \`).all(orgId)\n${query}`)).toBe(SQL_REASON)
+    })
+
+    it.each([
       `[src/q.ts#1A2B]\nPUT 3.=4:\n+const q = sql\n+  \`SELECT * FROM t WHERE id = ${id}\``,
       `const q = sql\n  \`SELECT * FROM t WHERE id = ${id}\``,
     ])('allows an sql tag split from its template across lines: %s', (content) => {
