@@ -73,7 +73,9 @@ function diag(
   }
 }
 function tier(node: UwNativeNode): { value: UwTier | null; diagnostics: UwDiagnostic[] } {
-  const labels = node.labels.filter((label) => label === 'size:S' || label === 'size:F-lite' || label === 'size:F-full')
+  const labels = node.labels.filter((label) => ['size:S', 'size:M', 'size:L', 'size:XL'].includes(label))
+  if (labels.length === 1 && labels[0] === 'size:XL' && node.children.length === 0)
+    return { value: 'XL', diagnostics: [diag(node.uw, 'tier-xl-leaf', 'Split XL into ≤L children', 'labels')] }
   return labels.length === 1
     ? { value: labels[0].slice(5) as UwTier, diagnostics: [] }
     : {
@@ -253,7 +255,6 @@ export const assessTerminalChildParentAdmission = (
   input: InitialUwAdmissionInput,
   succession: TerminalChildSuccession,
 ): UwAdmission => assess(input, succession)
-
 function assess(input: UwAdmissionInput, succession: TerminalChildSuccession | null): UwAdmission {
   const root = input.graph.nodes.find((node) => sameScope(node.uw, input.uw))
   const framed = framingDiagnostics(input, root)

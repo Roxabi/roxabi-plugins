@@ -159,7 +159,7 @@ describe('exact compatibility assessment', () => {
         ...child,
         recordId: 'other-mandate',
         operationId: 'other-mandate-op',
-        payload: { ...child.payload, tier: child.payload.tier === 'S' ? 'F-lite' : 'S' },
+        payload: { ...child.payload, tier: child.payload.tier === 'S' ? 'M' : 'S' },
       }),
     )
     const otherAbandon = must(

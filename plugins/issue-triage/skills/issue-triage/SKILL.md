@@ -38,15 +38,14 @@ A trusted existing scanner can add a best-effort check with updates and provider
 
 ## Size Guidelines
 
-| Size | Description | Example |
-|------|-------------|---------|
-| **XS** | Trivial, < 1 hour | Typo fix, config tweak |
-| **S** | Small, < 4 hours | Single file change, simple feature |
-| **M** | Medium, 1-2 days | Multi-file feature, requires testing |
-| **L** | Large, 3-5 days | Complex feature, architectural changes |
-| **XL** | Very large, > 1 week | Major refactor, new system |
+| Tier | κ | Delivery |
+|---|---|---|
+| S | 1–3 | Small change |
+| M | 4–6 | Moderate change |
+| L | 7 | Large change |
+| XL | 8–10 | Never implemented; split into ≤L children using `create --parent "#N"`. |
 
-**Canonical labels written:** `size:S` / `size:F-lite` / `size:F-full`. `--size` also accepts legacy `XS / S / M / L / XL` and aliases them (`XS`→`S`, `M`→`F-lite`, `L`/`XL`→`F-full`).
+Canonical labels: `size:S` / `size:M` / `size:L` / `size:XL`. `--size` accepts these case-insensitively; `XS` aliases to `S`.
 
 ## Priority Guidelines
 
@@ -82,7 +81,7 @@ Every priority change carries a comment that names the trigger and the evidence,
 
 | Flag | Description |
 |------|-------------|
-| `--size <S>` | Set size label — canonical `S/F-lite/F-full` or legacy `XS/S/M/L/XL` (canonical names alias to nearest legacy label) |
+| `--size <S>` | Set size label — `S/M/L/XL` (case-insensitive); `XS` aliases to `S` |
 | `--priority <P>` | Set priority label. Accepts `Urgent/High/Medium/Low`, `P0`–`P3`, and the label spelling `P0-critical`/`P1-high`/`P2-medium`/`P3-low`. Anything else exits 1 |
 | `--blocked-by <REF>[,<REF>...]` | Add blocked-by dependency. REF = `#N` or `owner/repo#N` |
 | `--blocks <REF>[,<REF>...]` | Add blocking dependency. REF = `#N` or `owner/repo#N` |
@@ -115,7 +114,7 @@ A qualified subject (`set owner/repo#N`) takes body and relation flags, except `
 | `--body "..."` | Issue body/description |
 | `--body-file <path>` | Read the body from a file. Use it for text you did not write: `$(…)` or a backtick in a double-quoted `--body` runs in your shell |
 | `--label "l1,l2"` | Comma-separated labels |
-| `--size <S>` | Set size on creation — canonical `S/F-lite/F-full` or legacy `XS/S/M/L/XL` accepted |
+| `--size <S>` | Set size on creation — `S/M/L/XL` (case-insensitive); `XS` aliases to `S` |
 | `--priority <P>` | Set priority on creation — same spellings as `set --priority`. An unrecognised value exits 1 **before** the issue is created |
 | `--lane <L>` | Set lane on creation (label-only, additive). Valid: `a1`, `a2`, `a3`, `b`, `c1`, `c2`, `c3`, `d`–`o`, `standalone` — case-folded; anything else exits 1 |
 | `--status <S>` | Set status label. Valid: `Backlog`, `Analysis`, `Specs`, `In Progress`, `Review`, `Done`. Legacy — `set` rejects `--status` outright in the issues-only model |
@@ -152,7 +151,7 @@ When filing from an untrusted checkout, explicitly select the intended `owner/re
 
 ## Complexity Scoring
 
-Assess κ ∈ [1,10] to inform tier (S / F-lite / F-full). Record by replacing an existing marker, or appending one, through `set --body-file`. In a trusted checkout, `T repo` uses the resolution order above without probing `gh repo view` if origin exists. Pin both the read and the write to its result. Failed resolution or a failed or empty body read must not write.
+Assess κ ∈ [1,10] to inform tier (S / M / L / XL). Record by replacing an existing marker, or appending one, through `set --body-file`. In a trusted checkout, `T repo` uses the resolution order above without probing `gh repo view` if origin exists. Pin both the read and the write to its result. Failed resolution or a failed or empty body read must not write.
 
 ```bash
 set -euo pipefail
@@ -204,8 +203,9 @@ rm -rf "$DIR"
 | Score | Tier | Label written |
 |-------|------|---------------|
 | 1-3 | **S** | `size:S` |
-| 4-6 | **F-lite** | `size:F-lite` |
-| 7-10 | **F-full** | `size:F-full` |
+| 4-6 | **M** | `size:M` |
+| 7 | **L** | `size:L` |
+| 8-10 | **XL** | `size:XL` |
 
 The label is the **only** source of the tier. An issue without exactly one `size:`
 label has none, and omp-build's `/feature` refuses to deliver it until one is set.

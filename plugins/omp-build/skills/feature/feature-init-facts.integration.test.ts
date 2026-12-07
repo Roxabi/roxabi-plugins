@@ -122,17 +122,7 @@ describe('feature init installed layout', () => {
 
   it('plans and applies the tracker in a linked worktree from the installed script directory', () => {
     root = mkdtempSync(path.join(tmpdir(), 'omp-init-tracker-'))
-    const labels = [
-      'size:S',
-      'size:F-lite',
-      'size:F-full',
-      'P0-critical',
-      'P1-high',
-      'P2-medium',
-      'P3-low',
-      'reviewed',
-      'epic',
-    ]
+    const labels = ['size:S', 'size:M', 'size:L', 'P0-critical', 'P1-high', 'P2-medium', 'P3-low', 'reviewed', 'epic']
     const labelRead = [
       'label',
       'list',

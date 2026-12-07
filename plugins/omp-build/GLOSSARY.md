@@ -244,8 +244,8 @@ An exclusion covers only explicitly excluded additional scope, never a regressio
 _Avoid_: an automatic nonblocking bundle, a blanket sibling rule, treating a pending blocker as a final report, clearing a missing criterion by rejecting a finding
 
 **Tier**:
-`S` | `F-lite` | `F-full`, read from the UW's native GitHub `size:` label. Determines the review's spec-evidence requirements, not its agent roster.
-_Avoid_: spec frontmatter, κ alone, tier-selected review agents
+`S` | `M` | `L` | `XL`, read from the UW's native GitHub `size:` label. Determines the review evidence, reviewer composition and round budget. XL is a parent only, split into ≤L children.
+_Avoid_: spec frontmatter or κ alone as tier authority
 
 **issue-triage**:
 The standalone tracker plugin creates issues and writes labels and native relations. In omp-build, automated issue body, label, relation, and state writes are owned by UW operations.

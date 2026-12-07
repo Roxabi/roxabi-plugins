@@ -290,14 +290,14 @@ describe('UW operation write authority', () => {
     request.uw = { repository: UW.repository, target: UW.target }
     writes = planWrites()
     request.writes = writes
-    request.tierOverride = { tier: 'F-lite', reason: 'Customer migration' }
+    request.tierOverride = { tier: 'M', reason: 'Customer migration' }
 
     await expect(operations.write(request)).resolves.toMatchObject({ status: 'written' })
 
     expect(state.readScopes).not.toContainEqual({ repository: 'other/widgets', target: 'other/widgets#99' })
     expect(state.identityScopes).toEqual([UW])
     expect(state.patchedIssues).toEqual([ISSUE])
-    expect(state.labels).toEqual(['domain:billing', 'size:F-lite'])
+    expect(state.labels).toEqual(['domain:billing', 'size:M'])
     expect(state.children).toEqual([{ repository: UW.repository, number: 43 }])
   })
 

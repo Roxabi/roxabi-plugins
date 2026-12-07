@@ -311,7 +311,7 @@ describe('workflow bound work behavior', () => {
     const pr: Scope = { repository: SCOPE.repository, target: 'acme/app#99' }
     const histories = [history([mandated]), history([binding(mandated, pr)], pr)]
     const code = git.p0
-    const childCausal = async (observedBody: string, tier: 'S' | 'F-lite', updatedAt: string) =>
+    const childCausal = async (observedBody: string, tier: 'S' | 'M', updatedAt: string) =>
       observeFixtureNativeWorld({
         root: SCOPE,
         nodes: [
@@ -417,12 +417,12 @@ describe('workflow bound work behavior', () => {
     const childTierChanged = proposedAssessmentState(accepted, {
       body: nativeBody,
       content,
-      children: [{ ...commitment, tier: 'F-lite' }],
+      children: [{ ...commitment, tier: 'M' }],
     })
     expect(
       resolveBoundWork({
         ...input,
-        causal: await childCausal(childBody, 'F-lite', '2026-10-21T00:00:00Z'),
+        causal: await childCausal(childBody, 'M', '2026-10-21T00:00:00Z'),
         currentSpec: childTierChanged,
       }),
     ).toMatchObject({

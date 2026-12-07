@@ -40,7 +40,7 @@ test('keeps bound review settled after a stable native presentation edit', async
   const native = { branch: 'feature/bounded', base: 'main' }
   const acceptedBody = mandated.payload.ownSpec.snapshot.raw.body
   expect(acceptedBody).toBe(nativeBody)
-  const observe = (body: string, tier: 'S' | 'F-lite') =>
+  const observe = (body: string, tier: 'S' | 'M') =>
     observeFixtureNativeWorld({
       root: SCOPE,
       nodes: [
@@ -118,12 +118,12 @@ test('keeps bound review settled after a stable native presentation edit', async
       currentSpec: { ...current, snapshot: materialSnapshot },
     }),
   ).toMatchObject({ status: 'applicable', drift: 'differs' })
-  const tierChanged = await observe(acceptedBody, 'F-lite')
+  const tierChanged = await observe(acceptedBody, 'M')
   expect(
     resolveBoundWork({
       ...input,
       causal: tierChanged,
-      currentSpec: { ...initialFacts.value.currentSpec, tier: 'F-lite' },
+      currentSpec: { ...initialFacts.value.currentSpec, tier: 'M' },
     }),
   ).toMatchObject({ status: 'applicable', drift: 'differs' })
 })

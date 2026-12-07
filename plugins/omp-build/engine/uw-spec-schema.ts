@@ -9,7 +9,10 @@ export const specItemIdSchema = z.union([criterionIdSchema, invariantIdSchema])
 export type CriterionId = z.infer<typeof criterionIdSchema>
 export type InvariantId = z.infer<typeof invariantIdSchema>
 export type SpecItemId = z.infer<typeof specItemIdSchema>
-export const uwTierSchema = z.enum(['S', 'F-lite', 'F-full'])
+export const uwTierSchema = z.preprocess(
+  (value) => (value === 'F-lite' ? 'M' : value === 'F-full' ? 'L' : value),
+  z.enum(['S', 'M', 'L', 'XL']),
+)
 export type UwTier = z.infer<typeof uwTierSchema>
 const sections = z.strictObject({ origin: z.string(), context: z.string(), change: z.string() })
 const item = <T extends z.ZodType<string>>(id: T) => z.strictObject({ id, statement: z.string().min(1) })

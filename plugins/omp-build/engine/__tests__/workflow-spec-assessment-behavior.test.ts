@@ -55,7 +55,7 @@ function nativeProposal(accepted: AssessmentState, body: string) {
   })
 }
 
-async function nativeEvidence(issue: DecodedHistory, body: string, tier: 'S' | 'F-lite') {
+async function nativeEvidence(issue: DecodedHistory, body: string, tier: 'S' | 'M') {
   const causal = await observeFixtureNativeWorld({
     root: SCOPE,
     nodes: [
@@ -136,7 +136,7 @@ describe('workflow Spec assessment behavior', () => {
     const accepted = mandateAssessmentState(mandated)
     const proposed = {
       snapshot: accepted.snapshot,
-      tier: 'F-lite' as const,
+      tier: 'M' as const,
       children: accepted.children,
       inheritedOwnSpecRefs: accepted.inheritedOwnSpecRefs,
       coverage: accepted.coverage,
@@ -163,7 +163,7 @@ describe('workflow Spec assessment behavior', () => {
     const accepted = mandateAssessmentState(mandated)
     const proposed = {
       snapshot: accepted.snapshot,
-      tier: 'F-lite' as const,
+      tier: 'M' as const,
       children: accepted.children,
       inheritedOwnSpecRefs: accepted.inheritedOwnSpecRefs,
       coverage: accepted.coverage,
@@ -191,7 +191,7 @@ describe('workflow Spec assessment behavior', () => {
     const issue = history([mandated, start, result])
 
     expect(accepted.tier).toBe('S')
-    expect(proposed.tier).toBe('F-lite')
+    expect(proposed.tier).toBe('M')
     expect(resolveAcceptedSpec(mandated, [issue])).toMatchObject({
       ok: false,
       evidence: [{ message: 'Spec assessment mechanical delta does not match its exact states' }],

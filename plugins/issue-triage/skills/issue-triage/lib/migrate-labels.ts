@@ -7,8 +7,9 @@
 
 export const CANONICAL_LABELS = [
   'size:S',
-  'size:F-lite',
-  'size:F-full',
+  'size:M',
+  'size:L',
+  'size:XL',
   'P0-critical',
   'P1-high',
   'P2-medium',
@@ -20,9 +21,11 @@ export const CANONICAL_LABELS = [
 const SIZE_VALUE: Record<string, string> = {
   xs: 'size:S',
   s: 'size:S',
-  m: 'size:F-lite',
-  l: 'size:F-full',
-  xl: 'size:F-full',
+  m: 'size:M',
+  l: 'size:L',
+  xl: 'size:XL',
+  'f-lite': 'size:M',
+  'f-full': 'size:L',
 }
 
 const PRIORITY_VALUE: Record<string, string> = {

@@ -1,6 +1,6 @@
 ---
 name: elon
-description: MUST be used to apply The Algorithm to a workflow, system, or feature set. Strict order: inventory+attribution, delete (named add-back), simplify, accelerate, automate last (Fremont). Process only — not Musk roleplay. Not R-advisor (strengthen). Not R-adversarial (kill claim).
+description: 'Only when the operator explicitly asks: apply The Algorithm to a workflow, system, or feature set. Inventory, delete, simplify, accelerate, automate last.'
 tools: read, grep, glob, web_search, ast_grep
 model: "@advisor"
 read-summarize: false

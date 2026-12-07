@@ -50,7 +50,7 @@ test('does not let editorial classification bypass structural, tier, child, or e
         sections: { origin: '', context: '', change: '' },
       },
     }),
-    proposedAssessmentState(initial, { body: BODY, tier: 'F-lite' }),
+    proposedAssessmentState(initial, { body: BODY, tier: 'M' }),
     proposedAssessmentState(initial, { body: BODY, children: [child] }),
   ]
   for (const [index, state] of proposed.entries()) {

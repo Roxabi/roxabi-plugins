@@ -30,12 +30,23 @@ function nativeMandate() {
   return record
 }
 
+test.each([
+  ['F-lite', 'M'],
+  ['F-full', 'L'],
+])('reads historical mandate tier %s as %s', (oldTier, expected) => {
+  const mandate = nativeMandate()
+  const parsed = must(parseRecord({ ...mandate, payload: { ...mandate.payload, tier: oldTier } }))
+  expect(parsed.kind).toBe('mandate')
+  if (parsed.kind !== 'mandate') throw new Error('Expected mandate')
+  expect(parsed.payload.tier).toBe(expected)
+})
+
 function interruptedAssessmentWorld() {
   const mandated = nativeMandate()
   const accepted = mandateAssessmentState(mandated)
   const proposed = {
     snapshot: accepted.snapshot,
-    tier: 'F-lite' as const,
+    tier: 'M' as const,
     children: accepted.children,
     inheritedOwnSpecRefs: accepted.inheritedOwnSpecRefs,
     coverage: accepted.coverage,

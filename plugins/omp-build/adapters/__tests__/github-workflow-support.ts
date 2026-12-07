@@ -126,7 +126,7 @@ export function issueMandate(
         lineageHead: null,
         run: null,
         ownSpec: fixtureOwnSpec(scope),
-        tier: 'F-lite',
+        tier: 'M',
         children: [],
         inheritedOwnSpecRefs:
           parent === null

@@ -63,6 +63,8 @@ Symlinking into `~/.omp/agent/agents/` is not supported — use `link` (or the c
 
 The thin `/feature` handler resolves the issue, manages framing and operator controls, selects or establishes the applicable mandate, and prepares the canonical worktree. When ready, it sends the installed [feature instructions](skills/feature/SKILL.md), the skill directory, and `## Feature context`: repository, issue, mandate, branch, base and worktree. When admission observes the PR bound to this mandate, the handoff identifies its number and state without a second lookup. This is guidance for the next step, not authority to write. A bare skill read grants no delivery authority.
 
+Tiers follow `size:S` (κ 1–3), `size:M` (4–6), `size:L` (7), and `size:XL` (8–10). XL is never delivered; split it into ≤L children before creating a branch. S/M/L allow at most 1/2/3 review rounds respectively; the counter belongs to the PR, including across invocations.
+
 `/promote` prepares the technical changelog and any existing user-facing release source together; its [release-artifact procedure](skills/promote/references/release-artifacts.md) defines discovery, sourced N/A and the pre-finalize and post-deploy gates.
 
 | Stage | Session action |

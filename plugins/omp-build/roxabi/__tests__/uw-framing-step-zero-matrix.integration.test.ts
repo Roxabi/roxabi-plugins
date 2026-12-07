@@ -70,7 +70,7 @@ async function acceptedParentFixture() {
   const example = sisterSpecWorld(true)
   if (!example.parentMandate) throw new Error('Missing parent fixture')
   const native = nativeGitHub({
-    41: { title: 'Parent', body: example.parentBody, labels: ['size:F-lite'] },
+    41: { title: 'Parent', body: example.parentBody, labels: ['size:M'] },
     42: { title: 'Request queue' },
   })
   const subject = await installed(native)
@@ -105,7 +105,7 @@ async function acceptedParentFixture() {
       operationId: 'accepted-ancestor-operation',
       ownSpec: { ...ownSpec, identityAllocations },
       body: example.parentBody,
-      tier: 'F-lite',
+      tier: 'M',
     },
   )
   const publish = async (number: number, body: string) =>
@@ -158,7 +158,7 @@ test('an accepted fixture ancestor refuses a different planned tier before confi
   const { native, input, operations, confirmations } = await acceptedParentFixture()
   const member = input.members[0]
   if (member.kind !== 'uw') throw new Error('Expected UW')
-  member.tierOverride = { tier: 'F-full', reason: 'Different planned commitment' }
+  member.tierOverride = { tier: 'L', reason: 'Different planned commitment' }
   const refused = await operations.prepareFraming(input, invocation(input.source))
   expect(refused.ok).toBe(false)
   if (!refused.ok) expect(codes(refused.diagnostics)).toContain('framing-parent-commitment-mismatch')

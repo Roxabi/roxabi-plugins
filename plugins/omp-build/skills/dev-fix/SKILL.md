@@ -24,6 +24,8 @@ When a `## Feature context` is present, use composed mode: take the repository a
 6. `git remote get-url --push --all origin` must list exactly one URL, naming `<host>/<owner>/<repo>`; else stop. Record it as `PUSH_URL`.
 7. **Composed resume:** If the local tip differs from `HEAD`, keep it intact. Verify `git merge-base --is-ancestor <HEAD> <tip>` succeeds and the tip's `Review-Id` and `Review-Updated-At` commit trailers match `REVIEW` exactly. If either proof is absent or differs, stop without resetting or redoing the work. Reconcile `HEAD..tip` against the current findings and failing checks and verify the committed changes. If the tip is safe to publish, skip planning, editing and committing: go directly to §4 step 2 with that exact tip.
 8. For a fresh correction, `Verdict: approve`, no failing check and no operator scope → stop: nothing to fix.
+9. Count completed review-and-correction rounds for this PR across invocations: S allows 1, M 2, L 3. Complete the corrections of the current round, then the same reviewers perform a delta-only closing check. A closing check starts a new round only if a blocker remains or is introduced. If the bound has been reached and another round is needed, stop and hand the operator the choice to redesign, split, abandon, or merge with an explicitly accepted and recorded risk exception.
+10. When reading a historical review comment, interpret `Tier: F-lite` as M and `Tier: F-full` as L. New comments use only S, M or L.
 
 ## 2. Plan
 

@@ -42,7 +42,7 @@ A current review is the latest review evidence comment by a writer (see [../dev-
 ## Review and correct
 
 1. Read installed [../dev-review/SKILL.md](../dev-review/SKILL.md) relative to the feature skill directory. Follow its composed mode with the bound issue, repository, PR, exact head/base and `## Accepted Spec`. Await separate read-only reviewers and confirm the published review. Do not invoke a nested slash command.
-2. For a completed current review with blockers or red CI, follow the composed mode in installed [../dev-fix/SKILL.md](../dev-fix/SKILL.md). Use the authorized review comment and checks on that head to scope the correction. Review each changed head again. Stop on conflicting scope, no progress, or after **two automatic correction rounds** in this invocation. Report what remains for the operator to rerun.
+2. For a completed current review with blockers or red CI, follow composed [../dev-fix/SKILL.md](../dev-fix/SKILL.md). The PR's review-round bound is S: 1, M: 2, L: 3; count across invocations. After corrections, the same reviewers perform a delta-only closing check. A closing check starts another round only if a blocking defect remains or is introduced. At the bound, stop and hand the operator the choice to redesign, split, abandon, or merge with an explicitly accepted and recorded risk exception.
 
 ## Land and finish
 

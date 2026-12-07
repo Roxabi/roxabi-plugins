@@ -1,28 +1,8 @@
 ---
 name: R-architect
 description: |
-  Use this agent for system design decisions, cross-cutting architecture,
-  and technical planning. Two modes: **normal** (design + ADRs)
-  and **axial** (read-only N×M / target-axis-trap review against the unique
-  `axial: true` ADR). This agent does not create or supersede that ADR.
-
-  <example>
-  Context: New feature requires architectural decisions
-  user: "Design the caching strategy for the API"
-  assistant: "I'll use the R-architect agent to design the architecture."
-  </example>
-
-  <example>
-  Context: Spec proposes a new integration target; axial ADR exists
-  user: "Review the spec for #88 against the axial ADR"
-  assistant: "Dispatching R-architect in axial mode — review the spec for drift along the non-primary axis."
-  </example>
-
-  <example>
-  Context: PR adds a transport adapter; axial ADR + axial paths proven
-  user: "/R-dev-review #42"
-  assistant: "Recruiting R-architect (axial mode) — unique ADR, parse axis/anti-pattern, three-strikes on siblings."
-  </example>
+  Only when the operator explicitly asks: system design, technical planning, or
+  axial review against a unique `axial: true` ADR.
 # Tool pin: spawned by omp-build only as a review role; its axial contract is ¬Write ¬Edit ¬Bash.
 tools: read, grep, glob, bash, lsp, ast_grep, web_search
 model: "@review, @slow"

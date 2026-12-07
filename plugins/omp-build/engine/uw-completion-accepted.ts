@@ -28,8 +28,7 @@ export function acceptedCompletionProblem(
     return nativeChildren.diagnostics[0] ?? issue(uw, 'children-unresolved', 'Native children are not concordant')
   for (const child of spec.children) {
     const native = nativeChildren.value.find((candidate) => sameScope(candidate.uw, child.scope))
-    const childTiers =
-      native?.labels.filter((label) => label === 'size:S' || label === 'size:F-lite' || label === 'size:F-full') ?? []
+    const childTiers = native?.labels.filter((label) => ['size:S', 'size:M', 'size:L', 'size:XL'].includes(label)) ?? []
     if (childTiers.length !== 1 || childTiers[0] !== `size:${child.tier}`)
       return issue(uw, 'child-tier-mismatch', `Accepted child ${child.scope.target} tier differs from native metadata`)
   }

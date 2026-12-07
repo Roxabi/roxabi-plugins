@@ -104,6 +104,20 @@ const ports = {
     throw new Error('Unexpected existing issue read')
   },
 }
+test('refuses to frame an XL leaf', async () => {
+  const input = aggregate()
+  const member = input.members[0]
+  if (member.kind !== 'uw') throw new Error('Wrong fixture')
+  member.tierOverride = { tier: 'XL', reason: 'Too large for one issue' }
+  const result = await prepareFraming(input, invocation(input.source), ports)
+  expect(result.ok).toBe(false)
+  if (!result.ok)
+    expect(result.diagnostics).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: 'tier-xl-leaf', message: expect.stringContaining('≤L') }),
+      ]),
+    )
+})
 
 test('prepares one original aggregate with engine allocated identities and refuses a changed source', async () => {
   const input = aggregate()

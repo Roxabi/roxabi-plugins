@@ -112,7 +112,7 @@ function historicalReview(inputs: ActionInputs, id: string, data: typeof negativ
     id: `review-${id}`,
     head: inputs.manifest.code.head,
     inputSnapshot: inputs,
-    tier: 'F-lite',
+    tier: 'M',
     slots: [
       {
         slotId,

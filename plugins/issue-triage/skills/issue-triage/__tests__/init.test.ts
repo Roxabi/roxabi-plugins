@@ -30,8 +30,9 @@ async function approvedInit(args: string[], deps: InitDeps) {
 
 const CANONICAL = [
   'size:S',
-  'size:F-lite',
-  'size:F-full',
+  'size:M',
+  'size:L',
+  'size:XL',
   'P0-critical',
   'P1-high',
   'P2-medium',
@@ -79,7 +80,7 @@ describe('init', () => {
     expect(plan.createLabels).not.toContain('epic')
     expect(plan.createLabels).not.toContain('reviewed')
     expect(plan.vocabulary).toBe('none')
-    expect(plan.relabels).toEqual([{ number: 12, add: ['size:F-lite'], remove: ['size: M', 'ready-for-agent'] }])
+    expect(plan.relabels).toEqual([{ number: 12, add: ['size:M'], remove: ['size: M', 'ready-for-agent'] }])
     expect(plan.proseBlockedBy).toEqual([12])
     expect(plan.contract).toBe('skip-other-repo')
     expect(plan.refused.join('\n')).toContain('refusing without an explicit vocabulary')
@@ -363,8 +364,8 @@ const KIT_CONTRACT = `# Issue tracker: GitHub
 | Role | Label | Colour |
 |---|---|---|
 | Size / tier | \`size:S\` | \`bfd4f2\` |
-| Size / tier | \`size:F-lite\` | \`fbca04\` |
-| Size / tier | \`size:F-full\` | \`d93f0b\` |
+| Size / tier | \`size:M\` | \`fbca04\` |
+| Size / tier | \`size:L\` | \`d93f0b\` |
 | Priority | \`P0-critical\` | \`b60205\` |
 | Priority | \`P1-high\` | \`d93f0b\` |
 | Priority | \`P2-medium\` | \`fbca04\` |
@@ -373,8 +374,8 @@ const KIT_CONTRACT = `# Issue tracker: GitHub
 
 const KIT_LABELS = [
   { name: 'size:S', color: 'bfd4f2' },
-  { name: 'size:F-lite', color: 'fbca04' },
-  { name: 'size:F-full', color: 'd93f0b' },
+  { name: 'size:M', color: 'fbca04' },
+  { name: 'size:L', color: 'd93f0b' },
   { name: 'P0-critical', color: 'b60205' },
   { name: 'P1-high', color: 'd93f0b' },
   { name: 'P2-medium', color: 'fbca04' },
@@ -693,7 +694,7 @@ describe('init vocabulary refusals', () => {
       '',
       '## Labels in use',
       '',
-      'Tier: `size:S` `size:F-lite` `size:F-full` · `epic`',
+      'Tier: `size:S` `size:M` `size:L` · `epic`',
       'Priority: `P0-critical` `P1-high` `P2-medium` `P3-low`',
       '',
     ].join('\n')

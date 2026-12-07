@@ -44,14 +44,14 @@ describe('UW Spec issue reader date profiles', () => {
     ['timestamp', '2026-10-27T12:00:00Z'],
     ['null', null],
   ])('preserves a valid Epic input %s updatedAt and accepts it for review', async (_name, updatedAt) => {
-    const gh = issueGh({ body, state: 'CLOSED', labels: [{ name: 'size:F-lite' }], updatedAt })
+    const gh = issueGh({ body, state: 'CLOSED', labels: [{ name: 'size:M' }], updatedAt })
 
     await expect(readEpicInputSpec('/fixture', repository, target, 7, gh)).resolves.toMatchObject({
       lastEditedAt: updatedAt,
     })
     await expect(readReviewIssueSpec('/fixture', repository, 7, gh)).resolves.toMatchObject({
       ok: true,
-      value: { lastEditedAt: updatedAt, labels: ['size:F-lite'] },
+      value: { lastEditedAt: updatedAt, labels: ['size:M'] },
     })
   })
 })

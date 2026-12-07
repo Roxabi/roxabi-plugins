@@ -12,7 +12,7 @@ export type ComplexityFactors = {
   domains: number
 }
 
-export type ComplexityTier = 'S' | 'F-lite' | 'F-full'
+export type ComplexityTier = 'S' | 'M' | 'L' | 'XL'
 
 export type ComplexityTierResult = {
   score: number
@@ -38,6 +38,7 @@ export function calculateTier(factors: ComplexityFactors): ComplexityTierResult 
   const score = Math.floor((hundredths + 50) / 100)
 
   if (score <= 3) return { score, tier: 'S' }
-  if (score <= 6) return { score, tier: 'F-lite' }
-  return { score, tier: 'F-full' }
+  if (score <= 6) return { score, tier: 'M' }
+  if (score === 7) return { score, tier: 'L' }
+  return { score, tier: 'XL' }
 }

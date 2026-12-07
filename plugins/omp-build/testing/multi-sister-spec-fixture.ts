@@ -62,7 +62,7 @@ export function sisterSpecWorld(composedParent: boolean) {
           recordId: 'parent-mandate-41',
           body: parentBody,
           ownSpec: fixtures.ownSpecFromSnapshot(parentScope, parentParsed.snapshot),
-          tier: 'F-lite',
+          tier: 'M',
         },
       )
     : null
@@ -106,7 +106,7 @@ export function sisterSpecWorld(composedParent: boolean) {
             updatedAt: '2026-10-27T12:00:00Z',
             state: 'OPEN',
             stateReason: null,
-            labels: ['size:F-lite'],
+            labels: ['size:M'],
             subIssues: [42],
             blockedBy: [],
           },

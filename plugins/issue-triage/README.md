@@ -4,7 +4,7 @@ Triage and create GitHub issues — size, priority, lane, and type labels plus b
 
 ## Why
 
-Raw GitHub issues lack structure. This plugin adds Size (S / F-lite / F-full), Priority (P0→P3), Lane, and Type via native labels and issue relations, so the backlog is plannable and a frontier query — "what is grabbable right now?" — is answerable from GitHub alone. The consuming project states how they are used, e.g. [`docs/agents/issue-tracker.md`](../../docs/agents/issue-tracker.md) in this repo.
+Raw GitHub issues lack structure. This plugin adds Size (S / M / L / XL), Priority (P0→P3), Lane, and Type via native labels and issue relations, so the backlog is plannable and a frontier query — "what is grabbable right now?" — is answerable from GitHub alone. The consuming project states how they are used, e.g. [`docs/agents/issue-tracker.md`](../../docs/agents/issue-tracker.md) in this repo.
 
 ## Install
 
@@ -86,15 +86,14 @@ Results distinguish a completed write, a refusal before mutation, known partial 
 
 ## Size
 
-| Size | Description |
-|------|-------------|
-| **XS** | Trivial, < 1 hour |
-| **S** | Small, < 4 hours |
-| **M** | Medium, 1–2 days |
-| **L** | Large, 3–5 days |
-| **XL** | Very large, > 1 week |
+| Size | κ | Meaning |
+|---|---|---|
+| S | 1–3 | Small |
+| M | 4–6 | Moderate |
+| L | 7 | Large |
+| XL | 8–10 | Never implemented; split into ≤L children using `create --parent "#N"`. |
 
-Canonical labels written: `size:S` / `size:F-lite` / `size:F-full`. Legacy `XS/S/M/L/XL` are accepted as `--size` and alias to those (`M`→`F-lite`, `L`/`XL`→`F-full`).
+Canonical labels: `size:S` / `size:M` / `size:L` / `size:XL`. Size input is case-insensitive; `XS` aliases to `S`.
 
 ## Priority
 

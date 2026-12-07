@@ -123,6 +123,12 @@ async function uwPlan(
   const rendered = specRendering(member, allocation.spec, ports, repository)
   if (!rendered.ok) return rendered
   const { tier, renderedBody } = rendered.value
+  if (
+    tier === 'XL' &&
+    !aggregate.edges.some((edge) => edge.kind === 'parent-child' && edge.parent === member.slot.key) &&
+    !(member.slot.kind === 'existing' && member.slot.observed.children.length > 0)
+  )
+    return refusal(repository, 'tier-xl-leaf', 'XL cannot be implemented; split it into ≤L children')
   const inherited = await nativeInheritance(aggregate, member, read, { spec: allocation.spec, tier })
   if (!inherited.ok) return inherited
   return { ok: true, value: { allocation, tier, renderedBody, inherited: inherited.value } }

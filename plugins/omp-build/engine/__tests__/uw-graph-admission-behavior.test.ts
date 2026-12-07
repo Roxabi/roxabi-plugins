@@ -182,6 +182,23 @@ function assessUwAdmission(input: FixtureAdmissionInput) {
     } as Parameters<typeof assessUwCompletion>[0])
   return assessAdmission({ ...input, completion } as AdmissionInput)
 }
+test('refuses an XL leaf before delivery', () => {
+  const result = assessUwAdmission({
+    histories: NO_CAUSE_HISTORY,
+    catalogues: fixtureReviewClassCatalogues(),
+    uw: ROOT,
+    graph: graph([node({ uw: ROOT, labels: ['size:XL'] })]),
+    proposed: { ok: true, snapshot: snapshot() },
+    accepted: { status: 'absent' },
+    identities: ledger(),
+    phase: 'initial-selection',
+  })
+  expect(result.framed.ok).toBe(false)
+  expect(result.framed.diagnostics).toEqual(
+    expect.arrayContaining([expect.objectContaining({ code: 'tier-xl-leaf', message: expect.stringContaining('≤L') })]),
+  )
+})
+
 test('refuses an accepted UW when a parser draft has no diagnostics', async () => {
   const body = renderIssueSpecBody(snapshot().spec, { complexity: 5 })
   const source = rawSource(ROOT.target, body, OBSERVED_AT)

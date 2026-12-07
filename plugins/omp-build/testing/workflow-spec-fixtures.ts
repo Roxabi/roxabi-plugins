@@ -17,7 +17,7 @@ export type ApprovedChild = {
   scope: Scope
   specVersion: string
   snapshot: SpecSnapshot
-  tier: 'S' | 'F-lite' | 'F-full'
+  tier: 'S' | 'M' | 'L' | 'XL'
 }
 
 export type WorkflowOwnSpec = {

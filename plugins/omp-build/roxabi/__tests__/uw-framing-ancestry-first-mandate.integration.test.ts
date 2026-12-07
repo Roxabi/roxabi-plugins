@@ -161,7 +161,7 @@ async function acceptedAncestor() {
   const example = sisterSpecWorld(true)
   if (!example.parentMandate) throw new Error('Missing parent fixture')
   const native = nativeGitHub({
-    41: { title: 'Parent', body: example.parentBody, labels: ['size:F-lite'] },
+    41: { title: 'Parent', body: example.parentBody, labels: ['size:M'] },
     42: { title: 'Request queue' },
   })
   const subject = await installed(native)
@@ -195,7 +195,7 @@ async function acceptedAncestor() {
       operationId: 'accepted-ancestor-operation',
       ownSpec: { ...ownSpec, identityAllocations },
       body: example.parentBody,
-      tier: 'F-lite',
+      tier: 'M',
     },
   )
   async function post(number: number, body: string) {

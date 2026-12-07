@@ -189,8 +189,10 @@ function calculateTier(factors) {
   if (score <= 3)
     return { score, tier: "S" };
   if (score <= 6)
-    return { score, tier: "F-lite" };
-  return { score, tier: "F-full" };
+    return { score, tier: "M" };
+  if (score === 7)
+    return { score, tier: "L" };
+  return { score, tier: "XL" };
 }
 // plugins/issue-triage/skills/shared/domain/repo-slug.ts
 var REPO_SLUG_RE = /^[a-z0-9][a-z0-9-]*\/(?!(?:\.|\.\.|\.git)$)[a-z0-9._-]{1,100}(?![\s\S])/i;
@@ -3731,6 +3733,9 @@ function handlePipeResult(left, next, ctx) {
   }
   return next._zod.run({ value: left.value, issues: left.issues }, ctx);
 }
+var $ZodPreprocess = /* @__PURE__ */ $constructor("$ZodPreprocess", (inst, def) => {
+  $ZodPipe.init(inst, def);
+});
 var $ZodReadonly = /* @__PURE__ */ $constructor("$ZodReadonly", (inst, def) => {
   $ZodType.init(inst, def);
   defineLazyInternal(inst, "propValues", (zod) => zod.def.innerType._zod.propValues);
@@ -7022,6 +7027,10 @@ function pipe(in_, out) {
     out
   });
 }
+var ZodPreprocess = /* @__PURE__ */ $constructor("ZodPreprocess", (inst, def) => {
+  ZodPipe.init(inst, def);
+  $ZodPreprocess.init(inst, def);
+});
 var ZodReadonly = /* @__PURE__ */ $constructor("ZodReadonly", (inst, def) => {
   $ZodReadonly.init(inst, def);
   ZodType.init(inst, def);
@@ -7074,6 +7083,13 @@ function json(params) {
     return union([string2(params), number2(), boolean2(), _null3(), array(jsonSchema), record(string2(), jsonSchema)]);
   });
   return jsonSchema;
+}
+function preprocess(fn, schema) {
+  return new ZodPreprocess({
+    type: "pipe",
+    in: transform(fn),
+    out: schema
+  });
 }
 // plugins/omp-build/engine/record-diagnostics.ts
 var incompatibleFormat = "incompatible-format";
@@ -7207,7 +7223,7 @@ var ordinalSchema = string2().regex(/^[1-9][0-9]*$/);
 var criterionIdSchema = templateLiteral(["C", ordinalSchema]);
 var invariantIdSchema = templateLiteral(["I", ordinalSchema]);
 var specItemIdSchema = union([criterionIdSchema, invariantIdSchema]);
-var uwTierSchema = _enum(["S", "F-lite", "F-full"]);
+var uwTierSchema = preprocess((value) => value === "F-lite" ? "M" : value === "F-full" ? "L" : value, _enum(["S", "M", "L", "XL"]));
 var sections = strictObject({ origin: string2(), context: string2(), change: string2() });
 var item = (id) => strictObject({ id, statement: string2().min(1) });
 function unique(items, context, path) {
@@ -9678,7 +9694,7 @@ var initialPullRequestInventorySchema = strictObject({
   slots: array(slotSchema),
   stage: literal("initial"),
   purpose: literal("review"),
-  tier: _enum(["S", "F-lite", "F-full"]),
+  tier: uwTierSchema,
   allocation: jsonSchema,
   policy: policySchema,
   subject: strictObject({ kind: literal("pull-request") }),
@@ -29033,7 +29049,9 @@ function diag3(uw, code, message, connection = "state", related) {
   };
 }
 function tier(node) {
-  const labels = node.labels.filter((label) => label === "size:S" || label === "size:F-lite" || label === "size:F-full");
+  const labels = node.labels.filter((label) => ["size:S", "size:M", "size:L", "size:XL"].includes(label));
+  if (labels.length === 1 && labels[0] === "size:XL" && node.children.length === 0)
+    return { value: "XL", diagnostics: [diag3(node.uw, "tier-xl-leaf", "Split XL into ≤L children", "labels")] };
   return labels.length === 1 ? { value: labels[0].slice(5), diagnostics: [] } : {
     value: null,
     diagnostics: [
@@ -29242,7 +29260,7 @@ function acceptedCompletionProblem(uw, node, graph, spec, issue) {
     return nativeChildren.diagnostics[0] ?? issue(uw, "children-unresolved", "Native children are not concordant");
   for (const child of spec.children) {
     const native = nativeChildren.value.find((candidate) => sameScope(candidate.uw, child.scope));
-    const childTiers = native?.labels.filter((label) => label === "size:S" || label === "size:F-lite" || label === "size:F-full") ?? [];
+    const childTiers = native?.labels.filter((label) => ["size:S", "size:M", "size:L", "size:XL"].includes(label)) ?? [];
     if (childTiers.length !== 1 || childTiers[0] !== `size:${child.tier}`)
       return issue(uw, "child-tier-mismatch", `Accepted child ${child.scope.target} tier differs from native metadata`);
   }
@@ -30209,7 +30227,7 @@ var modelMember = discriminatedUnion("kind", [
     draft: specDraftSchema,
     title: string2().trim().min(1),
     factors: complexityFactorsSchema,
-    tierOverride: tierOverrideSchema,
+    tierOverride: strictObject({ tier: _enum(["S", "M", "L", "XL"]), reason: string2().min(1) }).nullable(),
     normalization: array(framingAccountedDecisionSchema),
     merges: array(framingDestinationMergeSchema),
     labels: strictObject({ add: array(string2()), remove: array(string2()) })

@@ -211,8 +211,7 @@ export const PRIORITY_ALIASES: Record<string, string> = {
 
 // Canonical field option arrays — single source of truth for field creation and validation
 export const DEFAULT_STATUS_OPTIONS = ['Backlog', 'Analysis', 'Specs', 'In Progress', 'Review', 'Done']
-// Tier-based sizes: S (simple), F-lite (subagents), F-full (agent team)
-export const DEFAULT_SIZE_OPTIONS = ['S', 'F-lite', 'F-full']
+export const DEFAULT_SIZE_OPTIONS = ['S', 'M', 'L', 'XL']
 export const PRIORITY_VALUES = ['P0 - Urgent', 'P1 - High', 'P2 - Medium', 'P3 - Low'] as const
 export const DEFAULT_PRIORITY_OPTIONS: string[] = [...PRIORITY_VALUES]
 export const DEFAULT_LANE_OPTIONS = [
@@ -315,20 +314,9 @@ export function resolvePriority(input: string): string | undefined {
 
 /** Resolve loose user input to a canonical size key, or undefined. */
 export function resolveSize(input: string): string | undefined {
-  const value = input.trim()
-  const upper = value.toUpperCase().replace(/[-\s]/g, '-')
-  // Tier-based schema (S / F-lite / F-full).
-  if (CANONICAL_SIZES.has(value)) return value
-  if (CANONICAL_SIZES.has(upper)) return upper
-  // Legacy → new schema aliasing.
+  const upper = input.trim().toUpperCase()
   if (upper === 'XS') return 'S'
-  if (upper === 'M') return 'F-lite'
-  if (upper === 'L' || upper === 'XL') return 'F-full'
-  // F-lite variations
-  if (upper === 'FLITE' || upper === 'F_LITE' || upper === 'F-LITE') return 'F-lite'
-  // F-full variations
-  if (upper === 'FFULL' || upper === 'F_FULL' || upper === 'F-FULL') return 'F-full'
-  return
+  return CANONICAL_SIZES.has(upper) ? upper : undefined
 }
 
 /**
@@ -349,8 +337,9 @@ export function resolveLane(input: string): string | undefined {
 /** Map canonical size → GitHub label name. */
 export const SIZE_LABEL_MAP: Record<string, string> = {
   S: 'size:S',
-  'F-lite': 'size:F-lite',
-  'F-full': 'size:F-full',
+  M: 'size:M',
+  L: 'size:L',
+  XL: 'size:XL',
 }
 
 /** Set of all size label names (for stale label removal). */
@@ -395,9 +384,10 @@ export const PRIORITY_ORDER: Record<string, number> = {
 }
 
 export const SIZE_ORDER: Record<string, number> = {
-  'F-full': 0,
-  'F-lite': 1,
-  S: 2,
+  XL: 0,
+  L: 1,
+  M: 2,
+  S: 3,
   '-': 99,
 }
 
