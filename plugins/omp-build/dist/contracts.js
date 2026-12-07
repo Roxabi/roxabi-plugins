@@ -189,8 +189,10 @@ function calculateTier(factors) {
   if (score <= 3)
     return { score, tier: "S" };
   if (score <= 6)
-    return { score, tier: "F-lite" };
-  return { score, tier: "F-full" };
+    return { score, tier: "M" };
+  if (score === 7)
+    return { score, tier: "L" };
+  return { score, tier: "XL" };
 }
 // plugins/issue-triage/skills/shared/domain/repo-slug.ts
 var REPO_SLUG_RE = /^[a-z0-9][a-z0-9-]*\/(?!(?:\.|\.\.|\.git)$)[a-z0-9._-]{1,100}(?![\s\S])/i;
@@ -7207,7 +7209,12 @@ var ordinalSchema = string2().regex(/^[1-9][0-9]*$/);
 var criterionIdSchema = templateLiteral(["C", ordinalSchema]);
 var invariantIdSchema = templateLiteral(["I", ordinalSchema]);
 var specItemIdSchema = union([criterionIdSchema, invariantIdSchema]);
-var uwTierSchema = _enum(["S", "F-lite", "F-full"]);
+var uwTierSchema = _enum(["S", "M", "L", "XL"]);
+var currentUwTierSchema = uwTierSchema;
+var storedUwTierSchema = _enum(["S", "M", "L", "XL", "F-lite", "F-full"]);
+function effectiveTier(tier) {
+  return tier === "F-lite" ? "M" : tier === "F-full" ? "L" : tier;
+}
 var sections = strictObject({ origin: string2(), context: string2(), change: string2() });
 var item = (id) => strictObject({ id, statement: string2().min(1) });
 function unique(items, context, path) {
@@ -7638,7 +7645,8 @@ var complexityFactorsSchema = strictObject({
   unknowns: number2().int().min(1).max(10),
   domains: number2().int().min(1).max(10)
 });
-var tierOverrideSchema = strictObject({ tier: uwTierSchema, reason: string2().min(1) }).nullable();
+var tierOverrideSchema = strictObject({ tier: currentUwTierSchema, reason: string2().min(1) }).nullable();
+var storedTierOverrideSchema = strictObject({ tier: storedUwTierSchema, reason: string2().min(1) }).nullable();
 
 // plugins/omp-build/engine/uw-write-intent-schema.ts
 var repositorySchema = string2().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/);
@@ -7654,7 +7662,7 @@ var relationIntentSchema = strictObject({
 var writesSchema = strictObject({ labels: labelIntentSchema, relations: relationIntentSchema });
 
 // plugins/omp-build/engine/uw-create-plan-schema.ts
-var uwCreatePlanSchema = strictObject({
+var storedUwCreatePlanSchema = strictObject({
   format: literal("omp-build-uw-proposal/1"),
   operationId: identifierSchema,
   operation: literal("create"),
@@ -7670,11 +7678,15 @@ var uwCreatePlanSchema = strictObject({
   renderedBody: string2(),
   title: string2().min(1),
   factors: complexityFactorsSchema,
-  tier: uwTierSchema,
-  tierOverride: tierOverrideSchema,
+  tier: storedUwTierSchema,
+  tierOverride: storedTierOverrideSchema,
   writes: writesSchema,
   normalization: tuple([]),
   assessment: _null3()
+});
+var uwCreatePlanSchema = storedUwCreatePlanSchema.extend({
+  tier: currentUwTierSchema,
+  tierOverride: tierOverrideSchema
 });
 
 // plugins/omp-build/engine/uw-native-observation-schema.ts
@@ -8157,7 +8169,7 @@ var acceptedChildCommitmentSchema = strictObject({
   scope: scopeSchema,
   specVersion: sha256Schema,
   snapshot: specSnapshotSchema,
-  tier: uwTierSchema
+  tier: storedUwTierSchema
 }).superRefine((value, context) => {
   if (value.snapshot.spec.version !== value.specVersion)
     context.addIssue({ code: "custom", path: ["specVersion"], message: "child version does not match its snapshot" });
@@ -8177,7 +8189,7 @@ var parentCoverageSchema = strictObject({
 });
 var concreteAcceptedStateSchema = strictObject({
   snapshot: specSnapshotSchema,
-  tier: uwTierSchema,
+  tier: storedUwTierSchema,
   children: array(acceptedChildCommitmentSchema),
   inheritedOwnSpecRefs: array(ownSpecRefSchema),
   coverage: parentCoverageSchema.nullable()
@@ -8227,7 +8239,7 @@ var mandateShared = {
   parent: externalRecordRefSchema.nullable(),
   antecedent: externalRecordRefSchema.nullable(),
   ownSpec: mandateOwnSpecSchema,
-  tier: uwTierSchema,
+  tier: storedUwTierSchema,
   children: array(acceptedChildCommitmentSchema),
   inheritedOwnSpecRefs: array(ownSpecRefSchema),
   coverage: parentCoverageSchema.nullable()
@@ -8294,13 +8306,16 @@ var workflowBindingPayloadSchema = strictObject({
 // plugins/omp-build/engine/workflow-action-operands.ts
 var assessedOwnStateSchema = strictObject({
   snapshot: specSnapshotSchema,
-  tier: uwTierSchema,
+  tier: storedUwTierSchema,
   children: array(acceptedChildCommitmentSchema),
   inheritedOwnSpecRefs: array(ownSpecRefSchema),
   coverage: parentCoverageSchema.nullable()
 });
 var createdChildSlotSchema = strictObject({ kind: literal("created-by"), operationId: string2().min(1) });
-var plannedChildSchema = createdChildSlotSchema.extend({ plan: uwCreatePlanSchema, planDigest: sha256Schema });
+var plannedChildSchema = createdChildSlotSchema.extend({
+  plan: storedUwCreatePlanSchema,
+  planDigest: sha256Schema
+});
 var childSubjectSchema = union([scopeSchema, createdChildSlotSchema]);
 var proposedParentCoverageSchema = strictObject({
   parent: strictObject({ uw: scopeSchema, version: sha256Schema }),
@@ -9678,7 +9693,7 @@ var initialPullRequestInventorySchema = strictObject({
   slots: array(slotSchema),
   stage: literal("initial"),
   purpose: literal("review"),
-  tier: _enum(["S", "F-lite", "F-full"]),
+  tier: storedUwTierSchema,
   allocation: jsonSchema,
   policy: policySchema,
   subject: strictObject({ kind: literal("pull-request") }),
@@ -14035,7 +14050,7 @@ function successorOf2(root, successor, negative) {
     ...old.stageSources
   ];
   const slots = (value) => value.slots.map(({ action: _action, ...slot }) => slot);
-  return root.recordId !== successor.recordId && successor.payload.rootAttemptId === successor.recordId && successor.payload.replacement === undefined && root.payload.candidateGitSHA === successor.payload.candidateGitSHA && same(root.payload.tier, successor.payload.tier) && same(root.payload.allocation, successor.payload.allocation) && same(root.payload.policy, successor.payload.policy) && same(slots(root.payload), slots(successor.payload)) && same(oldManifest, newManifest) && same(old.stageSources, fresh.stageSources) && old.fingerprint !== fresh.fingerprint && ref.length === 1 && ref.some((lineage) => additions.some((item) => sameInputRef(lineage, item))) && before.every((item) => after.some((candidate) => sameInputRef(item, candidate))) && additions.some((item) => (item.source !== "record" || !sameRef2(item.record, negativeRef)) && !priorSources.some((prior) => sameInputRef(prior, item)));
+  return root.recordId !== successor.recordId && successor.payload.rootAttemptId === successor.recordId && successor.payload.replacement === undefined && root.payload.candidateGitSHA === successor.payload.candidateGitSHA && effectiveTier(root.payload.tier) === effectiveTier(successor.payload.tier) && same(root.payload.allocation, successor.payload.allocation) && same(root.payload.policy, successor.payload.policy) && same(slots(root.payload), slots(successor.payload)) && same(oldManifest, newManifest) && same(old.stageSources, fresh.stageSources) && old.fingerprint !== fresh.fingerprint && ref.length === 1 && ref.some((lineage) => additions.some((item) => sameInputRef(lineage, item))) && before.every((item) => after.some((candidate) => sameInputRef(item, candidate))) && additions.some((item) => (item.source !== "record" || !sameRef2(item.record, negativeRef)) && !priorSources.some((prior) => sameInputRef(prior, item)));
 }
 function directReviewContextSuccessors(history, roots, contributions, root, negative, histories = [history]) {
   const authenticated = roots.filter((candidate) => isInitialPullRequestReviewInventory(candidate.payload) && accounted(history, candidate) && authenticateHistoricalActionInputs(candidate.payload.inputSnapshot, histories).ok);
@@ -14586,6 +14601,16 @@ function synthesisInputs(source, inventory, context) {
 }
 
 // plugins/omp-build/engine/uw-child-admission.ts
+function nativeUwTier(node, nodes) {
+  const labels = node.labels.filter((label) => ["size:S", "size:M", "size:L", "size:XL"].includes(label));
+  const leaf = labels.length === 1 && labels[0] === "size:XL" && !node.children.some((child) => nodes.some((candidate) => sameScope(candidate.uw, child) && !isWayfinder(candidate) && !unknownWayfinderLabels(candidate).length));
+  const code = labels.length === 1 ? leaf ? "tier-xl-leaf" : null : labels.length ? "tier-conflicting" : "tier-missing";
+  const message = code === "tier-xl-leaf" ? "Split XL into ≤L children" : "UW must have one native size tier";
+  return {
+    value: labels.length === 1 ? labels[0].slice(5) : null,
+    diagnostics: code === null ? [] : [{ code, message, location: { kind: "native", uw: node.uw, connection: "labels" }, related: [] }]
+  };
+}
 function diag2(uw, code, message, connection, related) {
   return {
     code,
@@ -15425,7 +15450,7 @@ function currentOwnSpecProblem(node, accepted) {
   for (const label of node.labels) {
     if (label.startsWith("size:")) {
       tiers++;
-      if (label === `size:${accepted.tier}`)
+      if (label === `size:${effectiveTier(accepted.tier)}`)
         matching = true;
     }
   }
@@ -15500,7 +15525,7 @@ function currentChildrenProjection(children) {
     scope: { repository: child.scope.repository, target: child.scope.target },
     specVersion: child.specVersion,
     snapshot: currentSnapshotProjection(child.snapshot),
-    tier: child.tier
+    tier: effectiveTier(child.tier)
   });
 }
 
@@ -15519,8 +15544,8 @@ function changedChildren(accepted, proposed) {
   const key = (child) => `${child.scope.repository}\x00${child.scope.target}`;
   if (accepted.length !== proposed.length)
     return true;
-  const prior = new Map(accepted.map((child) => [key(child), `${child.specVersion}\x00${child.tier}`]));
-  return proposed.some((child) => ("kind" in child) || prior.get(key(child)) !== `${child.specVersion}\x00${child.tier}`);
+  const prior = new Map(accepted.map((child) => [key(child), `${child.specVersion}\x00${effectiveTier(child.tier)}`]));
+  return proposed.some((child) => ("kind" in child) || prior.get(key(child)) !== `${child.specVersion}\x00${effectiveTier(child.tier)}`);
 }
 function mechanicalSpecDelta(accepted, proposed) {
   const acceptedCriteria = accepted.snapshot.spec.criteria;
@@ -15541,7 +15566,7 @@ function mechanicalSpecDelta(accepted, proposed) {
     removed,
     changedStatements,
     exclusionsChanged: JSON.stringify(accepted.snapshot.spec.exclusions) !== JSON.stringify(proposed.snapshot.spec.exclusions),
-    tierChanged: accepted.tier !== proposed.tier,
+    tierChanged: effectiveTier(accepted.tier) !== effectiveTier(proposed.tier),
     childrenChanged: changedChildren(accepted.children, proposed.children),
     inheritanceChanged: stableStringify(accepted.inheritedOwnSpecRefs) !== stableStringify(proposed.inheritedOwnSpecRefs),
     coverageChanged: stableStringify(accepted.coverage) !== stableStringify(proposed.coverage),
@@ -15568,18 +15593,25 @@ function stableStringify(value) {
   });
 }
 function sameAssessedState(left, right) {
-  return stableStringify(left) === stableStringify(right);
+  if (stableStringify(left) === stableStringify(right))
+    return true;
+  const interpreted = (value) => ({
+    ...value,
+    tier: effectiveTier(value.tier),
+    children: value.children.map((child) => ({ ...child, tier: effectiveTier(child.tier) }))
+  });
+  return stableStringify(interpreted(left)) === stableStringify(interpreted(right));
 }
 function sameCurrentAssessedState(left, right) {
   return JSON.stringify({
     snapshot: currentSnapshotProjection(left.snapshot),
-    tier: left.tier,
+    tier: effectiveTier(left.tier),
     children: currentChildrenProjection(left.children),
     inheritedOwnSpecRefs: left.inheritedOwnSpecRefs,
     coverage: left.coverage
   }) === JSON.stringify({
     snapshot: currentSnapshotProjection(right.snapshot),
-    tier: right.tier,
+    tier: effectiveTier(right.tier),
     children: currentChildrenProjection(right.children),
     inheritedOwnSpecRefs: right.inheritedOwnSpecRefs,
     coverage: right.coverage
@@ -15789,7 +15821,7 @@ function creationContextProblem(outer, consent, input) {
 function confirmationBindsIntent(operation, intent, input) {
   const { outer, consent, digest, core } = intent;
   const { confirmation, proposal, authorization } = input;
-  const parsedCore = uwCreatePlanSchema.safeParse(core);
+  const parsedCore = storedUwCreatePlanSchema.safeParse(core);
   return parsedCore.success && operation.recordId === `${outer.operationId}:intent` && operation.operationId === `${outer.operationId}:intent` && operation.payload.proposalDigest === digest && equal(operation.payload.confirmation, confirmation) && confirmation.operationId === outer.operationId && confirmation.proposalDigest === digest && consent.parentOperationId === proposal.operationId && consent.parentProposalDigest === materialAcceptanceDigest(proposal) && equalScope(consent.parent, proposal.uw) && sameRef2(consent.mandate, proposal.mandate) && sameOwnSpecRef(consent.accepted, proposal.exactInputs.accepted.ref) && sameRef2(consent.predecessor, proposal.predecessor) && sameRef2(consent.assessment, proposal.assessment) && equal(consent.exactInputs, proposal.exactInputs) && equal(consent.versionVector, [consent.accepted, ...proposal.exactInputs.accepted.inheritedOwnSpecRefs]) && consent.slot.operationId === outer.operationId && equal(consent.slot, authorization.binding.slot);
 }
 function readComposedMaterialIntent(input) {
@@ -16617,7 +16649,7 @@ function nextAcceptedSpecStep(input) {
     return { status: "refused", result: continued.result };
   const proposed = continued.state;
   const source = receiptRef(material);
-  const sameOwn = accepted.tier === proposed.tier && canonicalValueDigest(accepted.inheritedOwnSpecRefs) === canonicalValueDigest(proposed.inheritedOwnSpecRefs) && canonicalValueDigest({ ...accepted.snapshot, raw: { ...accepted.snapshot.raw, lastEditedAt: null } }) === canonicalValueDigest({ ...proposed.snapshot, raw: { ...proposed.snapshot.raw, lastEditedAt: null } });
+  const sameOwn = effectiveTier(accepted.tier) === effectiveTier(proposed.tier) && canonicalValueDigest(accepted.inheritedOwnSpecRefs) === canonicalValueDigest(proposed.inheritedOwnSpecRefs) && canonicalValueDigest({ ...accepted.snapshot, raw: { ...accepted.snapshot.raw, lastEditedAt: null } }) === canonicalValueDigest({ ...proposed.snapshot, raw: { ...proposed.snapshot.raw, lastEditedAt: null } });
   return {
     status: "continued",
     spec: {
@@ -17062,7 +17094,7 @@ class CompatibilityConstraints {
   }
   appendOwn(child, ref, message) {
     const own = this.operands.prefix(ref);
-    if (!own.ok || own.value.ref.version !== child.specVersion || own.value.tier !== child.tier || canonicalValueDigest(own.value.snapshot.spec) !== canonicalValueDigest(child.snapshot.spec))
+    if (!own.ok || own.value.ref.version !== child.specVersion || effectiveTier(own.value.tier) !== effectiveTier(child.tier) || canonicalValueDigest(own.value.snapshot.spec) !== canonicalValueDigest(child.snapshot.spec))
       return message;
     this.constraints.push(...acceptedConstraints(ref, own.value.snapshot.spec, true));
     return null;
@@ -17105,7 +17137,7 @@ class CompatibilityConstraints {
   }
   proposedExistingProblem(child) {
     const prior = this.exact.accepted.children.find((item) => equalScope(item.scope, child.scope));
-    if (!prior || prior.specVersion !== child.specVersion || prior.tier !== child.tier || canonicalValueDigest(prior.snapshot.spec) !== canonicalValueDigest(child.snapshot.spec))
+    if (!prior || prior.specVersion !== child.specVersion || effectiveTier(prior.tier) !== effectiveTier(child.tier) || canonicalValueDigest(prior.snapshot.spec) !== canonicalValueDigest(child.snapshot.spec))
       this.constraints.push(...proposedConstraints(child.scope, child.snapshot.spec));
     const declared = this.exact.childOwnSources.find((entry) => equalScope(entry.uw, child.scope));
     if (!declared)
@@ -17600,7 +17632,7 @@ function childCommitmentRefusal(mandate, parent, child) {
     return refused("unknown-binding", [
       diagnostic2("unknown-binding", "Child scope is not approved by the current accepted parent Spec")
     ]);
-  if (approved.specVersion !== child.ref.version || approved.tier !== child.tier)
+  if (approved.specVersion !== child.ref.version || effectiveTier(approved.tier) !== effectiveTier(child.tier))
     return refused("materially-changed", [
       diagnostic2("materially-changed", "Child accepted Spec version or tier differs from the current parent commitment")
     ]);
@@ -17846,7 +17878,7 @@ function childEngagementProblem(child, input, parent, succession) {
   if (selected === null)
     return refusal(input, terminal === null ? "effective-child-unavailable" : "effective-child-succession-unconfirmed", terminal === null ? `Accepted child ${child.scope.repository} ${child.scope.target} has no unique active mandate` : `Accepted child ${child.scope.repository} ${child.scope.target} has no authenticated terminal engagement with this Parent`);
   const current = resolveAcceptedSpec(selected, input.histories);
-  if (!current.ok || current.spec.ref.version !== child.specVersion || current.spec.tier !== child.tier || current.spec.snapshot.spec.version !== child.snapshot.spec.version)
+  if (!current.ok || current.spec.ref.version !== child.specVersion || effectiveTier(current.spec.tier) !== effectiveTier(child.tier) || current.spec.snapshot.spec.version !== child.snapshot.spec.version)
     return refusal(input, "effective-child-engagement-mismatch", `Accepted child ${child.scope.repository} ${child.scope.target} version or tier has changed`);
   return null;
 }
@@ -17879,7 +17911,7 @@ function stateEngagementProblem(state, parent, input, succession) {
   if (parent === undefined)
     return null;
   const commitment = parent.children.find((child) => equalScope(child.scope, state.ref.uw));
-  if (!commitment || commitment.specVersion !== state.ref.version || commitment.tier !== state.tier || !parent.coverage?.assignments.some((assignment) => assignment.children.some((child) => equalScope(child, state.ref.uw))))
+  if (!commitment || commitment.specVersion !== state.ref.version || effectiveTier(commitment.tier) !== effectiveTier(state.tier) || !parent.coverage?.assignments.some((assignment) => assignment.children.some((child) => equalScope(child, state.ref.uw))))
     return refusal(input, "effective-parent-engagement-mismatch", "Current parent does not engage the exact child version, tier and coverage");
   return null;
 }
@@ -22009,9 +22041,13 @@ var causeCreationProposalSchema = uwCreatePlanSchema.extend({
   creation: causeCreationContextSchema,
   parentAcceptance: composedParentConsentSchema.nullable()
 });
+var storedCauseCreationProposalSchema = storedUwCreatePlanSchema.extend({
+  creation: causeCreationContextSchema,
+  parentAcceptance: composedParentConsentSchema.nullable()
+});
 var causeOperationPayloadSchema = strictObject({
   format: literal("omp-build-cause-operation/1"),
-  proposal: union([causeAdjudicationProposalSchema, causeCreationProposalSchema]),
+  proposal: union([causeAdjudicationProposalSchema, storedCauseCreationProposalSchema]),
   proposalDigest: sha256Schema,
   confirmation: operatorConfirmationEvidenceSchema
 });
@@ -22368,7 +22404,7 @@ var framingMemberSchema = discriminatedUnion("kind", [
     draft: specDraftSchema,
     title: string2().trim().min(1),
     factors: complexityFactorsSchema,
-    tierOverride: tierOverrideSchema,
+    tierOverride: storedTierOverrideSchema,
     normalization: array(framingAccountedDecisionSchema),
     merges: array(framingDestinationMergeSchema),
     labels: strictObject({ add: array(string2().min(1)), remove: array(string2().min(1)) })
@@ -22387,7 +22423,7 @@ var framingMemberSchema = discriminatedUnion("kind", [
     ])
   })
 ]);
-var framingAggregateInputSchema = strictObject({
+var storedFramingAggregateInputSchema = strictObject({
   kind: _enum(["uw", "wayfinder"]),
   root: framingMemberKeySchema,
   members: array(framingMemberSchema).min(1),
@@ -22406,6 +22442,12 @@ var framingAggregateInputSchema = strictObject({
     const endpoints = edge.kind === "parent-child" ? [edge.parent, edge.child] : [edge.dependent, edge.blocker];
     if (endpoints[0] === endpoints[1] || endpoints.some((key) => members.get(key)?.kind !== "uw"))
       ctx.addIssue({ code: "custom", path: ["edges", index], message: "Edges require two distinct UW members" });
+  }
+});
+var framingAggregateInputSchema = storedFramingAggregateInputSchema.superRefine((value, ctx) => {
+  for (const [index, member] of value.members.entries()) {
+    if (member.kind === "uw" && member.tierOverride && !currentUwTierSchema.safeParse(member.tierOverride.tier).success)
+      ctx.addIssue({ code: "custom", path: ["members", index, "tierOverride", "tier"], message: "Use S, M, L, or XL" });
   }
 });
 
@@ -22432,7 +22474,7 @@ var preparedFramingMemberSchema = strictObject({
   memberDigest: sha256Schema,
   allocation: framingAllocationSchema.nullable(),
   renderedBody: string2(),
-  tier: uwTierSchema.nullable(),
+  tier: storedUwTierSchema.nullable(),
   inherited: array(ownSpecRefSchema),
   nativeDigest: sha256Schema.nullable(),
   nativeAnalysis: strictObject({
@@ -22450,7 +22492,7 @@ var framingProposalSchema = strictObject({
     strictObject({ kind: literal("existing"), uw: scopeSchema }),
     strictObject({ kind: literal("create"), repository: string2().min(1) })
   ]),
-  input: framingAggregateInputSchema,
+  input: storedFramingAggregateInputSchema,
   invocation: framingInvocationBindingSchema,
   materials: array(framingMaterialSchema),
   members: array(preparedFramingMemberSchema).min(1)
@@ -22476,7 +22518,7 @@ var boundFramingCoverageIntentSchema = strictObject({
   children: array(strictObject({
     scope: scopeSchema,
     specVersion: sha256Schema,
-    tier: uwTierSchema,
+    tier: storedUwTierSchema,
     criteria: array(strictObject({ id: string2().min(1), statement: string2() }))
   })),
   coverage: parentCoverageSchema,
@@ -22487,7 +22529,7 @@ var boundFramingCoverageIntentSchema = strictObject({
       member: framingMemberKeySchema,
       scope: scopeSchema,
       specVersion: sha256Schema,
-      tier: uwTierSchema,
+      tier: storedUwTierSchema,
       acceptedStateDigest: sha256Schema
     })
   ])),
@@ -22536,7 +22578,7 @@ var framingReceiptPayloadSchema = discriminatedUnion("phase", [
       memberDigest: sha256Schema,
       binding: framingReceiptRefSchema,
       snapshot: specSnapshotSchema.nullable(),
-      tier: uwTierSchema.nullable()
+      tier: storedUwTierSchema.nullable()
     })),
     edges: array(resultEdgeSchema),
     coverage: array(boundFramingCoverageIntentSchema.omit({ aggregateResult: true })),
@@ -22843,6 +22885,25 @@ function parseRecord(value) {
   const meaning = workflowInputMeaning(parsed.data);
   return meaning === null ? { ok: true, value: parsed.data } : fail([meaning]);
 }
+function containsHistoricalTier(value) {
+  if (Array.isArray(value))
+    return value.some(containsHistoricalTier);
+  if (value === null || typeof value !== "object")
+    return false;
+  for (const [key, child] of Object.entries(value)) {
+    if (key === "tier" && storedUwTierSchema.safeParse(child).success && !currentUwTierSchema.safeParse(child).success)
+      return true;
+    if (containsHistoricalTier(child))
+      return true;
+  }
+  return false;
+}
+function parseWritableRecord(value) {
+  const parsed = parseRecord(value);
+  if (!parsed.ok)
+    return parsed;
+  return containsHistoricalTier(parsed.value) ? fail([diagnostic2("malformed", "New records must use S, M, L, or XL tiers")]) : parsed;
+}
 function reviewAttemptInputs(draft) {
   if (draft.payload.stage !== "initial")
     return [draft.payload.rootAttemptId];
@@ -22929,7 +22990,7 @@ function derivedInputs(draft) {
   }
 }
 function buildRecord(draft, contextInputs = []) {
-  return parseRecord({ ...draft, inputs: [...new Set([...derivedInputs(draft), ...contextInputs])] });
+  return parseWritableRecord({ ...draft, inputs: [...new Set([...derivedInputs(draft), ...contextInputs])] });
 }
 
 // plugins/omp-build/engine/history-framing.ts
@@ -24435,7 +24496,7 @@ function projectRecoveryHistoriesForWrite(histories, prospective) {
   };
 }
 function encodeRecord(record, history, config, externalHistories = [], maxCommentBytes = 65536) {
-  const parsed = parseRecord(record);
+  const parsed = parseWritableRecord(record);
   if (!parsed.ok)
     return { ok: false, diagnostics: parsed.diagnostics };
   const home = decodeHistory(history);
@@ -28801,7 +28862,7 @@ function identityHold(ctx, payload) {
 function nodeKindMatches(node, recorded, memberInput) {
   if (memberInput.kind === "uw") {
     const tiers = node.labels.filter((label) => label.startsWith("size:"));
-    return recorded.snapshot !== null && node.raw.bodySha256 === recorded.snapshot.raw.bodySha256 && tiers.length === 1 && tiers[0] === `size:${recorded.tier}` && !isWayfinder(node);
+    return recorded.snapshot !== null && node.raw.bodySha256 === recorded.snapshot.raw.bodySha256 && recorded.tier !== null && tiers.length === 1 && tiers[0] === `size:${effectiveTier(recorded.tier)}` && !isWayfinder(node);
   }
   return isWayfinder(node) && node.labels.includes(memberInput.label) && !node.labels.some((label) => label.startsWith("size:")) && node.raw.body === memberInput.body;
 }
@@ -29032,15 +29093,6 @@ function diag3(uw, code, message, connection = "state", related) {
     related: related === undefined ? [] : [{ kind: "native", ...related }]
   };
 }
-function tier(node) {
-  const labels = node.labels.filter((label) => label === "size:S" || label === "size:F-lite" || label === "size:F-full");
-  return labels.length === 1 ? { value: labels[0].slice(5), diagnostics: [] } : {
-    value: null,
-    diagnostics: [
-      diag3(node.uw, labels.length ? "tier-conflicting" : "tier-missing", "UW must have one native size tier", "labels")
-    ]
-  };
-}
 function framingDiagnostics(input, root) {
   const diagnostics = [];
   if (root === undefined)
@@ -29050,7 +29102,7 @@ function framingDiagnostics(input, root) {
     if (root.labels.some((label) => label.startsWith("size:")))
       diagnostics.push(diag3(input.uw, "wayfinder-has-tier", "Wayfinder has a tier", "labels"));
   } else {
-    diagnostics.push(...tier(root).diagnostics);
+    diagnostics.push(...nativeUwTier(root, input.graph.nodes).diagnostics);
     if (unknownWayfinderLabels(root).length)
       diagnostics.push(diag3(root.uw, "wayfinder-unknown", "Unknown wayfinder label", "labels"));
   }
@@ -29103,9 +29155,9 @@ function transitionDiagnostics(input, root, nodes) {
   const diagnostics = [];
   if (!sameScope(input.accepted.value.ref.uw, input.uw) || input.proposed.ok && input.accepted.value.snapshot.spec.version !== input.proposed.snapshot.spec.version)
     diagnostics.push(diag3(input.uw, "material-change-pending", "Own Spec changed"));
-  const nativeTier = tier(root);
+  const nativeTier = nativeUwTier(root, input.graph.nodes);
   diagnostics.push(...nativeTier.diagnostics);
-  if (nativeTier.value !== null && nativeTier.value !== input.accepted.value.tier)
+  if (nativeTier.value !== null && nativeTier.value !== effectiveTier(input.accepted.value.tier))
     diagnostics.push(diag3(input.uw, "material-change-pending", "Tier changed", "labels"));
   diagnostics.push(...childConcordanceDiagnostics(input, root, nodes));
   return diagnostics;
@@ -29133,9 +29185,9 @@ function childConcordanceDiagnostics(input, root, nodes) {
 }
 function acceptedChildDiagnostics(projection, input, child, native) {
   const diagnostics = [];
-  const nativeTier = tier(native);
+  const nativeTier = nativeUwTier(native, input.graph.nodes);
   diagnostics.push(...nativeTier.diagnostics);
-  if (nativeTier.value !== null && nativeTier.value !== child.tier)
+  if (nativeTier.value !== null && nativeTier.value !== effectiveTier(child.tier))
     diagnostics.push(diag3(input.uw, "material-change-pending", `Accepted child ${child.scope.target} tier drifted from ${child.tier} to ${nativeTier.value}`, "labels", { uw: child.scope, connection: "labels" }));
   const current = projection.ok ? projection.value.find((entry) => sameScope(entry.scope, child.scope)) : undefined;
   if (projection.ok && current === undefined)
@@ -29242,8 +29294,8 @@ function acceptedCompletionProblem(uw, node, graph, spec, issue) {
     return nativeChildren.diagnostics[0] ?? issue(uw, "children-unresolved", "Native children are not concordant");
   for (const child of spec.children) {
     const native = nativeChildren.value.find((candidate) => sameScope(candidate.uw, child.scope));
-    const childTiers = native?.labels.filter((label) => label === "size:S" || label === "size:F-lite" || label === "size:F-full") ?? [];
-    if (childTiers.length !== 1 || childTiers[0] !== `size:${child.tier}`)
+    const childTiers = native?.labels.filter((label) => ["size:S", "size:M", "size:L", "size:XL"].includes(label)) ?? [];
+    if (childTiers.length !== 1 || childTiers[0] !== `size:${effectiveTier(child.tier)}`)
       return issue(uw, "child-tier-mismatch", `Accepted child ${child.scope.target} tier differs from native metadata`);
   }
   const coverageProblem = completionCoverageProblem(uw, spec);
@@ -30209,7 +30261,7 @@ var modelMember = discriminatedUnion("kind", [
     draft: specDraftSchema,
     title: string2().trim().min(1),
     factors: complexityFactorsSchema,
-    tierOverride: tierOverrideSchema,
+    tierOverride: strictObject({ tier: _enum(["S", "M", "L", "XL"]), reason: string2().min(1) }).nullable(),
     normalization: array(framingAccountedDecisionSchema),
     merges: array(framingDestinationMergeSchema),
     labels: strictObject({ add: array(string2()), remove: array(string2()) })
@@ -30364,7 +30416,7 @@ function childHistory(uw, histories) {
   return history;
 }
 function matchesCommitment(own, commitment) {
-  return own.ref.version === commitment.specVersion && own.tier === commitment.tier && canonicalValueDigest(own.snapshot.spec) === canonicalValueDigest(commitment.snapshot.spec) && own.snapshot.raw.reference === commitment.snapshot.raw.reference && own.snapshot.raw.body === commitment.snapshot.raw.body && own.snapshot.raw.bodySha256 === commitment.snapshot.raw.bodySha256;
+  return own.ref.version === commitment.specVersion && effectiveTier(own.tier) === effectiveTier(commitment.tier) && canonicalValueDigest(own.snapshot.spec) === canonicalValueDigest(commitment.snapshot.spec) && own.snapshot.raw.reference === commitment.snapshot.raw.reference && own.snapshot.raw.body === commitment.snapshot.raw.body && own.snapshot.raw.bodySha256 === commitment.snapshot.raw.bodySha256;
 }
 function currentChildSource(selected, commitment, histories) {
   const own = resolveAcceptedSpec(selected, histories);
@@ -30866,6 +30918,7 @@ export {
   dispositionSchema,
   effectiveMandateRole,
   effectiveRejectedFindingIds,
+  effectiveTier,
   equalScope,
   evidenceCodeLinkSchema,
   evidenceDigest,

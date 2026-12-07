@@ -169,7 +169,7 @@ test('revoking an authenticated inherited mandate before the post-confirmation c
   const example = sisterSpecWorld(true)
   if (!example.parentMandate) throw new Error('Missing accepted parent fixture')
   const native = nativeGitHub({
-    41: { title: 'Parent', body: example.parentBody, labels: ['size:F-lite'] },
+    41: { title: 'Parent', body: example.parentBody, labels: ['size:M'] },
     42: { title: 'Request queue' },
   })
   const subject = captureSubjectMutations(native.gh)
@@ -228,7 +228,7 @@ test('revoking an authenticated inherited mandate before the post-confirmation c
       operationId: 'accepted-ancestor-operation',
       ownSpec: { ...ownSpec, identityAllocations },
       body: example.parentBody,
-      tier: 'F-lite',
+      tier: 'M',
     },
   )
   const child = native.issues.get(42)

@@ -18,20 +18,20 @@ for blocked-by / blocks. A `Blocked by:` line in a body is **not** a relation.
 | Create an issue | `create --title "..."` |
 | Parent | `--parent "#N"` |
 | Blocked by | `--blocked-by "#N"` |
-| Tier | `--size S` \| `F-lite` \| `F-full` |
+| Tier | `--size S` \| `M` \| `L` \| `XL` |
 | Priority | `--priority P0` \| `P1` \| `P2` \| `P3` |
 | Change an existing issue | `set <number> <same flags>` |
 
 ### Tier is mandatory
 
-Every issue carries a `size:` label. It is the only source of the review tier.
-An issue without one is reviewed as `F-lite`.
+Every issue carries a `size:` label. No label → M, stated aloud.
 
-| Label | Meaning |
-|---|---|
-| `size:S` | one worktree, direct implementation |
-| `size:F-lite` | worktree + a small agent panel |
-| `size:F-full` | worktree + the full panel, test-first |
+| Label | κ | Review and delivery |
+|---|---|---|
+| `size:S` | 1–3 | One independent reviewer; one round maximum. |
+| `size:M` | 4–6 | SC→Test matrix and decision brief; one independent reviewer, two rounds maximum. |
+| `size:L` | 7 | As M, plus one targeted reviewer per affected risk axis; three rounds maximum. |
+| `size:XL` | 8–10 | Never implemented; split into ≤L children with `create --parent "#N"`. |
 
 ### No `ready-for-agent`
 

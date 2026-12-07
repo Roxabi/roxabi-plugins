@@ -22,8 +22,10 @@ When a `## Feature context` is present, use composed mode: take the repository a
 4. The work is the review's findings plus every failing check on `HEAD` (`gh pr checks <PR>`; read a failure with `gh run view <run> --log-failed`).
 5. Work in a clean checkout of the PR branch. Use the named feature worktree in composed mode. In standalone mode, `omp_build_prepare_checkout` with the PR number gives the canonical checkout; stop unless it is at `HEAD`. A dirty checkout → stop.
 6. `git remote get-url --push --all origin` must list exactly one URL, naming `<host>/<owner>/<repo>`; else stop. Record it as `PUSH_URL`.
-7. **Composed resume:** If the local tip differs from `HEAD`, keep it intact. Verify `git merge-base --is-ancestor <HEAD> <tip>` succeeds and the tip's `Review-Id` and `Review-Updated-At` commit trailers match `REVIEW` exactly. If either proof is absent or differs, stop without resetting or redoing the work. Reconcile `HEAD..tip` against the current findings and failing checks and verify the committed changes. If the tip is safe to publish, skip planning, editing and committing: go directly to §4 step 2 with that exact tip.
-8. For a fresh correction, `Verdict: approve`, no failing check and no operator scope → stop: nothing to fix.
+7. When reading a historical review comment, interpret `Tier: F-lite` as M and `Tier: F-full` as L. New comments use only S, M or L.
+8. Count completed review-and-correction rounds for this PR across invocations: S allows 1, M 2, L 3. Complete the corrections of the current round, then the same reviewers perform a delta-only closing check. A closing check starts a new round only if a blocker remains or is introduced. If the bound has been reached and another round is needed, stop before any publication, including resumed corrections, and hand the operator the choice to redesign, split, abandon, or merge with an explicitly accepted and recorded risk exception.
+9. **Composed resume:** If the local tip differs from `HEAD`, keep it intact. Verify `git merge-base --is-ancestor <HEAD> <tip>` succeeds and the tip's `Review-Id` and `Review-Updated-At` commit trailers match `REVIEW` exactly. If either proof is absent or differs, stop without resetting or redoing the work. Reconcile `HEAD..tip` against the current findings and failing checks and verify the committed changes. If the tip is safe to publish, skip planning, editing and committing: go directly to §4 step 2 with that exact tip.
+10. For a fresh correction, `Verdict: approve`, no failing check and no operator scope → stop: nothing to fix.
 
 ## 2. Plan
 
@@ -35,7 +37,7 @@ When a `## Feature context` is present, use composed mode: take the repository a
 ## 3. Fix
 
 - Choose implementers from the agents available to the session. Spawn them in one `task` batch, one per independent cause, with disjoint files. Give each the finding, its `file:line` and evidence, the files it owns, and the check that proves the fix. Agents edit and run their check; they do not commit or push.
-- A behavior fix comes with a test that fails before it and passes after. Falsify it: temporarily remove the guard the fix added and re-run the test; it must fail on the reported scenario. A test that still passes proves nothing: rework the fix. Restore the guard.
+- For a blocking finding that can occur in normal use, write a witness test that fails before the fix and passes after. Falsify it by temporarily removing the guard and rerunning the test; it must fail on the reported scenario. Rework a test that still passes, then restore the guard. Other findings do not require a witness test.
 - Run the repository's checks for the changed files (`.dev/stack.yml` names them), then the checks the review flagged.
 
 ## 4. Publish

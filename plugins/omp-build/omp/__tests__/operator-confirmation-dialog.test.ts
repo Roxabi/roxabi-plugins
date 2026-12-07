@@ -221,7 +221,7 @@ describe('operator dialog input and viewport', () => {
         members: [
           {
             key: 'internal-slot',
-            tier: 'F-lite',
+            tier: 'M',
             allocation: {
               retirements: ['C7'],
               assignments: [{ draftKey: 'draft', id: 'C8' }],
@@ -260,7 +260,7 @@ describe('operator dialog input and viewport', () => {
     expect(summary).toContain('  Parent actuel : "issue:11"')
     expect(summary).toContain('  Label de repère cible : "wayfinder:task"')
     expect(summary).toContain('  Labels à ajouter : "audit"')
-    expect(summary).toContain('  Niveau proposé : "F-lite"')
+    expect(summary).toContain('  Niveau proposé : "M"')
     expect(summary).toContain('  Identités : 1 à attribuer, 1 à retirer')
     expect(text).toContain('Relation parent → enfant : "Protect audit history (acme/app) → Queue storage (acme/app)"')
     expect(text).toContain('Dépendance : "Queue worker (acme/app : issue:22) bloqué par Queue storage (acme/app)"')

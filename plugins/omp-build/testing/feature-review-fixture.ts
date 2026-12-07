@@ -38,7 +38,7 @@ export function nativeFeatureSpec(scope: Scope, criterion: string) {
   }
 }
 
-const REVIEW_TIER = 'F-lite' as const
+const REVIEW_TIER = 'M' as const
 const REVIEW_SPEC = nativeFeatureSpec(REVIEW_SCOPE, 'preserves the region')
 export const REVIEW_BODY = REVIEW_SPEC.body
 const { featureMandate, framedBodies, historyFrom, workflowBinding } = roxabiWorkflowFixtures()

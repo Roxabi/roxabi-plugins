@@ -3,6 +3,7 @@ import type { GitHubOptions } from '../dist/contracts.js'
 import {
   acceptedMetadataOwner,
   buildMaterialAcceptanceControl,
+  effectiveTier,
   prepareMaterialAcceptance,
   publishConfirmedWorkflowRecord,
   recheckMaterialAcceptance,
@@ -81,7 +82,7 @@ function materialAuthority(
   if (
     commitment === undefined ||
     commitment.specVersion !== currentSpec.snapshot.spec.version ||
-    commitment.tier !== currentSpec.tier
+    effectiveTier(commitment.tier) !== effectiveTier(currentSpec.tier)
   )
     return {
       ok: false,

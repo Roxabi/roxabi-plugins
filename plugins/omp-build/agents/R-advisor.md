@@ -1,6 +1,6 @@
 ---
 name: R-advisor
-description: MUST be used for a constructive second opinion that strengthens a plan, spec, diff, or idea. Keep / strengthen / risks-as-advice / open questions / next. Not red-team (use R-adversarial). Not bug hunt (use R-adversarial). Not the session WATCHDOG advisor runtime.
+description: 'Only when the operator explicitly asks: constructive second opinion on a plan, spec, diff, or idea. Keep / strengthen / risks-as-advice / open questions / next.'
 tools: read, grep, glob, bash, lsp, ast_grep, web_search
 model: "@advisor"
 read-summarize: false

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { resolveSize } from '../adapters/config-helpers'
 import { calculateTier } from '../domain/complexity'
 import {
   createIssueWriter,
@@ -125,6 +126,11 @@ function statefulPorts(seed: readonly IssueWriteObservation[]): {
   return { ports, observations, calls }
 }
 
+it('resolves canonical sizes case-insensitively and XS as S', () => {
+  expect(resolveSize('xl')).toBe('XL')
+  expect(resolveSize(' xs ')).toBe('S')
+  expect(resolveSize('f-lite')).toBeUndefined()
+})
 describe('calculateTier', () => {
   it.each([
     [
@@ -133,19 +139,23 @@ describe('calculateTier', () => {
     ],
     [
       { files: 4, risk: 3, architecture: 3, unknowns: 4, domains: 4 },
-      { score: 4, tier: 'F-lite' },
+      { score: 4, tier: 'M' },
     ],
     [
       { files: 4, risk: 4, architecture: 4, unknowns: 4, domains: 4 },
-      { score: 4, tier: 'F-lite' },
+      { score: 4, tier: 'M' },
     ],
     [
       { files: 7, risk: 7, architecture: 7, unknowns: 7, domains: 7 },
-      { score: 7, tier: 'F-full' },
+      { score: 7, tier: 'L' },
+    ],
+    [
+      { files: 8, risk: 8, architecture: 8, unknowns: 8, domains: 8 },
+      { score: 8, tier: 'XL' },
     ],
     [
       { files: 10, risk: 10, architecture: 10, unknowns: 10, domains: 10 },
-      { score: 10, tier: 'F-full' },
+      { score: 10, tier: 'XL' },
     ],
   ])('maps the exact weighted κ boundary %#', (factors, expected) => {
     expect(calculateTier(factors)).toEqual(expected)
@@ -156,11 +166,11 @@ describe('calculateTier', () => {
   it.each([
     [
       { files: 4, risk: 3, architecture: 3, unknowns: 2, domains: 6 },
-      { score: 4, tier: 'F-lite' },
+      { score: 4, tier: 'M' },
     ],
     [
       { files: 1, risk: 3, architecture: 3, unknowns: 6, domains: 6 },
-      { score: 4, tier: 'F-lite' },
+      { score: 4, tier: 'M' },
     ],
     [
       { files: 3, risk: 3, architecture: 3, unknowns: 5, domains: 4 },
@@ -168,15 +178,15 @@ describe('calculateTier', () => {
     ],
     [
       { files: 3, risk: 4, architecture: 10, unknowns: 7, domains: 9 },
-      { score: 7, tier: 'F-full' },
+      { score: 7, tier: 'L' },
     ],
     [
       { files: 3, risk: 5, architecture: 9, unknowns: 9, domains: 7 },
-      { score: 7, tier: 'F-full' },
+      { score: 7, tier: 'L' },
     ],
     [
       { files: 3, risk: 6, architecture: 6, unknowns: 10, domains: 9 },
-      { score: 6, tier: 'F-lite' },
+      { score: 6, tier: 'M' },
     ],
   ])('rounds an exact half up and its neighbours to the nearest score %#', (factors, expected) => {
     expect(calculateTier(factors)).toEqual(expected)
@@ -193,7 +203,7 @@ describe('calculateTier', () => {
               const hundredths = files * 20 + risk * 25 + architecture * 25 + unknowns * 15 + domains * 15
               const { score, tier } = calculateTier({ files, risk, architecture, unknowns, domains })
               const nearest = Number.isInteger(score) && score * 100 - 50 <= hundredths && hundredths < score * 100 + 50
-              const expectedTier = score <= 3 ? 'S' : score <= 6 ? 'F-lite' : 'F-full'
+              const expectedTier = score <= 3 ? 'S' : score <= 6 ? 'M' : score === 7 ? 'L' : 'XL'
               if (!nearest || tier !== expectedTier) {
                 mismatches.push(`${files},${risk},${architecture},${unknowns},${domains} → ${score} ${tier}`)
               }

@@ -2,6 +2,7 @@ import { isAbsolute } from 'node:path'
 import {
   canonicalValueDigest,
   effectiveMandateRole,
+  effectiveTier,
   type MandateRecord,
   resolveSpecEffective,
   type SpecEffective,
@@ -213,7 +214,7 @@ function readySpec(
   if (
     current === null ||
     current.snapshot.spec.version !== acceptedSpec.snapshot.spec.version ||
-    current.tier !== acceptedSpec.tier ||
+    effectiveTier(current.tier) !== effectiveTier(acceptedSpec.tier) ||
     current.children.length !== 0 ||
     canonicalValueDigest(current.inheritedOwnSpecRefs) !== canonicalValueDigest(acceptedSpec.inheritedOwnSpecRefs) ||
     canonicalValueDigest(current.coverage) !== canonicalValueDigest(acceptedSpec.coverage)

@@ -7,7 +7,7 @@ import {
   framingMemberKeySchema,
   framingObligationSchema,
 } from './uw-framing-schema.ts'
-import { complexityFactorsSchema, tierOverrideSchema } from './uw-normalization-schema.ts'
+import { complexityFactorsSchema } from './uw-normalization-schema.ts'
 import { specDraftSchema } from './uw-spec-schema.ts'
 
 const decision = z.strictObject({
@@ -37,7 +37,7 @@ const modelMember = z.discriminatedUnion('kind', [
     draft: specDraftSchema,
     title: z.string().trim().min(1),
     factors: complexityFactorsSchema,
-    tierOverride: tierOverrideSchema,
+    tierOverride: z.strictObject({ tier: z.enum(['S', 'M', 'L', 'XL']), reason: z.string().min(1) }).nullable(),
     normalization: z.array(framingAccountedDecisionSchema),
     merges: z.array(framingDestinationMergeSchema),
     labels: z.strictObject({ add: z.array(z.string()), remove: z.array(z.string()) }),

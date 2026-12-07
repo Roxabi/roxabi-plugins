@@ -10,9 +10,9 @@ import {
 import { roxabiWorkflowFixtures } from '../../testing/roxabi-presets.ts'
 import { canonicalValueDigest } from '../canonical-value.ts'
 import { causeCreationProposalSchema } from '../cause-disposition-schema.ts'
-import { buildRecord } from '../record-construction.ts'
+import { buildRecord, parseRecord } from '../record-construction.ts'
 import { specDigest } from '../record-digests.ts'
-import { uwCreatePlanSchema } from '../uw-create-plan-schema.ts'
+import { storedUwCreatePlanSchema, uwCreatePlanSchema } from '../uw-create-plan-schema.ts'
 import { resolveAcceptedSpec } from '../workflow-accepted-spec.ts'
 import { readComposedMaterialIntent } from '../workflow-composed-material-intent.ts'
 import type { MaterialAuthorization } from '../workflow-mandate-schema.ts'
@@ -212,11 +212,27 @@ function composedHistory() {
     mandate,
     control,
     accepted,
+    plan,
+    operation,
     input: { proposal, authorization, confirmation },
     prefix,
     identityHistory: history([identity], child),
   }
 }
+
+test.each(['F-lite', 'F-full'] as const)('reads historical composed plan %s without allowing new plans', (tier) => {
+  const { plan, operation } = composedHistory()
+  if (operation.kind !== 'cause-operation') throw new Error('Expected cause operation')
+  const historicalPlan = { ...plan, tier, tierOverride: { tier, reason: 'Historical tier' } }
+  expect(storedUwCreatePlanSchema.parse(historicalPlan)).toEqual(historicalPlan)
+  expect(uwCreatePlanSchema.safeParse(historicalPlan).success).toBe(false)
+  const historical = {
+    ...operation,
+    payload: { ...operation.payload, proposal: { ...operation.payload.proposal, ...historicalPlan } },
+  }
+  const parsed = must(parseRecord(historical))
+  expect(parsed).toEqual(historical)
+})
 
 test('authenticates historical composed intent and substitutes the new child into accepted Parent coverage', () => {
   const { mandate, control, accepted, input, prefix, identityHistory } = composedHistory()

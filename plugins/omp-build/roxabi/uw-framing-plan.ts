@@ -1,4 +1,4 @@
-import { sameScope } from '../dist/contracts.js'
+import { effectiveTier, sameScope } from '../dist/contracts.js'
 import type { FramingProposal } from '../engine/uw-framing-receipt-schema.ts'
 import type { FramingMemberKey } from '../engine/uw-framing-schema.ts'
 import type { UwRead } from './uw-contract.ts'
@@ -19,7 +19,7 @@ function labelChange(
       add: labels.includes(input.label) ? [] : [input.label],
       remove: labels.filter((label) => label.startsWith('wayfinder:') && label !== input.label),
     }
-  const tier = `size:${planned.tier}`
+  const tier = `size:${planned.tier === null ? null : effectiveTier(planned.tier)}`
   const add = [...new Set([tier, ...input.labels.add])].filter((label) => !labels.includes(label))
   const remove = labels.filter(
     (label) => (label.startsWith('size:') && label !== tier) || input.labels.remove.includes(label),

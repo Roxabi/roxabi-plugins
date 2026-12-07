@@ -13,7 +13,7 @@ import {
   validateUwGraphContents,
 } from './uw-graph.ts'
 import { currentOwnSpecProblem } from './uw-spec-currentness.ts'
-import type { OwnSpecRef } from './uw-spec-schema.ts'
+import { effectiveTier, type OwnSpecRef } from './uw-spec-schema.ts'
 import { resolveAcceptedSpec } from './workflow-accepted-spec.ts'
 import type { AcceptedOwnSpec } from './workflow-accepted-spec-types.ts'
 import { historyFor, type MandateRecord, mandatesOf, workflowOperationProblem } from './workflow-control.ts'
@@ -118,7 +118,7 @@ function childEngagementProblem(
   if (
     !current.ok ||
     current.spec.ref.version !== child.specVersion ||
-    current.spec.tier !== child.tier ||
+    effectiveTier(current.spec.tier) !== effectiveTier(child.tier) ||
     current.spec.snapshot.spec.version !== child.snapshot.spec.version
   )
     return refusal(
@@ -181,7 +181,7 @@ function stateEngagementProblem(
   if (
     !commitment ||
     commitment.specVersion !== state.ref.version ||
-    commitment.tier !== state.tier ||
+    effectiveTier(commitment.tier) !== effectiveTier(state.tier) ||
     !parent.coverage?.assignments.some((assignment) =>
       assignment.children.some((child) => equalScope(child, state.ref.uw)),
     )

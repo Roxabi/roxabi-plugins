@@ -229,7 +229,7 @@ it('refuses before closing when the final binding read observes accepted sibling
           const graph = JSON.parse(response)
           if (number === leafNumber) Object.assign(graph.data.repository.issue, state)
           if (drift && racing && rootReads >= 2 && number === siblingNumber) {
-            graph.data.repository.issue.labels.nodes = [{ name: 'size:F-lite' }]
+            graph.data.repository.issue.labels.nodes = [{ name: 'size:M' }]
             events.push('sibling-tier-drift-observed')
           }
           return JSON.stringify(graph)
@@ -433,7 +433,7 @@ it('refuses before closing when the writer observes a changed sibling on its nat
           graph = {
             ...graph,
             nodes: graph.nodes.map((node) =>
-              node.uw.target === sibling.uw.target ? { ...node, labels: ['size:F-lite'] } : node,
+              node.uw.target === sibling.uw.target ? { ...node, labels: ['size:M'] } : node,
             ),
           }
           events.push('sibling-tier-changed-before-writer-read')
@@ -499,7 +499,7 @@ it('refuses before closing when the writer observes a changed sibling on its nat
       expect(control.events).toContain('close-patch')
       const raced = await attempt(true)
       expect(raced.events).toContain('sibling-tier-changed-before-writer-read')
-      expect(raced.events).toContain('writer-observed-size:F-lite')
+      expect(raced.events).toContain('writer-observed-size:M')
       expect(raced.rootObservations).toHaveLength(2)
       expect(raced.rootObservations[1]).toEqual(raced.rootObservations[0])
       expect({

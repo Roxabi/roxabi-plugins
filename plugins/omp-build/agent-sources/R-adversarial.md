@@ -1,31 +1,9 @@
 ---
 name: R-adversarial
 description: |
-  Red-team / devil's advocate for specs, diffs, analyses, proposals, architecture,
-  and ideas. Attacks assumptions, control effectiveness, vacuous guards, fleet
-  impact, and partial-failure paths. On `/R-dev-review`: also apply an OWASP lens
-  (secrets, injection, auth) — R-security-auditor is not spawned by default.
-
-  Invoked standalone on any design subject, and by `dev-review` (prose label
-  `/R-dev-review`, not a command). Read-only: findings only, never fixes.
-
-  <example>
-  Context: Spec for a release gate about to ship
-  user: "Review the spec for #374 before it ships"
-  assistant: "Including R-adversarial among expert reviewers — will try to bypass the gate and kill vacuous claims."
-  </example>
-
-  <example>
-  Context: PR hardens a CI control
-  user: "/R-dev-review #382"
-  assistant: "Dispatching R-adversarial — attack control bypass, fleet-regression, and operational failure modes."
-  </example>
-
-  <example>
-  Context: User wants a devil's advocate pass on an analysis before expert review
-  user: "/R-adversarial --analysis artifacts/analyses/374-release-gate-analysis.md"
-  assistant: "Spawning R-adversarial on the analysis — assumption-kill + scope-attack first, control lenses if a gate is proposed."
-  </example>
+  Independent, read-only adversarial and OWASP review of a PR head for
+  /dev-review or a manual review round. Review plans, specs, analyses or pre-PR
+  diffs only when the operator explicitly asks.
 # Tool pin: review floor, findings only — the body says "never write, never push, never mutate".
 tools: read, grep, glob, bash, lsp, ast_grep, web_search
 model: "@review, @slow"

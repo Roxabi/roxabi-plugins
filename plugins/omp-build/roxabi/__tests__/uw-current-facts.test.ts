@@ -74,7 +74,7 @@ async function world(options: {
     observedAt: time,
     nodes: [
       node(parent, options.parentSnapshot, ['size:S'], null, [child]),
-      node(child, options.childSnapshot, options.childLabels ?? ['size:F-lite'], parent, []),
+      node(child, options.childSnapshot, options.childLabels ?? ['size:M'], parent, []),
     ],
   }
   const empty = (scope: Scope) =>
@@ -118,7 +118,7 @@ describe('current factual UW projection', () => {
           tier: 'S',
           inheritedOwnSpecRefs: [],
           coverage: null,
-          children: [{ scope: child, specVersion: current.spec.version, snapshot: current, tier: 'F-lite' }],
+          children: [{ scope: child, specVersion: current.spec.version, snapshot: current, tier: 'M' }],
         },
         identityAllocations: [{ scope: parent, kind: 'spec-identity', recordId: `spec-identity:${parent.target}` }],
       },
@@ -133,7 +133,7 @@ describe('current factual UW projection', () => {
     expect(childHistory.operations.some((operation) => operation.record?.kind === 'mandate')).toBe(false)
     expect(await readCurrentChildrenProjection({ uw: parent, read })).toEqual({
       ok: true,
-      value: [{ scope: child, specVersion: current.spec.version, tier: 'F-lite' }],
+      value: [{ scope: child, specVersion: current.spec.version, tier: 'M' }],
     })
   })
 
@@ -143,7 +143,7 @@ describe('current factual UW projection', () => {
     const { read } = await world({ parentSnapshot: own, childSnapshot: current })
     expect(await readCurrentChildrenProjection({ uw: parent, read })).toEqual({
       ok: true,
-      value: [{ scope: child, specVersion: current.spec.version, tier: 'F-lite' }],
+      value: [{ scope: child, specVersion: current.spec.version, tier: 'M' }],
     })
   })
 

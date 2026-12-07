@@ -4,6 +4,7 @@ import type { DecodedHistory } from './history-schema.ts'
 import { equalScope, sameRef } from './record-diagnostics.ts'
 import type { ExternalRecordRef } from './record-references.ts'
 import type { Scope } from './record-values.ts'
+import { effectiveTier } from './uw-spec-schema.ts'
 import { resolveAcceptedSpec, resolveAcceptedSpecPrefixes } from './workflow-accepted-spec.ts'
 import type { AcceptedOwnSpec } from './workflow-accepted-spec-types.ts'
 import {
@@ -39,7 +40,7 @@ function childHistory(uw: Scope, histories: readonly DecodedHistory[]): DecodedH
 function matchesCommitment(own: AcceptedOwnSpec, commitment: AcceptedChildCommitment): boolean {
   return (
     own.ref.version === commitment.specVersion &&
-    own.tier === commitment.tier &&
+    effectiveTier(own.tier) === effectiveTier(commitment.tier) &&
     canonicalValueDigest(own.snapshot.spec) === canonicalValueDigest(commitment.snapshot.spec) &&
     own.snapshot.raw.reference === commitment.snapshot.raw.reference &&
     own.snapshot.raw.body === commitment.snapshot.raw.body &&

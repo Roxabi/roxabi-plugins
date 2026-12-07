@@ -9,12 +9,13 @@ describe('migrateLabel', () => {
     ['size: xs', { add: 'size:S', remove: true }],
     ['Size: S', { add: 'size:S', remove: true }],
     ['size:S', { add: null, remove: false }],
-    ['size: M', { add: 'size:F-lite', remove: true }],
-    ['size:M', { add: 'size:F-lite', remove: true }],
-    ['size:  L', { add: 'size:F-full', remove: true }],
-    ['size: XL', { add: 'size:F-full', remove: true }],
-    ['size:xl', { add: 'size:F-full', remove: true }],
-    ['size:F-lite', { add: null, remove: false }],
+    ['size: M', { add: 'size:M', remove: true }],
+    ['size:M', { add: null, remove: false }],
+    ['size:  L', { add: 'size:L', remove: true }],
+    ['size: XL', { add: 'size:XL', remove: true }],
+    ['size:xl', { add: 'size:XL', remove: true }],
+    ['size:F-lite', { add: 'size:M', remove: true }],
+    ['size:F-full', { add: 'size:L', remove: true }],
     ['size: custom', { add: null, remove: false }],
     ['priority: urgent', { add: 'P0-critical', remove: true }],
     ['priority:critical', { add: 'P0-critical', remove: true }],
@@ -45,18 +46,19 @@ describe('planRelabels', () => {
     ]
     const first = planRelabels(before)
     expect(first).toEqual([
-      { number: 7, add: ['size:F-lite', 'P1-high'], remove: ['size: M', 'priority: high', 'ready-for-agent'] },
+      { number: 7, add: ['size:M', 'P1-high'], remove: ['size: M', 'priority: high', 'ready-for-agent'] },
     ])
     const after = applyRelabels(before, first)
     expect(planRelabels(after)).toEqual([])
     expect(after[0].body).toBe('Blocked by: #3')
     expect(proseBlockedBy(before)).toEqual([7])
-    expect(missingCanonical(['size:S', 'bug'])).toContain('size:F-lite')
+    expect(missingCanonical(['size:S', 'bug'])).toContain('size:M')
     expect(
       missingCanonical([
         'size:S',
-        'size:F-lite',
-        'size:F-full',
+        'size:M',
+        'size:L',
+        'size:XL',
         'P0-critical',
         'P1-high',
         'P2-medium',
@@ -68,8 +70,9 @@ describe('planRelabels', () => {
     expect(
       secondPassIsNoop(before, ['bug'], first, [
         'size:S',
-        'size:F-lite',
-        'size:F-full',
+        'size:M',
+        'size:L',
+        'size:XL',
         'P0-critical',
         'P1-high',
         'P2-medium',

@@ -1,12 +1,12 @@
 import { canonicalValueDigest } from './canonical-value.ts'
-import type { CauseCreationProposal, ComposedParentConsent } from './cause-disposition-schema.ts'
+import type { ComposedParentConsent, StoredCauseCreationProposal } from './cause-disposition-schema.ts'
 import { authenticateHistoricalReceiptStart } from './historical-receipt-pair.ts'
 import type { DecodedHistory } from './history-schema.ts'
 import { diagnostic, equalScope, fail, sameOwnSpecRef, sameRef } from './record-diagnostics.ts'
 import { specDigest } from './record-digests.ts'
 import type { CanonicalRecord } from './record-schema.ts'
 import type { Result } from './result.ts'
-import { type UwCreatePlan, uwCreatePlanSchema } from './uw-create-plan-schema.ts'
+import { type StoredUwCreatePlan, storedUwCreatePlanSchema } from './uw-create-plan-schema.ts'
 import type { OperatorConfirmationEvidence } from './uw-identity-schema.ts'
 import { bindExternalRef, historyFor, workflowOperationProblem } from './workflow-control.ts'
 import type { CreatedChildBinding, MaterialAuthorization } from './workflow-mandate-schema.ts'
@@ -25,11 +25,11 @@ export type ComposedIntentInput = {
   histories: readonly DecodedHistory[]
 }
 export type ComposedIntent = {
-  outer: CauseCreationProposal
+  outer: StoredCauseCreationProposal
   consent: ComposedParentConsent
   identity: Identity
   digest: string
-  core: UwCreatePlan
+  core: StoredUwCreatePlan
 }
 const equal = (a: unknown, b: unknown) => canonicalValueDigest(a) === canonicalValueDigest(b)
 const invalid = <T>(message: string): Result<T> => fail([diagnostic('material-composition-invalid', message)])
@@ -77,7 +77,7 @@ function creationRecords(input: ComposedIntentInput): Result<{ operation: Operat
 }
 
 function creationContextProblem(
-  outer: CauseCreationProposal,
+  outer: StoredCauseCreationProposal,
   consent: ComposedParentConsent,
   input: ComposedIntentInput,
 ): string | null {
@@ -118,7 +118,7 @@ function creationContextProblem(
 function confirmationBindsIntent(operation: Operation, intent: ComposedIntent, input: ComposedIntentInput): boolean {
   const { outer, consent, digest, core } = intent
   const { confirmation, proposal, authorization } = input
-  const parsedCore = uwCreatePlanSchema.safeParse(core)
+  const parsedCore = storedUwCreatePlanSchema.safeParse(core)
   return (
     parsedCore.success &&
     operation.recordId === `${outer.operationId}:intent` &&

@@ -30,8 +30,9 @@ async function approvedInit(args: string[], deps: InitDeps) {
 
 const CANONICAL = [
   'size:S',
-  'size:F-lite',
-  'size:F-full',
+  'size:M',
+  'size:L',
+  'size:XL',
   'P0-critical',
   'P1-high',
   'P2-medium',
@@ -52,6 +53,20 @@ describe('init', () => {
       readContract: () => null,
     }
     await expect(buildPlan('Acme/app', 'Acme/app', deps)).rejects.toThrow('labels down')
+  })
+
+  it('uses the canonical tier colors when no tracker contract exists', async () => {
+    const { plan } = await buildPlan('Acme/app', 'Acme/app', {
+      listLabelNames: async () => [],
+      listIssueLabelSets: async () => [],
+      readContract: () => null,
+    })
+    expect(plan.labelColors).toMatchObject({
+      'size:S': 'bfd4f2',
+      'size:M': 'fbca04',
+      'size:L': 'd93f0b',
+      'size:XL': 'b60205',
+    })
   })
 
   it('dry-run lists the plan and calls no writer', async () => {
@@ -79,7 +94,7 @@ describe('init', () => {
     expect(plan.createLabels).not.toContain('epic')
     expect(plan.createLabels).not.toContain('reviewed')
     expect(plan.vocabulary).toBe('none')
-    expect(plan.relabels).toEqual([{ number: 12, add: ['size:F-lite'], remove: ['size: M', 'ready-for-agent'] }])
+    expect(plan.relabels).toEqual([{ number: 12, add: ['size:M'], remove: ['size: M', 'ready-for-agent'] }])
     expect(plan.proseBlockedBy).toEqual([12])
     expect(plan.contract).toBe('skip-other-repo')
     expect(plan.refused.join('\n')).toContain('refusing without an explicit vocabulary')
@@ -363,8 +378,8 @@ const KIT_CONTRACT = `# Issue tracker: GitHub
 | Role | Label | Colour |
 |---|---|---|
 | Size / tier | \`size:S\` | \`bfd4f2\` |
-| Size / tier | \`size:F-lite\` | \`fbca04\` |
-| Size / tier | \`size:F-full\` | \`d93f0b\` |
+| Size / tier | \`size:M\` | \`fbca04\` |
+| Size / tier | \`size:L\` | \`d93f0b\` |
 | Priority | \`P0-critical\` | \`b60205\` |
 | Priority | \`P1-high\` | \`d93f0b\` |
 | Priority | \`P2-medium\` | \`fbca04\` |
@@ -373,8 +388,8 @@ const KIT_CONTRACT = `# Issue tracker: GitHub
 
 const KIT_LABELS = [
   { name: 'size:S', color: 'bfd4f2' },
-  { name: 'size:F-lite', color: 'fbca04' },
-  { name: 'size:F-full', color: 'd93f0b' },
+  { name: 'size:M', color: 'fbca04' },
+  { name: 'size:L', color: 'd93f0b' },
   { name: 'P0-critical', color: 'b60205' },
   { name: 'P1-high', color: 'd93f0b' },
   { name: 'P2-medium', color: 'fbca04' },
@@ -401,15 +416,57 @@ describe('parseContractLabels', () => {
   })
 
   it('reads the template bullet list as canonical names only', () => {
-    const template = '## Labels in use\n\n- `size:S`\n- `bug`\n- `wontfix`\n- `epic`\n'
+    const template =
+      '## Labels in use\n\n- `size:S`\n- `size:M`\n- `size:L`\n- `size:XL`\n- `bug`\n- `wontfix`\n- `epic`\n'
     expect(parseContractLabels(template)).toEqual([
-      { name: 'size:S', color: 'ededed' },
+      { name: 'size:S', color: 'bfd4f2' },
+      { name: 'size:M', color: 'fbca04' },
+      { name: 'size:L', color: 'd93f0b' },
+      { name: 'size:XL', color: 'b60205' },
       { name: 'epic', color: 'ededed' },
     ])
   })
 })
 
 describe('init keeps an authored contract', () => {
+  it('creates canonical targets before relabelling a repository with an old tier contract', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const ensured: { name: string; color?: string }[] = []
+    const updated: unknown[] = []
+    const contract =
+      '| Label | Colour |\n|---|---|\n| `size:S` | `bfd4f2` |\n| `size:F-lite` | `fbca04` |\n| `size:F-full` | `d93f0b` |\n'
+    const plan = await approvedInit(['--repo', 'Acme/app'], {
+      cwdRepo: 'Acme/app',
+      listLabelNames: async () => ['size:S', 'size:F-lite', 'size:F-full'],
+      listIssueLabelSets: async () => [
+        { number: 1, labels: ['size:F-lite'], body: '' },
+        { number: 2, labels: ['size:F-full'], body: '' },
+      ],
+      ensureLabel: async (name, _repo, color) => {
+        ensured.push({ name, color })
+        return 'created'
+      },
+      updateLabels: async (...args) => {
+        updated.push(args)
+      },
+      readContract: () => contract,
+      writeContract: () => {
+        throw new Error('authored contract must not be written')
+      },
+    })
+    expect(plan.refused).toEqual([])
+    expect(ensured).toEqual([
+      { name: 'size:M', color: 'fbca04' },
+      { name: 'size:L', color: 'd93f0b' },
+    ])
+    expect(updated).toHaveLength(2)
+    expect(plan.relabels).toEqual([
+      { number: 1, add: ['size:M'], remove: ['size:F-lite'] },
+      { number: 2, add: ['size:L'], remove: ['size:F-full'] },
+    ])
+    vi.restoreAllMocks()
+  })
+
   it('dry-run prints contract: keep-existing and calls no writer', async () => {
     const logs: string[] = []
     vi.spyOn(console, 'log').mockImplementation((line?: unknown) => {
@@ -693,7 +750,7 @@ describe('init vocabulary refusals', () => {
       '',
       '## Labels in use',
       '',
-      'Tier: `size:S` `size:F-lite` `size:F-full` · `epic`',
+      'Tier: `size:S` `size:M` `size:L` · `epic`',
       'Priority: `P0-critical` `P1-high` `P2-medium` `P3-low`',
       '',
     ].join('\n')

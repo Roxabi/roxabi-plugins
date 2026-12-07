@@ -4,7 +4,7 @@ import { FINDING_TARGET_FORMAT } from './finding-target-schema.ts'
 import type { DecodedHistory } from './history-schema.ts'
 import { equalScope, sameOwnSpecRef } from './record-diagnostics.ts'
 import type { ExternalRecordRef } from './record-references.ts'
-import type { OwnSpecRef, Spec } from './uw-spec-schema.ts'
+import { effectiveTier, type OwnSpecRef, type Spec } from './uw-spec-schema.ts'
 import type { CompatibilityOperandReader } from './workflow-accepted-spec-types.ts'
 import { constraintExaminationProblem } from './workflow-compatibility-citations.ts'
 import type { AcceptedChildCommitment } from './workflow-mandate-schema.ts'
@@ -102,7 +102,7 @@ class CompatibilityConstraints {
     if (
       !own.ok ||
       own.value.ref.version !== child.specVersion ||
-      own.value.tier !== child.tier ||
+      effectiveTier(own.value.tier) !== effectiveTier(child.tier) ||
       canonicalValueDigest(own.value.snapshot.spec) !== canonicalValueDigest(child.snapshot.spec)
     )
       return message
@@ -154,7 +154,7 @@ class CompatibilityConstraints {
     if (
       !prior ||
       prior.specVersion !== child.specVersion ||
-      prior.tier !== child.tier ||
+      effectiveTier(prior.tier) !== effectiveTier(child.tier) ||
       canonicalValueDigest(prior.snapshot.spec) !== canonicalValueDigest(child.snapshot.spec)
     )
       this.constraints.push(...proposedConstraints(child.scope, child.snapshot.spec))

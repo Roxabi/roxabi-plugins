@@ -9,8 +9,15 @@ export const specItemIdSchema = z.union([criterionIdSchema, invariantIdSchema])
 export type CriterionId = z.infer<typeof criterionIdSchema>
 export type InvariantId = z.infer<typeof invariantIdSchema>
 export type SpecItemId = z.infer<typeof specItemIdSchema>
-export const uwTierSchema = z.enum(['S', 'F-lite', 'F-full'])
+export const uwTierSchema = z.enum(['S', 'M', 'L', 'XL'])
+export const currentUwTierSchema = uwTierSchema
+export const storedUwTierSchema = z.enum(['S', 'M', 'L', 'XL', 'F-lite', 'F-full'])
 export type UwTier = z.infer<typeof uwTierSchema>
+export type CurrentUwTier = UwTier
+export type StoredUwTier = z.infer<typeof storedUwTierSchema>
+export function effectiveTier(tier: StoredUwTier): UwTier {
+  return tier === 'F-lite' ? 'M' : tier === 'F-full' ? 'L' : tier
+}
 const sections = z.strictObject({ origin: z.string(), context: z.string(), change: z.string() })
 const item = <T extends z.ZodType<string>>(id: T) => z.strictObject({ id, statement: z.string().min(1) })
 function unique(items: readonly { id: string }[], context: z.RefinementCtx, path: string): void {

@@ -8,13 +8,19 @@ import { operatorConfirmationEvidenceSchema } from './uw-identity-schema.ts'
 export { type FramingMemberAuthorization, framingMemberAuthorizationSchema } from './uw-identity-schema.ts'
 
 import {
-  framingAggregateInputSchema,
   framingMaterialCaptureSchema,
   framingMemberKeySchema,
   framingMemberSlotSchema,
+  storedFramingAggregateInputSchema,
 } from './uw-framing-schema.ts'
 import { nativeIssueObservationSchema } from './uw-native-observation-schema.ts'
-import { ownSpecRefSchema, specItemIdSchema, specSchema, specSnapshotSchema, uwTierSchema } from './uw-spec-schema.ts'
+import {
+  ownSpecRefSchema,
+  specItemIdSchema,
+  specSchema,
+  specSnapshotSchema,
+  storedUwTierSchema,
+} from './uw-spec-schema.ts'
 import { parentCoverageSchema } from './workflow-mandate-schema.ts'
 
 export const framingReceiptRefSchema = externalRecordRefSchema.extend({ kind: z.literal('framing-receipt') })
@@ -40,7 +46,7 @@ export const preparedFramingMemberSchema = z.strictObject({
   memberDigest: sha256Schema,
   allocation: framingAllocationSchema.nullable(),
   renderedBody: z.string(),
-  tier: uwTierSchema.nullable(),
+  tier: storedUwTierSchema.nullable(),
   inherited: z.array(ownSpecRefSchema),
   nativeDigest: sha256Schema.nullable(),
   nativeAnalysis: z
@@ -60,7 +66,7 @@ export const framingProposalSchema = z.strictObject({
     z.strictObject({ kind: z.literal('existing'), uw: scopeSchema }),
     z.strictObject({ kind: z.literal('create'), repository: z.string().min(1) }),
   ]),
-  input: framingAggregateInputSchema,
+  input: storedFramingAggregateInputSchema,
   invocation: framingInvocationBindingSchema,
   materials: z.array(framingMaterialSchema),
   members: z.array(preparedFramingMemberSchema).min(1),
@@ -88,7 +94,7 @@ export const boundFramingCoverageIntentSchema = z.strictObject({
     z.strictObject({
       scope: scopeSchema,
       specVersion: sha256Schema,
-      tier: uwTierSchema,
+      tier: storedUwTierSchema,
       criteria: z.array(z.strictObject({ id: z.string().min(1), statement: z.string() })),
     }),
   ),
@@ -101,7 +107,7 @@ export const boundFramingCoverageIntentSchema = z.strictObject({
         member: framingMemberKeySchema,
         scope: scopeSchema,
         specVersion: sha256Schema,
-        tier: uwTierSchema,
+        tier: storedUwTierSchema,
         acceptedStateDigest: sha256Schema,
       }),
     ]),
@@ -153,7 +159,7 @@ export const framingReceiptPayloadSchema = z.discriminatedUnion('phase', [
         memberDigest: sha256Schema,
         binding: framingReceiptRefSchema,
         snapshot: specSnapshotSchema.nullable(),
-        tier: uwTierSchema.nullable(),
+        tier: storedUwTierSchema.nullable(),
       }),
     ),
     edges: z.array(resultEdgeSchema),

@@ -3,7 +3,7 @@ import { specDigest } from './record-digests.ts'
 import { type ExternalRecordRef, externalRecordRefSchema } from './record-references.ts'
 import { identifierSchema, jsonSchema, scopeSchema, sha256Schema, shaSchema } from './schema-primitives.ts'
 import { nativeIssueObservationSchema } from './uw-native-observation-schema.ts'
-import { criterionIdSchema, ownSpecRefSchema, specSnapshotSchema, uwTierSchema } from './uw-spec-schema.ts'
+import { criterionIdSchema, ownSpecRefSchema, specSnapshotSchema, storedUwTierSchema } from './uw-spec-schema.ts'
 import { refinePopulatedParentCoverage } from './workflow-parent-coverage-refinement.ts'
 
 const mandateConfigSchema = z.strictObject({
@@ -48,7 +48,7 @@ export const acceptedChildCommitmentSchema = z
     scope: scopeSchema,
     specVersion: sha256Schema,
     snapshot: specSnapshotSchema,
-    tier: uwTierSchema,
+    tier: storedUwTierSchema,
   })
   .superRefine((value, context) => {
     if (value.snapshot.spec.version !== value.specVersion)
@@ -74,7 +74,7 @@ export const parentCoverageSchema = z.strictObject({
 export type ParentCoverage = z.infer<typeof parentCoverageSchema>
 export const concreteAcceptedStateSchema = z.strictObject({
   snapshot: specSnapshotSchema,
-  tier: uwTierSchema,
+  tier: storedUwTierSchema,
   children: z.array(acceptedChildCommitmentSchema),
   inheritedOwnSpecRefs: z.array(ownSpecRefSchema),
   coverage: parentCoverageSchema.nullable(),
@@ -144,7 +144,7 @@ const mandateShared = {
   parent: externalRecordRefSchema.nullable(),
   antecedent: externalRecordRefSchema.nullable(),
   ownSpec: mandateOwnSpecSchema,
-  tier: uwTierSchema,
+  tier: storedUwTierSchema,
   children: z.array(acceptedChildCommitmentSchema),
   inheritedOwnSpecRefs: z.array(ownSpecRefSchema),
   coverage: parentCoverageSchema.nullable(),

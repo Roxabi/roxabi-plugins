@@ -4,7 +4,7 @@ import type { ExternalRecordRef } from './record-references.ts'
 import type { CanonicalRecord } from './record-schema.ts'
 import type { Scope } from './record-values.ts'
 import { nativeObservationDigest } from './uw-native-observation-schema.ts'
-import type { SpecItemId } from './uw-spec-schema.ts'
+import { effectiveTier, type SpecItemId } from './uw-spec-schema.ts'
 import type { AcceptedSpecResult } from './workflow-accepted-spec-types.ts'
 import type { AcceptedChildCommitment } from './workflow-mandate-schema.ts'
 import type { AssessSpecExact, AssessSpecResultPayload } from './workflow-receipt-schema.ts'
@@ -56,8 +56,10 @@ function changedChildren(
 ): boolean {
   const key = (child: AcceptedChildCommitment) => `${child.scope.repository}\0${child.scope.target}`
   if (accepted.length !== proposed.length) return true
-  const prior = new Map(accepted.map((child) => [key(child), `${child.specVersion}\0${child.tier}`]))
-  return proposed.some((child) => 'kind' in child || prior.get(key(child)) !== `${child.specVersion}\0${child.tier}`)
+  const prior = new Map(accepted.map((child) => [key(child), `${child.specVersion}\0${effectiveTier(child.tier)}`]))
+  return proposed.some(
+    (child) => 'kind' in child || prior.get(key(child)) !== `${child.specVersion}\0${effectiveTier(child.tier)}`,
+  )
 }
 
 export function mechanicalSpecDelta(
@@ -87,7 +89,7 @@ export function mechanicalSpecDelta(
     changedStatements,
     exclusionsChanged:
       JSON.stringify(accepted.snapshot.spec.exclusions) !== JSON.stringify(proposed.snapshot.spec.exclusions),
-    tierChanged: accepted.tier !== proposed.tier,
+    tierChanged: effectiveTier(accepted.tier) !== effectiveTier(proposed.tier),
     childrenChanged: changedChildren(accepted.children, proposed.children),
     inheritanceChanged:
       stableStringify(accepted.inheritedOwnSpecRefs) !== stableStringify(proposed.inheritedOwnSpecRefs),
@@ -139,7 +141,13 @@ function stableStringify(value: unknown): string {
 }
 
 export function sameAssessedState(left: AssessedOwnState, right: AssessedOwnState): boolean {
-  return stableStringify(left) === stableStringify(right)
+  if (stableStringify(left) === stableStringify(right)) return true
+  const interpreted = (value: AssessedOwnState) => ({
+    ...value,
+    tier: effectiveTier(value.tier),
+    children: value.children.map((child) => ({ ...child, tier: effectiveTier(child.tier) })),
+  })
+  return stableStringify(interpreted(left)) === stableStringify(interpreted(right))
 }
 
 export type MaterialAcceptanceProposal = {
@@ -166,14 +174,14 @@ export function sameCurrentAssessedState(
   return (
     JSON.stringify({
       snapshot: currentSnapshotProjection(left.snapshot),
-      tier: left.tier,
+      tier: effectiveTier(left.tier),
       children: currentChildrenProjection(left.children),
       inheritedOwnSpecRefs: left.inheritedOwnSpecRefs,
       coverage: left.coverage,
     }) ===
     JSON.stringify({
       snapshot: currentSnapshotProjection(right.snapshot),
-      tier: right.tier,
+      tier: effectiveTier(right.tier),
       children: currentChildrenProjection(right.children),
       inheritedOwnSpecRefs: right.inheritedOwnSpecRefs,
       coverage: right.coverage,

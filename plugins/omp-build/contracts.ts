@@ -152,6 +152,7 @@ export {
   verdictSchema,
 } from './engine/record-values.ts'
 export { deliveryCoverage } from './engine/uw-delivery-coverage.ts'
+export { effectiveTier } from './engine/uw-spec-schema.ts'
 export { checkAuthenticatedSpecCompatibility, resolveAcceptedSpec } from './engine/workflow-accepted-spec.ts'
 export type { AcceptedOwnSpec, AcceptedSpecResult, AcceptedSpecStep } from './engine/workflow-accepted-spec-types.ts'
 export type { AttemptClassification, UnresolvedAttempt } from './engine/workflow-action-interruption.ts'

@@ -169,7 +169,7 @@ describe('issue-triage/list (default tree view)', () => {
   it('indents children under their parent', async () => {
     mockGhGraphQL.mockResolvedValueOnce(
       makeIssuesResponse([
-        makeIssue(10, 'Parent issue', ['size:F-full', 'P1-high'], [{ number: 11, state: 'OPEN', title: 'Child' }]),
+        makeIssue(10, 'Parent issue', ['size:L', 'P1-high'], [{ number: 11, state: 'OPEN', title: 'Child' }]),
         makeIssue(11, 'Child issue', ['size:S', 'P2-medium']),
       ]),
     )
@@ -194,7 +194,7 @@ describe('issue-triage/list (default tree view)', () => {
         makeIssue(
           20,
           'Epic',
-          ['size:F-full', 'P1-high'],
+          ['size:L', 'P1-high'],
           [
             { number: 21, state: 'CLOSED', title: 'Done child' },
             { number: 22, state: 'OPEN', title: 'Open child' },
@@ -216,7 +216,7 @@ describe('issue-triage/list (default tree view)', () => {
   it('does not show done hint when all children are open', async () => {
     mockGhGraphQL.mockResolvedValueOnce(
       makeIssuesResponse([
-        makeIssue(30, 'Epic', ['size:F-lite', 'P1-high'], [{ number: 31, state: 'OPEN', title: 'Child' }]),
+        makeIssue(30, 'Epic', ['size:M', 'P1-high'], [{ number: 31, state: 'OPEN', title: 'Child' }]),
         makeIssue(31, 'Child', ['size:S', 'P2-medium']),
       ]),
     )

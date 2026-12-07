@@ -71,8 +71,8 @@ describe('issue-triage/set > field updates', () => {
   afterEach(() => vi.restoreAllMocks())
 
   it('updates size via label', async () => {
-    await setIssue(['42', '--size', 'F-lite'])
-    expect(mockSyncSizeLabel).toHaveBeenCalledWith(42, 'F-lite', 'Test/test-repo')
+    await setIssue(['42', '--size', 'M'])
+    expect(mockSyncSizeLabel).toHaveBeenCalledWith(42, 'M', 'Test/test-repo')
   })
 
   it('updates priority via label with alias', async () => {
@@ -171,7 +171,7 @@ describe('issue-triage/set > field updates', () => {
     const logs: string[] = []
     vi.spyOn(console, 'log').mockImplementation((...args) => logs.push(String(args[0])))
     // Act
-    await setIssue(['42', '--size', 'F-lite'])
+    await setIssue(['42', '--size', 'M'])
     // Assert
     expect(logs.filter((l) => l.startsWith('Size=')).length).toBe(1)
   })
@@ -267,8 +267,8 @@ describe('issue-triage/set > combined flags', () => {
   afterEach(() => vi.restoreAllMocks())
 
   it('handles multiple flags at once', async () => {
-    await setIssue(['42', '--size', 'F-full', '--priority', 'Urgent', '--blocked-by', '99'])
-    expect(mockSyncSizeLabel).toHaveBeenCalledWith(42, 'F-full', 'Test/test-repo')
+    await setIssue(['42', '--size', 'L', '--priority', 'Urgent', '--blocked-by', '99'])
+    expect(mockSyncSizeLabel).toHaveBeenCalledWith(42, 'L', 'Test/test-repo')
     expect(mockSyncPriorityLabel).toHaveBeenCalledWith(42, 'P0 - Urgent', 'Test/test-repo')
     expect(mockAddBlockedBy).toHaveBeenCalledTimes(1)
   })
@@ -289,7 +289,7 @@ describe('issue-triage/set > priority label sync', () => {
   })
 
   it('does not sync priority label when --priority is not provided', async () => {
-    await setIssue(['42', '--size', 'F-lite'])
+    await setIssue(['42', '--size', 'M'])
     expect(mockSyncPriorityLabel).not.toHaveBeenCalled()
   })
 })

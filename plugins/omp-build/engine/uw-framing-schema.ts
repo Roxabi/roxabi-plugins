@@ -5,9 +5,9 @@ import {
   complexityFactorsSchema,
   normalizationDecisionSchema,
   sourceSpanSchema,
-  tierOverrideSchema,
+  storedTierOverrideSchema,
 } from './uw-normalization-schema.ts'
-import { specDraftSchema, specItemIdSchema, specRawSourceSchema } from './uw-spec-schema.ts'
+import { currentUwTierSchema, specDraftSchema, specItemIdSchema, specRawSourceSchema } from './uw-spec-schema.ts'
 import { repositorySchema } from './uw-write-intent-schema.ts'
 
 export const framingMemberKeySchema = z.string().min(1)
@@ -117,7 +117,7 @@ export const framingMemberSchema = z.discriminatedUnion('kind', [
     draft: specDraftSchema,
     title: z.string().trim().min(1),
     factors: complexityFactorsSchema,
-    tierOverride: tierOverrideSchema,
+    tierOverride: storedTierOverrideSchema,
     normalization: z.array(framingAccountedDecisionSchema),
     merges: z.array(framingDestinationMergeSchema),
     labels: z.strictObject({ add: z.array(z.string().min(1)), remove: z.array(z.string().min(1)) }),
@@ -138,7 +138,7 @@ export const framingMemberSchema = z.discriminatedUnion('kind', [
 ])
 export type FramingUwMember = Extract<z.infer<typeof framingMemberSchema>, { kind: 'uw' }>
 export type FramingNonUwMember = Extract<z.infer<typeof framingMemberSchema>, { kind: 'wayfinder' }>
-export const framingAggregateInputSchema = z
+export const storedFramingAggregateInputSchema = z
   .strictObject({
     kind: z.enum(['uw', 'wayfinder']),
     root: framingMemberKeySchema,
@@ -161,4 +161,10 @@ export const framingAggregateInputSchema = z
         ctx.addIssue({ code: 'custom', path: ['edges', index], message: 'Edges require two distinct UW members' })
     }
   })
+export const framingAggregateInputSchema = storedFramingAggregateInputSchema.superRefine((value, ctx) => {
+  for (const [index, member] of value.members.entries()) {
+    if (member.kind === 'uw' && member.tierOverride && !currentUwTierSchema.safeParse(member.tierOverride.tier).success)
+      ctx.addIssue({ code: 'custom', path: ['members', index, 'tierOverride', 'tier'], message: 'Use S, M, L, or XL' })
+  }
+})
 export type FramingAggregateInput = z.infer<typeof framingAggregateInputSchema>

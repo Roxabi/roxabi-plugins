@@ -7,6 +7,7 @@ import type { CanonicalRecord } from './record-schema.ts'
 import type { Diagnostic } from './record-values.ts'
 import { accounted, negativeFor, same } from './review-context-authentication.ts'
 import { isInitialPullRequestReviewInventory } from './review-schema.ts'
+import { effectiveTier } from './uw-spec-schema.ts'
 
 type Root = Extract<CanonicalRecord, { kind: 'review-attempt' }>
 type Contribution = Extract<CanonicalRecord, { kind: 'contribution' }>
@@ -40,7 +41,7 @@ function successorOf(root: Root, successor: Root, negative: Contribution): boole
     successor.payload.rootAttemptId === successor.recordId &&
     successor.payload.replacement === undefined &&
     root.payload.candidateGitSHA === successor.payload.candidateGitSHA &&
-    same(root.payload.tier, successor.payload.tier) &&
+    effectiveTier(root.payload.tier) === effectiveTier(successor.payload.tier) &&
     same(root.payload.allocation, successor.payload.allocation) &&
     same(root.payload.policy, successor.payload.policy) &&
     same(slots(root.payload), slots(successor.payload)) &&

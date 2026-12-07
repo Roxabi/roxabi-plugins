@@ -14,7 +14,7 @@ import { diagnosticSchema, originalFindingSchema } from './record-values.ts'
 import { causeJudgmentSchema, causeSchema, dispositionSchema, finalFindingSchema } from './review-schema.ts'
 import { identifierSchema, scopeSchema, sha256Schema } from './schema-primitives.ts'
 import { uwCreateInputSchema } from './uw-command-schema.ts'
-import { uwCreatePlanSchema } from './uw-create-plan-schema.ts'
+import { storedUwCreatePlanSchema, uwCreatePlanSchema } from './uw-create-plan-schema.ts'
 import { operatorConfirmationEvidenceSchema } from './uw-identity-schema.ts'
 import { complexityFactorsSchema, tierOverrideSchema } from './uw-normalization-schema.ts'
 import { criterionIdSchema, ownSpecRefSchema } from './uw-spec-schema.ts'
@@ -87,9 +87,14 @@ export const causeCreationProposalSchema = uwCreatePlanSchema.extend({
   parentAcceptance: composedParentConsentSchema.nullable(),
 })
 export type CauseCreationProposal = z.infer<typeof causeCreationProposalSchema>
+const storedCauseCreationProposalSchema = storedUwCreatePlanSchema.extend({
+  creation: causeCreationContextSchema,
+  parentAcceptance: composedParentConsentSchema.nullable(),
+})
+export type StoredCauseCreationProposal = z.infer<typeof storedCauseCreationProposalSchema>
 export const causeOperationPayloadSchema = z.strictObject({
   format: z.literal('omp-build-cause-operation/1'),
-  proposal: z.union([causeAdjudicationProposalSchema, causeCreationProposalSchema]),
+  proposal: z.union([causeAdjudicationProposalSchema, storedCauseCreationProposalSchema]),
   proposalDigest: sha256Schema,
   confirmation: operatorConfirmationEvidenceSchema,
 })

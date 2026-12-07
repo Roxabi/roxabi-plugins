@@ -2,7 +2,7 @@ import { canonicalValueDigest } from './canonical-value.ts'
 import type { DecodedHistory } from './history-schema.ts'
 import { sameOwnSpecRef, sameRef } from './record-diagnostics.ts'
 import type { ExternalRecordRef } from './record-references.ts'
-import type { OwnSpecRef } from './uw-spec-schema.ts'
+import { effectiveTier, type OwnSpecRef } from './uw-spec-schema.ts'
 import type { AcceptedOwnSpec, AcceptedSpecResult, AcceptedSpecStep } from './workflow-accepted-spec-types.ts'
 import { type MandateRecord, recordsOf } from './workflow-control.ts'
 import { qualifyEditorialCandidate } from './workflow-editorial-qualification.ts'
@@ -140,7 +140,7 @@ function nextAcceptedSpecStep(input: {
   const proposed = continued.state
   const source = receiptRef(material)
   const sameOwn =
-    accepted.tier === proposed.tier &&
+    effectiveTier(accepted.tier) === effectiveTier(proposed.tier) &&
     canonicalValueDigest(accepted.inheritedOwnSpecRefs) === canonicalValueDigest(proposed.inheritedOwnSpecRefs) &&
     canonicalValueDigest({ ...accepted.snapshot, raw: { ...accepted.snapshot.raw, lastEditedAt: null } }) ===
       canonicalValueDigest({ ...proposed.snapshot, raw: { ...proposed.snapshot.raw, lastEditedAt: null } })

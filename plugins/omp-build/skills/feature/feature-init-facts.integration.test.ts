@@ -120,12 +120,13 @@ describe('feature init installed layout', () => {
     expect(result.calls[0]).toEqual(ARGV)
   })
 
-  it('plans and applies the tracker in a linked worktree from the installed script directory', () => {
+  it.each([true, false])('plans and applies the tracker in a linked worktree (XL exists: %s)', (hasXL) => {
     root = mkdtempSync(path.join(tmpdir(), 'omp-init-tracker-'))
     const labels = [
       'size:S',
-      'size:F-lite',
-      'size:F-full',
+      'size:M',
+      'size:L',
+      ...(hasXL ? ['size:XL'] : []),
       'P0-critical',
       'P1-high',
       'P2-medium',
@@ -157,10 +158,12 @@ describe('feature init installed layout', () => {
       '--json',
       'number,labels,body',
     ]
+    const createXL = ['label', 'create', 'size:XL', '--repo', 'github.com/acme/app', '--color', 'b60205']
     const gh = hermeticGh(root, [
       { argv: ARGV, body: LABELS },
       { argv: labelRead, body: labels.join('\n') },
       { argv: issueRead, body: JSON.stringify([{ number: 42, labels: [{ name: 'ready-for-agent' }], body: '' }]) },
+      { argv: createXL, body: '' },
     ])
     const repo = acmeRepo(path.join(root, 'repo'), gh.env)
     const wt = path.join(root, 'wt')
@@ -176,6 +179,7 @@ describe('feature init installed layout', () => {
     expect(preview.stdout).not.toContain('tracker: withheld')
     expect(preview.stdout).toContain('"contract":"write"')
     expect(preview.stdout).toContain('1 issue relabels skipped')
+    if (!hasXL) expect(preview.stdout).toContain('"labelColors":{"size:XL":"b60205"}')
     expect(existsSync(contract)).toBe(false)
     expect(readFileSync(stack, 'utf8')).toBe(before)
     expect(
@@ -208,9 +212,12 @@ describe('feature init installed layout', () => {
       gh
         .calls()
         .every((call) =>
-          [ARGV, labelRead, issueRead].some((allowed) => JSON.stringify(call) === JSON.stringify(allowed)),
+          [ARGV, labelRead, issueRead, ...(!hasXL ? [createXL] : [])].some(
+            (allowed) => JSON.stringify(call) === JSON.stringify(allowed),
+          ),
         ),
     ).toBe(true)
+    if (!hasXL) expect(gh.calls()).toContainEqual(createXL)
   })
 
   const triageRoots = [

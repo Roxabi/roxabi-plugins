@@ -221,7 +221,7 @@ test.each(['complete', 'middle-missing-coverage', 'root-missing-child-proof'] as
       graph: {
         ...final.observation.graph,
         nodes: final.observation.graph.nodes.map((node) =>
-          node.uw.target === middle.target ? { ...node, labels: ['size:F-lite'] } : node,
+          node.uw.target === middle.target ? { ...node, labels: ['size:M'] } : node,
         ),
       },
     }
@@ -354,7 +354,7 @@ test('holds inherited completion when the outer ancestor native tier changes', a
     graph: {
       ...final.observation.graph,
       nodes: final.observation.graph.nodes.map((node) =>
-        scopeKey(node.uw) === scopeKey(root) ? { ...node, labels: ['size:F-lite'] } : node,
+        scopeKey(node.uw) === scopeKey(root) ? { ...node, labels: ['size:M'] } : node,
       ),
     },
   }

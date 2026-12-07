@@ -4,7 +4,7 @@ import type { Scope } from './record-values.ts'
 import type { ReviewClassCatalogues } from './review-class-catalogue.ts'
 import { resolveSpecEffective, resolveSpecEffectiveForTerminalChildSuccession } from './spec-effective.ts'
 import type { TerminalChildSuccession } from './spec-effective-engagement.ts'
-import { projectNativeUwChildren } from './uw-child-admission.ts'
+import { projectNativeUwChildren, nativeUwTier as tier } from './uw-child-admission.ts'
 import type { UwCompletionAssessment } from './uw-completion-types.ts'
 import type { UwDiagnostic } from './uw-diagnostics.ts'
 import type { FramingMembership } from './uw-framing-hold.ts'
@@ -20,7 +20,8 @@ import {
   validateUwGraph,
 } from './uw-graph.ts'
 import type { SpecIdentityLedger } from './uw-identity.ts'
-import { type SpecSnapshot, type UwTier, validateSpecIds } from './uw-spec.ts'
+import { type SpecSnapshot, validateSpecIds } from './uw-spec.ts'
+import { effectiveTier } from './uw-spec-schema.ts'
 import type { AcceptedOwnSpec } from './workflow-accepted-spec-types.ts'
 import type { AcceptedChildCommitment } from './workflow-mandate-schema.ts'
 export type ProposedOwnSpecResult =
@@ -72,22 +73,6 @@ function diag(
     related: related === undefined ? [] : [{ kind: 'native', ...related }],
   }
 }
-function tier(node: UwNativeNode): { value: UwTier | null; diagnostics: UwDiagnostic[] } {
-  const labels = node.labels.filter((label) => label === 'size:S' || label === 'size:F-lite' || label === 'size:F-full')
-  return labels.length === 1
-    ? { value: labels[0].slice(5) as UwTier, diagnostics: [] }
-    : {
-        value: null,
-        diagnostics: [
-          diag(
-            node.uw,
-            labels.length ? 'tier-conflicting' : 'tier-missing',
-            'UW must have one native size tier',
-            'labels',
-          ),
-        ],
-      }
-}
 function framingDiagnostics(input: UwAdmissionInput, root: UwNativeNode | undefined): UwDiagnostic[] {
   const diagnostics: UwDiagnostic[] = []
   if (root === undefined) diagnostics.push(diag(input.uw, 'graph-incomplete', 'Selected UW is absent'))
@@ -96,7 +81,7 @@ function framingDiagnostics(input: UwAdmissionInput, root: UwNativeNode | undefi
     if (root.labels.some((label) => label.startsWith('size:')))
       diagnostics.push(diag(input.uw, 'wayfinder-has-tier', 'Wayfinder has a tier', 'labels'))
   } else {
-    diagnostics.push(...tier(root).diagnostics)
+    diagnostics.push(...tier(root, input.graph.nodes).diagnostics)
     if (unknownWayfinderLabels(root).length)
       diagnostics.push(diag(root.uw, 'wayfinder-unknown', 'Unknown wayfinder label', 'labels'))
   }
@@ -164,9 +149,9 @@ function transitionDiagnostics(
     (input.proposed.ok && input.accepted.value.snapshot.spec.version !== input.proposed.snapshot.spec.version)
   )
     diagnostics.push(diag(input.uw, 'material-change-pending', 'Own Spec changed'))
-  const nativeTier = tier(root)
+  const nativeTier = tier(root, input.graph.nodes)
   diagnostics.push(...nativeTier.diagnostics)
-  if (nativeTier.value !== null && nativeTier.value !== input.accepted.value.tier)
+  if (nativeTier.value !== null && nativeTier.value !== effectiveTier(input.accepted.value.tier))
     diagnostics.push(diag(input.uw, 'material-change-pending', 'Tier changed', 'labels'))
   diagnostics.push(...childConcordanceDiagnostics(input, root, nodes))
   return diagnostics
@@ -210,9 +195,9 @@ function acceptedChildDiagnostics(
   native: UwNativeNode,
 ): UwDiagnostic[] {
   const diagnostics: UwDiagnostic[] = []
-  const nativeTier = tier(native)
+  const nativeTier = tier(native, input.graph.nodes)
   diagnostics.push(...nativeTier.diagnostics)
-  if (nativeTier.value !== null && nativeTier.value !== child.tier)
+  if (nativeTier.value !== null && nativeTier.value !== effectiveTier(child.tier))
     diagnostics.push(
       diag(
         input.uw,
@@ -253,7 +238,6 @@ export const assessTerminalChildParentAdmission = (
   input: InitialUwAdmissionInput,
   succession: TerminalChildSuccession,
 ): UwAdmission => assess(input, succession)
-
 function assess(input: UwAdmissionInput, succession: TerminalChildSuccession | null): UwAdmission {
   const root = input.graph.nodes.find((node) => sameScope(node.uw, input.uw))
   const framed = framingDiagnostics(input, root)

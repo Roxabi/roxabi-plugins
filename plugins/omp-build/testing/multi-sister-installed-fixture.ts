@@ -103,7 +103,7 @@ export async function installedMultiSisterFixture(
     issues.set(41, {
       title: 'Parent',
       body: data.parent.body,
-      labels: ['size:F-lite'],
+      labels: ['size:M'],
       parent: null,
       blockers: [],
       state: 'OPEN',

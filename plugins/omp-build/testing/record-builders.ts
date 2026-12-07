@@ -99,7 +99,7 @@ function reviewRootPayload(
     input?: string | null
     slots?: ReviewAttempt['payload']['slots']
     policy?: Policy
-    tier?: 'S' | 'F-lite' | 'F-full'
+    tier?: 'S' | 'M' | 'L' | 'XL'
     replacement?: { rootAttemptId: string; dispositionId: string; grantId: string }
   },
   id: string,
@@ -140,7 +140,7 @@ export function reviewRoot(
     slots?: ReviewAttempt['payload']['slots']
     policy?: Policy
     subject?: ReviewSubject
-    tier?: 'S' | 'F-lite' | 'F-full'
+    tier?: 'S' | 'M' | 'L' | 'XL'
     inputSnapshot?: ReviewInputSnapshot
     replacement?: {
       rootAttemptId: string

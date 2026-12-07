@@ -38,7 +38,7 @@ function tier(
   uw: Scope,
   labels: readonly string[],
 ): CurrentOwnSpecFactsResult<CurrentOwnSpecFacts['currentSpec']['tier']> {
-  const values = labels.filter((label) => label === 'size:S' || label === 'size:F-lite' || label === 'size:F-full')
+  const values = labels.filter((label) => ['size:S', 'size:M', 'size:L', 'size:XL'].includes(label))
   if (values.length !== 1)
     return {
       ok: false,
@@ -50,7 +50,7 @@ function tier(
         ),
       ],
     }
-  return { ok: true, value: values[0] === 'size:S' ? 'S' : values[0] === 'size:F-lite' ? 'F-lite' : 'F-full' }
+  return { ok: true, value: values[0].slice(5) as CurrentOwnSpecFacts['currentSpec']['tier'] }
 }
 
 function allocationRefs(

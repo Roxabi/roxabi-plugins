@@ -17,7 +17,7 @@ import {
   slotSchema,
 } from './record-values.ts'
 import { causeSchema, finalFindingSchema } from './review-cause-schema.ts'
-import { ownSpecRefSchema } from './uw-spec-schema.ts'
+import { ownSpecRefSchema, storedUwTierSchema } from './uw-spec-schema.ts'
 
 export * from './review-cause-schema.ts'
 export const observedCommentSchema = z.strictObject({
@@ -80,7 +80,7 @@ const initialPullRequestInventorySchema = z
     slots: z.array(slotSchema),
     stage: z.literal('initial'),
     purpose: z.literal('review'),
-    tier: z.enum(['S', 'F-lite', 'F-full']),
+    tier: storedUwTierSchema,
     allocation: jsonSchema,
     policy: policySchema,
     subject: z.strictObject({ kind: z.literal('pull-request') }),

@@ -1,13 +1,13 @@
 import { canonicalValueDigest } from './canonical-value.ts'
 import type { UwCompletionObservation } from './uw-completion-types.ts'
 import { scopeKey } from './uw-graph.ts'
-import type { Spec, UwTier } from './uw-spec-schema.ts'
+import type { Spec, StoredUwTier } from './uw-spec-schema.ts'
 import type { AcceptedChildCommitment, ParentCoverage } from './workflow-mandate-schema.ts'
 
 /** Approved own state; inherited authority is checked separately against the sealed ancestor vector. */
 export function framingAcceptedStateDigest(input: {
   spec: Spec
-  tier: UwTier
+  tier: StoredUwTier
   children: readonly AcceptedChildCommitment[]
   coverage: ParentCoverage | null
 }): string {

@@ -1,5 +1,6 @@
 import { parseSpecBody } from '../adapters/github-native/uw-spec-parser.ts'
 import type { UwNativeNode } from './uw-graph.ts'
+import { effectiveTier } from './uw-spec-schema.ts'
 import type { AcceptedOwnSpec } from './workflow-accepted-spec-types.ts'
 
 export function currentOwnSpecProblem(
@@ -16,7 +17,7 @@ export function currentOwnSpecProblem(
   for (const label of node.labels) {
     if (label.startsWith('size:')) {
       tiers++
-      if (label === `size:${accepted.tier}`) matching = true
+      if (label === `size:${effectiveTier(accepted.tier)}`) matching = true
     }
   }
   return tiers === 1 && matching ? null : 'tier-changed'

@@ -26,7 +26,7 @@ function nativeSnapshot(scope: typeof SCOPE, body: string) {
   if (parsed.status !== 'conformant') throw new Error('Expected a conformant declared Spec')
   return parsed.snapshot
 }
-async function parentEvidence(child: DecodedHistory, parent: DecodedHistory, childBody: string, tier: 'S' | 'F-lite') {
+async function parentEvidence(child: DecodedHistory, parent: DecodedHistory, childBody: string, tier: 'S' | 'M') {
   const causal = await observeFixtureNativeWorld({
     root: PARENT,
     nodes: [
@@ -108,9 +108,7 @@ describe('material parent authority', () => {
       proposedAssessmentState(initial, {
         body: parentBody,
         content: parentContent,
-        children: [
-          { scope: PARENT, snapshot: childC2Snapshot, specVersion: childC2Snapshot.spec.version, tier: 'F-lite' },
-        ],
+        children: [{ scope: PARENT, snapshot: childC2Snapshot, specVersion: childC2Snapshot.spec.version, tier: 'M' }],
       }),
       'material',
       [history([parent]), history([], PARENT)],
@@ -175,9 +173,9 @@ describe('material parent authority', () => {
     const childC2 = proposedAssessmentState(childInitial, {
       body: childC2Body,
       content: childC2Content,
-      tier: 'F-lite',
+      tier: 'M',
     })
-    const childEvidence = await parentEvidence(childHistory, changedParentHistory, childC2Body, 'F-lite')
+    const childEvidence = await parentEvidence(childHistory, changedParentHistory, childC2Body, 'M')
     expect(resolveOwnSpecAuthority(childHistory, [changedParentHistory], childEvidence.causal).ok).toBe(true)
     const childAssessment = assessFixture(childWithParent, 'child-c2-assessment', childInitial, childC2, 'material', [
       childHistory,
@@ -192,7 +190,7 @@ describe('material parent authority', () => {
       selectApplicableMandate(
         acceptedChildHistory,
         [changedParentHistory],
-        (await parentEvidence(acceptedChildHistory, changedParentHistory, childC2Body, 'F-lite')).causal,
+        (await parentEvidence(acceptedChildHistory, changedParentHistory, childC2Body, 'M')).causal,
       ),
     ).toMatchObject({ status: 'applicable', mandate: { recordId: childWithParent.recordId } })
     const parentHistory = history(

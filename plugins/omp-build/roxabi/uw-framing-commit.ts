@@ -1,4 +1,4 @@
-import { canonicalValueDigest, isWayfinder, sameScope, scopeKey } from '../dist/contracts.js'
+import { canonicalValueDigest, effectiveTier, isWayfinder, sameScope, scopeKey } from '../dist/contracts.js'
 import type { ExternalRecordRef } from '../engine/record-references.ts'
 import type { Scope } from '../engine/record-values.ts'
 import type { UwDiagnostic, UwResult } from '../engine/uw-diagnostics.ts'
@@ -40,7 +40,13 @@ function memberResult(ctx: ResultContext, planned: Planned, bound: BoundMember, 
   )
     return ctx.fail('framing-result-drift', 'A member Spec differs from the approved allocation')
   const tiers = node?.labels.filter((label) => label.startsWith('size:')) ?? []
-  if (!node || isWayfinder(node) || planned.tier === null || tiers.length !== 1 || tiers[0] !== `size:${planned.tier}`)
+  if (
+    !node ||
+    isWayfinder(node) ||
+    planned.tier === null ||
+    tiers.length !== 1 ||
+    tiers[0] !== `size:${effectiveTier(planned.tier)}`
+  )
     return ctx.fail('framing-result-drift', 'A member tier differs from the approved tier')
   return { ok: true, value: { ...base, snapshot: read.parsed.snapshot, tier: planned.tier } }
 }

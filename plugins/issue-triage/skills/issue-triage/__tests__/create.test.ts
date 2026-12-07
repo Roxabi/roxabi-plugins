@@ -68,7 +68,7 @@ describe('issue-triage/create > basic creation', () => {
 
   it('syncs size label on creation', async () => {
     await createIssue(['--title', 'Test', '--size', 'M'])
-    expect(mockSyncSizeLabel).toHaveBeenCalledWith(99, 'F-lite', 'Test/test-repo')
+    expect(mockSyncSizeLabel).toHaveBeenCalledWith(99, 'M', 'Test/test-repo')
   })
 
   it('syncs priority label on creation', async () => {
@@ -446,7 +446,7 @@ describe('issue-triage/create > priority label sync', () => {
 
   it('syncs size label when --size is provided', async () => {
     await createIssue(['--title', 'Test', '--size', 'M'])
-    expect(mockSyncSizeLabel).toHaveBeenCalledWith(99, 'F-lite', 'Test/test-repo')
+    expect(mockSyncSizeLabel).toHaveBeenCalledWith(99, 'M', 'Test/test-repo')
   })
 
   it('syncs status label when --status is provided', async () => {

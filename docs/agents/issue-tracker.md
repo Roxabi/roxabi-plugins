@@ -39,7 +39,7 @@ or `Skill("issue-triage:issue-triage")`); it accepts cross-repo refs
 | Children | `--add-child "#N,#M"` |
 | Blocked by | `--blocked-by "#N"` |
 | Blocks | `--blocks "#N"` |
-| Tier | `--size S` \| `F-lite` \| `F-full` |
+| Tier | `--size S` \| `M` \| `L` \| `XL` |
 | Priority | `--priority Urgent` \| `High` \| `Medium` \| `Low` (also `P0`–`P3` and the label spelling `P3-low`) |
 | Type | `--type feat` \| `fix` \| `docs` \| `test` \| `chore` \| `ci` \| `perf` \| `epic` \| `research` \| `refactor` |
 | Change an existing issue | `set <number> <same flags>` |
@@ -50,9 +50,16 @@ for anything carrying a relation or a tier.
 
 ### Tier is mandatory
 
-Every issue carries a `size:` label: `size:S`, `size:F-lite`, or `size:F-full`.
-The label sets the UW tier and its review evidence requirements, not the number
-or names of agents. The omp-build session chooses agents for the change.
+Every issue carries exactly one `size:` label. No label → M, stated aloud.
+
+| Tier | κ | Delivery and review budget |
+|---|---|---|
+| S | 1–3 | No SC→Test matrix or decision brief; one independent reviewer, one round maximum. |
+| M | 4–6 | SC→Test matrix in PR; native `/feature` writes a decision brief. One independent reviewer, two rounds maximum. |
+| L | 7 | As M; one independent reviewer plus one targeted reviewer per affected risk axis; three rounds maximum. |
+| XL | 8–10 | Never implemented. Split into ≤L children with `create --parent "#N"` before a branch or worktree; XL remains the parent. |
+
+Review begins on the draft PR head, against acceptance criteria. One round is a full review and its corrections. The same reviewers then check only the delta and each blocker; a closing check is a new round only if a blocker remains or is introduced. A witness test is written only for a blocking finding possible in normal use. The counter belongs to the PR; at the bound the operator chooses redesign, split, abandon, or an explicitly recorded risk exception. R-advisor, elon and R-architect run only on explicit operator request.
 
 The tier is derived from the body by the κ rubric in the `issue-triage` skill
 (files · risk · architecture · unknowns · domains), so **a body edit that
@@ -139,7 +146,7 @@ Area: `dev-core` `marketplace` `forge` `backend` `frontend` `api` `infra`
 issue · `dependencies` `javascript` `github_actions`: Dependabot PR labels;
 `dependencies` is also the dedup key of dependency-audit's "audit failed" issue —
 never remove either label from the workflow's issues)
-Tier: `size:S` `size:F-lite` `size:F-full` · `epic`
+Tier: `size:S` `size:M` `size:L` `size:XL` · `epic`
 Priority: `P0-critical` `P1-high` `P2-medium` `P3-low` (legacy `priority:P2`,
 `priority:P3`, `priority: low` exist; prefer the `PN-` form; meaning: [Priority](#priority))
 Pipeline: `reviewed` (arms GitHub native auto-merge; the `PR_Main` checks still gate the merge) · `autorelease: pending` /
@@ -150,8 +157,9 @@ Tracker vocabulary (what `issue-triage init` creates when missing; it never reco
 | Label | Colour |
 |---|---|
 | `size:S` | bfd4f2 |
-| `size:F-lite` | fbca04 |
-| `size:F-full` | d93f0b |
+| `size:M` | fbca04 |
+| `size:L` | d93f0b |
+| `size:XL` | b60205 |
 | `P0-critical` | b60205 |
 | `P1-high` | d93f0b |
 | `P2-medium` | fbca04 |

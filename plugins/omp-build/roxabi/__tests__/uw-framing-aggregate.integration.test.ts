@@ -11,11 +11,14 @@ import { specDigest } from '../../engine/record-digests.ts'
 import type { CanonicalRecord } from '../../engine/record-schema.ts'
 import { readFramingMembership } from '../../engine/uw-framing-membership.ts'
 import { reconstructFramingRegistry } from '../../engine/uw-framing-registry.ts'
-import type { FramingAggregateInput } from '../../engine/uw-framing-schema.ts'
+import { type FramingAggregateInput, framingAggregateInputSchema } from '../../engine/uw-framing-schema.ts'
 import { prepareSpecAllocation, resolveSpecIdentityLedger } from '../../engine/uw-identity.ts'
 import { buildFramingSpecIdentity } from '../../engine/uw-identity-events.ts'
+import { effectiveTier } from '../../engine/uw-spec-schema.ts'
 import { fixture, UW } from '../../testing/uw-operations-fixture.ts'
 import { readFixtureUw } from '../../testing/uw-operations-fixture-read.ts'
+import { planMember } from '../uw-framing-member-plan.ts'
+import { planFraming } from '../uw-framing-plan.ts'
 import { buildFramingSourceBinding, isPreparedFramingProposal, prepareFraming } from '../uw-framing-prepare.ts'
 
 const repository = 'acme/example'
@@ -104,6 +107,59 @@ const ports = {
     throw new Error('Unexpected existing issue read')
   },
 }
+test('refuses to frame an XL leaf', async () => {
+  const input = aggregate()
+  const member = input.members[0]
+  if (member.kind !== 'uw') throw new Error('Wrong fixture')
+  member.tierOverride = { tier: 'XL', reason: 'Too large for one issue' }
+  const result = await prepareFraming(input, invocation(input.source), ports)
+  expect(result.ok).toBe(false)
+  if (!result.ok)
+    expect(result.diagnostics).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: 'tier-xl-leaf', message: expect.stringContaining('≤L') }),
+      ]),
+    )
+})
+
+test('a planned Wayfinder does not make an XL member deliverable', async () => {
+  const input = aggregate()
+  const member = input.members[0]
+  if (member.kind !== 'uw') throw new Error('Wrong fixture')
+  member.tierOverride = { tier: 'XL', reason: 'Too large for one issue' }
+  input.members.push({
+    kind: 'wayfinder',
+    slot: { kind: 'new', key: 'research', repository },
+    title: 'Research',
+    body: 'Investigate',
+    label: 'wayfinder:research',
+  })
+  input.edges.push({ kind: 'parent-child', parent: 'root', child: 'research' })
+  const result = await planMember(input, 0, member, new Map(), ports, repository)
+  expect(result).toMatchObject({ ok: false, diagnostics: [{ code: 'tier-xl-leaf' }] })
+})
+
+test('an observed Wayfinder does not make an XL member deliverable', async () => {
+  const fixtureState = fixture()
+  fixtureState.state.children = [{ repository: UW.repository, number: 43 }]
+  const read = readFixtureUw(fixtureState.state)
+  const child = read.graph.nodes[1]
+  read.graph.nodes = [read.graph.nodes[0], { ...child, labels: ['wayfinder:research'] }]
+  const input = aggregate()
+  const member = input.members[0]
+  if (member.kind !== 'uw') throw new Error('Wrong fixture')
+  member.tierOverride = { tier: 'XL', reason: 'Too large for one issue' }
+  member.slot = {
+    kind: 'existing',
+    key: 'root',
+    uw: UW,
+    sourceBodySha256: read.graph.nodes[0].raw.bodySha256,
+    selection: { kind: 'command', reference: '#42' },
+    observed: { nativeParent: null, children: [child.uw], blockers: [] },
+  }
+  const result = await planMember(input, 0, member, new Map([['root', read]]), ports, repository)
+  expect(result).toMatchObject({ ok: false, diagnostics: [{ code: 'tier-xl-leaf' }] })
+})
 
 test('prepares one original aggregate with engine allocated identities and refuses a changed source', async () => {
   const input = aggregate()
@@ -313,6 +369,46 @@ test('encoded aggregate claims remain held until result and reject conflicting r
       throw new Error(`Unreadable native fixture: ${JSON.stringify(decoded)}`)
     return decoded
   }
+  const preparedProposal = prepared.value.proposal
+  function verifyHistoricalRegistry() {
+    if (intent.kind !== 'framing-receipt' || intent.payload.phase !== 'intent') throw new Error('Expected intent')
+    for (const [legacy, expected] of [
+      ['F-lite', 'M'],
+      ['F-full', 'L'],
+    ] as const) {
+      const proposal = structuredClone(preparedProposal)
+      const legacyMember = proposal.members[0]
+      legacyMember.tier = legacy
+      const legacyInput = proposal.input.members[0]
+      if (legacyInput.kind !== 'uw') throw new Error('Expected UW input')
+      legacyInput.tierOverride = { tier: legacy, reason: 'Historical tier' }
+      expect(framingAggregateInputSchema.safeParse(proposal.input).success).toBe(false)
+      const { memberDigest: _digest, ...sealedMember } = legacyMember
+      legacyMember.memberDigest = canonicalValueDigest(sealedMember)
+      const proposalDigest = canonicalValueDigest(proposal)
+      const historical: CanonicalRecord = {
+        ...intent,
+        payload: {
+          ...intent.payload,
+          proposal,
+          proposalDigest,
+          confirmation: { ...confirmation, proposalDigest },
+        },
+      }
+      const decoded = decode([historical])
+      const registry = reconstructFramingRegistry(decoded, intentRef)
+      expect(registry.ok).toBe(true)
+      if (!registry.ok) throw new Error('Historical sealed registry was rejected')
+      const storedTier = registry.value.proposal.members[0].tier
+      expect(storedTier).toBe(legacy)
+      if (storedTier === null) throw new Error('Expected historical tier')
+      expect(effectiveTier(storedTier)).toBe(expected)
+      expect(planFraming(registry.value.proposal, new Map()).steps).toContainEqual(
+        expect.objectContaining({ kind: 'labels', add: [`size:${expected}`] }),
+      )
+    }
+  }
+  verifyHistoricalRegistry()
   const history = decode([intent, claim])
   const graph = { ...readFixtureUw(fixture().state).graph, root }
   expect(
