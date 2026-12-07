@@ -133,4 +133,4 @@ The lifetime suite starts real child processes, checks that owned descendants st
 
 ## License
 
-MIT
+AGPL-3.0
