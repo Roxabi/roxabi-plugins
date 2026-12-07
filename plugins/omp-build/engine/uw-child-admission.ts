@@ -10,11 +10,41 @@ import {
   type UwSemanticNode,
   unknownWayfinderLabels,
 } from './uw-graph.ts'
+import type { UwTier } from './uw-spec.ts'
 import type { AcceptedChildCommitment } from './workflow-mandate-schema.ts'
 
 export type NativeUwChildrenProjection =
   | { ok: true; value: readonly UwNativeNode[] }
   | { ok: false; diagnostics: readonly UwDiagnostic[] }
+
+export function nativeUwTier(
+  node: UwNativeNode,
+  nodes: readonly UwNativeNode[],
+): {
+  value: UwTier | null
+  diagnostics: UwDiagnostic[]
+} {
+  const labels = node.labels.filter((label) => ['size:S', 'size:M', 'size:L', 'size:XL'].includes(label))
+  const leaf =
+    labels.length === 1 &&
+    labels[0] === 'size:XL' &&
+    !node.children.some((child) =>
+      nodes.some(
+        (candidate) =>
+          sameScope(candidate.uw, child) && !isWayfinder(candidate) && !unknownWayfinderLabels(candidate).length,
+      ),
+    )
+  const code =
+    labels.length === 1 ? (leaf ? 'tier-xl-leaf' : null) : labels.length ? 'tier-conflicting' : 'tier-missing'
+  const message = code === 'tier-xl-leaf' ? 'Split XL into ≤L children' : 'UW must have one native size tier'
+  return {
+    value: labels.length === 1 ? (labels[0].slice(5) as UwTier) : null,
+    diagnostics:
+      code === null
+        ? []
+        : [{ code, message, location: { kind: 'native', uw: node.uw, connection: 'labels' }, related: [] }],
+  }
+}
 
 function diag(
   uw: Scope,

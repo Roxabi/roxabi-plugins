@@ -353,10 +353,22 @@ export async function buildPlan(
   const mismatches: string[] = []
   for (const row of parsed.labels) {
     const match = defined.find((name) => sameLabel(name, row.name))
-    if (!match) createLabels.push(row.name)
-    else if (match !== row.name) mismatches.push(`${row.name}: repo has ${match}`)
+    if (!match && !migrateLabel(row.name).add?.startsWith('size:')) createLabels.push(row.name)
+    else if (match && match !== row.name) mismatches.push(`${row.name}: repo has ${match}`)
   }
   const relabels = planRelabels(issues)
+  if (!otherRepo && parsed.source !== 'none') {
+    for (const { add } of relabels) {
+      for (const name of add) {
+        if (
+          ['size:S', 'size:M', 'size:L', 'size:XL'].includes(name) &&
+          !defined.some((label) => sameLabel(label, name)) &&
+          !createLabels.some((label) => sameLabel(label, name))
+        )
+          createLabels.push(name)
+      }
+    }
+  }
   const refused: string[] = []
   if (otherRepo) {
     refused.push(`init: --repo ${repo} is not the local repo ${cwdRepo}; refusing without an explicit vocabulary`)
@@ -367,6 +379,14 @@ export async function buildPlan(
     refused.push(`${name}: not in contract vocabulary, not on repo`)
   }
   const labelColors = Object.fromEntries(parsed.labels.map((row) => [row.name, row.color]))
+  const tierColors: Record<string, string> = {
+    'size:S': 'bfd4f2',
+    'size:M': 'fbca04',
+    'size:L': 'd93f0b',
+    'size:XL': 'b60205',
+  }
+  for (const name of createLabels)
+    if (name.startsWith('size:') && !labelColors[name]) labelColors[name] = tierColors[name]
   const contractText = renderContract(repo, [...defined, ...createLabels].sort())
   return {
     issues,

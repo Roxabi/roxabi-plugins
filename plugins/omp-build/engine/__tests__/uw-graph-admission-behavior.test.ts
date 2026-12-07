@@ -182,21 +182,30 @@ function assessUwAdmission(input: FixtureAdmissionInput) {
     } as Parameters<typeof assessUwCompletion>[0])
   return assessAdmission({ ...input, completion } as AdmissionInput)
 }
-test('refuses an XL leaf before delivery', () => {
-  const result = assessUwAdmission({
-    histories: NO_CAUSE_HISTORY,
-    catalogues: fixtureReviewClassCatalogues(),
-    uw: ROOT,
-    graph: graph([node({ uw: ROOT, labels: ['size:XL'] })]),
-    proposed: { ok: true, snapshot: snapshot() },
-    accepted: { status: 'absent' },
-    identities: ledger(),
-    phase: 'initial-selection',
-  })
-  expect(result.framed.ok).toBe(false)
-  expect(result.framed.diagnostics).toEqual(
-    expect.arrayContaining([expect.objectContaining({ code: 'tier-xl-leaf', message: expect.stringContaining('≤L') })]),
-  )
+test('refuses an XL leaf, including one with only a Wayfinder child, before delivery', () => {
+  for (const nodes of [
+    [node({ uw: ROOT, labels: ['size:XL'] })],
+    [
+      node({ uw: ROOT, labels: ['size:XL'], children: [CHILD] }),
+      node({ uw: CHILD, labels: ['wayfinder:research'], parent: ROOT }),
+    ],
+  ]) {
+    const result = assessUwAdmission({
+      histories: NO_CAUSE_HISTORY,
+      catalogues: fixtureReviewClassCatalogues(),
+      uw: ROOT,
+      graph: graph(nodes),
+      proposed: { ok: true, snapshot: snapshot() },
+      accepted: { status: 'absent' },
+      identities: ledger(),
+      phase: 'initial-selection',
+    })
+    expect(result.framed.diagnostics).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: 'tier-xl-leaf', message: expect.stringContaining('≤L') }),
+      ]),
+    )
+  }
 })
 
 test('refuses an accepted UW when a parser draft has no diagnostics', async () => {

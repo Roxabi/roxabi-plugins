@@ -16,6 +16,7 @@ import { prepareSpecAllocation, resolveSpecIdentityLedger } from '../../engine/u
 import { buildFramingSpecIdentity } from '../../engine/uw-identity-events.ts'
 import { fixture, UW } from '../../testing/uw-operations-fixture.ts'
 import { readFixtureUw } from '../../testing/uw-operations-fixture-read.ts'
+import { planMember } from '../uw-framing-member-plan.ts'
 import { buildFramingSourceBinding, isPreparedFramingProposal, prepareFraming } from '../uw-framing-prepare.ts'
 
 const repository = 'acme/example'
@@ -117,6 +118,45 @@ test('refuses to frame an XL leaf', async () => {
         expect.objectContaining({ code: 'tier-xl-leaf', message: expect.stringContaining('≤L') }),
       ]),
     )
+})
+
+test('a planned Wayfinder does not make an XL member deliverable', async () => {
+  const input = aggregate()
+  const member = input.members[0]
+  if (member.kind !== 'uw') throw new Error('Wrong fixture')
+  member.tierOverride = { tier: 'XL', reason: 'Too large for one issue' }
+  input.members.push({
+    kind: 'wayfinder',
+    slot: { kind: 'new', key: 'research', repository },
+    title: 'Research',
+    body: 'Investigate',
+    label: 'wayfinder:research',
+  })
+  input.edges.push({ kind: 'parent-child', parent: 'root', child: 'research' })
+  const result = await planMember(input, 0, member, new Map(), ports, repository)
+  expect(result).toMatchObject({ ok: false, diagnostics: [{ code: 'tier-xl-leaf' }] })
+})
+
+test('an observed Wayfinder does not make an XL member deliverable', async () => {
+  const fixtureState = fixture()
+  fixtureState.state.children = [{ repository: UW.repository, number: 43 }]
+  const read = readFixtureUw(fixtureState.state)
+  const child = read.graph.nodes[1]
+  read.graph.nodes = [read.graph.nodes[0], { ...child, labels: ['wayfinder:research'] }]
+  const input = aggregate()
+  const member = input.members[0]
+  if (member.kind !== 'uw') throw new Error('Wrong fixture')
+  member.tierOverride = { tier: 'XL', reason: 'Too large for one issue' }
+  member.slot = {
+    kind: 'existing',
+    key: 'root',
+    uw: UW,
+    sourceBodySha256: read.graph.nodes[0].raw.bodySha256,
+    selection: { kind: 'command', reference: '#42' },
+    observed: { nativeParent: null, children: [child.uw], blockers: [] },
+  }
+  const result = await planMember(input, 0, member, new Map([['root', read]]), ports, repository)
+  expect(result).toMatchObject({ ok: false, diagnostics: [{ code: 'tier-xl-leaf' }] })
 })
 
 test('prepares one original aggregate with engine allocated identities and refuses a changed source', async () => {

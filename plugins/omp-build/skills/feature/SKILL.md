@@ -47,6 +47,7 @@ A current review is the latest review evidence comment by a writer (see [../dev-
 ## Land and finish
 
 - Observe required checks, including `review` and CI, on the exact current head. If pending, wait read-only for a bounded time. Immediately before calling `land`, re-read the open PR's head/base, its latest review and the bound issue's `size:` label (`gh issue view <N> --repo <owner/repo> --json labels`). Land only when that review approves this head/base, names the snapshot digest, names on its `Tier:` line the tier of the issue's single `size:` label, its published verdict points to that review comment, and required checks are green. If the review digest is missing or differs from the snapshot, or its tier is missing or differs from the label, run composed `/dev-review` again; never land on a mismatch. Pass `--spec <digest>` from that approving review's header, not an independently computed digest. If `land` refuses with `spec-changed`, stop and tell the operator to rerun `/feature` to obtain a new Accepted Spec snapshot and review it. The protected base is the merge lock; never bypass it or arm auto-merge. No verdict lock → stop for the operator.
+- When reading a historical review comment, interpret `Tier: F-lite` as M and `Tier: F-full` as L for the comparison before `land`.
 - Once the bound PR is observed merged, call `finish` and report its URL, merge commit and confirmed UW completion. Offer `/cleanup` and, only for `release.model: staging-train`, `/promote`; leave both to the operator.
 
 ## Delivery CLI

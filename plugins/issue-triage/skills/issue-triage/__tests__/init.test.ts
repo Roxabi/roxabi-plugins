@@ -411,6 +411,44 @@ describe('parseContractLabels', () => {
 })
 
 describe('init keeps an authored contract', () => {
+  it('creates canonical targets before relabelling a repository with an old tier contract', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const ensured: { name: string; color?: string }[] = []
+    const updated: unknown[] = []
+    const contract =
+      '| Label | Colour |\n|---|---|\n| `size:S` | `bfd4f2` |\n| `size:F-lite` | `fbca04` |\n| `size:F-full` | `d93f0b` |\n'
+    const plan = await approvedInit(['--repo', 'Acme/app'], {
+      cwdRepo: 'Acme/app',
+      listLabelNames: async () => ['size:S', 'size:F-lite', 'size:F-full'],
+      listIssueLabelSets: async () => [
+        { number: 1, labels: ['size:F-lite'], body: '' },
+        { number: 2, labels: ['size:F-full'], body: '' },
+      ],
+      ensureLabel: async (name, _repo, color) => {
+        ensured.push({ name, color })
+        return 'created'
+      },
+      updateLabels: async (...args) => {
+        updated.push(args)
+      },
+      readContract: () => contract,
+      writeContract: () => {
+        throw new Error('authored contract must not be written')
+      },
+    })
+    expect(plan.refused).toEqual([])
+    expect(ensured).toEqual([
+      { name: 'size:M', color: 'fbca04' },
+      { name: 'size:L', color: 'd93f0b' },
+    ])
+    expect(updated).toHaveLength(2)
+    expect(plan.relabels).toEqual([
+      { number: 1, add: ['size:M'], remove: ['size:F-lite'] },
+      { number: 2, add: ['size:L'], remove: ['size:F-full'] },
+    ])
+    vi.restoreAllMocks()
+  })
+
   it('dry-run prints contract: keep-existing and calls no writer', async () => {
     const logs: string[] = []
     vi.spyOn(console, 'log').mockImplementation((line?: unknown) => {

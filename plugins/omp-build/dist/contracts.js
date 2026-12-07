@@ -14602,6 +14602,16 @@ function synthesisInputs(source, inventory, context) {
 }
 
 // plugins/omp-build/engine/uw-child-admission.ts
+function nativeUwTier(node, nodes) {
+  const labels = node.labels.filter((label) => ["size:S", "size:M", "size:L", "size:XL"].includes(label));
+  const leaf = labels.length === 1 && labels[0] === "size:XL" && !node.children.some((child) => nodes.some((candidate) => sameScope(candidate.uw, child) && !isWayfinder(candidate) && !unknownWayfinderLabels(candidate).length));
+  const code = labels.length === 1 ? leaf ? "tier-xl-leaf" : null : labels.length ? "tier-conflicting" : "tier-missing";
+  const message = code === "tier-xl-leaf" ? "Split XL into ≤L children" : "UW must have one native size tier";
+  return {
+    value: labels.length === 1 ? labels[0].slice(5) : null,
+    diagnostics: code === null ? [] : [{ code, message, location: { kind: "native", uw: node.uw, connection: "labels" }, related: [] }]
+  };
+}
 function diag2(uw, code, message, connection, related) {
   return {
     code,
@@ -22949,6 +22959,18 @@ function buildRecord(draft, contextInputs = []) {
 }
 
 // plugins/omp-build/engine/history-framing.ts
+function normalizedWireValue(raw, parsed) {
+  if (raw === "F-lite" && parsed === "M" || raw === "F-full" && parsed === "L")
+    return parsed;
+  if (Array.isArray(raw) && Array.isArray(parsed))
+    return raw.map((value, index) => normalizedWireValue(value, parsed[index]));
+  if (raw !== null && parsed !== null && typeof raw === "object" && typeof parsed === "object")
+    return Object.fromEntries(Object.entries(raw).map(([key, value]) => [
+      key,
+      normalizedWireValue(value, parsed[key])
+    ]));
+  return raw;
+}
 function frameFrom(comment) {
   if (!comment.body.startsWith(WIRE_PREFIX))
     return null;
@@ -23095,7 +23117,7 @@ function decodeParts(scope, expectedAuthor, stopAuthor, operationId, frames) {
       diagnostic2("native-author-mismatch", `Operation ${operationId} has a wrong or inconsistent native writer`)
     ]) : invalid5(operationId, first, "invalid", parts, parsed.diagnostics);
   }
-  if (JSON.stringify(parsed.value) !== text) {
+  if (JSON.stringify(raw) !== text || JSON.stringify(normalizedWireValue(raw, parsed.value)) !== JSON.stringify(parsed.value)) {
     return invalid5(operationId, first, "invalid", parts, [diagnostic2("non-canonical-json", `Operation ${operationId} data is not canonical JSON`)], parsed.value.kind);
   }
   if (author === null || !nativeAuthorMatches(author, expectedAuthor, stopAuthor, parsed.value.kind, frames)) {
@@ -29048,17 +29070,6 @@ function diag3(uw, code, message, connection = "state", related) {
     related: related === undefined ? [] : [{ kind: "native", ...related }]
   };
 }
-function tier(node) {
-  const labels = node.labels.filter((label) => ["size:S", "size:M", "size:L", "size:XL"].includes(label));
-  if (labels.length === 1 && labels[0] === "size:XL" && node.children.length === 0)
-    return { value: "XL", diagnostics: [diag3(node.uw, "tier-xl-leaf", "Split XL into ≤L children", "labels")] };
-  return labels.length === 1 ? { value: labels[0].slice(5), diagnostics: [] } : {
-    value: null,
-    diagnostics: [
-      diag3(node.uw, labels.length ? "tier-conflicting" : "tier-missing", "UW must have one native size tier", "labels")
-    ]
-  };
-}
 function framingDiagnostics(input, root) {
   const diagnostics = [];
   if (root === undefined)
@@ -29068,7 +29079,7 @@ function framingDiagnostics(input, root) {
     if (root.labels.some((label) => label.startsWith("size:")))
       diagnostics.push(diag3(input.uw, "wayfinder-has-tier", "Wayfinder has a tier", "labels"));
   } else {
-    diagnostics.push(...tier(root).diagnostics);
+    diagnostics.push(...nativeUwTier(root, input.graph.nodes).diagnostics);
     if (unknownWayfinderLabels(root).length)
       diagnostics.push(diag3(root.uw, "wayfinder-unknown", "Unknown wayfinder label", "labels"));
   }
@@ -29121,7 +29132,7 @@ function transitionDiagnostics(input, root, nodes) {
   const diagnostics = [];
   if (!sameScope(input.accepted.value.ref.uw, input.uw) || input.proposed.ok && input.accepted.value.snapshot.spec.version !== input.proposed.snapshot.spec.version)
     diagnostics.push(diag3(input.uw, "material-change-pending", "Own Spec changed"));
-  const nativeTier = tier(root);
+  const nativeTier = nativeUwTier(root, input.graph.nodes);
   diagnostics.push(...nativeTier.diagnostics);
   if (nativeTier.value !== null && nativeTier.value !== input.accepted.value.tier)
     diagnostics.push(diag3(input.uw, "material-change-pending", "Tier changed", "labels"));
@@ -29151,7 +29162,7 @@ function childConcordanceDiagnostics(input, root, nodes) {
 }
 function acceptedChildDiagnostics(projection, input, child, native) {
   const diagnostics = [];
-  const nativeTier = tier(native);
+  const nativeTier = nativeUwTier(native, input.graph.nodes);
   diagnostics.push(...nativeTier.diagnostics);
   if (nativeTier.value !== null && nativeTier.value !== child.tier)
     diagnostics.push(diag3(input.uw, "material-change-pending", `Accepted child ${child.scope.target} tier drifted from ${child.tier} to ${nativeTier.value}`, "labels", { uw: child.scope, connection: "labels" }));

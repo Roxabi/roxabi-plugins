@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import { decodeHistory, encodeRecord } from '../../adapters/github/history-codec.ts'
+import { encodeParts } from '../../adapters/github/history-encoder.ts'
 import { fixtureReviewClassCatalogues } from '../../testing/action-input-fixtures.ts'
 import { nativeCorrectionRecords } from '../../testing/native-correction-records.ts'
 import { encodedAdmissionReviewGraph } from '../../testing/record-admission.ts'
@@ -87,6 +88,27 @@ function conflictingRequestFrames(request: ReturnType<typeof correctionRequest>,
     }),
   )
 }
+
+test.each([
+  ['F-lite', 'M'],
+  ['F-full', 'L'],
+] as const)('decodes canonical historical wire tier %s as %s', (legacy, expected) => {
+  const mandate = roxabiWorkflowFixtures().featureMandate(TEST_SCOPE)
+  if (mandate.kind !== 'mandate' || mandate.payload.role !== 'feature') throw new Error('Expected feature mandate')
+  const historical = { ...mandate, payload: { ...mandate.payload, tier: legacy } } as unknown as typeof mandate
+  const encoded = encodeParts(historical, '', 65_536)
+  if (!encoded.ok) throw new Error('Cannot encode historical fixture')
+  const comments = encoded.value.map((body, index) =>
+    observedComment({ body, locator: `legacy-${index}`, nativeId: `${index + 1}` }),
+  )
+  const decoded = decodeHistory(correctionHistorySource(comments))
+  expect(decoded.operations).toEqual([
+    expect.objectContaining({
+      status: 'complete',
+      record: expect.objectContaining({ payload: expect.objectContaining({ tier: expected }) }),
+    }),
+  ])
+})
 
 describe('immutable admission facts', () => {
   test('refuses a cross-root review, a mismatched input, and a substituted observed review', () => {
