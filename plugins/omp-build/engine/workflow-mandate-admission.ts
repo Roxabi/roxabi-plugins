@@ -2,6 +2,7 @@ import type { DecodedHistory } from './history-schema.ts'
 import { diagnostic, equalScope, fail, sameRef } from './record-diagnostics.ts'
 import type { ExternalRecordRef } from './record-references.ts'
 import type { Result } from './result.ts'
+import { effectiveTier } from './uw-spec-schema.ts'
 import { resolveAcceptedSpec } from './workflow-accepted-spec.ts'
 import type { AcceptedOwnSpec, AcceptedSpecResult } from './workflow-accepted-spec-types.ts'
 import { workflowCausalDiagnostics } from './workflow-chantier.ts'
@@ -106,7 +107,7 @@ export function childCommitmentRefusal(
     return refused('unknown-binding', [
       diagnostic('unknown-binding', 'Child scope is not approved by the current accepted parent Spec'),
     ])
-  if (approved.specVersion !== child.ref.version || approved.tier !== child.tier)
+  if (approved.specVersion !== child.ref.version || effectiveTier(approved.tier) !== effectiveTier(child.tier))
     return refused('materially-changed', [
       diagnostic(
         'materially-changed',

@@ -4,7 +4,7 @@ import { decodeParts, frameFrom, legacyKind, withOperationId } from '../../engin
 import type { DecodedHistory, History } from '../../engine/history-schema.ts'
 import type { ClaimedOperation, Frame, FrameFailure, UnclaimedOperation } from '../../engine/history-wire-types.ts'
 import { WIRE_PREFIX } from '../../engine/history-wire-types.ts'
-import { parseRecord } from '../../engine/record-construction.ts'
+import { parseWritableRecord } from '../../engine/record-construction.ts'
 import { recordIntegrity } from '../../engine/record-integrity.ts'
 import { projectRecord } from '../../engine/record-projection.ts'
 import type { CanonicalRecord } from '../../engine/record-schema.ts'
@@ -223,7 +223,7 @@ export function encodeRecord(
   externalHistories: readonly DecodedHistory[] = [],
   maxCommentBytes = 65_536,
 ): Result<string[]> {
-  const parsed = parseRecord(record)
+  const parsed = parseWritableRecord(record)
   if (!parsed.ok) return { ok: false, diagnostics: parsed.diagnostics }
 
   const home = decodeHistory(history)

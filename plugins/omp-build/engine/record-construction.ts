@@ -3,6 +3,7 @@ import { recordFormatDiagnostic } from './record-format.ts'
 import { type CanonicalRecord, recordSchema } from './record-schema.ts'
 import type { Result } from './result.ts'
 import { isInitialPullRequestReviewInventory } from './review-schema.ts'
+import { currentUwTierSchema, storedUwTierSchema } from './uw-spec-schema.ts'
 import { scopedRefsOf, workflowInputMeaning } from './workflow-record-references.ts'
 
 export function parseRecord(value: unknown): Result<CanonicalRecord> {
@@ -19,6 +20,26 @@ export function parseRecord(value: unknown): Result<CanonicalRecord> {
     ])
   const meaning = workflowInputMeaning(parsed.data)
   return meaning === null ? { ok: true, value: parsed.data } : fail([meaning])
+}
+
+function containsHistoricalTier(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(containsHistoricalTier)
+  if (value === null || typeof value !== 'object') return false
+  for (const [key, child] of Object.entries(value)) {
+    if (key === 'tier' && storedUwTierSchema.safeParse(child).success && !currentUwTierSchema.safeParse(child).success)
+      return true
+    if (containsHistoricalTier(child)) return true
+  }
+  return false
+}
+
+/** Reading retains historical bytes; publication accepts only current tier names. */
+export function parseWritableRecord(value: unknown): Result<CanonicalRecord> {
+  const parsed = parseRecord(value)
+  if (!parsed.ok) return parsed
+  return containsHistoricalTier(parsed.value)
+    ? fail([diagnostic('malformed', 'New records must use S, M, L, or XL tiers')])
+    : parsed
 }
 export type RecordDraft = {
   [K in CanonicalRecord['kind']]: Omit<Extract<CanonicalRecord, { kind: K }>, 'inputs'>
@@ -132,5 +153,5 @@ export function buildRecord<K extends CanonicalRecord['kind']>(
   contextInputs?: readonly string[],
 ): Result<Extract<CanonicalRecord, { kind: K }>>
 export function buildRecord(draft: RecordDraft, contextInputs: readonly string[] = []): Result<CanonicalRecord> {
-  return parseRecord({ ...draft, inputs: [...new Set([...derivedInputs(draft), ...contextInputs])] })
+  return parseWritableRecord({ ...draft, inputs: [...new Set([...derivedInputs(draft), ...contextInputs])] })
 }

@@ -4,8 +4,11 @@ import { strictSpecBody } from '../../skills/feature/testing/epic-driver/epic-dr
 import { roxabiWorkflowFixtures } from '../../testing/roxabi-presets.ts'
 import type { DecodedHistory } from '../history-schema.ts'
 import { parseRecord } from '../record-construction.ts'
+import { currentOwnSpecProblem } from '../uw-spec-currentness.ts'
+import { effectiveTier } from '../uw-spec-schema.ts'
 import { resolveAcceptedSpec } from '../workflow-accepted-spec.ts'
 import { classifyAttempts } from '../workflow-action-interruption.ts'
+import { sameAssessedState } from '../workflow-spec-assessment.ts'
 import { appendRecords, interruptedResult, interruptionResolution, receiptOf } from './workflow-interruption-support.ts'
 import { assessFixture, mandateAssessmentState, shippedFeatureMandate } from './workflow-spec-assessment-support.ts'
 import { history, must, pauseControls, SCOPE } from './workflow-test-support.ts'
@@ -33,12 +36,21 @@ function nativeMandate() {
 test.each([
   ['F-lite', 'M'],
   ['F-full', 'L'],
-])('reads historical mandate tier %s as %s', (oldTier, expected) => {
+] as const)('reads historical mandate tier %s as %s', (oldTier, expected) => {
   const mandate = nativeMandate()
   const parsed = must(parseRecord({ ...mandate, payload: { ...mandate.payload, tier: oldTier } }))
   expect(parsed.kind).toBe('mandate')
   if (parsed.kind !== 'mandate') throw new Error('Expected mandate')
-  expect(parsed.payload.tier).toBe(expected)
+  expect(parsed.payload.tier).toBe(oldTier)
+  expect(
+    currentOwnSpecProblem(
+      { uw: SCOPE, labels: [`size:${expected}`], raw: { body: parsed.payload.ownSpec.snapshot.raw.body } },
+      { snapshot: parsed.payload.ownSpec.snapshot, tier: parsed.payload.tier },
+    ),
+  ).toBeNull()
+  expect(effectiveTier(parsed.payload.tier)).toBe(expected)
+  const accepted = mandateAssessmentState(parsed)
+  expect(sameAssessedState(accepted, { ...accepted, tier: expected })).toBe(true)
 })
 
 function interruptedAssessmentWorld() {

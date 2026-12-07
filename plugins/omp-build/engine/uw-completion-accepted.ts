@@ -4,6 +4,7 @@ import { completionCoverageProblem } from './uw-completion-coverage.ts'
 import type { UwDiagnostic } from './uw-diagnostics.ts'
 import { sameScope, type UwGraphObservation, type UwNativeNode } from './uw-graph.ts'
 import { currentOwnSpecProblem } from './uw-spec-currentness.ts'
+import { effectiveTier } from './uw-spec-schema.ts'
 import type { AcceptedOwnSpec } from './workflow-accepted-spec-types.ts'
 
 export function acceptedCompletionProblem(
@@ -29,7 +30,7 @@ export function acceptedCompletionProblem(
   for (const child of spec.children) {
     const native = nativeChildren.value.find((candidate) => sameScope(candidate.uw, child.scope))
     const childTiers = native?.labels.filter((label) => ['size:S', 'size:M', 'size:L', 'size:XL'].includes(label)) ?? []
-    if (childTiers.length !== 1 || childTiers[0] !== `size:${child.tier}`)
+    if (childTiers.length !== 1 || childTiers[0] !== `size:${effectiveTier(child.tier)}`)
       return issue(uw, 'child-tier-mismatch', `Accepted child ${child.scope.target} tier differs from native metadata`)
   }
   const coverageProblem = completionCoverageProblem(uw, spec)

@@ -1,10 +1,16 @@
 import { z } from 'zod'
 import { identifierSchema } from './schema-primitives.ts'
-import { complexityFactorsSchema, tierOverrideSchema } from './uw-normalization-schema.ts'
-import { specDraftSchema, specItemIdSchema, specSchema, uwTierSchema } from './uw-spec-schema.ts'
+import { complexityFactorsSchema, storedTierOverrideSchema, tierOverrideSchema } from './uw-normalization-schema.ts'
+import {
+  currentUwTierSchema,
+  specDraftSchema,
+  specItemIdSchema,
+  specSchema,
+  storedUwTierSchema,
+} from './uw-spec-schema.ts'
 import { writesSchema } from './uw-write-intent-schema.ts'
 
-export const uwCreatePlanSchema = z.strictObject({
+export const storedUwCreatePlanSchema = z.strictObject({
   format: z.literal('omp-build-uw-proposal/1'),
   operationId: identifierSchema,
   operation: z.literal('create'),
@@ -20,10 +26,15 @@ export const uwCreatePlanSchema = z.strictObject({
   renderedBody: z.string(),
   title: z.string().min(1),
   factors: complexityFactorsSchema,
-  tier: uwTierSchema,
-  tierOverride: tierOverrideSchema,
+  tier: storedUwTierSchema,
+  tierOverride: storedTierOverrideSchema,
   writes: writesSchema,
   normalization: z.tuple([]),
   assessment: z.null(),
+})
+export type StoredUwCreatePlan = z.infer<typeof storedUwCreatePlanSchema>
+export const uwCreatePlanSchema = storedUwCreatePlanSchema.extend({
+  tier: currentUwTierSchema,
+  tierOverride: tierOverrideSchema,
 })
 export type UwCreatePlan = z.infer<typeof uwCreatePlanSchema>

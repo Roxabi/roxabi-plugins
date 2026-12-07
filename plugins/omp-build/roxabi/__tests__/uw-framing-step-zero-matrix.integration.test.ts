@@ -2,6 +2,7 @@ import { expect, test } from 'vitest'
 import { encodeParts } from '../../adapters/github/history-encoder.ts'
 import { parseIssueSpecBody, rawSource } from '../../adapters/github-native/uw-spec.ts'
 import type { FramingAggregateInput } from '../../engine/uw-framing-schema.ts'
+import { effectiveTier } from '../../engine/uw-spec-schema.ts'
 import { nativeGitHub } from '../../testing/framing-native-github.ts'
 import {
   bodySha,
@@ -30,7 +31,8 @@ function writeInput(input: FramingAggregateInput, number: number, sha: string) {
     title: member.title,
     draft: member.draft,
     factors: member.factors,
-    tierOverride: member.tierOverride,
+    tierOverride:
+      member.tierOverride === null ? null : { ...member.tierOverride, tier: effectiveTier(member.tierOverride.tier) },
     writes: {
       labels: member.labels,
       relations: { addChildren: [], removeChildren: [], addBlockers: [], removeBlockers: [] },

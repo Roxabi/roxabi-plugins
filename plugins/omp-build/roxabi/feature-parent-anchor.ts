@@ -1,6 +1,7 @@
 import {
   assessTerminalChildParentAdmission,
   canonicalValueDigest,
+  effectiveTier,
   isWayfinder,
   projectNativeUwChildren,
   resolveCurrentInheritedOwnSpecRefs,
@@ -13,7 +14,7 @@ import {
 import type { Scope } from '../engine/record-values.ts'
 import type { TerminalChildSuccession } from '../engine/spec-effective-engagement.ts'
 import type { UwAdmission } from '../engine/uw-admission.ts'
-import type { OwnSpecRef, SpecSnapshot, UwTier } from '../engine/uw-spec-schema.ts'
+import type { OwnSpecRef, SpecSnapshot, StoredUwTier } from '../engine/uw-spec-schema.ts'
 import type { UwRead } from './uw-contract.ts'
 import { readCurrentFramingFacts } from './uw-current-facts.ts'
 
@@ -40,7 +41,7 @@ export async function resolveSuccessorWorktreeAnchor(input: {
 export async function checkPlannedAncestry(input: {
   subject: Scope
   read: UwRead
-  planned: { spec: SpecSnapshot['spec']; tier: UwTier }
+  planned: { spec: SpecSnapshot['spec']; tier: StoredUwTier }
 }): Promise<{ ok: true; inherited: readonly OwnSpecRef[] } | { ok: false; reason: string }> {
   if (!hasCompleteSubjectObservation(input.subject, input.read))
     return { ok: false, reason: 'parent-anchor-observation-incomplete' }
@@ -56,7 +57,7 @@ export async function checkPlannedAncestry(input: {
 
 async function walkAncestry(
   input: { subject: Scope; read: UwRead },
-  planned?: { spec: SpecSnapshot['spec']; tier: UwTier; inherited: readonly OwnSpecRef[] },
+  planned?: { spec: SpecSnapshot['spec']; tier: StoredUwTier; inherited: readonly OwnSpecRef[] },
   succession?: TerminalChildSuccession,
 ): Promise<{ ok: true; anchor: Scope } | { ok: false; reason: string }> {
   if (!hasCompleteSubjectObservation(input.subject, input.read))
@@ -85,7 +86,7 @@ async function ancestorStepProblem(
   ancestor: UwRead,
   parent: Scope,
   current: UwRead,
-  planned?: { spec: SpecSnapshot['spec']; tier: UwTier; inherited: readonly OwnSpecRef[] },
+  planned?: { spec: SpecSnapshot['spec']; tier: StoredUwTier; inherited: readonly OwnSpecRef[] },
   succession?: TerminalChildSuccession,
 ): Promise<string | null> {
   const admission = succession === undefined ? ancestor.admission : terminalChildParentAdmission(ancestor, succession)
@@ -143,7 +144,7 @@ async function confirmAncestorCommitment(
   ancestor: UwRead,
   accepted: Extract<UwRead['accepted'], { status: 'accepted' }>,
   current: UwRead,
-  planned?: { spec: SpecSnapshot['spec']; tier: UwTier; inherited: readonly OwnSpecRef[] },
+  planned?: { spec: SpecSnapshot['spec']; tier: StoredUwTier; inherited: readonly OwnSpecRef[] },
 ): Promise<string | null> {
   const histories = observation.histories
   const parentHistories = histories.filter((history) => sameScope(history.source.scope, ancestor.uw))
@@ -182,7 +183,7 @@ async function confirmAncestorCommitment(
   if (
     commitments.length !== 1 ||
     !commitment ||
-    commitment.tier !== child.tier ||
+    effectiveTier(commitment.tier) !== effectiveTier(child.tier) ||
     commitment.specVersion !== child.spec.version ||
     canonicalValueDigest(commitment.snapshot.spec) !== canonicalValueDigest(child.spec) ||
     canonicalValueDigest(child.inherited) !==

@@ -1,3 +1,4 @@
+import { effectiveTier } from '../dist/contracts.js'
 import type { ExternalRecordRef } from '../engine/record-references.ts'
 import type { MandateRecord } from '../engine/workflow-control.ts'
 import { causalRefusal } from './causal-refusal.ts'
@@ -48,7 +49,11 @@ export async function firstMandateParent(
   const commitment = selected.value.accepted.children.find(
     (child) => child.scope.repository === scope.repository && child.scope.target === scope.target,
   )
-  if (commitment === undefined || commitment.tier !== own.tier || commitment.specVersion !== own.ownSpec.version)
+  if (
+    commitment === undefined ||
+    effectiveTier(commitment.tier) !== effectiveTier(own.tier) ||
+    commitment.specVersion !== own.ownSpec.version
+  )
     return { kind: 'blocked', reason: 'parent-child-commitment-mismatch' }
   const { permissions } = selected.value.mandate.payload
   if (!permissions.landing || !permissions.correct) return { kind: 'blocked', reason: 'parent-permission-excess' }

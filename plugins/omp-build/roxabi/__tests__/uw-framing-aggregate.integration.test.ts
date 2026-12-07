@@ -11,9 +11,10 @@ import { specDigest } from '../../engine/record-digests.ts'
 import type { CanonicalRecord } from '../../engine/record-schema.ts'
 import { readFramingMembership } from '../../engine/uw-framing-membership.ts'
 import { reconstructFramingRegistry } from '../../engine/uw-framing-registry.ts'
-import type { FramingAggregateInput } from '../../engine/uw-framing-schema.ts'
+import { type FramingAggregateInput, framingAggregateInputSchema } from '../../engine/uw-framing-schema.ts'
 import { prepareSpecAllocation, resolveSpecIdentityLedger } from '../../engine/uw-identity.ts'
 import { buildFramingSpecIdentity } from '../../engine/uw-identity-events.ts'
+import { effectiveTier } from '../../engine/uw-spec-schema.ts'
 import { fixture, UW } from '../../testing/uw-operations-fixture.ts'
 import { readFixtureUw } from '../../testing/uw-operations-fixture-read.ts'
 import { planMember } from '../uw-framing-member-plan.ts'
@@ -367,6 +368,43 @@ test('encoded aggregate claims remain held until result and reject conflicting r
       throw new Error(`Unreadable native fixture: ${JSON.stringify(decoded)}`)
     return decoded
   }
+  const preparedProposal = prepared.value.proposal
+  function verifyHistoricalRegistry() {
+    if (intent.kind !== 'framing-receipt' || intent.payload.phase !== 'intent') throw new Error('Expected intent')
+    for (const [legacy, expected] of [
+      ['F-lite', 'M'],
+      ['F-full', 'L'],
+    ] as const) {
+      const proposal = structuredClone(preparedProposal)
+      const legacyMember = proposal.members[0]
+      legacyMember.tier = legacy
+      const legacyInput = proposal.input.members[0]
+      if (legacyInput.kind !== 'uw') throw new Error('Expected UW input')
+      legacyInput.tierOverride = { tier: legacy, reason: 'Historical tier' }
+      expect(framingAggregateInputSchema.safeParse(proposal.input).success).toBe(false)
+      const { memberDigest: _digest, ...sealedMember } = legacyMember
+      legacyMember.memberDigest = canonicalValueDigest(sealedMember)
+      const proposalDigest = canonicalValueDigest(proposal)
+      const historical: CanonicalRecord = {
+        ...intent,
+        payload: {
+          ...intent.payload,
+          proposal,
+          proposalDigest,
+          confirmation: { ...confirmation, proposalDigest },
+        },
+      }
+      const decoded = decode([historical])
+      const registry = reconstructFramingRegistry(decoded, intentRef)
+      expect(registry.ok).toBe(true)
+      if (!registry.ok) throw new Error('Historical sealed registry was rejected')
+      const storedTier = registry.value.proposal.members[0].tier
+      expect(storedTier).toBe(legacy)
+      if (storedTier === null) throw new Error('Expected historical tier')
+      expect(effectiveTier(storedTier)).toBe(expected)
+    }
+  }
+  verifyHistoricalRegistry()
   const history = decode([intent, claim])
   const graph = { ...readFixtureUw(fixture().state).graph, root }
   expect(

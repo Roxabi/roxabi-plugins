@@ -3,27 +3,30 @@ import { causeCreationContextSchema } from './cause-creation-context-schema.ts'
 import { failedCheckEvidenceDigest, failedCheckFailureSchema } from './record-digests.ts'
 import { externalRecordRefSchema } from './record-references.ts'
 import { identifierSchema, scopeSchema, sha256Schema, shaSchema } from './schema-primitives.ts'
-import { uwCreatePlanSchema } from './uw-create-plan-schema.ts'
+import { storedUwCreatePlanSchema } from './uw-create-plan-schema.ts'
 import { nativeIssueObservationSchema } from './uw-native-observation-schema.ts'
 import {
   criterionIdSchema,
   ownSpecRefSchema,
   specItemIdSchema,
   specSnapshotSchema,
-  uwTierSchema,
+  storedUwTierSchema,
 } from './uw-spec-schema.ts'
 import { refineAssessmentProposal } from './workflow-assessment-operands-refinement.ts'
 import { acceptedChildCommitmentSchema, parentCoverageSchema, refineParentCoverage } from './workflow-mandate-schema.ts'
 
 const assessedOwnStateSchema = z.strictObject({
   snapshot: specSnapshotSchema,
-  tier: uwTierSchema,
+  tier: storedUwTierSchema,
   children: z.array(acceptedChildCommitmentSchema),
   inheritedOwnSpecRefs: z.array(ownSpecRefSchema),
   coverage: parentCoverageSchema.nullable(),
 })
 export const createdChildSlotSchema = z.strictObject({ kind: z.literal('created-by'), operationId: z.string().min(1) })
-export const plannedChildSchema = createdChildSlotSchema.extend({ plan: uwCreatePlanSchema, planDigest: sha256Schema })
+export const plannedChildSchema = createdChildSlotSchema.extend({
+  plan: storedUwCreatePlanSchema,
+  planDigest: sha256Schema,
+})
 const childSubjectSchema = z.union([scopeSchema, createdChildSlotSchema])
 export const proposedParentCoverageSchema = z.strictObject({
   parent: z.strictObject({ uw: scopeSchema, version: sha256Schema }),

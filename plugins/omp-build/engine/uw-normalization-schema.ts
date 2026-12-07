@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { specItemIdSchema, uwTierSchema } from './uw-spec-schema.ts'
+import { currentUwTierSchema, specItemIdSchema, storedUwTierSchema } from './uw-spec-schema.ts'
 
 const positionSchema = z.strictObject({ line: z.number().int().positive(), column: z.number().int().positive() })
 export const sourceSpanSchema = z.strictObject({ start: positionSchema, end: positionSchema })
@@ -61,4 +61,7 @@ export const complexityFactorsSchema = z.strictObject({
 })
 export type NormalizationFactors = z.infer<typeof complexityFactorsSchema>
 
-export const tierOverrideSchema = z.strictObject({ tier: uwTierSchema, reason: z.string().min(1) }).nullable()
+export const tierOverrideSchema = z.strictObject({ tier: currentUwTierSchema, reason: z.string().min(1) }).nullable()
+export const storedTierOverrideSchema = z
+  .strictObject({ tier: storedUwTierSchema, reason: z.string().min(1) })
+  .nullable()

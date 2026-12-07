@@ -1,4 +1,10 @@
-import { assessCauseHolds, assessUwAdmission, canonicalValueDigest, sameScope } from '../dist/contracts.js'
+import {
+  assessCauseHolds,
+  assessUwAdmission,
+  canonicalValueDigest,
+  effectiveTier,
+  sameScope,
+} from '../dist/contracts.js'
 import type { AcceptedOwnSpec } from '../engine/workflow-accepted-spec-types.ts'
 import type { MandateRecord } from '../engine/workflow-control.ts'
 import type { FeatureAuthority } from './feature-continuation-admission.ts'
@@ -55,7 +61,7 @@ function leafOwnSpec(scope: FeatureAuthority['scope'], facts: FreshFramingFacts)
       snapshot: currentSpec.snapshot,
       identityAllocations,
     },
-    tier: currentSpec.tier,
+    tier: effectiveTier(currentSpec.tier),
     inheritedOwnSpecRefs: currentSpec.inheritedOwnSpecRefs,
   }
 }

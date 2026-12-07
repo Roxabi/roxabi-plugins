@@ -1,4 +1,5 @@
 import type { ExternalRecordRef } from './record-references.ts'
+import { effectiveTier } from './uw-spec-schema.ts'
 import type { AssessSpecExact } from './workflow-receipt-schema.ts'
 
 export function refProjection(ref: ExternalRecordRef) {
@@ -81,7 +82,7 @@ export function currentChildrenProjection(children: AssessSpecExact['proposed'][
           scope: { repository: child.scope.repository, target: child.scope.target },
           specVersion: child.specVersion,
           snapshot: currentSnapshotProjection(child.snapshot),
-          tier: child.tier,
+          tier: effectiveTier(child.tier),
         },
   )
 }

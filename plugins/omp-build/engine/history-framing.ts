@@ -7,21 +7,6 @@ import { diagnostic } from './record-diagnostics.ts'
 import type { CanonicalRecord } from './record-schema.ts'
 import type { Diagnostic } from './record-values.ts'
 
-/** Preserve the original wire values while checking schema-ordered canonical JSON. */
-function normalizedWireValue(raw: unknown, parsed: unknown): unknown {
-  if ((raw === 'F-lite' && parsed === 'M') || (raw === 'F-full' && parsed === 'L')) return parsed
-  if (Array.isArray(raw) && Array.isArray(parsed))
-    return raw.map((value, index) => normalizedWireValue(value, parsed[index]))
-  if (raw !== null && parsed !== null && typeof raw === 'object' && typeof parsed === 'object')
-    return Object.fromEntries(
-      Object.entries(raw).map(([key, value]) => [
-        key,
-        normalizedWireValue(value, (parsed as Record<string, unknown>)[key]),
-      ]),
-    )
-  return raw
-}
-
 export function frameFrom(comment: History['comments'][number]): Frame | FrameFailure | null {
   if (!comment.body.startsWith(WIRE_PREFIX)) return null
 
@@ -235,10 +220,7 @@ export function decodeParts(
       : invalid(operationId, first, 'invalid', parts, parsed.diagnostics)
   }
 
-  if (
-    JSON.stringify(raw) !== text ||
-    JSON.stringify(normalizedWireValue(raw, parsed.value)) !== JSON.stringify(parsed.value)
-  ) {
+  if (JSON.stringify(parsed.value) !== text) {
     return invalid(
       operationId,
       first,

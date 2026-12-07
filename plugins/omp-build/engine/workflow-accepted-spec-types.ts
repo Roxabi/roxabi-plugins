@@ -3,7 +3,7 @@ import type { ExternalRecordRef } from './record-references.ts'
 import type { Diagnostic } from './record-values.ts'
 import type { Result } from './result.ts'
 import type { OwnSpecRef, SpecSnapshot } from './uw-spec.ts'
-import type { UwTier } from './uw-spec-schema.ts'
+import type { StoredUwTier } from './uw-spec-schema.ts'
 import type { AcceptedChildCommitment, ParentCoverage } from './workflow-mandate-schema.ts'
 import type { AssessSpecExact } from './workflow-receipt-schema.ts'
 
@@ -11,7 +11,7 @@ import type { AssessSpecExact } from './workflow-receipt-schema.ts'
 export type PrefixOperand = Readonly<{
   ref: OwnSpecRef
   snapshot: SpecSnapshot
-  tier: UwTier
+  tier: StoredUwTier
   children: readonly AcceptedChildCommitment[]
   inheritedOwnSpecRefs: readonly OwnSpecRef[]
   coverage: ParentCoverage | null
@@ -37,7 +37,7 @@ export type AcceptedSpecStep =
 export type AcceptedOwnSpec = {
   ref: OwnSpecRef
   snapshot: SpecSnapshot
-  tier: UwTier
+  tier: StoredUwTier
   children: AcceptedChildCommitment[]
   inheritedOwnSpecRefs: OwnSpecRef[]
   coverage: ParentCoverage | null

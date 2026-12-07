@@ -30,7 +30,7 @@ import type { SpecAllocationPlan, SpecIdentityLedger } from '../engine/uw-identi
 import type { OperatorConfirmationEvidence } from '../engine/uw-identity-schema.ts'
 import type { NormalizationDecision } from '../engine/uw-normalization-schema.ts'
 import type { SpecDraft, SpecRawSource, UwTier } from '../engine/uw-spec.ts'
-import type { OwnSpecRef } from '../engine/uw-spec-schema.ts'
+import type { CurrentUwTier, OwnSpecRef } from '../engine/uw-spec-schema.ts'
 import type { ParentCoverage } from '../engine/workflow-mandate-schema.ts'
 import type { PreparedMaterialAcceptance } from '../engine/workflow-spec-assessment.ts'
 import type { PreparedToolingPinActivation } from './plugin-pin-contract.ts'
@@ -38,7 +38,7 @@ import type { CauseAdjustmentResult } from './uw-cause-adjustment.ts'
 import type { UwDeliveryRead } from './uw-delivery-read.ts'
 import type { FramingOperations, PreparedFramingProposal } from './uw-framing-contract.ts'
 
-export type TierOverride = { tier: UwTier; reason: string } | null
+export type TierOverride = { tier: CurrentUwTier; reason: string } | null
 
 export type UwWritePrecondition = {
   observed: IssueWriteObservation

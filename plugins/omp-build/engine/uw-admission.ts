@@ -21,6 +21,7 @@ import {
 } from './uw-graph.ts'
 import type { SpecIdentityLedger } from './uw-identity.ts'
 import { type SpecSnapshot, validateSpecIds } from './uw-spec.ts'
+import { effectiveTier } from './uw-spec-schema.ts'
 import type { AcceptedOwnSpec } from './workflow-accepted-spec-types.ts'
 import type { AcceptedChildCommitment } from './workflow-mandate-schema.ts'
 export type ProposedOwnSpecResult =
@@ -150,7 +151,7 @@ function transitionDiagnostics(
     diagnostics.push(diag(input.uw, 'material-change-pending', 'Own Spec changed'))
   const nativeTier = tier(root, input.graph.nodes)
   diagnostics.push(...nativeTier.diagnostics)
-  if (nativeTier.value !== null && nativeTier.value !== input.accepted.value.tier)
+  if (nativeTier.value !== null && nativeTier.value !== effectiveTier(input.accepted.value.tier))
     diagnostics.push(diag(input.uw, 'material-change-pending', 'Tier changed', 'labels'))
   diagnostics.push(...childConcordanceDiagnostics(input, root, nodes))
   return diagnostics
@@ -196,7 +197,7 @@ function acceptedChildDiagnostics(
   const diagnostics: UwDiagnostic[] = []
   const nativeTier = tier(native, input.graph.nodes)
   diagnostics.push(...nativeTier.diagnostics)
-  if (nativeTier.value !== null && nativeTier.value !== child.tier)
+  if (nativeTier.value !== null && nativeTier.value !== effectiveTier(child.tier))
     diagnostics.push(
       diag(
         input.uw,

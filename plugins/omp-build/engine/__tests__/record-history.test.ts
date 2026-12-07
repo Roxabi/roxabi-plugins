@@ -15,6 +15,7 @@ import { projectRecord } from '../record-projection.ts'
 import { validateDecision } from '../review-decision.ts'
 import type { ObservedComment } from '../review-schema.ts'
 import { deriveReviewState, summarizeReviews } from '../review-state.ts'
+import { effectiveTier } from '../uw-spec-schema.ts'
 import { assessmentCodes, PROJECTION_CONFIG, refusalCodes, reviewFacts } from './record-test-support.ts'
 
 function correctionHistorySource(comments: ObservedComment[]) {
@@ -102,12 +103,12 @@ test.each([
     observedComment({ body, locator: `legacy-${index}`, nativeId: `${index + 1}` }),
   )
   const decoded = decodeHistory(correctionHistorySource(comments))
-  expect(decoded.operations).toEqual([
-    expect.objectContaining({
-      status: 'complete',
-      record: expect.objectContaining({ payload: expect.objectContaining({ tier: expected }) }),
-    }),
-  ])
+  const record = decoded.operations[0]?.record
+  expect(record?.kind).toBe('mandate')
+  if (record?.kind !== 'mandate') throw new Error('Expected historical mandate')
+  expect(record.payload.tier).toBe(legacy)
+  expect(encodeRecord(historical, correctionHistorySource([]), null)).toMatchObject({ ok: false })
+  expect(effectiveTier(record.payload.tier)).toBe(expected)
 })
 
 describe('immutable admission facts', () => {

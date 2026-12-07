@@ -14,6 +14,7 @@ import type { FramingRegistry } from './uw-framing-registry.ts'
 import type { FramingMemberKey } from './uw-framing-schema.ts'
 import { isWayfinder, sameScope, type UwNativeNode } from './uw-graph.ts'
 import type { SpecIdentityPayload } from './uw-identity-schema.ts'
+import { effectiveTier } from './uw-spec-schema.ts'
 
 type Receipt = Extract<CanonicalRecord, { kind: 'framing-receipt' }>
 type Intent = Extract<Receipt['payload'], { phase: 'intent' }>
@@ -104,8 +105,9 @@ function nodeKindMatches(
     return (
       recorded.snapshot !== null &&
       node.raw.bodySha256 === recorded.snapshot.raw.bodySha256 &&
+      recorded.tier !== null &&
       tiers.length === 1 &&
-      tiers[0] === `size:${recorded.tier}` &&
+      tiers[0] === `size:${effectiveTier(recorded.tier)}` &&
       !isWayfinder(node)
     )
   }

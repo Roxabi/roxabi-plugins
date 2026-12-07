@@ -4,7 +4,7 @@ import type { CanonicalRecord } from '../engine/record-schema.ts'
 import type { Json, Scope } from '../engine/record-values.ts'
 import { SPEC_IDENTITY_FORMAT } from '../engine/uw-identity-schema.ts'
 import { canonicalSpec, type SpecSnapshot } from '../engine/uw-spec.ts'
-import { SPEC_CONTENT_FORMAT } from '../engine/uw-spec-schema.ts'
+import { SPEC_CONTENT_FORMAT, type StoredUwTier } from '../engine/uw-spec-schema.ts'
 
 export type WorkflowSpecFixtureContext = {
   productVersion: string
@@ -17,7 +17,7 @@ export type ApprovedChild = {
   scope: Scope
   specVersion: string
   snapshot: SpecSnapshot
-  tier: 'S' | 'M' | 'L' | 'XL'
+  tier: StoredUwTier
 }
 
 export type WorkflowOwnSpec = {

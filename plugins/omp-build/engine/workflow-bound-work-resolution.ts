@@ -3,6 +3,7 @@ import type { DecodedHistory } from './history-schema.ts'
 import { diagnostic } from './record-diagnostics.ts'
 import { specDigest } from './record-digests.ts'
 import type { Diagnostic, Scope } from './record-values.ts'
+import { effectiveTier } from './uw-spec-schema.ts'
 import { resolveAcceptedSpec } from './workflow-accepted-spec.ts'
 import type { AcceptedOwnSpec } from './workflow-accepted-spec-types.ts'
 import type { BoundWork, ConfigIdentity, MandateUse } from './workflow-binding.ts'
@@ -91,7 +92,7 @@ function sameLiveSnapshot(
 function sameLiveAcceptedState(scope: Scope, current: AssessSpecExact['proposed'], accepted: AcceptedOwnSpec): boolean {
   if (sameCurrentAssessedState(current, accepted)) return true
   if (
-    current.tier !== accepted.tier ||
+    effectiveTier(current.tier) !== effectiveTier(accepted.tier) ||
     JSON.stringify(current.inheritedOwnSpecRefs) !== JSON.stringify(accepted.inheritedOwnSpecRefs) ||
     JSON.stringify(current.coverage) !== JSON.stringify(accepted.coverage) ||
     current.children.length !== accepted.children.length ||
@@ -106,7 +107,7 @@ function sameLiveAcceptedState(scope: Scope, current: AssessSpecExact['proposed'
       child.scope.repository === expected.scope.repository &&
       child.scope.target === expected.scope.target &&
       child.specVersion === expected.specVersion &&
-      child.tier === expected.tier &&
+      effectiveTier(child.tier) === effectiveTier(expected.tier) &&
       sameLiveSnapshot(child.scope, child.snapshot, expected.snapshot)
     )
   })
