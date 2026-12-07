@@ -18,6 +18,7 @@ import { effectiveTier } from '../../engine/uw-spec-schema.ts'
 import { fixture, UW } from '../../testing/uw-operations-fixture.ts'
 import { readFixtureUw } from '../../testing/uw-operations-fixture-read.ts'
 import { planMember } from '../uw-framing-member-plan.ts'
+import { planFraming } from '../uw-framing-plan.ts'
 import { buildFramingSourceBinding, isPreparedFramingProposal, prepareFraming } from '../uw-framing-prepare.ts'
 
 const repository = 'acme/example'
@@ -402,6 +403,9 @@ test('encoded aggregate claims remain held until result and reject conflicting r
       expect(storedTier).toBe(legacy)
       if (storedTier === null) throw new Error('Expected historical tier')
       expect(effectiveTier(storedTier)).toBe(expected)
+      expect(planFraming(registry.value.proposal, new Map()).steps).toContainEqual(
+        expect.objectContaining({ kind: 'labels', add: [`size:${expected}`] }),
+      )
     }
   }
   verifyHistoricalRegistry()

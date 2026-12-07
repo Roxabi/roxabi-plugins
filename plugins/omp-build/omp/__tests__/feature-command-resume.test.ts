@@ -45,6 +45,8 @@ type ResumeObservation = {
   unbound?: true
   reconciledBinding?: typeof observedBinding
   reconciledMandate?: typeof mandate
+  acceptedTier?: 'F-lite' | 'F-full'
+  sizeLabel?: 'size:M' | 'size:L'
   failure?: string
 }
 
@@ -52,7 +54,11 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-function mockAcceptedSpec(cwd: string) {
+function mockAcceptedSpec(
+  cwd: string,
+  acceptedTier?: ResumeObservation['acceptedTier'],
+  sizeLabel?: ResumeObservation['sizeLabel'],
+) {
   const authority = {
     context: { git: vi.fn(), cwd },
     scope,
@@ -65,7 +71,7 @@ function mockAcceptedSpec(cwd: string) {
       spec: { version: own.version },
       raw: { body: 'Accepted issue body.', bodySha256: 'a'.repeat(64) },
     },
-    tier: 'S',
+    tier: sizeLabel?.slice(5) ?? 'S',
     children: [],
     inheritedOwnSpecRefs: [],
     coverage: null,
@@ -77,7 +83,7 @@ function mockAcceptedSpec(cwd: string) {
     issue,
     number: 12,
     mandate,
-    acceptedSpec: current,
+    acceptedSpec: acceptedTier === undefined ? current : { ...current, tier: acceptedTier },
   } as unknown as selection.SelectedFeature)
   vi.spyOn(checkout, 'requireMandateCheckout').mockResolvedValue(null)
   const resolveEffective = vi
@@ -93,10 +99,12 @@ function resumeWorld({
   reconciledBinding = observedBinding,
   reconciledMandate = mandate,
   failure,
+  acceptedTier,
+  sizeLabel,
 }: ResumeObservation = {}) {
   const exec = vi.fn()
   const host = installed({ uwOperations: () => ({}) as UwOperations }, exec)
-  const accepted = mockAcceptedSpec(host.root.cwd)
+  const accepted = mockAcceptedSpec(host.root.cwd, acceptedTier, sizeLabel)
   const pr = {
     number: 34,
     scope: { ...scope, target: 'acme/widgets#34' },
@@ -145,6 +153,17 @@ it('guides reentry from the bound open PR to guarded finish after a merge', asyn
   expect(world.sent[1]).toContain('\nnext: Run guarded finish --pr 34; do not plan, implement, review or land again.\n')
   expect(world.readPr).not.toHaveBeenCalled()
   expect(world.exec).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['F-lite', 'size:M'],
+  ['F-full', 'size:L'],
+] as const)('resumes a leaf with historical %s and live %s', async (acceptedTier, sizeLabel) => {
+  const world = resumeWorld({ state: 'OPEN', acceptedTier, sizeLabel })
+  await world.run()
+  expect(world.sent[0]).toContain('## Feature context')
+  expect(world.sent[0]).toContain('\npr: 34\npr-state: OPEN\n')
+  expect(world.sent[0]).not.toContain('material-spec')
 })
 
 it.each<[string, ResumeObservation]>([
