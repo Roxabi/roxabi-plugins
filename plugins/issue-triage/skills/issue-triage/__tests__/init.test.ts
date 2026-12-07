@@ -55,6 +55,20 @@ describe('init', () => {
     await expect(buildPlan('Acme/app', 'Acme/app', deps)).rejects.toThrow('labels down')
   })
 
+  it('uses the canonical tier colors when no tracker contract exists', async () => {
+    const { plan } = await buildPlan('Acme/app', 'Acme/app', {
+      listLabelNames: async () => [],
+      listIssueLabelSets: async () => [],
+      readContract: () => null,
+    })
+    expect(plan.labelColors).toMatchObject({
+      'size:S': 'bfd4f2',
+      'size:M': 'fbca04',
+      'size:L': 'd93f0b',
+      'size:XL': 'b60205',
+    })
+  })
+
   it('dry-run lists the plan and calls no writer', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {})
     const writes = { ensure: 0, update: 0, contract: 0 }
@@ -402,9 +416,13 @@ describe('parseContractLabels', () => {
   })
 
   it('reads the template bullet list as canonical names only', () => {
-    const template = '## Labels in use\n\n- `size:S`\n- `bug`\n- `wontfix`\n- `epic`\n'
+    const template =
+      '## Labels in use\n\n- `size:S`\n- `size:M`\n- `size:L`\n- `size:XL`\n- `bug`\n- `wontfix`\n- `epic`\n'
     expect(parseContractLabels(template)).toEqual([
-      { name: 'size:S', color: 'ededed' },
+      { name: 'size:S', color: 'bfd4f2' },
+      { name: 'size:M', color: 'fbca04' },
+      { name: 'size:L', color: 'd93f0b' },
+      { name: 'size:XL', color: 'b60205' },
       { name: 'epic', color: 'ededed' },
     ])
   })

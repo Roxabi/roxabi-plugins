@@ -78,6 +78,16 @@ export interface InitDeps {
 }
 
 const DEFAULT_LABEL_COLOR = 'ededed'
+const TIER_LABEL_COLORS: Record<string, string> = {
+  'size:S': 'bfd4f2',
+  'size:M': 'fbca04',
+  'size:L': 'd93f0b',
+  'size:XL': 'b60205',
+}
+
+function defaultLabelColor(name: string): string {
+  return TIER_LABEL_COLORS[canonicalSpelling(name) ?? name] ?? DEFAULT_LABEL_COLOR
+}
 
 export interface ContractLabel {
   name: string
@@ -247,7 +257,7 @@ function parseLabelTable(markdown: string): ContractLabel[] | null {
       const color = plainCell(row[colorIdx] ?? '')
         .replace(/^#/, '')
         .toLowerCase()
-      labels.push({ name, color: color || DEFAULT_LABEL_COLOR })
+      labels.push({ name, color: color || defaultLabelColor(name) })
     }
     return labels
   }
@@ -266,7 +276,7 @@ function parseTemplateList(markdown: string): ContractLabel[] | null {
     const bullet = /^[-*]\s+`([^`]+)`\s*$/.exec(trimmed)
     if (!bullet) continue
     const name = canonicalSpelling(bullet[1])
-    if (name) labels.push({ name, color: DEFAULT_LABEL_COLOR })
+    if (name) labels.push({ name, color: defaultLabelColor(name) })
   }
   return labels
 }
@@ -291,7 +301,7 @@ function vocabularyFor(current: string | null): { source: VocabularySource; labe
   if (current === null) {
     return {
       source: 'canonical',
-      labels: CANONICAL_LABELS.map((name) => ({ name, color: DEFAULT_LABEL_COLOR })),
+      labels: CANONICAL_LABELS.map((name) => ({ name, color: defaultLabelColor(name) })),
     }
   }
   return classifyVocabulary(current)
@@ -379,14 +389,8 @@ export async function buildPlan(
     refused.push(`${name}: not in contract vocabulary, not on repo`)
   }
   const labelColors = Object.fromEntries(parsed.labels.map((row) => [row.name, row.color]))
-  const tierColors: Record<string, string> = {
-    'size:S': 'bfd4f2',
-    'size:M': 'fbca04',
-    'size:L': 'd93f0b',
-    'size:XL': 'b60205',
-  }
   for (const name of createLabels)
-    if (name.startsWith('size:') && !labelColors[name]) labelColors[name] = tierColors[name]
+    if (name.startsWith('size:') && !labelColors[name]) labelColors[name] = defaultLabelColor(name)
   const contractText = renderContract(repo, [...defined, ...createLabels].sort())
   return {
     issues,
