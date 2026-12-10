@@ -28,6 +28,8 @@ GitHub drafts require semantic confidentiality review; existing-tool scanning is
 
 `issue-triage` is in both host catalogs. `omp-build` is OMP-only and appears only in [`.omp-plugin/marketplace.json`](.omp-plugin/marketplace.json).
 
+OMP workstations can opt in to a [shared local validation slot](plugins/omp-build/README.md#local-validation-slot-linux) for `/feature` pushes and manual commands.
+
 Covered delivery discovery searches relevant mandate branches across all PR states; canonical bindings remain the association authority. New-policy bindings require the mandate's branch and base to match the PR. The first uncovered legacy succession retains two exhaustive observations; incomplete historical coverage refuses rather than silently scanning or assuming absence. See the [discovery contract](plugins/omp-build/README.md#storage-and-recovery).
 
 `/feature pause <reference>` stops only the matching Feature in the current session. Run `/feature <reference>` to continue from Git and GitHub. `/feature abandon <reference>` publishes revocation of the exact mandate; neither command changes PR merge settings.
