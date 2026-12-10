@@ -1,23 +1,51 @@
-#!/usr/bin/env bash
+#!/usr/bin/env -S python3 -I
 
-if (( $# == 0 )); then
-  printf '%s\n' 'omp-heavy: usage: omp-heavy <command> [args...]' >&2
-  exit 2
-fi
+import errno
+import fcntl
+import os
+import stat
+import sys
 
-if [[ ${XDG_RUNTIME_DIR-} != /* || ! -d ${XDG_RUNTIME_DIR-} || ! -O ${XDG_RUNTIME_DIR-} ]]; then
-  printf '%s\n' 'omp-heavy: XDG_RUNTIME_DIR must be an absolute existing directory owned by the current user' >&2
-  exit 2
-fi
 
-exec {fd}>>"$XDG_RUNTIME_DIR/omp-heavy.lock" || exit
-flock -n -E 75 "$fd" || {
-  status=$?
-  if (( status != 75 )); then
-    exit "$status"
-  fi
-  printf '%s\n' 'omp-heavy: waiting for exclusive admission' >&2
-  flock "$fd" || exit $?
-}
+def main():
+    if len(sys.argv) < 2:
+        print('omp-heavy: usage: omp-heavy <command> [args...]', file=sys.stderr)
+        return 2
 
-exec -- "$@"
+    runtime = os.environ.get('XDG_RUNTIME_DIR', '')
+    try:
+        runtime_stat = os.stat(runtime)
+        valid_runtime = os.path.isabs(runtime) and stat.S_ISDIR(runtime_stat.st_mode) and runtime_stat.st_uid == os.geteuid()
+    except OSError:
+        valid_runtime = False
+    if not valid_runtime:
+        print('omp-heavy: XDG_RUNTIME_DIR must be an absolute existing directory owned by the current user', file=sys.stderr)
+        return 2
+
+    lock_path = os.path.join(runtime, 'omp-heavy.lock')
+    try:
+        fd = os.open(lock_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, 'lock is not a regular file', lock_path)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            if error.errno not in (errno.EACCES, errno.EAGAIN):
+                raise
+            print('omp-heavy: waiting for exclusive admission', file=sys.stderr, flush=True)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        os.set_inheritable(fd, True)
+        os.environ['OMP_HEAVY_LOCK_FD'] = str(fd)
+    except OSError as error:
+        print(f'omp-heavy: {error}', file=sys.stderr)
+        return 1
+
+    try:
+        os.execvp(sys.argv[1], sys.argv[1:])
+    except OSError as error:
+        print(f'omp-heavy: {error}', file=sys.stderr)
+        return 127 if error.errno == errno.ENOENT else 126
+
+
+if __name__ == '__main__':
+    sys.exit(main())

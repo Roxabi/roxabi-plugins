@@ -32,8 +32,8 @@ Keep this package's existing **legacy** layout: no `plugin.json` at the package 
 
 ### Local validation slot (Linux)
 
-To share one slot across OMP sessions and worktrees, install the wrapper from the
-`roxabi-plugins` checkout and opt in on this workstation:
+On Linux with Python 3, install the wrapper from the `roxabi-plugins` checkout
+and opt in to one shared slot across OMP sessions and worktrees:
 
 ```bash
 install -D -m 755 plugins/omp-build/bin/omp-heavy "$HOME/.local/bin/omp-heavy"
@@ -47,9 +47,10 @@ push if the wrapper cannot run. Other `/feature` commands are unchanged. Remove
 the marker to turn off this integration.
 
 For manual pushes and directly launched full validation, prefix the command with
-`omp-heavy`, for example `omp-heavy git push`. The wrapper holds the slot for the
-command and its descendants. Use it for finite foreground commands; a hook
-already running under the wrapper does not acquire it again.
+`omp-heavy`, for example `omp-heavy git push`. Use it for finite foreground
+commands. The slot stays held by processes that inherit the lock, including the
+Git process launched by a `/feature` push. A hook already running under the
+wrapper does not acquire it again.
 
 ### Local authoring (link)
 

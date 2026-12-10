@@ -3,9 +3,10 @@ import { realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import type { Scope } from '../engine/record-values.ts'
+import { type GitResult, pushWithInheritedLock } from './feature-push-lock.ts'
 import { failedGitResult } from './workflow-checkout-git-error.ts'
 import { checkoutPath, parentCheckoutPath } from './workflow-checkout-path.ts'
-export type GitRunner = (cwd: string, args: string[]) => Promise<{ code: number; stdout: string; stderr: string }>
+export type GitRunner = (cwd: string, args: string[]) => Promise<GitResult>
 
 const execFileAsync = promisify(execFile)
 const SHA = /^[0-9a-f]{40}$/
@@ -30,9 +31,10 @@ export type SessionWorktreeIdentity =
 
 type Worktree = { path: string; branch: string | null; detached: boolean }
 
-export function defaultGit(): GitRunner {
+export function defaultGit(options?: { inheritPushLock: boolean }): GitRunner {
   return async (cwd, args) => {
     try {
+      if (options?.inheritPushLock && args[0] === 'push') return await pushWithInheritedLock(cwd, args)
       const out = await execFileAsync('git', args, { cwd, encoding: 'utf8' })
       return { code: 0, stdout: out.stdout, stderr: out.stderr }
     } catch (error) {

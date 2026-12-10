@@ -12,6 +12,7 @@ if [[ $# -ge 2 && $1 -ef "$SCRIPT_DIR/feature-cli.ts" && $2 == push ]] &&
     printf 'omp-build: local validation slot enabled, but %s is not executable\n' "$runner" >&2
     exit 1
   fi
+  export OMP_BUILD_HEAVY_PUSH=1
   exec "$runner" bun "${bun_args[@]}"
 fi
 exec bun "${bun_args[@]}"
