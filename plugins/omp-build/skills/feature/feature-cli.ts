@@ -95,7 +95,8 @@ export async function runFeatureCli(argv: readonly string[], runtime: Runtime) {
 }
 
 if (import.meta.main) {
-  const outcome = await runFeatureCli(process.argv.slice(2), { cwd: process.cwd(), gh: defaultGh(), git: defaultGit() })
+  const git = defaultGit({ inheritPushLock: process.env.OMP_BUILD_HEAVY_PUSH === '1' })
+  const outcome = await runFeatureCli(process.argv.slice(2), { cwd: process.cwd(), gh: defaultGh(), git })
   if (outcome.error !== undefined) console.error(outcome.error)
   if (outcome.text !== undefined) console.log(outcome.text)
   process.exitCode = outcome.code

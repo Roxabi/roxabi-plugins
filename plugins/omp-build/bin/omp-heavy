@@ -1,0 +1,51 @@
+#!/usr/bin/env -S python3 -I
+
+import errno
+import fcntl
+import os
+import stat
+import sys
+
+
+def main():
+    if len(sys.argv) < 2:
+        print('omp-heavy: usage: omp-heavy <command> [args...]', file=sys.stderr)
+        return 2
+
+    runtime = os.environ.get('XDG_RUNTIME_DIR', '')
+    try:
+        runtime_stat = os.stat(runtime)
+        valid_runtime = os.path.isabs(runtime) and stat.S_ISDIR(runtime_stat.st_mode) and runtime_stat.st_uid == os.geteuid()
+    except OSError:
+        valid_runtime = False
+    if not valid_runtime:
+        print('omp-heavy: XDG_RUNTIME_DIR must be an absolute existing directory owned by the current user', file=sys.stderr)
+        return 2
+
+    lock_path = os.path.join(runtime, 'omp-heavy.lock')
+    try:
+        fd = os.open(lock_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, 'lock is not a regular file', lock_path)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            if error.errno not in (errno.EACCES, errno.EAGAIN):
+                raise
+            print('omp-heavy: waiting for exclusive admission', file=sys.stderr, flush=True)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        os.set_inheritable(fd, True)
+        os.environ['OMP_HEAVY_LOCK_FD'] = str(fd)
+    except OSError as error:
+        print(f'omp-heavy: {error}', file=sys.stderr)
+        return 1
+
+    try:
+        os.execvp(sys.argv[1], sys.argv[1:])
+    except OSError as error:
+        print(f'omp-heavy: {error}', file=sys.stderr)
+        return 127 if error.errno == errno.ENOENT else 126
+
+
+if __name__ == '__main__':
+    sys.exit(main())
