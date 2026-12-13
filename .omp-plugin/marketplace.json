@@ -30,8 +30,8 @@
     },
     {
       "name": "omp-dev-gates",
-      "version": "0.1.0",
-      "description": "Frame a settled request with design-loop: one in-session proposal with acceptance criteria and an evidence plan.",
+      "version": "0.2.0",
+      "description": "Frame a verifiable draft with design-loop. Resolve facts from project sources and ask only about decisions that change the current outcome.",
       "source": "./plugins/omp-dev-gates",
       "category": "development"
     }
