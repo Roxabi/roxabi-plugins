@@ -29,6 +29,30 @@ The result includes the issue URL, body, update time, comments and read limits. 
 
 `design-loop` uses those observations and the governing sources to explain whether to reuse the spec, investigate a gap or resume work. A ready leaf needs no second interview. It still needs a separate delivery mandate. A linked merge identifies integration, not deployment.
 
+## Plan several outcomes
+
+```text
+/skill:design-loop Plan invoice export, scheduled sending and archiving for Finance. Detail export first. The CSV must filter by invoice date and preserve each amount. The summary uses both results. Target: staging.
+```
+
+You get one draft for review: an outcome map, proposed issues only for the active epic, their targets and tiers, and a joint acceptance check. Date selection and amount fidelity can each be demonstrated first. The summary consumes both. A proposed parent link groups the issues; it does not block them. Scheduling and archiving stay at outcome level.
+
+`inspect_slices` checks the structure of the proposed breakdown without reading GitHub. Give it the original parent criteria, what each slice covers and needs, and the criteria actually checked together:
+
+```json
+{
+  "criteria": ["dates", "amounts", "summary"],
+  "slices": [
+    { "id": "filter", "covers": ["dates"], "blockedBy": [] },
+    { "id": "values", "covers": ["amounts"], "blockedBy": [] },
+    { "id": "total", "covers": ["summary"], "blockedBy": ["filter", "values"] }
+  ],
+  "joint": ["dates", "amounts", "summary"]
+}
+```
+
+The initial set is `filter` and `values`. Remove the date coverage and `dates` is uncovered even if still mentioned in `joint`. Make `filter` depend on `total` and the tool returns a cycle even though `values` has no blockers. Ask `design-loop` to check a revision before accepting it. It must still explain how the joint check proves the obligations: a matching total alone cannot prove each amount. No proposed issue or relation is written, and accepting the plan is not a delivery mandate.
+
 ## Frame a settled request
 
 ```text
