@@ -27,6 +27,13 @@
       "description": "Drive bounded review corrections across commits and replacement PRs. Ask only on mandate changes or a persistent block. Local journal, no GitHub writes.",
       "source": "./plugins/omp-review-loop",
       "category": "development"
+    },
+    {
+      "name": "omp-dev-gates",
+      "version": "0.1.0",
+      "description": "Frame a settled request with design-loop: one in-session proposal with acceptance criteria and an evidence plan.",
+      "source": "./plugins/omp-dev-gates",
+      "category": "development"
     }
   ]
 }
