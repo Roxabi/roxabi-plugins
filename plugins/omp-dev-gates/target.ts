@@ -24,11 +24,29 @@ async function git(cwd: string, signal: AbortSignal | undefined, ...args: string
   }
 }
 
-function originRepo(origin: string | null): string | null {
+async function originRepo(root: string, signal?: AbortSignal): Promise<string | null> {
+  const origin = await git(root, signal, 'remote', 'get-url', '--all', 'origin')
   if (!origin) return null
-  const match = /^(?:(?:git@)?github\.com:|(?:https:\/\/|ssh:\/\/(?:git@)?)github\.com\/)(.+?)\/?$/i.exec(origin)
-  const repo = match?.[1].replace(/\.git$/i, '')
-  return repo && slugPattern.test(repo) ? repo : null
+  const https = /^https:\/\/github\.com\/(.+?)\/?$/i.exec(origin)
+  const ssh = /^ssh:\/\/((?:git@)?(?:ssh\.)?github\.com)(?::(22|443))?\/(.+?)\/?$/i.exec(origin)
+  const scp = /^((?:git@)?github\.com):(.+?)\/?$/i.exec(origin)
+  const repo = (https?.[1] ?? ssh?.[3] ?? scp?.[2])?.replace(/\.git$/i, '')
+  if (!repo || !slugPattern.test(repo)) return null
+  const destination = ssh?.[1] ?? scp?.[1]
+  if (!destination) return repo
+
+  // As in issue-triage, consult OpenSSH directly, never a checkout's core.sshCommand.
+  const args = ['-G']
+  if (ssh?.[2]) args.push('-p', ssh[2])
+  args.push('--', destination)
+  try {
+    const { stdout } = await exec('ssh', args, { encoding: 'utf8', signal, timeout: 5000 })
+    return /^hostname[ \t]+(?:ssh\.)?github\.com$/im.test(stdout) ? repo : null
+  } catch (error) {
+    if (signal?.aborted) throw error
+    // Without an SSH client only literal GitHub endpoints are accepted above.
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? repo : null
+  }
 }
 
 async function configPin(root: string): Promise<string | null> {
@@ -39,7 +57,7 @@ async function configPin(root: string): Promise<string | null> {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
     throw new Error(`Cannot read github_repo configuration. ${explicitHint}`)
   }
-  const matches = [...content.matchAll(/^github_repo\s*:(.*)$/gm)]
+  const matches = [...content.matchAll(/^github_repo[ \t]*:(?:[ \t]*(?:#.*)?\r?\n[ \t]+)?(.*)$/gm)]
   if (matches.length === 0) return null
   if (matches.length !== 1) throw new Error(`Ambiguous github_repo configuration. ${explicitHint}`)
   const pin = matches[0][1]
@@ -63,7 +81,7 @@ export async function resolveTarget(input: string, cwd: string, signal?: AbortSi
   }
 
   const root = await git(cwd, signal, 'rev-parse', '--show-toplevel')
-  const origin = root ? originRepo(await git(root, signal, 'remote', 'get-url', '--all', 'origin')) : null
+  const origin = root ? await originRepo(root, signal) : null
   let repo: string
   let resolvedBy: string
   if (match) {

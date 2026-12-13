@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -39,7 +39,7 @@ describe('resolveTarget local checkouts', () => {
   })
 
   it('limits hints to exact issue tokens in the matching checkout', async () => {
-    checkout('git@github.com:Acme/Books.git')
+    checkout()
     for (const branch of ['feat/42-pdf', 'team/feat/42', '42-fix', 'feat/420-pdf', 'feat/142-pdf', 'feat/abc-42']) {
       git('branch', branch)
     }
@@ -51,6 +51,40 @@ describe('resolveTarget local checkouts', () => {
       localBranchHints: ['42-fix', 'feat/42-pdf', 'team/feat/42'].map((name) => ({ name, oid })),
     })
     expect((await resolveTarget('Other/Books#42', directory)).localBranchHints).toBeNull()
+  })
+
+  it('uses the effective SSH host for both shorthand and local branch association', async () => {
+    checkout('git@github.com:Acme/Books.git')
+    git('branch', 'feat/42-pdf')
+    writeFileSync(
+      join(directory, 'ssh'),
+      `#!/bin/sh
+case "$*" in
+  '-G -- git@github.com') echo 'hostname other.example' ;;
+  '-G -p 443 -- git@ssh.github.com') echo 'hostname ssh.github.com' ;;
+  *) exit 1 ;;
+esac
+`,
+      { mode: 0o755 },
+    )
+    vi.stubEnv('PATH', `${directory}:${process.env.PATH}`)
+    await expect(resolveTarget('#42', directory)).rejects.toThrow(/OWNER\/REPO#N/)
+    expect((await resolveTarget('Acme/Books#42', directory)).localBranchHints).toBeNull()
+
+    git('remote', 'set-url', 'origin', 'ssh://git@ssh.github.com:443/Acme/Books.git')
+    await expect(resolveTarget('#42', directory)).resolves.toMatchObject({
+      repo: 'Acme/Books',
+      localBranchHints: [{ name: 'feat/42-pdf' }],
+    })
+  })
+
+  it('recognizes literal GitHub endpoints without an SSH client', async () => {
+    checkout('git@github.com:Acme/Books.git')
+    symlinkSync('/usr/bin/git', join(directory, 'git'))
+    vi.stubEnv('PATH', directory)
+    expect((await resolveTarget('#42', directory)).repo).toBe('Acme/Books')
+    git('remote', 'set-url', 'origin', 'ssh://git@ssh.github.com:443/Acme/Books.git')
+    expect((await resolveTarget('#42', directory)).repo).toBe('Acme/Books')
   })
 
   it('requires an explicit target for SSH aliases or multiple origins', async () => {
@@ -65,12 +99,14 @@ describe('resolveTarget local checkouts', () => {
   it('honors tracker pins without attributing another checkout to the pin', async () => {
     checkout('https://github.com/Other/Project.git')
     mkdirSync(join(directory, '.dev'))
-    writeFileSync(join(directory, '.dev', 'dev-core.yml'), "github_repo: 'Acme/Books'\n")
-    await expect(resolveTarget('42', directory)).resolves.toMatchObject({
-      repo: 'Acme/Books',
-      resolvedBy: 'github_repo',
-      localBranchHints: null,
-    })
+    for (const scalar of [" 'Acme/Books'", '\n  Acme/Books', "\n  'Acme/Books'", '\n  "Acme/Books"']) {
+      writeFileSync(join(directory, '.dev', 'dev-core.yml'), `github_repo:${scalar}\n`)
+      await expect(resolveTarget('42', directory)).resolves.toMatchObject({
+        repo: 'Acme/Books',
+        resolvedBy: 'github_repo',
+        localBranchHints: null,
+      })
+    }
     vi.stubEnv('GITHUB_REPO', 'Other/Project')
     await expect(resolveTarget('42', directory)).resolves.toMatchObject({
       repo: 'Other/Project',
@@ -83,7 +119,12 @@ describe('resolveTarget local checkouts', () => {
     checkout()
     mkdirSync(join(directory, '.dev'))
     const config = join(directory, '.dev', 'dev-core.yml')
-    for (const pins of ['github_repo: bad pin\n', 'github_repo: Acme/Books\ngithub_repo: Other/Books\n']) {
+    for (const pins of [
+      'github_repo: bad pin\n',
+      'github_repo:\nAcme/Books\n',
+      'github_repo: Acme/Books\ngithub_repo: Other/Books\n',
+      'github_repo:\n  Acme/Books\ngithub_repo:\n  Other/Books\n',
+    ]) {
       writeFileSync(config, pins)
       await expect(resolveTarget('42', directory)).rejects.toThrow(/OWNER\/REPO#N/)
     }

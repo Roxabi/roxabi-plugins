@@ -17,7 +17,9 @@ For local development, use `omp plugin link ./plugins/omp-dev-gates` from the ch
 /skill:design-loop Is #42 ready to hand off? What work already exists?
 ```
 
-Use `OWNER/REPO#42` or a `https://github.com/OWNER/REPO/issues/42` URL to name the repository explicitly. For `42` or `#42`, the tool uses the `issue-triage` conventions: `GITHUB_REPO`, then `github_repo` in the checkout's `.dev/dev-core.yml`, then a GitHub `origin`. If the target is ambiguous or uses an SSH alias, use an explicit reference. Issue inspection needs `gh` authenticated for GitHub.com and read access to the project. Framing a brief does not.
+Use `OWNER/REPO#42` or a `https://github.com/OWNER/REPO/issues/42` URL to name the repository explicitly. For `42` or `#42`, the tool uses the `issue-triage` conventions: `GITHUB_REPO`, then `github_repo` in the checkout's `.dev/dev-core.yml`, then a GitHub `origin`. The pin can be on the key's line or the next indented line.
+
+For a literal SSH origin, including `ssh.github.com:443`, inspection checks the effective hostname with `ssh -G` when OpenSSH is available. If the host resolves elsewhere, the target is ambiguous or the URL uses an alias, use an explicit reference. Issue inspection needs `gh` authenticated for GitHub.com and read access to the project. Framing a brief does not.
 
 `inspect_issue` takes `{"issue":"OWNER/REPO#42"}`. It reads GitHub's native issue, labels, parent, child count, dependency counts and visible blockers. It reports linked branches and PRs (including drafts and merged PRs) separately from cross-references. Local branch hints match a path segment starting with the issue number, such as `feat/42-export`, only when `origin` matches. A name match alone does not establish ownership.
 
