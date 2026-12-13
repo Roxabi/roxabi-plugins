@@ -27,6 +27,6 @@ The draft identifies the target, sources, responsibilities, exclusions and assum
 
 If the project defines the date boundary, the draft uses it without asking. If Finance currently accepts invoices only, the skill explains how changing the file would affect that consumer, recommends an option and asks for that decision alone. You can defer it: date selection and invoice amount checks stay usable, while the credit-note criteria and checks remain conditional. The future sending schedule does not block the export.
 
-Answer the proposal by name when several choices are in play. If a separate credit-note file replaces the proposal to change the invoice file, a late answer about the original proposal settles neither. A current answer updates the affected criteria and evidence plan without reopening unrelated decisions.
+Answer the proposal by name when several choices are in play. If a separate credit-note file replaces the proposal to change the invoice file, a late answer about the original proposal settles neither. A current answer updates only the affected criteria and checks. For example, changing who selects invoices does not change the file Finance receives. A requirement to delete the file after reconciliation keeps its own check throughout.
 
 These are proposed checks, not test results. The skill instructs the agent to work read-only; it does not install a write guard. Neither a draft nor a design answer grants permission to change the project or tracker, publish or deliver.
