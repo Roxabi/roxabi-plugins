@@ -20,6 +20,13 @@
       "description": "OMP-only feature cycle \u2014 frame, GitHub issue, worktree, implement, bounded review/fix, land.",
       "source": "./plugins/omp-build",
       "category": "development"
+    },
+    {
+      "name": "omp-review-loop",
+      "version": "0.2.0",
+      "description": "Drive bounded review corrections across commits and replacement PRs. Ask only on mandate changes or a persistent block. Local journal, no GitHub writes.",
+      "source": "./plugins/omp-review-loop",
+      "category": "development"
     }
   ]
 }
