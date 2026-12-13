@@ -28,25 +28,18 @@ async function originRepo(root: string, signal?: AbortSignal): Promise<string | 
   const origin = await git(root, signal, 'remote', 'get-url', '--all', 'origin')
   if (!origin) return null
   const https = /^https:\/\/github\.com\/(.+?)\/?$/i.exec(origin)
-  const ssh = /^ssh:\/\/((?:git@)?(?:ssh\.)?github\.com)(?::(22|443))?\/(.+?)\/?$/i.exec(origin)
-  const scp = /^((?:git@)?github\.com):(.+?)\/?$/i.exec(origin)
-  const repo = (https?.[1] ?? ssh?.[3] ?? scp?.[2])?.replace(/\.git$/i, '')
-  if (!repo || !slugPattern.test(repo)) return null
-  const destination = ssh?.[1] ?? scp?.[1]
-  if (!destination) return repo
+  // SSH can remap even a literal host. Asking it for the effective host can run
+  // Match exec helpers, so only use the literal fallback when SSH is absent.
+  const path = https?.[1] ?? literalSshPath(origin)
+  const repo = path?.replace(/\.git$/i, '')
+  return repo && slugPattern.test(repo) ? repo : null
+}
 
-  // As in issue-triage, consult OpenSSH directly, never a checkout's core.sshCommand.
-  const args = ['-G']
-  if (ssh?.[2]) args.push('-p', ssh[2])
-  args.push('--', destination)
-  try {
-    const { stdout } = await exec('ssh', args, { encoding: 'utf8', signal, timeout: 5000 })
-    return /^hostname[ \t]+(?:ssh\.)?github\.com$/im.test(stdout) ? repo : null
-  } catch (error) {
-    if (signal?.aborted) throw error
-    // Without an SSH client only literal GitHub endpoints are accepted above.
-    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? repo : null
-  }
+function literalSshPath(origin: string): string | undefined {
+  const match = /^(?:(?:git@)?github\.com:|ssh:\/\/(?:git@)?(?:ssh\.)?github\.com(?::22|:443)?\/)(.+?)\/?$/i.exec(
+    origin,
+  )
+  return match && !Bun.which('ssh') ? match[1] : undefined
 }
 
 async function configPin(root: string): Promise<string | null> {
@@ -57,14 +50,26 @@ async function configPin(root: string): Promise<string | null> {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
     throw new Error(`Cannot read github_repo configuration. ${explicitHint}`)
   }
-  const matches = [...content.matchAll(/^github_repo[ \t]*:(?:[ \t]*(?:#.*)?\r?\n[ \t]+)?(.*)$/gm)]
-  if (matches.length === 0) return null
-  if (matches.length !== 1) throw new Error(`Ambiguous github_repo configuration. ${explicitHint}`)
-  const pin = matches[0][1]
-    .replace(/\s+#.*$/, '')
-    .trim()
-    .replace(/^(['"])(.*)\1$/, '$2')
-  if (!slugPattern.test(pin)) throw new Error(`Invalid github_repo configuration. ${explicitHint}`)
+  let config: unknown
+  try {
+    config = Bun.YAML.parse(content)
+  } catch {
+    throw new Error(`Invalid github_repo configuration. ${explicitHint}`)
+  }
+  if (config === null || config === undefined) return null
+  if (typeof config !== 'object' || Array.isArray(config)) {
+    throw new Error(`Invalid github_repo configuration. ${explicitHint}`)
+  }
+  if (!('github_repo' in config)) return null
+
+  // Bun keeps the last duplicate key. Require one top-level declaration, but
+  // validate the value decoded by YAML, never a line or a prefix of that value.
+  const keys = content.match(/^(?:github_repo|'github_repo'|"github_repo")[ \t]*:/gm)
+  if (keys?.length !== 1) throw new Error(`Ambiguous github_repo configuration. ${explicitHint}`)
+  const pin = config.github_repo
+  if (typeof pin !== 'string' || !slugPattern.test(pin)) {
+    throw new Error(`Invalid github_repo configuration. ${explicitHint}`)
+  }
   return pin
 }
 
@@ -81,27 +86,23 @@ export async function resolveTarget(input: string, cwd: string, signal?: AbortSi
   }
 
   const root = await git(cwd, signal, 'rev-parse', '--show-toplevel')
-  const origin = root ? await originRepo(root, signal) : null
-  let repo: string
-  let resolvedBy: string
-  if (match) {
-    repo = match[1]
-    resolvedBy = url ? 'url' : 'explicit'
-  } else if (process.env.GITHUB_REPO !== undefined) {
+  let repo: string | null = match?.[1] ?? null
+  let resolvedBy = url ? 'url' : 'explicit'
+  if (!repo && process.env.GITHUB_REPO !== undefined) {
     repo = process.env.GITHUB_REPO
     if (!slugPattern.test(repo)) throw new Error(`Invalid GITHUB_REPO pin. ${explicitHint}`)
     resolvedBy = 'GITHUB_REPO'
-  } else {
-    const pin = root ? await configPin(root) : null
-    if (pin) {
-      repo = pin
-      resolvedBy = 'github_repo'
-    } else if (origin) {
-      repo = origin
-      resolvedBy = 'origin'
-    } else {
-      throw new Error(`Cannot determine the GitHub repository. ${explicitHint}`)
-    }
+  }
+  if (!repo && root) {
+    repo = await configPin(root)
+    resolvedBy = 'github_repo'
+  }
+
+  const origin = root ? await originRepo(root, signal) : null
+  if (!repo) {
+    if (!origin) throw new Error(`Cannot determine the GitHub repository. ${explicitHint}`)
+    repo = origin
+    resolvedBy = 'origin'
   }
 
   let localBranchHints: Target['localBranchHints'] = null

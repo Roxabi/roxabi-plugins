@@ -1,9 +1,25 @@
-import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { execFile, execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { resolveTarget } from './target.ts'
+import type { Target } from './target.ts'
+
+// Exercise the same YAML parser and executable lookup as the installed extension.
+const exec = promisify(execFile)
+const modulePath = fileURLToPath(new URL('./target.ts', import.meta.url))
+const bun = execFileSync('bun', ['-e', 'process.stdout.write(process.execPath)'], { encoding: 'utf8' })
+
+async function resolveTarget(input: string, cwd: string): Promise<Target> {
+  const script = `
+    import { resolveTarget } from ${JSON.stringify(modulePath)}
+    console.log(JSON.stringify(await resolveTarget(${JSON.stringify(input)}, process.cwd())))
+  `
+  const { stdout } = await exec(bun, ['--no-install', '-e', script], { cwd })
+  return JSON.parse(stdout)
+}
 
 let directory: string
 
@@ -53,29 +69,25 @@ describe('resolveTarget local checkouts', () => {
     expect((await resolveTarget('Other/Books#42', directory)).localBranchHints).toBeNull()
   })
 
-  it('uses the effective SSH host for both shorthand and local branch association', async () => {
+  it('never evaluates SSH configuration or infers ownership from a routable SSH origin', async () => {
     checkout('git@github.com:Acme/Books.git')
     git('branch', 'feat/42-pdf')
-    writeFileSync(
-      join(directory, 'ssh'),
-      `#!/bin/sh
-case "$*" in
-  '-G -- git@github.com') echo 'hostname other.example' ;;
-  '-G -p 443 -- git@ssh.github.com') echo 'hostname ssh.github.com' ;;
-  *) exit 1 ;;
-esac
-`,
-      { mode: 0o755 },
-    )
+    const marker = join(directory, 'ssh-ran')
+    writeFileSync(join(directory, 'ssh'), '#!/bin/sh\n: > ssh-ran\necho "hostname github.com"\n', { mode: 0o755 })
     vi.stubEnv('PATH', `${directory}:${process.env.PATH}`)
-    await expect(resolveTarget('#42', directory)).rejects.toThrow(/OWNER\/REPO#N/)
-    expect((await resolveTarget('Acme/Books#42', directory)).localBranchHints).toBeNull()
-
-    git('remote', 'set-url', 'origin', 'ssh://git@ssh.github.com:443/Acme/Books.git')
-    await expect(resolveTarget('#42', directory)).resolves.toMatchObject({
-      repo: 'Acme/Books',
-      localBranchHints: [{ name: 'feat/42-pdf' }],
-    })
+    for (const origin of ['git@github.com:Acme/Books.git', 'ssh://git@ssh.github.com:443/Acme/Books.git']) {
+      git('remote', 'set-url', 'origin', origin)
+      vi.stubEnv('GITHUB_REPO', undefined)
+      await expect(resolveTarget('#42', directory)).rejects.toThrow(/OWNER\/REPO#N/)
+      expect((await resolveTarget('Acme/Books#42', directory)).localBranchHints).toBeNull()
+      vi.stubEnv('GITHUB_REPO', 'Acme/Books')
+      await expect(resolveTarget('#42', directory)).resolves.toMatchObject({
+        repo: 'Acme/Books',
+        resolvedBy: 'GITHUB_REPO',
+        localBranchHints: null,
+      })
+    }
+    expect(existsSync(marker)).toBe(false)
   })
 
   it('recognizes literal GitHub endpoints without an SSH client', async () => {
@@ -99,7 +111,14 @@ esac
   it('honors tracker pins without attributing another checkout to the pin', async () => {
     checkout('https://github.com/Other/Project.git')
     mkdirSync(join(directory, '.dev'))
-    for (const scalar of [" 'Acme/Books'", '\n  Acme/Books', "\n  'Acme/Books'", '\n  "Acme/Books"']) {
+    for (const scalar of [
+      " 'Acme/Books'",
+      '\n  Acme/Books',
+      "\n  'Acme/Books'",
+      '\n  "Acme/Books"',
+      '\n\n  Acme/Books',
+      ' # tracking repo\n\n  Acme/Books # public\nother_key: true',
+    ]) {
       writeFileSync(join(directory, '.dev', 'dev-core.yml'), `github_repo:${scalar}\n`)
       await expect(resolveTarget('42', directory)).resolves.toMatchObject({
         repo: 'Acme/Books',
@@ -122,6 +141,9 @@ esac
     for (const pins of [
       'github_repo: bad pin\n',
       'github_repo:\nAcme/Books\n',
+      'github_repo:\n  Acme/Books\n  Other/Books\n',
+      'github_repo: Acme/Books\n  archived\n',
+      'github_repo: Acme/Books\n"github_repo": Other/Books\n',
       'github_repo: Acme/Books\ngithub_repo: Other/Books\n',
       'github_repo:\n  Acme/Books\ngithub_repo:\n  Other/Books\n',
     ]) {
