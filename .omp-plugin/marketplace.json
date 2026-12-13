@@ -30,8 +30,8 @@
     },
     {
       "name": "omp-dev-gates",
-      "version": "0.2.0",
-      "description": "Frame a verifiable draft with design-loop. Resolve facts from project sources and ask only about decisions that change the current outcome.",
+      "version": "0.4.0",
+      "description": "Frame a request, map outcomes and check the active epic's slices, or inspect a GitHub issue with design-loop. Read-only planning.",
       "source": "./plugins/omp-dev-gates",
       "category": "development"
     }
