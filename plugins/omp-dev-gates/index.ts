@@ -24,15 +24,13 @@ export default function devGates(pi: ExtensionAPI) {
   const id = pi.zod.string().trim().min(1)
   const sliceParameters = pi.zod.object({
     criteria: pi.zod.array(id).min(1),
-    slices: pi.zod
-      .array(
-        pi.zod.object({
-          id,
-          covers: pi.zod.array(id),
-          blockedBy: pi.zod.array(id),
-        }),
-      )
-      .min(1),
+    slices: pi.zod.array(
+      pi.zod.object({
+        id,
+        covers: pi.zod.array(id),
+        blockedBy: pi.zod.array(id),
+      }),
+    ),
     joint: pi.zod.array(id),
   })
   pi.registerTool({

@@ -57,6 +57,17 @@ describe('inspect_slices', () => {
     expect(await inspect(draft)).toMatchObject({ uncovered: [], untraced: [], missingJoint: ['date-filter'] })
   })
 
+  it('reports all parent criteria as uncovered after the last slice is removed', async () => {
+    const criteria = ['date-filter', 'amount-fidelity']
+    expect(await inspect({ criteria, slices: [], joint: criteria })).toEqual({
+      initial: [],
+      uncovered: criteria,
+      missingJoint: [],
+      untraced: [],
+      cycle: null,
+    })
+  })
+
   it('reports the cycle even with one root and recomputes after repair', async () => {
     const draft = invoiceDraft()
     draft.slices[0].blockedBy = ['Summary']
