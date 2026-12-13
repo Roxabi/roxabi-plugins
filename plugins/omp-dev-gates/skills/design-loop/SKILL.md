@@ -75,15 +75,19 @@ Check each promise where it becomes observable: output at the consumer handoff, 
 
 ## Shared epic checks — new plans and resumed comparisons only
 
-Design **one joint witness** on the integrated target. Trace each parent criterion to its contributing slices and the observation that checks it in that same case. Include inputs, expected inclusions and exclusions, and per-item comparisons where promised. Passing the children separately cannot establish this result.
+Call `inspect_slices` for each candidate and revision. Pass every active parent criterion ID in `criteria`, even if uncovered. In `slices` give each `{id, covers, blockedBy}` with just the criteria addressed and direct sibling prerequisite IDs (`[]` for none). Membership is not a blocker.
 
-Before counting a criterion in `joint`, name a plausible wrong result and show which observation rejects it. Derive expectations from independent inputs and the governing rule, never from the output under test. For grouping, choose items on both sides of a boundary and multiple items within a group. Check the exact expected groups and each group's result against the source. A single total must fail. If a required rule is unknown, name the missing source and omit the affected ID from `joint` until the check can discriminate.
+**Supplied draft:** inspect it as given before suggesting repairs. If it declares joint coverage by ID, pass that list in `joint`. `jointBasis: declared` audits the claim only. Never use a declaration to qualify a proposed check.
 
-Call `inspect_slices` for each candidate, including revisions. When evaluating a supplied draft, inspect it **as given** before suggesting repairs. Pass:
+**Your proposal, including a resumed comparison:** design one case on the integrated target. Before reporting coverage, pass `jointChecks` instead of `joint`, with one row per criterion. Use the same input data throughout. Build the row from the source, not from a guessed test:
 
-- `criteria`: all active parent criterion IDs from the spec, including any without a slice.
-- `slices`: each `{id, covers, blockedBy}`. Use only criterion IDs actually addressed and direct sibling prerequisite IDs. Use `[]` for none. Membership in the epic is not a blocker.
-- `joint`: only the criterion IDs actually checked by the joint witness.
+- `criterion` — parent ID. `source` — cite the exact clause fixing the output. `rule` — how the promised result follows from its inputs, including what each contributing slice supplies.
+- `unresolved` — every missing rule, assumption or pending choice needed to predict that result. Use `[]` only when none remains. Put `null` for an unavailable source, rule or independent `expected` result. A conditional example cannot fill the gap.
+- `expected` — the independent observation on these inputs. Include promised per-item values and exclusions. Identify a plausible wrong result it rejects. Never derive expectations from the output under test.
+
+For grouped results, source **both** membership and the value to report. “Weekly summary using amounts” does not say whether to sum, average or do something else. Even with a known calendar, set `rule: null`, `expected: null` and `unresolved: ["which measure"]` if the calculation is missing. Once both rules are known, use multiple items in one group and items across a boundary. Check the exact groups and their respective results; a single grand total must fail.
+
+Use `jointBasis: proposed` and carry `missingJoint` into the report. If a qualification surfaces while writing, update the row and recheck before reporting. Keep supported partial checks, but don't credit the whole criterion. A proof gap alone does not justify a tracker edit.
 
 Report `initial` as independent **within the draft**, qualified by outside prerequisites, unresolved decisions or conflicting work. It is not a live frontier. Explain `uncovered`, `missingJoint`, `untraced`, any invalid reference or a `cycle` (each ID waits for the next). Any such defect makes the draft **incomplete**, even with independent work. Name the smallest repair; keep the diagnosis separate from a corrected version. Recheck after changes. If inspection is unavailable, state what remains unverified. A clean structure cannot establish that the slices or evidence mean what their IDs claim: compare them to the brief.
 

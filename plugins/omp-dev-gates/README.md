@@ -44,12 +44,12 @@ Ask again after a tracker change. When the observed plan matches, the proposal c
 ## Plan several outcomes
 
 ```text
-/skill:design-loop Plan invoice export, scheduled sending and archiving for Finance. Detail export first. The CSV must filter by invoice date and preserve each amount. The summary uses both results. Target: staging.
+/skill:design-loop Plan invoice export, scheduled sending and archiving for Finance. Detail export first. The CSV must filter by invoice date and preserve each amount. The summary must sum the selected amounts. Target: staging.
 ```
 
 You get one draft for review: an outcome map, proposed issues only for the active epic, their targets and tiers, and a joint acceptance check. Date selection and amount fidelity can each be demonstrated first. The summary consumes both. A proposed parent link groups the issues; it does not block them. Scheduling and archiving stay at outcome level.
 
-`inspect_slices` checks the structure of the proposed breakdown without reading GitHub. Give it the original parent criteria, what each slice covers and needs, and the criteria actually checked together:
+`inspect_slices` checks the breakdown without reading GitHub. For a proposal, give it the original criteria, slices and one joint case. Here the selected invoices A and B have amounts of 10 and 20 cents; C falls outside the range:
 
 ```json
 {
@@ -59,11 +59,19 @@ You get one draft for review: an outcome map, proposed issues only for the activ
     { "id": "values", "covers": ["amounts"], "blockedBy": [] },
     { "id": "total", "covers": ["summary"], "blockedBy": ["filter", "values"] }
   ],
-  "joint": ["dates", "amounts", "summary"]
+  "jointChecks": [
+    { "criterion": "dates", "source": "Brief: filter by invoice date", "rule": "Keep in-range invoices", "expected": "A and B only", "unresolved": [] },
+    { "criterion": "amounts", "source": "Brief: preserve each amount", "rule": "Match by invoice ID", "expected": "A: 10, B: 20 cents", "unresolved": [] },
+    { "criterion": "summary", "source": "Brief: sum the selected amounts", "rule": "Add the included cents", "expected": "30 cents", "unresolved": [] }
+  ]
 }
 ```
 
-The initial set is `filter` and `values`. Remove the date coverage and `dates` is uncovered even if still mentioned in `joint`. Make `filter` depend on `total` and the tool returns a cycle even though `values` has no blockers. Ask `design-loop` to check a revision before accepting it. It must still explain how the joint check proves the obligations: a matching total alone cannot prove each amount. No proposed issue or relation is written, and accepting the plan is not a delivery mandate.
+The initial set is `filter` and `values`. Remove the date coverage from the slice and `dates` is uncovered. Make `filter` depend on `total` and the tool returns a cycle even though `values` has no blockers.
+
+If the brief only says “summary”, the calculation is unknown. Use `null` for the missing rule and expectation and list the open question in `unresolved`. The criterion stays in `missingJoint` even if a conditional example gives a number. `jointBasis: proposed` checks for recorded gaps, not the truth of a source or a test result. The skill still has to explain why each observation distinguishes a correct result.
+
+To audit a supplied draft's own claims, pass its list of IDs as `joint` instead. `jointBasis: declared` describes only what that draft claims to check. Neither form writes to GitHub or grants a delivery mandate.
 
 ## Frame a settled request
 

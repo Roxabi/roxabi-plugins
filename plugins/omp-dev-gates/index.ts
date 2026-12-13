@@ -31,13 +31,24 @@ export default function devGates(pi: ExtensionAPI) {
         blockedBy: pi.zod.array(id),
       }),
     ),
-    joint: pi.zod.array(id),
+    joint: pi.zod.array(id).optional(),
+    jointChecks: pi.zod
+      .array(
+        pi.zod.object({
+          criterion: id,
+          source: id.nullable(),
+          rule: id.nullable(),
+          expected: id.nullable(),
+          unresolved: pi.zod.array(id),
+        }),
+      )
+      .optional(),
   })
   pi.registerTool({
     name: 'inspect_slices',
     label: 'Inspect active epic slices',
     description:
-      'Inspect structural coverage and blocker relationships in a supplied active-epic slice draft. Returns facts, not readiness, approval, substantive proof or permission to act.',
+      'Inspect active-epic coverage and blockers. Supply exactly one: jointChecks for a proposed witness (source, rule, independent expectation, unresolved assumptions), or joint IDs to audit an existing declaration. Not proof of execution or approval.',
     approval: 'read',
     loadMode: 'essential',
     parameters: sliceParameters,

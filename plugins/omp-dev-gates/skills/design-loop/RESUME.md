@@ -24,7 +24,7 @@ For matched endpoints, compare native relations separately from issue content:
 - **Parent:** compare the epic's children with the child's `parent`. An established match with `parentKnown` and no parent may need only a link. A different parent is a conflict, not a free move.
 - **Blocker:** compare the dependent's `blockers` with the prerequisite's `dependents` by URL, including closed issues. Preserve visible edges and flag contradictions. Require `blockersComplete: true` on the dependent before proposing a missing edge. `dependencies: blocked` alone cannot settle which edges exist.
 
-Check the intended breakdown with `inspect_slices`, including retained sibling edges and proposed additions. Keep unresolved links explicit; this check cannot fill a gap in GitHub evidence. A proposed relation cannot unblock observed work.
+Check the intended breakdown with `inspect_slices`, including retained sibling edges and proposed additions. Use `jointChecks` from the shared epic checks, even when the tracker matches. Keep unresolved links explicit; this check cannot fill a gap in GitHub evidence. A proposed relation cannot unblock observed work.
 
 **Minimality test:** for every proposed write, name the requirement of this brief or necessary native relation that would still be unmet without it. Drop the write if there is none. Keep existing labels and estimates; apply the sizing rubric to new work only unless explicitly asked to re-estimate. Put missing proof and proposed checks in the report, not in proposed issue edits. A plan can match even when no check has run.
 

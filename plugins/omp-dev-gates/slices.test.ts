@@ -39,6 +39,7 @@ describe('inspect_slices', () => {
       initial: ['Date', 'Amount'],
       uncovered: [],
       missingJoint: [],
+      jointBasis: 'declared',
       untraced: [],
       cycle: null,
     })
@@ -63,9 +64,48 @@ describe('inspect_slices', () => {
       initial: [],
       uncovered: criteria,
       missingJoint: [],
+      jointBasis: 'declared',
       untraced: [],
       cycle: null,
     })
+  })
+
+  const weekly = {
+    criterion: 'summary',
+    source: 'Finance: sum selected cents per UTC week starting Monday',
+    rule: 'Add selected amounts by Monday week, including two Sunday sales and one on Monday',
+    expected: 'Sunday: 100 + 50 in one week; Monday: 20 in the next, not 170 combined',
+    unresolved: [],
+  }
+  const plan = {
+    criteria: ['summary'],
+    slices: [{ id: 'Weekly', covers: ['summary'], blockedBy: [] }],
+  }
+  const proposed = (...jointChecks: unknown[]) => inspect({ ...plan, jointChecks })
+
+  it('does not count a conditional total as a joint check even with a complete-looking example', async () => {
+    const gap = { uncovered: [], jointBasis: 'proposed', missingJoint: ['summary'] }
+    const measure = { ...weekly, source: 'Weekly figure, Monday UTC', unresolved: ['Which measure?'] }
+    const calendar = { ...weekly, source: 'Sum each week', unresolved: ['Which week boundary?'] }
+    expect(await proposed(measure)).toMatchObject(gap)
+    expect(await proposed(calendar)).toMatchObject(gap)
+    expect(await proposed(weekly)).toMatchObject({ jointBasis: 'proposed', missingJoint: [] })
+    expect(await proposed()).toMatchObject(gap)
+  })
+
+  it('keeps unsourced or incomplete expectations out of the joint witness', async () => {
+    for (const field of ['source', 'rule', 'expected']) {
+      expect(await proposed({ ...weekly, [field]: null })).toMatchObject({ missingJoint: ['summary'] })
+      await expect(proposed({ ...weekly, [field]: '  ' })).rejects.toThrow()
+    }
+    await expect(proposed({ ...weekly, unresolved: undefined })).rejects.toThrow()
+  })
+
+  it('rejects unknown, duplicate or mixed joint checks instead of masking a gap', async () => {
+    await expect(proposed({ ...weekly, criterion: 'archive' })).rejects.toThrow(/joint.*archive/)
+    await expect(proposed({ ...weekly, rule: null }, weekly)).rejects.toThrow(/Duplicate.*summary/)
+    await expect(inspect({ ...plan, joint: ['summary'], jointChecks: [] })).rejects.toThrow(/either/)
+    await expect(inspect(plan)).rejects.toThrow(/either/)
   })
 
   it('reports the cycle even with one root and recomputes after repair', async () => {
