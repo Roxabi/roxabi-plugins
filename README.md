@@ -14,6 +14,7 @@ omp plugin marketplace add Roxabi/roxabi-plugins
 omp plugin install issue-triage@roxabi-marketplace
 omp plugin install omp-build@roxabi-marketplace
 omp plugin install omp-review-loop@roxabi-marketplace
+omp plugin install omp-dev-gates@roxabi-marketplace
 ```
 
 Restart OMP after installing or upgrading a plugin; do not use `/reload-plugins`.
@@ -25,10 +26,11 @@ GitHub drafts require semantic confidentiality review; existing-tool scanning is
 | Plugin | Host | Description |
 |--------|------|-------------|
 | [issue-triage](plugins/issue-triage/README.md) | Claude Code, OMP | Autonomous GitHub triage CLI plus an importable complete-observation writer, guarded native close/reopen effects and κ tier calculator; labels and native relations, no Projects V2. |
+| [omp-dev-gates](plugins/omp-dev-gates/README.md) | OMP | `/skill:design-loop` turns one settled request into an in-session proposal with verifiable criteria. No publication or delivery. |
 | [omp-review-loop](plugins/omp-review-loop/README.md) | OMP | Tracks recurring blockers and permits one extra technical correction per PR. Asks the operator directly for mandate changes or persistent blocks. No GitHub writer or dependency on `omp-build`. |
 | [omp-build](plugins/omp-build/README.md) | OMP | `/feature` frames leaf work, prepares its mandate and worktree, and resumes from the observed state of its bound PR. A fully specified Leaf needs no clarification; only the operator confirms framing publication. The session implements, reviews and corrects. The delivery CLI verifies the merge and closes only with proof. `/uw` manages Specs and reads historical records. Parent delivery is suspended until [#1031, slice 6](https://github.com/Roxabi/roxabi-plugins/issues/1031). [Distribution contract](plugins/omp-build/README.md#owned-distribution). |
 
-`issue-triage` is in both host catalogs. `omp-build` and `omp-review-loop` appear only in the [OMP catalog](.omp-plugin/marketplace.json).
+`issue-triage` is in both host catalogs. `omp-build`, `omp-dev-gates` and `omp-review-loop` appear only in the [OMP catalog](.omp-plugin/marketplace.json).
 
 OMP workstations can opt in to a [shared local validation slot](plugins/omp-build/README.md#local-validation-slot-linux) for `/feature` pushes and manual commands.
 
