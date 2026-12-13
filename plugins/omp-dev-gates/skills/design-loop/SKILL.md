@@ -1,14 +1,16 @@
 ---
 name: design-loop
-description: "Inspect a GitHub issue for handoff, draft acceptance checks, or map outcomes and slice the active epic. Check draft coverage and dependencies. Planning only."
-version: "0.4.0"
+description: "Resume a partial GitHub epic against a brief, inspect an issue for handoff, draft acceptance checks or map outcomes and check a breakdown. Planning only."
+version: "0.5.0"
 ---
 
 # Design loop
 
 Work read-only in the operator's language. A design answer changes only the in-session draft. Neither the answer nor the draft authorizes edits, execution of proposed checks, publication or delivery. Stop before any of those actions.
 
-For a multi-outcome brief, an epic breakdown or a revision of that plan, read [Roadmap and slices](ROADMAP.md) first. Use the decision and proof rules below, then return **one roadmap proposal** instead of the single-outcome acceptance plan. Naming a future feature only to defer or exclude it does not request a roadmap.
+**Existing epic + brief, comparing tracker work or revisiting a partial epic:** read [Resume an epic](RESUME.md). Use its delta format, not a handoff, new roadmap or approval request. This includes follow-up observations and answers.
+
+For a new multi-outcome brief, an epic breakdown or a revision of a draft alone, read [Roadmap and slices](ROADMAP.md) first. Use the decision and proof rules below, then return **one roadmap proposal** instead of the single-outcome acceptance plan. Naming a future feature only to defer or exclude it does not request a roadmap.
 
 ## Existing issue → inspect and stop at the handoff
 
@@ -70,6 +72,24 @@ Give each proposal a short reference, fresh on replacement. Handle each reply in
 For each obligation, identify **which items** the source covers and **which property** it requires. Use that exact rule in the check. For inclusions and exclusions, use the authoritative classification and match by identity. A trait shared by the examples is not a classification rule. Reject a check if it could fail a conforming result.
 
 Check each promise where it becomes observable: output at the consumer handoff, a lifecycle constraint at its specified event. Describe downstream behavior only as established by the sources. The consumer's own behavior is in scope only if required. For per-item promises compare each item with its own reference. Include one counterexample a weaker check would miss, such as offsetting errors hidden by an unchanged total. Exercise exclusions with a known excluded item.
+
+## Shared epic checks — new plans and resumed comparisons only
+
+Call `inspect_slices` for each candidate and revision. Pass every active parent criterion ID in `criteria`, even if uncovered. In `slices` give each `{id, covers, blockedBy}` with just the criteria addressed and direct sibling prerequisite IDs (`[]` for none). Membership is not a blocker.
+
+**Supplied draft:** inspect it as given before suggesting repairs. If it declares joint coverage by ID, pass that list in `joint`. `jointBasis: declared` audits the claim only. Never use a declaration to qualify a proposed check.
+
+**Your proposal, including a resumed comparison:** design one case on the integrated target. Before reporting coverage, pass `jointChecks` instead of `joint`, with one row per criterion. Use the same input data throughout. Build the row from the source, not from a guessed test:
+
+- `criterion` — parent ID. `source` — cite the exact clause fixing the output. `rule` — how the promised result follows from its inputs, including what each contributing slice supplies.
+- `unresolved` — every missing rule, assumption or pending choice needed to predict that result. Use `[]` only when none remains. Put `null` for an unavailable source, rule or independent `expected` result. A conditional example cannot fill the gap.
+- `expected` — the independent observation on these inputs. Include promised per-item values and exclusions. Identify a plausible wrong result it rejects. Never derive expectations from the output under test.
+
+For grouped results, source **both** membership and the value to report. “Weekly summary using amounts” does not say whether to sum, average or do something else. Even with a known calendar, set `rule: null`, `expected: null` and `unresolved: ["which measure"]` if the calculation is missing. Once both rules are known, use multiple items in one group and items across a boundary. Check the exact groups and their respective results; a single grand total must fail.
+
+Use `jointBasis: proposed` and carry `missingJoint` into the report. If a qualification surfaces while writing, update the row and recheck before reporting. Keep supported partial checks, but don't credit the whole criterion. A proof gap alone does not justify a tracker edit.
+
+Report `initial` as independent **within the draft**, qualified by outside prerequisites, unresolved decisions or conflicting work. It is not a live frontier. Explain `uncovered`, `missingJoint`, `untraced`, any invalid reference or a `cycle` (each ID waits for the next). Any such defect makes the draft **incomplete**, even with independent work. Name the smallest repair; keep the diagnosis separate from a corrected version. Recheck after changes. If inspection is unavailable, state what remains unverified. A clean structure cannot establish that the slices or evidence mean what their IDs claim: compare them to the brief.
 
 ## Return one in-session draft
 

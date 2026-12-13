@@ -4,13 +4,24 @@ type Slice = {
   blockedBy: string[]
 }
 
+type JointCheck = {
+  criterion: string
+  source: string | null
+  rule: string | null
+  expected: string | null
+  unresolved: string[]
+}
+
 type SliceDraft = {
   criteria: string[]
   slices: Slice[]
-  joint: string[]
+  joint?: string[]
+  jointChecks?: JointCheck[]
 }
 
-export function inspectSlices({ criteria, slices, joint }: SliceDraft) {
+export function inspectSlices({ criteria, slices, joint, jointChecks }: SliceDraft) {
+  const entries = jointChecks ?? joint
+  if (!entries || (jointChecks && joint)) throw new Error('Supply either joint IDs or jointChecks, not both')
   const criterionIds = new Set<string>()
   for (const criterion of criteria) {
     if (criterionIds.has(criterion)) throw new Error(`Duplicate criterion: ${criterion}`)
@@ -34,16 +45,25 @@ export function inspectSlices({ criteria, slices, joint }: SliceDraft) {
       covered.add(criterion)
     }
   }
-  const jointIds = new Set<string>()
-  for (const criterion of joint) {
+  // Audit a supplied claim as written, but derive proposed coverage from the observations.
+  const jointCoverage = new Map<string, boolean>()
+  for (const check of entries) {
+    const criterion = typeof check === 'string' ? check : check.criterion
     if (!criterionIds.has(criterion)) throw new Error(`Unknown criterion in joint witness: ${criterion}`)
-    jointIds.add(criterion)
+    if (typeof check === 'string') {
+      jointCoverage.set(criterion, true)
+    } else {
+      if (jointCoverage.has(criterion)) throw new Error(`Duplicate joint check: ${criterion}`)
+      const { source, rule, expected, unresolved } = check
+      jointCoverage.set(criterion, !!source && !!rule && !!expected && !unresolved.length)
+    }
   }
 
   return {
     initial,
     uncovered: criteria.filter((criterion) => !covered.has(criterion)),
-    missingJoint: criteria.filter((criterion) => !jointIds.has(criterion)),
+    jointBasis: jointChecks ? 'proposed' : 'declared',
+    missingJoint: criteria.filter((criterion) => !jointCoverage.get(criterion)),
     untraced,
     cycle: checkBlockers(slicesById),
   }
