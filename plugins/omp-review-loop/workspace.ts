@@ -1,0 +1,69 @@
+import { execFileSync, spawnSync } from 'node:child_process'
+import { realpathSync } from 'node:fs'
+import { existingJournal, openJournal } from './journal.ts'
+import { ReviewLoop } from './loop.ts'
+import type { Journal } from './types.ts'
+
+function locate(cwd: string) {
+  const git = spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir', '--show-toplevel'], {
+    cwd,
+    encoding: 'utf8',
+    env: { ...process.env, LC_ALL: 'C' },
+  })
+  if (git.error) throw git.error
+  if (git.status !== 0) {
+    if (git.stderr.includes('not a git repository')) return undefined
+    throw new Error('Cannot resolve the review checkout')
+  }
+  const [common, root] = git.stdout.trimEnd().split('\n')
+  return { repo: realpathSync(common), tree: realpathSync(root) }
+}
+
+export function reviewWorkspace() {
+  let directory: string | undefined
+  let checkout: { repo: string; tree: string } | undefined
+  let journal: Journal | undefined
+  let loop: ReviewLoop | undefined
+  function close() {
+    journal?.close()
+    directory = undefined
+    journal = undefined
+    loop = undefined
+    checkout = undefined
+  }
+  function local(cwd: string) {
+    if (cwd !== directory) {
+      close()
+      checkout = locate(cwd)
+      directory = cwd
+    }
+    return checkout
+  }
+  return {
+    close,
+    isGit(cwd: string) {
+      return !!local(cwd)
+    },
+    get(cwd: string, create = false) {
+      const location = local(cwd)
+      if (!location) {
+        if (create) throw new Error('Open the reviewed Git checkout before starting a review')
+        return undefined
+      }
+      if (!loop) {
+        journal = create ? openJournal(location.repo) : existingJournal(location.repo)
+        if (journal) loop = new ReviewLoop(journal, location.tree)
+      }
+      return loop
+    },
+    requireCommit(cwd: string, sha: string) {
+      const hash = execFileSync('git', ['rev-parse', '--verify', '--end-of-options', `${sha}^{commit}`], {
+        cwd,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: { ...process.env, GIT_NO_LAZY_FETCH: '1' },
+      }).trim()
+      if (hash !== sha) throw new Error('The full reviewed SHA must name an existing local commit')
+    },
+  }
+}

@@ -1,0 +1,166 @@
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { expect, it } from 'vitest'
+
+const journal = fileURLToPath(new URL('./journal.ts', import.meta.url))
+
+function run(source: string, root: string): void {
+  const child = spawnSync('bun', ['-e', source], {
+    env: { ...process.env, TEST_ROOT: root },
+    encoding: 'utf8',
+    timeout: 20_000,
+  })
+  expect(child.status, `${child.error ?? ''}\n${child.stderr}\n${child.stdout}`).toBe(0)
+}
+
+it('persists ordered entries privately and isolates repositories and worktrees', () => {
+  const root = mkdtempSync(join(tmpdir(), 'review-journal-'))
+  try {
+    run(
+      `
+      import assert from 'node:assert/strict'
+      import { readdirSync, statSync } from 'node:fs'
+      import { join } from 'node:path'
+      import { openJournal, existingJournal, StaleJournal } from ${JSON.stringify(journal)}
+      const root = process.env.TEST_ROOT
+      const dir = join(root, 'state')
+      const repo = join(root, 'repo', '.git')
+      const other = join(root, 'other', '.git')
+      const tree = join(root, 'worktree')
+      const event = { kind: 'begin', stream: 'feature', pr: 1, sha: 'abc', tier: 'S' }
+      const first = openJournal(repo, dir)
+      const second = openJournal(repo, dir)
+      assert.deepEqual(first.read(), [])
+      assert.equal(first.lastId(), 0)
+      const before = Date.now()
+      const a = first.append(0, tree, event)
+      assert.equal(a.id, 1)
+      assert.ok(a.at >= before && a.at <= Date.now())
+      assert.deepEqual(a.event, event)
+      assert.throws(() => second.append(0, tree, event), StaleJournal)
+      const b = second.append(a.id, join(root, 'another-tree'), { kind: 'operator', review: a.id, action: 'confirm' })
+      assert.ok(b.id > a.id)
+      assert.deepEqual(first.read(), [a, b])
+      assert.equal(first.lastId(), b.id)
+      const isolated = openJournal(other, dir)
+      assert.deepEqual(isolated.read(), [])
+      assert.equal(isolated.append(0, tree, event).id, 1)
+      isolated.close()
+      first.close()
+      second.close()
+      const reopened = existingJournal(repo, dir)
+      assert.ok(reopened)
+      assert.deepEqual(reopened.read(), [a, b])
+      assert.ok(reopened.append(b.id, tree, event).id > b.id)
+      reopened.close()
+      assert.equal(statSync(dir).mode & 0o777, 0o700)
+      const files = readdirSync(dir)
+      assert.equal(files.length, 2)
+      for (const file of files) {
+        assert.match(file, /^[a-f0-9]{64}\\.sqlite$/)
+        assert.equal(statSync(join(dir, file)).mode & 0o777, 0o600)
+        assert.ok(!file.includes('repo'))
+      }
+    `,
+      root,
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+it('leaves absent journals untouched and honors the default directory override', () => {
+  const root = mkdtempSync(join(tmpdir(), 'review-journal-'))
+  try {
+    run(
+      `
+      import assert from 'node:assert/strict'
+      import { existsSync, mkdirSync, readdirSync } from 'node:fs'
+      import { join } from 'node:path'
+      import { openJournal, existingJournal, journalPath } from ${JSON.stringify(journal)}
+      const root = process.env.TEST_ROOT
+      const dir = join(root, 'absent')
+      const repo = join(root, 'repo', '.git')
+      const path = journalPath(repo, dir)
+      assert.equal(existingJournal(repo, dir), undefined)
+      assert.equal(existsSync(dir), false)
+      assert.equal(existsSync(path), false)
+      mkdirSync(dir)
+      assert.equal(existingJournal(repo, dir), undefined)
+      assert.deepEqual(readdirSync(dir), [])
+      process.env.OMP_REVIEW_LOOP_DIR = dir
+      const opened = openJournal(repo)
+      opened.append(0, root, { kind: 'guard', review: 1, tool: 'test' })
+      opened.close()
+      const reopened = existingJournal(repo)
+      assert.equal(reopened.read()[0].event.kind, 'guard')
+      reopened.close()
+    `,
+      root,
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+it('serializes competing writes from independent Bun processes', () => {
+  const root = mkdtempSync(join(tmpdir(), 'review-journal-'))
+  try {
+    run(
+      `
+      import assert from 'node:assert/strict'
+      import { spawn } from 'node:child_process'
+      import { once } from 'node:events'
+      import { join } from 'node:path'
+      import { openJournal } from ${JSON.stringify(journal)}
+      const root = process.env.TEST_ROOT
+      const dir = join(root, 'state')
+      const repo = join(root, 'repo', '.git')
+      openJournal(repo, dir).close()
+      const worker = \`
+        import { once } from 'node:events'
+        import { join } from 'node:path'
+        import { openJournal, StaleJournal } from ${JSON.stringify(journal)}
+        const root = process.env.TEST_ROOT
+        const journal = openJournal(join(root, 'repo', '.git'), join(root, 'state'))
+        const expected = journal.lastId()
+        console.log('ready')
+        await once(process.stdin, 'data')
+        try {
+          journal.append(expected, root, { kind: 'guard', review: 1, tool: 'test' })
+          console.log('appended')
+        } catch (error) {
+          if (!(error instanceof StaleJournal)) throw error
+          console.log('stale')
+        } finally {
+          journal.close()
+        }
+      \`
+      const children = ['1', '2'].map(() => {
+        const child = spawn(process.execPath, ['-e', worker], { env: process.env })
+        let output = ''
+        let errors = ''
+        child.stdout.on('data', (data) => { output += data })
+        child.stderr.on('data', (data) => { errors += data })
+        const ready = once(child.stdout, 'data')
+        const { promise: finished, resolve, reject } = Promise.withResolvers()
+        child.on('error', reject)
+        child.on('close', (code) => code === 0 ? resolve(output.trim().split('\\n').at(-1)) : reject(new Error(errors)))
+        return { child, ready, finished }
+      })
+      await Promise.all(children.map(({ ready }) => ready))
+      for (const { child } of children) child.stdin.end('go')
+      assert.deepEqual((await Promise.all(children.map(({ finished }) => finished))).sort(), ['appended', 'stale'])
+      const result = openJournal(repo, dir)
+      assert.equal(result.read().length, 1)
+      result.close()
+    `,
+      root,
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

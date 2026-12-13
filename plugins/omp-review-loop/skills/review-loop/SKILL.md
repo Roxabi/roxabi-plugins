@@ -1,0 +1,16 @@
+---
+name: review-loop
+description: "Before dispatching a PR review, receiving external review findings, correcting a reviewed commit or resuming a split or replacement PR in OMP. Capture the consolidated verdict and handle recurring blockers."
+version: "0.2.0"
+---
+
+# Review loop
+
+The owner drives the entire cycle with `review_loop`, one `action` per call. Never ask the operator to start a review, run a command or confirm a routine correction. If the tool is disabled, follow the repository's manual review policy; never claim an automated checkpoint.
+
+1. In the reviewed checkout use `{"action":{"kind":"status"}}`. Resume any pending review first. Reuse the workstream key of the objective, not the branch or PR number. For a replacement, split or shared prerequisite, set `from` to the known predecessor PR. Pin the exact local commit SHA (including an unpushed candidate) and the existing PR tier. Never invent an ID or tier.
+2. Before dispatch, call `begin` with `stream`, `pr`, `tier`, `sha` and optional `from`. Wait for `reviewing` and keep the returned `review` ID. Provide all required reviewers the frozen criteria, exact SHA, any prior decision and instructions for read-only inspection using `read` with `git://` or `pr://`. Ask for an explicit verdict and blocking observations. For an incoming external review, open the checkpoint before any correction.
+3. Wait for every required axis. A spawn receipt, missing output, a failed job or an unverified SHA is not approval. Read the full published results when truncated. Consolidate duplicates; include only currently blocking facts under the applicable criteria. Do not copy raw reports, code or sensitive values. Submit `verdict` with the `review` ID, `sha`, `verdict` (`approve` or `block`) and `findings` (empty for approval). Each finding names the precise failing operation in `surface`, the observable obligation in `invariant` and the specific cause in `mechanism`. A file or broad topic is not an operation.
+4. On `comparing` after an error, check `status` and use `retry` with `review`; do not log a second refusal. On `diagnosis` (recurrence or tier limit), inspect the blockers and any matched pairs. Submit `decision` yourself. Do this before **any** scope, criteria or accepted-risk change, even on a routine `correction`. Give `review` and a `decision`: `invariant`, faulty `assumption`, `choice` (`redesign`, `remove` or `split`), concrete `plan` covering every blocker, and `changesScope` (true for any of those mandate changes). Write short sentences in the operator’s language; spell out the change and its consequences. A local guard must close the named cause.
+5. At the tier limit, take one extra in-mandate correction and verification. The tool asks the operator directly on a mandate change or further refusal. `operator` means no answer: hold edits, never duplicate the question. On interactive resumption use `arbitrate` with `review` to reopen it. `keep` rejects the proposal: submit a new design within the original mandate. `stopped` authorizes nothing.
+6. On `correction`, apply the agreed plan, verify the changed path and start the delta review on the new SHA with the required reviewers. Only `approved` records a favorable verdict; repository delivery rules still apply.
