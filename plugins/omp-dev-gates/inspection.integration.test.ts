@@ -25,7 +25,11 @@ it('inspects fresh native issue facts without changing the checkout or GitHub', 
       `#!/bin/sh
 printf '%s\\0' '---' "$@" >> "$INSPECTION_CALLS"
 if [ "$1" != api ] || [ "$2" != graphql ]; then exit 90; fi
-cat "$INSPECTION_RESPONSE"
+if printf '%s\\n' "$@" | grep -Eq '(^|[^[:alnum:]_])blocking[[:space:]]*[(\\{]'; then
+  cat "$INSPECTION_RESPONSE"
+else
+  bun -e 'const fs = require("node:fs"); const data = JSON.parse(fs.readFileSync(process.env.INSPECTION_RESPONSE, "utf8")); if (data.data?.repository?.issue) delete data.data.repository.issue.blocking; process.stdout.write(JSON.stringify(data))'
+fi
 exit "$(cat "$INSPECTION_STATUS")"
 `,
     )
@@ -79,6 +83,8 @@ exit "$(cat "$INSPECTION_STATUS")"
       assert.equal(first.childrenComplete, true)
       assert.deepEqual(first.blockers, [])
       assert.equal(first.blockersComplete, true)
+      assert.deepEqual(first.dependents, [])
+      assert.equal(first.dependentsComplete, true)
       assert.equal(first.dependencies, 'clear')
       assert.deepEqual(first.linkedPRs, [])
       assert.deepEqual(first.mentionedPRs, [])
@@ -91,7 +97,7 @@ exit "$(cat "$INSPECTION_STATUS")"
       const blocked = inspectionFixture()
       blocked.data.repository.issue.body = 'No blockers remain.'
       blocked.data.repository.issue.blockedBy = connection([blocker])
-      blocked.data.repository.issue.issueDependenciesSummary = { blockedBy: 1, totalBlockedBy: 1 }
+      blocked.data.repository.issue.issueDependenciesSummary = { blockedBy: 1, totalBlockedBy: 1, blocking: 0, totalBlocking: 0 }
       const b = await call(blocked)
       assert.equal(b.dependencies, 'blocked')
       assert.deepEqual(b.blockers, [blocker])
@@ -99,7 +105,7 @@ exit "$(cat "$INSPECTION_STATUS")"
 
       const failed = inspectionFixture()
       failed.data.repository.issue.blockedBy = null
-      failed.data.repository.issue.issueDependenciesSummary = { blockedBy: 0, totalBlockedBy: 1 }
+      failed.data.repository.issue.issueDependenciesSummary = { blockedBy: 0, totalBlockedBy: 1, blocking: 0, totalBlocking: 0 }
       failed.errors = [{ message: 'Cannot read blockers', path: ['repository', 'issue', 'blockedBy'] }]
       const partial = await call(failed, 1)
       assert.equal(partial.dependencies, 'unknown')
@@ -110,7 +116,7 @@ exit "$(cat "$INSPECTION_STATUS")"
       assert.ok(partial.limits.some(limit => /blockedBy/i.test(limit)))
       const recovered = inspectionFixture()
       const closed = { ...blocker, state: 'CLOSED' }
-      recovered.data.repository.issue.issueDependenciesSummary = { blockedBy: 0, totalBlockedBy: 1 }
+      recovered.data.repository.issue.issueDependenciesSummary = { blockedBy: 0, totalBlockedBy: 1, blocking: 0, totalBlocking: 0 }
       recovered.data.repository.issue.blockedBy = connection([closed])
       const restored = await call(recovered)
       assert.equal(restored.dependencies, 'clear')
@@ -150,6 +156,82 @@ exit "$(cat "$INSPECTION_STATUS")"
       const inspectedChild = await call(childDetail, 0, child.url)
       assert.equal(inspectedChild.number, 43)
       assert.deepEqual(inspectedChild.issue, { ...child, body: 'Build the index.', updatedAt: childDetail.data.repository.issue.updatedAt })
+      assert.deepEqual(inspectedChild.dependents, [])
+      assert.equal(inspectedChild.dependentsComplete, true)
+
+      // This summary has no mention or hierarchy link: only child #43's outgoing edge reveals it.
+      const summary = { url: 'https://github.com/Acme/Books/issues/100', title: 'Summarize catalog work', state: 'OPEN' }
+      childDetail.data.repository.issue.blocking = connection([summary])
+      childDetail.data.repository.issue.issueDependenciesSummary = { blockedBy: 0, totalBlockedBy: 0, blocking: 1, totalBlocking: 1 }
+      const outgoing = await call(childDetail, 0, child.url)
+      assert.deepEqual(outgoing.mentionedIssues, [])
+      assert.deepEqual(outgoing.children, [])
+      assert.equal(outgoing.parent, null)
+      assert.deepEqual(outgoing.dependents, [summary])
+      assert.equal(outgoing.dependentsComplete, true)
+      assert.deepEqual(outgoing.blockers, [])
+      assert.equal(outgoing.blockersComplete, true)
+      assert.equal(outgoing.dependencies, 'clear')
+
+      const closedSummary = { ...summary, state: 'CLOSED' }
+      childDetail.data.repository.issue.blocking = connection([closedSummary])
+      childDetail.data.repository.issue.issueDependenciesSummary = { blockedBy: 0, totalBlockedBy: 0, blocking: 0, totalBlocking: 1 }
+      const outgoingClosed = await call(childDetail, 0, child.url)
+      assert.deepEqual(outgoingClosed.dependents, [closedSummary])
+      assert.equal(outgoingClosed.dependentsComplete, true)
+      assert.equal(outgoingClosed.dependencies, 'clear')
+
+      childDetail.data.repository.issue.blocking = connection([summary])
+      childDetail.data.repository.issue.issueDependenciesSummary = { blockedBy: 0, totalBlockedBy: 0, blocking: 2, totalBlocking: 2 }
+      const staleOutgoing = await call(childDetail, 0, child.url)
+      assert.deepEqual(staleOutgoing.dependents, [summary])
+      assert.equal(staleOutgoing.dependentsComplete, false)
+      assert.equal(staleOutgoing.dependencies, 'clear')
+
+      childDetail.data.repository.issue.issueDependenciesSummary = { blockedBy: 0, totalBlockedBy: 0, blocking: 0, totalBlocking: 1 }
+      const staleOpenCount = await call(childDetail, 0, child.url)
+      assert.deepEqual(staleOpenCount.dependents, [summary])
+      assert.equal(staleOpenCount.dependentsComplete, false)
+      assert.equal(staleOpenCount.dependencies, 'clear')
+
+      childDetail.data.repository.issue.issueDependenciesSummary = { blockedBy: 0, totalBlockedBy: 0, blocking: 2, totalBlocking: 2 }
+      childDetail.data.repository.issue.blocking = { nodes: [summary], totalCount: 2, pageInfo: { hasNextPage: true } }
+      const partialOutgoing = await call(childDetail, 0, child.url)
+      assert.deepEqual(partialOutgoing.dependents, [summary])
+      assert.equal(partialOutgoing.dependentsComplete, false)
+      assert.deepEqual(partialOutgoing.blockers, [])
+      assert.equal(partialOutgoing.blockersComplete, true)
+      assert.equal(partialOutgoing.dependencies, 'clear')
+
+      childDetail.data.repository.issue.blocking = null
+      childDetail.errors = [{ message: 'Cannot read dependents', path: ['repository', 'issue', 'blocking'] }]
+      const hiddenOutgoing = await call(childDetail, 1, child.url)
+      assert.equal(hiddenOutgoing.dependents, null)
+      assert.equal(hiddenOutgoing.dependentsComplete, false)
+      assert.deepEqual(hiddenOutgoing.issue, outgoing.issue)
+      assert.deepEqual(hiddenOutgoing.blockers, [])
+      assert.equal(hiddenOutgoing.blockersComplete, true)
+      assert.equal(hiddenOutgoing.dependencies, 'clear')
+
+      delete childDetail.errors
+      childDetail.data.repository.issue.blocking = connection([summary])
+      childDetail.data.repository.issue.issueDependenciesSummary = { blockedBy: 0, totalBlockedBy: 0, blocking: 1, totalBlocking: 1 }
+      const outgoingRestored = await call(childDetail, 0, child.url)
+      assert.deepEqual(outgoingRestored.dependents, [summary])
+      assert.equal(outgoingRestored.dependentsComplete, true)
+      assert.deepEqual(outgoingRestored.blockers, [])
+      assert.equal(outgoingRestored.blockersComplete, true)
+      assert.equal(outgoingRestored.dependencies, 'clear')
+
+      childDetail.data.repository.issue.issueDependenciesSummary = { blockedBy: 1, totalBlockedBy: 1, blocking: 1, totalBlocking: 1 }
+      childDetail.data.repository.issue.blockedBy = connection([blocker])
+      const outgoingWithBlocker = await call(childDetail, 0, child.url)
+      assert.deepEqual(outgoingWithBlocker.dependents, [summary])
+      assert.equal(outgoingWithBlocker.dependentsComplete, true)
+      assert.deepEqual(outgoingWithBlocker.blockers, [blocker])
+      assert.equal(outgoingWithBlocker.blockersComplete, true)
+      assert.equal(outgoingWithBlocker.dependencies, 'blocked')
+
       const crossRepoDetail = inspectionFixture()
       crossRepoDetail.data.repository.nameWithOwner = 'Other/Library'
       crossRepoDetail.data.repository.issue = { ...crossRepoDetail.data.repository.issue, ...crossRepoChild, number: 7, body: 'Import completed.' }
@@ -225,13 +307,13 @@ exit "$(cat "$INSPECTION_STATUS")"
 
       const truncated = inspectionFixture()
       truncated.data.repository.issue.blockedBy = { nodes: [], totalCount: 1, pageInfo: { hasNextPage: true } }
-      truncated.data.repository.issue.issueDependenciesSummary = { blockedBy: 0, totalBlockedBy: 1 }
+      truncated.data.repository.issue.issueDependenciesSummary = { blockedBy: 0, totalBlockedBy: 1, blocking: 0, totalBlocking: 0 }
       truncated.data.repository.issue.comments = { nodes: [], totalCount: 1, pageInfo: { hasNextPage: true } }
       const t = await call(truncated)
       assert.equal(t.dependencies, 'unknown')
       assert.ok(t.limits.some(limit => /blockedBy/i.test(limit)))
       assert.ok(t.limits.some(limit => /comments/i.test(limit)))
-      truncated.data.repository.issue.issueDependenciesSummary = { blockedBy: 1, totalBlockedBy: 1 }
+      truncated.data.repository.issue.issueDependenciesSummary = { blockedBy: 1, totalBlockedBy: 1, blocking: 0, totalBlocking: 0 }
       const summaryBlocked = await call(truncated)
       assert.equal(summaryBlocked.dependencies, 'blocked')
       assert.ok(summaryBlocked.limits.some(limit => /blockedBy/i.test(limit)))
@@ -243,7 +325,7 @@ exit "$(cat "$INSPECTION_STATUS")"
       assert.ok(knownBlocked.limits.some(limit => /blockedBy/i.test(limit)))
       const completeBlocked = inspectionFixture()
       completeBlocked.data.repository.issue.blockedBy = connection([blocker])
-      completeBlocked.data.repository.issue.issueDependenciesSummary = { blockedBy: 1, totalBlockedBy: 1 }
+      completeBlocked.data.repository.issue.issueDependenciesSummary = { blockedBy: 1, totalBlockedBy: 1, blocking: 0, totalBlocking: 0 }
       const blockedRestored = await call(completeBlocked)
       assert.equal(blockedRestored.dependencies, 'blocked')
       assert.deepEqual(blockedRestored.blockers, [blocker])

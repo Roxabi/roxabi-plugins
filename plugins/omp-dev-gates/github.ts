@@ -11,8 +11,9 @@ const query = `query InspectIssue($owner: String!, $name: String!, $number: Int!
       parent { url title state }
       subIssuesSummary { total }
       subIssues(first: 100) { totalCount pageInfo { hasNextPage } nodes { url title state } }
-      issueDependenciesSummary { blockedBy totalBlockedBy }
+      issueDependenciesSummary { blockedBy totalBlockedBy blocking totalBlocking }
       blockedBy(first: 100) { totalCount pageInfo { hasNextPage } nodes { url title state } }
+      blocking(first: 100) { totalCount pageInfo { hasNextPage } nodes { url title state } }
       closedByPullRequestsReferences(first: 100, includeClosedPrs: true) {
         totalCount pageInfo { hasNextPage } nodes { ...Work }
       }
@@ -52,8 +53,9 @@ type Issue = Related & {
   parent: Related | null
   subIssuesSummary: { total: number }
   subIssues: Page<Related>
-  issueDependenciesSummary: { blockedBy: number; totalBlockedBy: number }
+  issueDependenciesSummary: { blockedBy: number; totalBlockedBy: number; blocking: number; totalBlocking: number }
   blockedBy: Page<Related>
+  blocking: Page<Related>
   closedByPullRequestsReferences: Page<Pull>
   timelineItems: Page<{ source: ({ __typename: 'PullRequest' } & Pull) | ({ __typename: 'Issue' } & Related) }>
   linkedBranches: Page<{ ref: { name: string; repository: { nameWithOwner: string }; target: { oid: string } } }>
@@ -131,21 +133,28 @@ export async function inspectIssue(target: Target, cwd: string, signal?: AbortSi
   const parentKnown = issue.parent !== undefined && !failed('parent')
   if (!parentKnown) limits.push('parent: relation unavailable')
 
-  const blockedBy = readPage('blockedBy', issue.blockedBy)
-  const blockers = blockedBy?.nodes ?? null
   const summary = issue.issueDependenciesSummary
-  const open = blockers?.filter((item) => item.state === 'OPEN').length
-  // One open blocker establishes a block, but not the absence of another edge.
-  const blockersComplete =
-    blockedBy?.complete === true &&
-    !failed('issueDependenciesSummary') &&
-    blockers?.every((item) => item.url && (item.state === 'OPEN' || item.state === 'CLOSED')) &&
-    summary?.totalBlockedBy === blockers.length &&
-    summary.blockedBy === open
-  if (blockedBy?.complete && !blockersComplete) {
-    limits.push('blockedBy: complete list could not be verified against native open and total counts')
+  const readDependencies = (field: 'blockedBy' | 'blocking', total: number) => {
+    const page = readPage(field, issue[field])
+    if (!page) return { nodes: null, complete: false, open: 0 }
+    let open = 0
+    let complete = page.complete && !failed('issueDependenciesSummary') && page.nodes.length === total
+    for (const item of page.nodes) {
+      if (item.state === 'OPEN') open++
+      else if (item.state !== 'CLOSED') complete = false
+      if (!item.url) complete = false
+    }
+    if (open !== summary?.[field]) complete = false
+    if (page.complete && !complete) {
+      limits.push(`${field}: complete list could not be verified against native open and total counts`)
+    }
+    return { nodes: page.nodes, complete, open }
   }
-  const dependencies = open || summary?.blockedBy > 0 ? 'blocked' : blockersComplete ? 'clear' : 'unknown'
+
+  const incoming = readDependencies('blockedBy', summary?.totalBlockedBy)
+  const outgoing = readDependencies('blocking', summary?.totalBlocking)
+  // One open blocker establishes a block. Outgoing edges identify work, not prerequisites.
+  const dependencies = incoming.open || summary?.blockedBy > 0 ? 'blocked' : incoming.complete ? 'clear' : 'unknown'
 
   const linkedPRs = readPage('closedByPullRequestsReferences', issue.closedByPullRequestsReferences)?.nodes ?? null
   const timeline = readPage('timelineItems', issue.timelineItems)
@@ -175,8 +184,10 @@ export async function inspectIssue(target: Target, cwd: string, signal?: AbortSi
     childCount,
     children: children?.nodes ?? null,
     childrenComplete,
-    blockers,
-    blockersComplete,
+    blockers: incoming.nodes,
+    blockersComplete: incoming.complete,
+    dependents: outgoing.nodes,
+    dependentsComplete: outgoing.complete,
     blockerCounts: summary ? { open: summary.blockedBy, total: summary.totalBlockedBy } : null,
     dependencies,
     linkedPRs,

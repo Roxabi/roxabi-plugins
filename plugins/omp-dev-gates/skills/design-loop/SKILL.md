@@ -77,6 +77,8 @@ Check each promise where it becomes observable: output at the consumer handoff, 
 
 Design **one joint witness** on the integrated target. Trace each parent criterion to its contributing slices and the observation that checks it in that same case. Include inputs, expected inclusions and exclusions, and per-item comparisons where promised. Passing the children separately cannot establish this result.
 
+Before counting a criterion in `joint`, name a plausible wrong result and show which observation rejects it. Derive expectations from independent inputs and the governing rule, never from the output under test. For grouping, choose items on both sides of a boundary and multiple items within a group. Check the exact expected groups and each group's result against the source. A single total must fail. If a required rule is unknown, name the missing source and omit the affected ID from `joint` until the check can discriminate.
+
 Call `inspect_slices` for each candidate, including revisions. When evaluating a supplied draft, inspect it **as given** before suggesting repairs. Pass:
 
 - `criteria`: all active parent criterion IDs from the spec, including any without a slice.

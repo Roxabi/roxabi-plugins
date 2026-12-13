@@ -35,7 +35,7 @@ The result includes the issue URL, body, update time, comments and read limits. 
 /skill:design-loop Compare Acme/Books#42 with this brief: the staging CSV must select invoices by date, keep each amount and total the selected rows. What is missing? Keep existing work.
 ```
 
-Start in a fresh session with the epic reference and the current brief. Include known issue references, especially for work not yet attached to the epic. `inspect_issue` returns native `children` separately from `mentionedIssues`. The skill inspects candidates by URL and compares their actual commitments, evidence and linked work. A title alone cannot settle a match.
+Start in a fresh session with the epic reference and the current brief. Include known issue references, especially for work not yet attached to the epic. `inspect_issue` distinguishes native `children`, `mentionedIssues`, incoming `blockers` and outgoing `dependents`. A result missing from the epic may already exist as a dependent of another slice. The skill inspects those candidates by URL before proposing new work. A partial outgoing list (`dependentsComplete: false`) cannot establish absence. It does not change whether the issue itself is blocked.
 
 The result is one proposed change list. For example, keep the filter, resume the amount issue's linked draft, and add just the missing prerequisite to the summary. `dependencies: blocked` alone cannot say which links are missing: `blockersComplete` reports whether the full incoming list was verified. `childrenComplete` and `parentKnown` qualify membership the same way. An incomplete read or ambiguous match leaves a gap, not a reason to create a duplicate.
 
