@@ -11,6 +11,20 @@ omp plugin install omp-dev-gates@roxabi-marketplace
 
 For local development, use `omp plugin link ./plugins/omp-dev-gates` from the checkout instead. Restart OMP, then invoke the skill with the brief or refer to decisions already in the session.
 
+## Inspect an existing issue
+
+```text
+/skill:design-loop Is #42 ready to hand off? What work already exists?
+```
+
+Use `OWNER/REPO#42` or a `https://github.com/OWNER/REPO/issues/42` URL to name the repository explicitly. For `42` or `#42`, the tool uses the `issue-triage` conventions: `GITHUB_REPO`, then `github_repo` in the checkout's `.dev/dev-core.yml`, then a GitHub `origin`. If the target is ambiguous or uses an SSH alias, use an explicit reference. Issue inspection needs `gh` authenticated for GitHub.com and read access to the project. Framing a brief does not.
+
+`inspect_issue` takes `{"issue":"OWNER/REPO#42"}`. It reads GitHub's native issue, labels, parent, child count, dependency counts and visible blockers. It reports linked branches and PRs (including drafts and merged PRs) separately from cross-references. Local branch hints match a path segment starting with the issue number, such as `feat/42-export`, only when `origin` matches. A name match alone does not establish ownership.
+
+The result includes the issue URL, body, update time, comments and read limits. It covers the first 100 entries per relation and 20 comments visible to the caller. A partial page or field error retains visible facts and reports the gap. A missing blocker read cannot establish clear dependencies. Restore access and inspect again; no label, local phase or cached verdict needs resetting.
+
+`design-loop` uses those observations and the governing sources to explain whether to reuse the spec, investigate a gap or resume work. A ready leaf needs no second interview. It still needs a separate delivery mandate. A linked merge identifies integration, not deployment.
+
 ## Frame a settled request
 
 ```text

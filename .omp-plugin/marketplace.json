@@ -30,8 +30,8 @@
     },
     {
       "name": "omp-dev-gates",
-      "version": "0.2.0",
-      "description": "Frame a verifiable draft with design-loop. Resolve facts from project sources and ask only about decisions that change the current outcome.",
+      "version": "0.3.0",
+      "description": "Frame a verifiable draft or inspect a GitHub issue with design-loop. Distinguish requirements, existing work and readiness from permission to act.",
       "source": "./plugins/omp-dev-gates",
       "category": "development"
     }
