@@ -15,6 +15,7 @@ type Review = Candidate & {
   findings: Finding[]
   matches?: Match[]
   decision?: Decision
+  decisionId?: number
   operator?: Extract<ReviewEvent, { kind: 'operator' }>['action']
   guarded: boolean
   blocks: number
@@ -60,10 +61,15 @@ function apply(reviews: Map<number, Review>, { id, tree, event }: Entry) {
       break
     case 'decision':
       r.decision = event.decision
+      r.decisionId = id
+      r.operator = undefined
       break
     case 'operator':
       r.operator = event.action
-      if (event.action === 'keep') r.decision = undefined
+      if (event.action === 'keep') {
+        r.decision = undefined
+        r.decisionId = undefined
+      }
       break
     case 'guard':
       r.guarded = true
@@ -203,13 +209,15 @@ export class ReviewLoop {
         return { ...m, pr: anchor?.pr, sha: anchor?.sha, finding: anchor?.findings[m.previous] }
       }),
       decision: r.decision,
+      decisionId: r.decisionId,
       operator: r.operator,
       priorDecision: previous?.decision,
     } as const
   }
 
-  operator(review: number, action: NonNullable<Review['operator']>) {
+  operator(review: number, action: NonNullable<Review['operator']>, decisionId: number | undefined) {
     const r = this.pending(review)
+    if (r.decisionId !== decisionId) throw new Error('The active proposal has changed')
     if (action !== 'stop' && phase(r) !== 'operator') throw new Error('No operator decision is pending')
     if (action === 'keep' && !r.decision?.changesScope) throw new Error('No change of mandate is proposed')
     this.record({ kind: 'operator', review, action })
@@ -229,7 +237,8 @@ export class ReviewLoop {
       if (!r || r.id !== action.review) throw new Error('Not the active review. Check review_loop status.')
       // A new mandate requires arbitration even on an otherwise routine first correction.
       const change = action.decision.changesScope
-      if (phase(r) !== 'diagnosis' && !(phase(r) === 'correction' && change && !r.operator))
+      const currentPhase = phase(r)
+      if (currentPhase !== 'diagnosis' && !(currentPhase === 'correction' && change))
         throw new Error('No design decision for this active review')
       if (r.operator === 'keep' && change) throw new Error('Design a correction within the original mandate')
       validateDecision(action.decision)

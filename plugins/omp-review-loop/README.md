@@ -17,7 +17,7 @@ Open the reviewed Git worktree in OMP. The main agent uses the `review_loop` too
 | `correction` | The owner corrects within the mandate, verifies and dispatches the delta review. Before changing scope, criteria or accepted risk, submit `decision` with `changesScope: true` even below the limit. |
 | `approved` or `stopped` | No automatic publication, delivery or further review. |
 
-Accepting authorizes the proposed correction only. Keeping the original mandate rejects the change and requires a new in-scope design before edits. Stopping ends the review without approval. To interrupt a stuck review manually, use `/review-loop stop <id>` in its worktree.
+Accepting authorizes the displayed proposal only. A different mandate change needs a fresh answer. Keeping the original mandate rejects the change and requires a new in-scope design before edits. After the extension, even that replacement needs approval. Stopping ends the review without approval. To interrupt a stuck review manually, use `/review-loop stop <id>` in its worktree.
 
 While held, the hook admits inspection, waiting and the owner's checkpoint. Only read-only reviewer/scout dispatches are admitted during review. Shell, evaluation, writes and other tools are held in that worktree, including in extension-enabled children. Use OMP `read` on `git://` and `pr://` for diffs. The guard applies at tool dispatch, not to independent processes, already running commands or edits from another session rooted elsewhere. Do not start a review alongside edits.
 

@@ -125,6 +125,26 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal(accepted.verdict,'block')
       assert.equal(restart.check('edit'),undefined)
       await assert.rejects(restart.call(reopen))
+      const revise=plan=>({...choose,review:c.review,decision:{...decision,changesScope:true,plan}})
+      const parallel=session(next)
+      const pending=[]
+      parallel.ctx.ui.formDialog=async html=>{
+        pending.push(html)
+        return pending.length===1 ? {data:{action:'confirm'}} : undefined
+      }
+      restart.ctx.ui.formDialog=async()=>{
+        assert.equal((await parallel.call(reopen)).phase,'correction')
+        assert.equal((await parallel.call(revise('Move the drafts to a shared store'))).phase,'operator')
+        return {data:{action:'confirm'}}
+      }
+      const stale=await restart.call(revise('Move the drafts to a user account'))
+      assert.equal(stale.phase,'operator')
+      assert.equal(restart.check('edit').block,true)
+      assert.ok(pending[0].includes('user account'))
+      assert.ok(pending[1].includes('shared store'))
+      restart.ctx.ui.formDialog=async()=>({data:{action:'confirm'}})
+      assert.equal((await restart.call(reopen)).phase,'correction')
+      parallel.close()
       restart.close()
 
       const fresh=session(cwd)

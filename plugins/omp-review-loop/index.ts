@@ -152,12 +152,13 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
       if (action.kind === 'arbitrate' && (status?.phase !== 'operator' || status.review !== action.review))
         throw new Error('No question pending for this review. Check review_loop status.')
       if (loop && status?.phase === 'operator' && (action.kind === 'decision' || action.kind === 'arbitrate')) {
-        const { review, decision } = status
+        const { review, decision, decisionId } = status
         if (!decision) throw new Error('Missing proposal for operator arbitration')
         const { pr, tier, blocks, limit } = status
         const answer = await askOperator(ctx, { pr, tier, blocks, limit, decision }, signal)
         status = loop.status()
-        if (answer && status.phase === 'operator' && status.review === review) status = loop.operator(review, answer)
+        if (answer && status.phase === 'operator' && status.review === review && status.decisionId === decisionId)
+          status = loop.operator(review, answer, decisionId)
       }
       const state = status ?? { phase: 'idle' as const, bindings: [] }
       const details = { ...state, next: next[state.phase] }
@@ -233,7 +234,7 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
         throw new Error('Use /review-loop status and the pending review ID in the owning checkout')
       const title = `Arrêter la revue de la PR #${status.pr} ?`
       if (!(await ctx.ui.confirm(title, 'Aucune correction ni fusion ne sera approuvée.'))) return
-      const result = loop.operator(status.review, 'stop')
+      const result = loop.operator(status.review, 'stop', status.decisionId)
       ctx.ui.notify(phaseLabel[result.phase], 'info')
     },
   })
