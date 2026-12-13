@@ -30,9 +30,9 @@ def open_lock(path, flags=os.O_WRONLY | os.O_CREAT | os.O_APPEND):
     return fd
 
 
-def try_lock(fd):
+def try_lock(fd, mode=fcntl.LOCK_EX):
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(fd, mode | fcntl.LOCK_NB)
     except OSError as error:
         if error.errno not in (errno.EACCES, errno.EAGAIN):
             raise
@@ -87,7 +87,9 @@ def first_in_line(runtime, ticket_name):
         except FileNotFoundError:
             continue
         try:
-            if not try_lock(fd):
+            # Only a live owner holds a ticket exclusively. A shared lock lets every
+            # waiter remove an abandoned ticket, even while a stopped one holds it.
+            if not try_lock(fd, fcntl.LOCK_SH):
                 return False
             try:
                 os.unlink(path)

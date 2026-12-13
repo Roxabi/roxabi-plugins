@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   openSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -37,8 +38,8 @@ type Running = {
   waitFor: (stream: 'stdout' | 'stderr', text: string) => Promise<void>
 }
 
-function start(cwd: string, runtime: string, args: string[], env: Record<string, string>): Running {
-  const child = spawn(wrapper, args, {
+function start(cwd: string, runtime: string, args: string[], env: Record<string, string>, command = wrapper): Running {
+  const child = spawn(command, args, {
     cwd,
     env: { ...process.env, XDG_RUNTIME_DIR: runtime, OMP_HEAVY_TEST_VALUE: 'inherited value', ...env },
     detached: true,
@@ -195,6 +196,63 @@ it.skipIf(process.platform !== 'linux')(
       expect((await newcomer.closed).code).toBe(0)
       expect(readFileSync(log, 'utf8')).toBe('first\nsecond\nnewcomer\n')
       for (const waiter of [first, second, newcomer]) expect(waiter.stderr).toBe(waiting)
+    } finally {
+      await settle(children, root)
+    }
+  },
+  15_000,
+)
+
+it.skipIf(process.platform !== 'linux')(
+  'admits the next waiter while a stopped waiter still holds a cancelled ticket it was removing',
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), 'omp-heavy-reap-'))
+    const tickets = () => readdirSync(root).filter((name) => name.startsWith('omp-heavy.ticket.'))
+    const children: Running[] = []
+    try {
+      const holder = start(root, root, [process.execPath, '-e', holdSlot(23)], oneSlot)
+      children.push(holder)
+      await holder.waitFor('stdout', 'ready omp-heavy.lock\n')
+      const cancelled = start(
+        root,
+        root,
+        [process.execPath, '-e', "process.stdout.write('unexpected start\\n')"],
+        oneSlot,
+      )
+      children.push(cancelled)
+      await cancelled.waitFor('stderr', waiting)
+      const queued = tickets()
+      const [ticket] = queued
+      if (ticket === undefined || queued.length !== 1) throw new Error(`expected one ticket, found: ${queued}`)
+      expect(await cancel(cancelled)).toBe('SIGTERM')
+
+      // Holds the cancelled ticket the way a waiter stopped while removing it would.
+      const stopped = start(
+        root,
+        root,
+        [
+          '-c',
+          "import fcntl, os, sys\nfd = os.open(sys.argv[1], os.O_RDONLY)\nfcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)\nprint('holding', flush=True)\nsys.stdin.read()",
+          join(root, ticket),
+        ],
+        {},
+        'python3',
+      )
+      children.push(stopped)
+      await stopped.waitFor('stdout', 'holding\n')
+
+      const next = start(root, root, [process.execPath, '-e', "process.stdout.write('next ran\\n')"], oneSlot)
+      children.push(next)
+      await next.waitFor('stderr', waiting)
+      holder.child.stdin.end('release\n')
+      expect((await holder.closed).code).toBe(23)
+      await next.waitFor('stdout', 'next ran\n')
+      expect((await next.closed).code).toBe(0)
+      expect(next.stderr).toBe(waiting)
+      expect(cancelled.stdout).toBe('')
+      expect(tickets()).toEqual([])
+      stopped.child.stdin.end()
+      expect((await stopped.closed).code).toBe(0)
     } finally {
       await settle(children, root)
     }
