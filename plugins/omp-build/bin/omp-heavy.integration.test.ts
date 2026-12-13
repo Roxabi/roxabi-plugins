@@ -261,6 +261,43 @@ it.skipIf(process.platform !== 'linux')(
 )
 
 it.skipIf(process.platform !== 'linux')(
+  'announces the wait while a command stopped mid-registration holds the queue',
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), 'omp-heavy-register-'))
+    const children: Running[] = []
+    try {
+      // Holds the registration lock the way a command stopped while registering would.
+      const registering = start(
+        root,
+        root,
+        [
+          '-c',
+          "import fcntl, os, sys\nfd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT, 0o600)\nfcntl.flock(fd, fcntl.LOCK_EX)\nprint('holding', flush=True)\nsys.stdin.read()",
+          join(root, 'omp-heavy.queue'),
+        ],
+        {},
+        'python3',
+      )
+      children.push(registering)
+      await registering.waitFor('stdout', 'holding\n')
+
+      const next = start(root, root, [process.execPath, '-e', "process.stdout.write('next ran\\n')"], twoSlots)
+      children.push(next)
+      await next.waitFor('stderr', waiting)
+      expect(next.stdout).toBe('')
+      registering.child.stdin.end()
+      expect((await registering.closed).code).toBe(0)
+      await next.waitFor('stdout', 'next ran\n')
+      expect((await next.closed).code).toBe(0)
+      expect(next.stderr).toBe(waiting)
+    } finally {
+      await settle(children, root)
+    }
+  },
+  15_000,
+)
+
+it.skipIf(process.platform !== 'linux')(
   'opens the second slot only while MemAvailable reaches a finite threshold in GiB',
   async () => {
     const meminfo = /^MemAvailable:\s+(\d+) kB$/m.exec(readFileSync('/proc/meminfo', 'utf8'))

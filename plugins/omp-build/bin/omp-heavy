@@ -47,6 +47,10 @@ def is_free(fd):
     return True
 
 
+def announce_wait():
+    print('omp-heavy: waiting for a validation slot', file=sys.stderr, flush=True)
+
+
 def available_kib():
     with open('/proc/meminfo') as meminfo:
         for line in meminfo:
@@ -56,9 +60,17 @@ def available_kib():
 
 
 def take_ticket(runtime, queue):
-    """Register the command: its ticket appears under its final name already locked."""
+    """Register the command: its ticket appears under its final name already locked.
+
+    Returns the ticket, its name and whether the command announced a wait. Only a
+    command that registered earlier can hold the queue lock, so this is the only
+    blocking call: every other lock is only tried.
+    """
     pending = os.path.join(runtime, PENDING_NAME)
-    fcntl.flock(queue, fcntl.LOCK_EX)
+    announced = not try_lock(queue)
+    if announced:
+        announce_wait()
+        fcntl.flock(queue, fcntl.LOCK_EX)
     try:
         # A pending ticket found here belongs to a command that died while registering.
         try:
@@ -71,7 +83,7 @@ def take_ticket(runtime, queue):
         os.rename(pending, os.path.join(runtime, name))
     finally:
         fcntl.flock(queue, fcntl.LOCK_UN)
-    return ticket, name
+    return ticket, name, announced
 
 
 def first_in_line(runtime, ticket_name):
@@ -140,14 +152,13 @@ def main():
     try:
         queue = open_lock(os.path.join(runtime, QUEUE_NAME))
         slots = [open_lock(os.path.join(runtime, name)) for name in SLOT_NAMES]
-        ticket, ticket_name = take_ticket(runtime, queue)
-        waiting = False
+        ticket, ticket_name, waiting = take_ticket(runtime, queue)
         while True:
             slot = admit(slots, second_slot_min_gib * 1024 * 1024) if first_in_line(runtime, ticket_name) else None
             if slot is not None:
                 break
             if not waiting:
-                print('omp-heavy: waiting for a validation slot', file=sys.stderr, flush=True)
+                announce_wait()
                 waiting = True
             time.sleep(POLL_SECONDS)
         os.unlink(os.path.join(runtime, ticket_name))
