@@ -11,15 +11,18 @@ import time
 # The first slot keeps the single-slot lock path: commands still waiting under an
 # older install stay bounded by it during an upgrade.
 SLOT_NAMES = ('omp-heavy.lock', 'omp-heavy.lock.1')
+# Held exclusively to issue a ticket and shared to read tickets, so a reader never
+# sees a ticket before its owner has locked it.
 QUEUE_NAME = 'omp-heavy.queue'
+# A ticket name sorts in arrival order; its owner holds its lock while waiting.
+TICKET_PREFIX = 'omp-heavy.ticket.'
 SECOND_SLOT_ENV = 'OMP_HEAVY_SECOND_SLOT_MIN_AVAILABLE_GIB'
 SECOND_SLOT_DEFAULT_GIB = 12
 POLL_SECONDS = 0.5
 
 
-def open_lock(runtime, name):
-    path = os.path.join(runtime, name)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+def open_lock(path, flags=os.O_WRONLY | os.O_CREAT | os.O_APPEND):
+    fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     if not stat.S_ISREG(os.fstat(fd).st_mode):
         raise OSError(errno.EINVAL, 'lock is not a regular file', path)
     return fd
@@ -50,6 +53,45 @@ def available_kib():
     raise OSError(errno.ENODATA, 'MemAvailable is missing', '/proc/meminfo')
 
 
+def take_ticket(runtime, queue):
+    fcntl.flock(queue, fcntl.LOCK_EX)
+    try:
+        name = f'{TICKET_PREFIX}{time.monotonic_ns():020d}.{os.getpid()}'
+        ticket = open_lock(os.path.join(runtime, name), os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+        fcntl.flock(ticket, fcntl.LOCK_EX)
+    finally:
+        fcntl.flock(queue, fcntl.LOCK_UN)
+    return ticket, name
+
+
+def first_in_line(runtime, queue, ticket_name):
+    """True when no earlier ticket is still held. Removes tickets of commands that stopped waiting."""
+    fcntl.flock(queue, fcntl.LOCK_SH)
+    try:
+        for name in sorted(os.listdir(runtime)):
+            if not name.startswith(TICKET_PREFIX):
+                continue
+            if name >= ticket_name:
+                return True
+            path = os.path.join(runtime, name)
+            try:
+                fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            except FileNotFoundError:
+                continue
+            try:
+                if not try_lock(fd):
+                    return False
+                try:
+                    os.unlink(path)
+                except FileNotFoundError:
+                    pass
+            finally:
+                os.close(fd)
+        return True
+    finally:
+        fcntl.flock(queue, fcntl.LOCK_UN)
+
+
 def admit(slots, second_slot_min_kib):
     """Lock and return a free slot, or None while the command must keep waiting."""
     for slot in slots:
@@ -61,10 +103,6 @@ def admit(slots, second_slot_min_kib):
         fcntl.flock(slot, fcntl.LOCK_UN)
         return None
     return None
-
-
-def announce_wait():
-    print('omp-heavy: waiting for a validation slot', file=sys.stderr, flush=True)
 
 
 def main():
@@ -92,19 +130,20 @@ def main():
         return 2
 
     try:
-        # Waiters pass through the queue one at a time, so slots go out in arrival order.
-        queue = open_lock(runtime, QUEUE_NAME)
-        slots = [open_lock(runtime, name) for name in SLOT_NAMES]
-        waiting = not try_lock(queue)
-        if waiting:
-            announce_wait()
-            fcntl.flock(queue, fcntl.LOCK_EX)
-        while (slot := admit(slots, second_slot_min_gib * 1024 * 1024)) is None:
+        queue = open_lock(os.path.join(runtime, QUEUE_NAME))
+        slots = [open_lock(os.path.join(runtime, name)) for name in SLOT_NAMES]
+        ticket, ticket_name = take_ticket(runtime, queue)
+        waiting = False
+        while True:
+            slot = admit(slots, second_slot_min_gib * 1024 * 1024) if first_in_line(runtime, queue, ticket_name) else None
+            if slot is not None:
+                break
             if not waiting:
-                announce_wait()
+                print('omp-heavy: waiting for a validation slot', file=sys.stderr, flush=True)
                 waiting = True
             time.sleep(POLL_SECONDS)
-        for fd in (queue, *slots):
+        os.unlink(os.path.join(runtime, ticket_name))
+        for fd in (queue, ticket, *slots):
             if fd != slot:
                 os.close(fd)
         os.set_inheritable(slot, True)

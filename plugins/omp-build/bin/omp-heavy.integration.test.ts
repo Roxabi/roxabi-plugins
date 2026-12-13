@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   openSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -82,6 +83,26 @@ function start(cwd: string, runtime: string, args: string[], env: Record<string,
   return running
 }
 
+async function cancel({ child, closed }: Running) {
+  if (child.pid === undefined) throw new Error('waiting command has no process ID')
+  process.kill(child.pid, 'SIGTERM')
+  return (await closed).signal
+}
+
+async function settle(children: Running[], root: string) {
+  for (const { child } of children) {
+    if (child.exitCode === null && child.signalCode === null && child.pid) {
+      try {
+        process.kill(-child.pid, 'SIGKILL')
+      } catch {
+        /* already exited */
+      }
+    }
+  }
+  await Promise.allSettled(children.map(({ closed }) => closed))
+  rmSync(root, { recursive: true, force: true })
+}
+
 it.skipIf(process.platform !== 'linux')(
   'runs a second command beside the first and queues a cancellable third until a slot frees',
   async () => {
@@ -110,10 +131,7 @@ it.skipIf(process.platform !== 'linux')(
       children.push(cancelled)
       await cancelled.waitFor('stderr', waiting)
       expect(cancelled.stdout).toBe('')
-      const cancelledPid = cancelled.child.pid
-      if (cancelledPid === undefined) throw new Error('waiting command has no process ID')
-      process.kill(cancelledPid, 'SIGTERM')
-      expect((await cancelled.closed).signal).toBe('SIGTERM')
+      expect(await cancel(cancelled)).toBe('SIGTERM')
 
       const script =
         "process.stdin.setEncoding('utf8'); let input = ''; process.stdin.on('data', chunk => input += chunk); process.stdin.on('end', () => { console.log(JSON.stringify({ args: process.argv.slice(1), cwd: process.cwd(), env: process.env.OMP_HEAVY_TEST_VALUE, input })); process.exit(37) })"
@@ -136,60 +154,87 @@ it.skipIf(process.platform !== 'linux')(
       beside.child.stdin.end('release\n')
       expect((await beside.closed).code).toBe(29)
     } finally {
-      for (const { child } of children) {
-        if (child.exitCode === null && child.signalCode === null && child.pid) {
-          try {
-            process.kill(-child.pid, 'SIGKILL')
-          } catch {
-            /* already exited */
-          }
-        }
-      }
-      await Promise.allSettled(children.map(({ closed }) => closed))
-      rmSync(root, { recursive: true, force: true })
+      await settle(children, root)
     }
   },
   15_000,
 )
 
 it.skipIf(process.platform !== 'linux')(
-  'admits commands one at a time in arrival order while memory is below the second-slot threshold',
+  'keeps a stalled waiter ahead of a newcomer and skips a cancelled waiter',
   async () => {
     const root = mkdtempSync(join(tmpdir(), 'omp-heavy-order-'))
+    const log = join(root, 'order.log')
     const children: Running[] = []
     try {
       const holder = start(root, root, [process.execPath, '-e', holdSlot(23)], oneSlot)
       children.push(holder)
       await holder.waitFor('stdout', 'ready omp-heavy.lock\n')
-      expect(holder.stderr).toBe('')
-      const earlier = start(root, root, [process.execPath, '-e', holdSlot(31)], oneSlot)
-      children.push(earlier)
-      await earlier.waitFor('stderr', waiting)
-      const later = start(root, root, [process.execPath, '-e', "process.stdout.write('later\\n')"], oneSlot)
-      children.push(later)
-      await later.waitFor('stderr', waiting)
-
+      const record = "require('node:fs').appendFileSync(process.argv[1], process.argv[2] + '\\n')"
+      const queue = async (name: string) => {
+        const waiter = start(root, root, [process.execPath, '-e', record, log, name], oneSlot)
+        children.push(waiter)
+        await waiter.waitFor('stderr', waiting)
+        return waiter
+      }
+      const first = await queue('first')
+      const second = await queue('second')
+      const third = await queue('third')
+      const secondPid = second.child.pid
+      if (secondPid === undefined) throw new Error('waiting command has no process ID')
+      // A stopped waiter cannot retry a lock the moment it is released, as under heavy load.
+      process.kill(secondPid, 'SIGSTOP')
+      expect(await cancel(third)).toBe('SIGTERM')
       holder.child.stdin.end('release\n')
       expect((await holder.closed).code).toBe(23)
-      await earlier.waitFor('stdout', 'ready omp-heavy.lock\n')
-      expect(later.stdout).toBe('')
-      earlier.child.stdin.end('release\n')
-      expect((await earlier.closed).code).toBe(31)
-      expect((await later.closed).code).toBe(0)
-      expect(later.stdout).toBe('later\n')
-      expect(later.stderr).toBe(waiting)
+      expect((await first.closed).code).toBe(0)
+
+      const newcomer = await queue('newcomer')
+      process.kill(secondPid, 'SIGCONT')
+      expect((await second.closed).code).toBe(0)
+      expect((await newcomer.closed).code).toBe(0)
+      expect(readFileSync(log, 'utf8')).toBe('first\nsecond\nnewcomer\n')
+      for (const waiter of [first, second, newcomer]) expect(waiter.stderr).toBe(waiting)
     } finally {
-      for (const { child } of children) {
-        if (child.exitCode === null && child.signalCode === null && child.pid) {
-          try {
-            process.kill(-child.pid, 'SIGKILL')
-          } catch {
-            /* already exited */
-          }
-        }
-      }
-      await Promise.allSettled(children.map(({ closed }) => closed))
-      rmSync(root, { recursive: true, force: true })
+      await settle(children, root)
+    }
+  },
+  15_000,
+)
+
+it.skipIf(process.platform !== 'linux')(
+  'opens the second slot only while MemAvailable reaches a finite threshold in GiB',
+  async () => {
+    const meminfo = /^MemAvailable:\s+(\d+) kB$/m.exec(readFileSync('/proc/meminfo', 'utf8'))
+    if (!meminfo) throw new Error('/proc/meminfo has no MemAvailable line')
+    const availableGiB = Number(meminfo[1]) / 1024 ** 2
+    const root = mkdtempSync(join(tmpdir(), 'omp-heavy-threshold-'))
+    const children: Running[] = []
+    try {
+      const holder = start(root, root, [process.execPath, '-e', holdSlot(23)], oneSlot)
+      children.push(holder)
+      await holder.waitFor('stdout', 'ready omp-heavy.lock\n')
+
+      const above = start(root, root, [process.execPath, '-e', "process.stdout.write('unexpected start\\n')"], {
+        OMP_HEAVY_SECOND_SLOT_MIN_AVAILABLE_GIB: String(availableGiB * 2),
+      })
+      children.push(above)
+      await above.waitFor('stderr', waiting)
+      expect(await cancel(above)).toBe('SIGTERM')
+      expect(above.stdout).toBe('')
+
+      const below = start(root, root, [process.execPath, '-e', holdSlot(29)], {
+        OMP_HEAVY_SECOND_SLOT_MIN_AVAILABLE_GIB: String(availableGiB / 2),
+      })
+      children.push(below)
+      await below.waitFor('stdout', 'ready omp-heavy.lock.1\n')
+      expect(below.stderr).toBe('')
+      below.child.stdin.end('release\n')
+      holder.child.stdin.end('release\n')
+      expect((await below.closed).code).toBe(29)
+      expect((await holder.closed).code).toBe(23)
+    } finally {
+      await settle(children, root)
     }
   },
   15_000,
