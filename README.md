@@ -26,7 +26,7 @@ GitHub drafts require semantic confidentiality review; existing-tool scanning is
 | Plugin | Host | Description |
 |--------|------|-------------|
 | [issue-triage](plugins/issue-triage/README.md) | Claude Code, OMP | Autonomous GitHub triage CLI plus an importable complete-observation writer, guarded native close/reopen effects and κ tier calculator; labels and native relations, no Projects V2. |
-| [omp-dev-gates](plugins/omp-dev-gates/README.md) | OMP | `/skill:design-loop` drafts verifiable criteria or inspects an issue with `inspect_issue`. Separates readiness, work to resume and permission to act. Read-only. |
+| [omp-dev-gates](plugins/omp-dev-gates/README.md) | OMP | `/skill:design-loop` drafts criteria, maps outcomes and checks the active epic's coverage and dependencies with `inspect_slices`. `inspect_issue` distinguishes readiness, work to resume and permission to act. Read-only. |
 | [omp-review-loop](plugins/omp-review-loop/README.md) | OMP | Tracks recurring blockers and permits one extra technical correction per PR. Asks the operator directly for mandate changes or persistent blocks. No GitHub writer or dependency on `omp-build`. |
 | [omp-build](plugins/omp-build/README.md) | OMP | `/feature` frames leaf work, prepares its mandate and worktree, and resumes from the observed state of its bound PR. A fully specified Leaf needs no clarification; only the operator confirms framing publication. The session implements, reviews and corrects. The delivery CLI verifies the merge and closes only with proof. `/uw` manages Specs and reads historical records. Parent delivery is suspended until [#1031, slice 6](https://github.com/Roxabi/roxabi-plugins/issues/1031). [Distribution contract](plugins/omp-build/README.md#owned-distribution). |
 

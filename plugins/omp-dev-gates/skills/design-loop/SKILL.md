@@ -1,12 +1,14 @@
 ---
 name: design-loop
-description: "Inspect an existing GitHub issue for handoff or turn a request into a verifiable draft. Ask only about decisions that change the current outcome. Planning only."
-version: "0.3.0"
+description: "Inspect a GitHub issue for handoff, draft acceptance checks, or map outcomes and slice the active epic. Check draft coverage and dependencies. Planning only."
+version: "0.4.0"
 ---
 
 # Design loop
 
 Work read-only in the operator's language. A design answer changes only the in-session draft. Neither the answer nor the draft authorizes edits, execution of proposed checks, publication or delivery. Stop before any of those actions.
+
+For a multi-outcome brief, an epic breakdown or a revision of that plan, read [Roadmap and slices](ROADMAP.md) first. Use the decision and proof rules below, then return **one roadmap proposal** instead of the single-outcome acceptance plan. Naming a future feature only to defer or exclude it does not request a roadmap.
 
 ## Existing issue → inspect and stop at the handoff
 
@@ -71,7 +73,7 @@ Check each promise where it becomes observable: output at the consumer handoff, 
 
 ## Return one in-session draft
 
-Use the format matching the current state. On follow-up, retain checks explicitly or refer to their earlier rows by name. In both formats, account for every baseline obligation with a shared check, a conditional check or an explicit replacement by a current decision. Check that every proposed criterion traces back to a commitment.
+Use the format matching the current state. On follow-up, retain checks explicitly or refer to their earlier rows by name. In every format, account for each baseline obligation with a shared check, a conditional check or an explicit replacement by a current decision. Check that every proposed criterion traces back to a commitment.
 
 Separate missing facts from decisions. A proposed check is a prediction, even when explaining a recommendation. Mark it unverified unless supplied evidence identifies the result, source, method and covered state.
 
