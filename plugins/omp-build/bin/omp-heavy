@@ -11,10 +11,12 @@ import time
 # The first slot keeps the single-slot lock path: commands still waiting under an
 # older install stay bounded by it during an upgrade.
 SLOT_NAMES = ('omp-heavy.lock', 'omp-heavy.lock.1')
-# Held exclusively to issue a ticket and shared to read tickets, so a reader never
-# sees a ticket before its owner has locked it.
+# Held only while a command registers, so ticket names sort in registration order.
 QUEUE_NAME = 'omp-heavy.queue'
-# A ticket name sorts in arrival order; its owner holds its lock while waiting.
+# A ticket is locked under this name, then renamed to its ticket name: readers never
+# see an unlocked ticket of a live command.
+PENDING_NAME = 'omp-heavy.registering'
+# A ticket name sorts in registration order; its owner holds its lock while waiting.
 TICKET_PREFIX = 'omp-heavy.ticket.'
 SECOND_SLOT_ENV = 'OMP_HEAVY_SECOND_SLOT_MIN_AVAILABLE_GIB'
 SECOND_SLOT_DEFAULT_GIB = 12
@@ -54,42 +56,46 @@ def available_kib():
 
 
 def take_ticket(runtime, queue):
+    """Register the command: its ticket appears under its final name already locked."""
+    pending = os.path.join(runtime, PENDING_NAME)
     fcntl.flock(queue, fcntl.LOCK_EX)
     try:
-        name = f'{TICKET_PREFIX}{time.monotonic_ns():020d}.{os.getpid()}'
-        ticket = open_lock(os.path.join(runtime, name), os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+        # A pending ticket found here belongs to a command that died while registering.
+        try:
+            os.unlink(pending)
+        except FileNotFoundError:
+            pass
+        ticket = open_lock(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
         fcntl.flock(ticket, fcntl.LOCK_EX)
+        name = f'{TICKET_PREFIX}{time.monotonic_ns():020d}.{os.getpid()}'
+        os.rename(pending, os.path.join(runtime, name))
     finally:
         fcntl.flock(queue, fcntl.LOCK_UN)
     return ticket, name
 
 
-def first_in_line(runtime, queue, ticket_name):
+def first_in_line(runtime, ticket_name):
     """True when no earlier ticket is still held. Removes tickets of commands that stopped waiting."""
-    fcntl.flock(queue, fcntl.LOCK_SH)
-    try:
-        for name in sorted(os.listdir(runtime)):
-            if not name.startswith(TICKET_PREFIX):
-                continue
-            if name >= ticket_name:
-                return True
-            path = os.path.join(runtime, name)
+    for name in sorted(os.listdir(runtime)):
+        if not name.startswith(TICKET_PREFIX):
+            continue
+        if name >= ticket_name:
+            return True
+        path = os.path.join(runtime, name)
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            continue
+        try:
+            if not try_lock(fd):
+                return False
             try:
-                fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                os.unlink(path)
             except FileNotFoundError:
-                continue
-            try:
-                if not try_lock(fd):
-                    return False
-                try:
-                    os.unlink(path)
-                except FileNotFoundError:
-                    pass
-            finally:
-                os.close(fd)
-        return True
-    finally:
-        fcntl.flock(queue, fcntl.LOCK_UN)
+                pass
+        finally:
+            os.close(fd)
+    return True
 
 
 def admit(slots, second_slot_min_kib):
@@ -135,7 +141,7 @@ def main():
         ticket, ticket_name = take_ticket(runtime, queue)
         waiting = False
         while True:
-            slot = admit(slots, second_slot_min_gib * 1024 * 1024) if first_in_line(runtime, queue, ticket_name) else None
+            slot = admit(slots, second_slot_min_gib * 1024 * 1024) if first_in_line(runtime, ticket_name) else None
             if slot is not None:
                 break
             if not waiting:

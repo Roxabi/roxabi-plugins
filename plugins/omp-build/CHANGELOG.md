@@ -2,7 +2,7 @@
 
 ## 0.21.32 (unreleased)
 
-- `omp-heavy` offers two local validation slots. A second command runs beside the first only while at least 12 GiB of memory is available (`OMP_HEAVY_SECOND_SLOT_MIN_AVAILABLE_GIB`, `inf` for a single slot); waiting commands start in arrival order (#1095).
+- `omp-heavy` offers two local validation slots. A second command runs beside the first only while at least 12 GiB of memory is available (`OMP_HEAVY_SECOND_SLOT_MIN_AVAILABLE_GIB`, `inf` for a single slot); waiting commands start in the order they began waiting (#1095).
 
 ## 0.21.30 (unreleased)
 

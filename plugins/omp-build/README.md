@@ -56,7 +56,8 @@ A command that would run alone starts at once. A second command starts beside it
 only while `MemAvailable` is at least 12 GiB; set
 `OMP_HEAVY_SECOND_SLOT_MIN_AVAILABLE_GIB` to change that threshold, or to `inf`
 to keep a single slot. Other commands print
-`omp-heavy: waiting for a validation slot` once and start in arrival order.
+`omp-heavy: waiting for a validation slot` once and start in the order they began
+waiting.
 
 ### Local authoring (link)
 
