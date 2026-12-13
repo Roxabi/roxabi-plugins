@@ -30,10 +30,10 @@ After a marketplace update or install, **restart** OMP — do **not** use `/relo
 
 Keep this package's existing **legacy** layout: no `plugin.json` at the package root. Migrating discovery providers requires separate host-loading verification; it is not part of repository cleanup.
 
-### Local validation slot (Linux)
+### Local validation slots (Linux)
 
 On Linux with Python 3, install the wrapper from the `roxabi-plugins` checkout
-and opt in to one shared slot across OMP sessions and worktrees:
+and opt in to two shared slots across OMP sessions and worktrees:
 
 ```bash
 install -D -m 755 plugins/omp-build/bin/omp-heavy "$HOME/.local/bin/omp-heavy"
@@ -41,7 +41,7 @@ mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/omp"
 touch "${XDG_CONFIG_HOME:-$HOME/.config}/omp/omp-heavy.enabled"
 ```
 
-With the marker present, the trusted `/feature` launcher takes the same slot
+With the marker present, the trusted `/feature` launcher takes one of these slots
 before the `push` command reads the live mandate or checks the tip. It refuses to
 push if the wrapper cannot run. Other `/feature` commands are unchanged. Remove
 the marker to turn off this integration.
@@ -51,6 +51,13 @@ For manual pushes and directly launched full validation, prefix the command with
 commands. The slot stays held by processes that inherit the lock, including the
 Git process launched by a `/feature` push. A hook already running under the
 wrapper does not acquire it again.
+
+A command that would run alone starts at once. A second command starts beside it
+only while `MemAvailable` is at least 12 GiB; set
+`OMP_HEAVY_SECOND_SLOT_MIN_AVAILABLE_GIB` to change that threshold, or to `inf`
+to keep a single slot. Other commands print
+`omp-heavy: waiting for a validation slot` once and start in the order they began
+waiting.
 
 ### Local authoring (link)
 
