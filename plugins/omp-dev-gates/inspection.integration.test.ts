@@ -51,11 +51,11 @@ exit "$(cat "$INSPECTION_STATUS")"
       const response = ${JSON.stringify(response)}
       const status = ${JSON.stringify(status)}
       let callCount = 0
-      const call = async (data, exit = 0) => {
+      const call = async (data, exit = 0, issue = 'Acme/Books#42') => {
         callCount++
         writeFileSync(response, JSON.stringify(data))
         writeFileSync(status, String(exit))
-        const result = await tools.inspect_issue.execute('test', { issue: 'Acme/Books#42' }, undefined, undefined, ctx)
+        const result = await tools.inspect_issue.execute('test', { issue }, undefined, undefined, ctx)
         assert.deepEqual(JSON.parse(result.content[0].text), result.details)
         return result.details
       }
@@ -75,10 +75,14 @@ exit "$(cat "$INSPECTION_STATUS")"
       assert.equal(first.size, 'M')
       assert.equal(first.parent, null)
       assert.equal(first.childCount, 0)
+      assert.deepEqual(first.children, [])
+      assert.equal(first.childrenComplete, true)
       assert.deepEqual(first.blockers, [])
+      assert.equal(first.blockersComplete, true)
       assert.equal(first.dependencies, 'clear')
       assert.deepEqual(first.linkedPRs, [])
       assert.deepEqual(first.mentionedPRs, [])
+      assert.deepEqual(first.mentionedIssues, [])
       assert.deepEqual(first.linkedBranches, [])
       assert.deepEqual(first.comments, [])
       assert.deepEqual(first.limits, [])
@@ -101,6 +105,7 @@ exit "$(cat "$INSPECTION_STATUS")"
       assert.equal(partial.dependencies, 'unknown')
       assert.deepEqual(partial.blockerCounts, { open: 0, total: 1 })
       assert.equal(partial.blockers, null)
+      assert.equal(partial.blockersComplete, false)
       assert.equal(partial.issue.title, clean.data.repository.issue.title)
       assert.ok(partial.limits.some(limit => /blockedBy/i.test(limit)))
       const recovered = inspectionFixture()
@@ -112,6 +117,7 @@ exit "$(cat "$INSPECTION_STATUS")"
       assert.deepEqual(restored.issue, partial.issue)
       assert.deepEqual(restored.blockerCounts, partial.blockerCounts)
       assert.deepEqual(restored.blockers, [closed])
+      assert.equal(restored.blockersComplete, true)
       assert.deepEqual(restored.limits, [])
 
       const decision = inspectionFixture()
@@ -123,12 +129,75 @@ exit "$(cat "$INSPECTION_STATUS")"
 
       const parent = inspectionFixture()
       parent.data.repository.issue.labels = connection([{ name: 'size:XL' }])
-      parent.data.repository.issue.subIssuesSummary = { total: 3 }
+      const child = { url: 'https://github.com/Acme/Books/issues/43', title: 'Index books', state: 'OPEN' }
+      const crossRepoChild = { url: 'https://github.com/Other/Library/issues/7', title: 'Import books', state: 'CLOSED' }
+      const mention = { url: 'https://github.com/Acme/Books/issues/99', title: 'Related discussion', state: 'OPEN' }
+      parent.data.repository.issue.subIssuesSummary = { total: 2 }
+      parent.data.repository.issue.subIssues = connection([child, crossRepoChild])
+      parent.data.repository.issue.timelineItems = connection([{ source: { __typename: 'Issue', ...mention } }])
       parent.data.repository.issue.parent = { url: 'https://github.com/Acme/Books/issues/1', title: 'Roadmap', state: 'OPEN' }
       const p = await call(parent)
       assert.equal(p.size, 'XL')
-      assert.equal(p.childCount, 3)
+      assert.equal(p.childCount, 2)
+      assert.deepEqual(p.children, [child, crossRepoChild])
+      assert.equal(p.childrenComplete, true)
+      assert.deepEqual(p.mentionedIssues.map(issue => issue.url), [mention.url])
       assert.deepEqual(p.parent, parent.data.repository.issue.parent)
+      assert.equal(p.parentKnown, true)
+
+      const childDetail = inspectionFixture()
+      childDetail.data.repository.issue = { ...childDetail.data.repository.issue, ...child, number: 43, body: 'Build the index.' }
+      const inspectedChild = await call(childDetail, 0, child.url)
+      assert.equal(inspectedChild.number, 43)
+      assert.deepEqual(inspectedChild.issue, { ...child, body: 'Build the index.', updatedAt: childDetail.data.repository.issue.updatedAt })
+      const crossRepoDetail = inspectionFixture()
+      crossRepoDetail.data.repository.nameWithOwner = 'Other/Library'
+      crossRepoDetail.data.repository.issue = { ...crossRepoDetail.data.repository.issue, ...crossRepoChild, number: 7, body: 'Import completed.' }
+      crossRepoDetail.data.repository.issue.subIssuesSummary = { total: 1 }
+      crossRepoDetail.data.repository.issue.subIssues = { nodes: [], totalCount: 1, pageInfo: { hasNextPage: true } }
+      const inspectedCrossRepoChild = await call(crossRepoDetail, 0, crossRepoChild.url)
+      assert.equal(inspectedCrossRepoChild.repo, 'Other/Library')
+      assert.equal(inspectedCrossRepoChild.number, 7)
+      assert.deepEqual(inspectedCrossRepoChild.issue, { ...crossRepoChild, body: 'Import completed.', updatedAt: crossRepoDetail.data.repository.issue.updatedAt })
+      assert.deepEqual(inspectedCrossRepoChild.children, [])
+      assert.equal(inspectedCrossRepoChild.childCount, 1)
+      assert.equal(inspectedCrossRepoChild.childrenComplete, false)
+      assert.ok(inspectedCrossRepoChild.limits.some(limit => /subIssues.*incomplete/i.test(limit)))
+
+      const incompleteChildren = inspectionFixture()
+      incompleteChildren.data.repository.issue.subIssuesSummary = { total: 2 }
+      incompleteChildren.data.repository.issue.subIssues = { nodes: [child], totalCount: 2, pageInfo: { hasNextPage: true } }
+      const incomplete = await call(incompleteChildren)
+      assert.deepEqual(incomplete.children, [child])
+      assert.equal(incomplete.childrenComplete, false)
+      assert.ok(incomplete.limits.some(limit => /subIssues.*incomplete/i.test(limit)))
+      incompleteChildren.data.repository.issue.subIssues = connection([child])
+      const mismatch = await call(incompleteChildren)
+      assert.deepEqual(mismatch.children, [child])
+      assert.equal(mismatch.childCount, 2)
+      assert.equal(mismatch.childrenComplete, false)
+      assert.ok(mismatch.limits.some(limit => /subIssues/i.test(limit)))
+
+      const unreadableChildren = inspectionFixture()
+      unreadableChildren.data.repository.issue.subIssuesSummary = { total: 2 }
+      unreadableChildren.data.repository.issue.subIssues = null
+      unreadableChildren.errors = [{ message: 'Cannot read children', path: ['repository', 'issue', 'subIssues'] }]
+      const unreadable = await call(unreadableChildren, 1)
+      assert.equal(unreadable.childCount, 2)
+      assert.equal(unreadable.children, null)
+      assert.equal(unreadable.childrenComplete, false)
+      assert.ok(unreadable.limits.some(limit => /subIssues.*unreadable/i.test(limit)))
+      const childrenRestored = await call(parent)
+      assert.deepEqual(childrenRestored.children, [child, crossRepoChild])
+      assert.equal(childrenRestored.childrenComplete, true)
+      assert.deepEqual(childrenRestored.limits, [])
+
+      const hiddenParent = inspectionFixture()
+      hiddenParent.errors = [{ message: 'Cannot read parent', path: ['repository', 'issue', 'parent'] }]
+      const uncertain = await call(hiddenParent, 1)
+      assert.equal(uncertain.parent, null)
+      assert.equal(uncertain.parentKnown, false)
+      assert.equal(first.parentKnown, true)
 
       const pr = {
         url: 'https://github.com/Acme/Books/pull/55', title: 'Catalog changes', state: 'OPEN', isDraft: true,
@@ -170,7 +239,16 @@ exit "$(cat "$INSPECTION_STATUS")"
       const knownBlocked = await call(truncated)
       assert.equal(knownBlocked.dependencies, 'blocked')
       assert.deepEqual(knownBlocked.blockers, [blocker])
+      assert.equal(knownBlocked.blockersComplete, false)
       assert.ok(knownBlocked.limits.some(limit => /blockedBy/i.test(limit)))
+      const completeBlocked = inspectionFixture()
+      completeBlocked.data.repository.issue.blockedBy = connection([blocker])
+      completeBlocked.data.repository.issue.issueDependenciesSummary = { blockedBy: 1, totalBlockedBy: 1 }
+      const blockedRestored = await call(completeBlocked)
+      assert.equal(blockedRestored.dependencies, 'blocked')
+      assert.deepEqual(blockedRestored.blockers, [blocker])
+      assert.equal(blockedRestored.blockersComplete, true)
+      assert.deepEqual(blockedRestored.limits, [])
       const unclear = inspectionFixture()
       unclear.data.repository.issue.labels = connection([{ name: 'size:S' }, { name: 'size:L' }])
       assert.equal((await call(unclear)).size, null)
@@ -200,7 +278,10 @@ exit "$(cat "$INSPECTION_STATUS")"
       for (const args of invocations) {
         assert.deepEqual(args.slice(0, 2), ['api', 'graphql'])
         assert.ok(args.includes('--hostname') && args.includes('github.com'))
-        assert.ok(args.includes('owner=Acme') && args.includes('name=Books') && args.includes('number=42'))
+        assert.ok(
+          (args.includes('owner=Acme') && args.includes('name=Books') && (args.includes('number=42') || args.includes('number=43'))) ||
+          (args.includes('owner=Other') && args.includes('name=Library') && args.includes('number=7')),
+        )
         const query = args.find(arg => arg.startsWith('query='))
         assert.ok(query)
         assert.doesNotMatch(query, /\\bmutation\\b/i)

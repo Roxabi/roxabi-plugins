@@ -9,7 +9,7 @@ export default function devGates(pi: ExtensionAPI) {
     name: 'inspect_issue',
     label: 'Inspect GitHub issue',
     description:
-      'Read one GitHub issue, native dependencies, linked work and observation limits. Pass OWNER/REPO#N, a GitHub issue URL or #N in a checkout. Returns facts, not permission to act.',
+      'Read one GitHub issue, native children and blockers, linked work, cross-references and read limits. Inspect child URLs separately for scope and evidence. Pass OWNER/REPO#N, a GitHub issue URL or #N in a checkout. Facts only.',
     approval: 'read',
     loadMode: 'essential',
     parameters,

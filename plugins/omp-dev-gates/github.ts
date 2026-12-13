@@ -10,6 +10,7 @@ const query = `query InspectIssue($owner: String!, $name: String!, $number: Int!
       labels(first: 100) { totalCount pageInfo { hasNextPage } nodes { name } }
       parent { url title state }
       subIssuesSummary { total }
+      subIssues(first: 100) { totalCount pageInfo { hasNextPage } nodes { url title state } }
       issueDependenciesSummary { blockedBy totalBlockedBy }
       blockedBy(first: 100) { totalCount pageInfo { hasNextPage } nodes { url title state } }
       closedByPullRequestsReferences(first: 100, includeClosedPrs: true) {
@@ -17,7 +18,7 @@ const query = `query InspectIssue($owner: String!, $name: String!, $number: Int!
       }
       timelineItems(first: 100, itemTypes: [CROSS_REFERENCED_EVENT]) {
         totalCount pageInfo { hasNextPage }
-        nodes { ... on CrossReferencedEvent { source { __typename ...Work } } }
+        nodes { ... on CrossReferencedEvent { source { __typename ...Work ... on Issue { url title state } } } }
       }
       linkedBranches(first: 100) {
         totalCount pageInfo { hasNextPage } nodes { ref { name repository { nameWithOwner } target { oid } } }
@@ -50,10 +51,11 @@ type Issue = Related & {
   labels: Page<{ name: string }>
   parent: Related | null
   subIssuesSummary: { total: number }
+  subIssues: Page<Related>
   issueDependenciesSummary: { blockedBy: number; totalBlockedBy: number }
   blockedBy: Page<Related>
   closedByPullRequestsReferences: Page<Pull>
-  timelineItems: Page<{ source: ({ __typename: 'PullRequest' } & Pull) | { __typename: 'Issue' } }>
+  timelineItems: Page<{ source: ({ __typename: 'PullRequest' } & Pull) | ({ __typename: 'Issue' } & Related) }>
   linkedBranches: Page<{ ref: { name: string; repository: { nameWithOwner: string }; target: { oid: string } } }>
   comments: Page<{ url: string; body: string; updatedAt: string }>
 }
@@ -120,31 +122,43 @@ export async function inspectIssue(target: Target, cwd: string, signal?: AbortSi
   if (!size) limits.push('size: need one observed size:S, size:M, size:L or size:XL label')
   const childCount = issue.subIssuesSummary?.total ?? null
   if (childCount === null) limits.push('subIssuesSummary: child count unavailable')
-  if (issue.parent === undefined) limits.push('parent: relation unavailable')
+  const children = readPage('subIssues', issue.subIssues)
+  const childrenComplete =
+    children?.complete === true && !failed('subIssuesSummary') && children.nodes.length === childCount
+  if (children?.complete && !childrenComplete) {
+    limits.push('subIssues: complete list could not be verified against native child count')
+  }
+  const parentKnown = issue.parent !== undefined && !failed('parent')
+  if (!parentKnown) limits.push('parent: relation unavailable')
 
   const blockedBy = readPage('blockedBy', issue.blockedBy)
   const blockers = blockedBy?.nodes ?? null
   const summary = issue.issueDependenciesSummary
   const open = blockers?.filter((item) => item.state === 'OPEN').length
-  const complete =
-    blockedBy?.complete &&
+  // One open blocker establishes a block, but not the absence of another edge.
+  const blockersComplete =
+    blockedBy?.complete === true &&
     !failed('issueDependenciesSummary') &&
     blockers?.every((item) => item.url && (item.state === 'OPEN' || item.state === 'CLOSED')) &&
     summary?.totalBlockedBy === blockers.length &&
     summary.blockedBy === open
-  if (blockedBy?.complete && !complete) {
+  if (blockedBy?.complete && !blockersComplete) {
     limits.push('blockedBy: complete list could not be verified against native open and total counts')
   }
-  const dependencies = open || summary?.blockedBy > 0 ? 'blocked' : complete ? 'clear' : 'unknown'
+  const dependencies = open || summary?.blockedBy > 0 ? 'blocked' : blockersComplete ? 'clear' : 'unknown'
 
   const linkedPRs = readPage('closedByPullRequestsReferences', issue.closedByPullRequestsReferences)?.nodes ?? null
   const timeline = readPage('timelineItems', issue.timelineItems)
   const linked = new Set(linkedPRs?.map((pr) => pr.url))
-  const mentionedPRs =
-    timeline?.nodes.flatMap(({ source }) => {
+  const mentionedPRs: Pull[] = []
+  const mentionedIssues: Related[] = []
+  if (timeline) {
+    for (const { source } of timeline.nodes) {
       if (!source) limits.push('timelineItems: missing cross-reference source')
-      return source?.__typename === 'PullRequest' && !linked.has(source.url) ? [source] : []
-    }) ?? null
+      else if (source.__typename === 'Issue') mentionedIssues.push(source)
+      else if (!linked.has(source.url)) mentionedPRs.push(source)
+    }
+  }
   const branches = readPage('linkedBranches', issue.linkedBranches)
   const linkedBranches = branches?.nodes.map(({ ref }) => ref) ?? null
   if (linkedBranches?.some((ref) => !ref)) limits.push('linkedBranches: unavailable ref')
@@ -157,12 +171,17 @@ export async function inspectIssue(target: Target, cwd: string, signal?: AbortSi
     labels,
     size,
     parent: issue.parent ?? null,
+    parentKnown,
     childCount,
+    children: children?.nodes ?? null,
+    childrenComplete,
     blockers,
+    blockersComplete,
     blockerCounts: summary ? { open: summary.blockedBy, total: summary.totalBlockedBy } : null,
     dependencies,
     linkedPRs,
-    mentionedPRs,
+    mentionedPRs: timeline ? mentionedPRs : null,
+    mentionedIssues: timeline ? mentionedIssues : null,
     linkedBranches,
     comments,
     limits,

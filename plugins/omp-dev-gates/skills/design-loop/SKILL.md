@@ -1,14 +1,16 @@
 ---
 name: design-loop
-description: "Inspect a GitHub issue for handoff, draft acceptance checks, or map outcomes and slice the active epic. Check draft coverage and dependencies. Planning only."
-version: "0.4.0"
+description: "Resume a partial GitHub epic against a brief, inspect an issue for handoff, draft acceptance checks or map outcomes and check a breakdown. Planning only."
+version: "0.5.0"
 ---
 
 # Design loop
 
 Work read-only in the operator's language. A design answer changes only the in-session draft. Neither the answer nor the draft authorizes edits, execution of proposed checks, publication or delivery. Stop before any of those actions.
 
-For a multi-outcome brief, an epic breakdown or a revision of that plan, read [Roadmap and slices](ROADMAP.md) first. Use the decision and proof rules below, then return **one roadmap proposal** instead of the single-outcome acceptance plan. Naming a future feature only to defer or exclude it does not request a roadmap.
+**Existing epic + brief, comparing tracker work or revisiting a partial epic:** read [Resume an epic](RESUME.md). Use its delta format, not a handoff, new roadmap or approval request. This includes follow-up observations and answers.
+
+For a new multi-outcome brief, an epic breakdown or a revision of a draft alone, read [Roadmap and slices](ROADMAP.md) first. Use the decision and proof rules below, then return **one roadmap proposal** instead of the single-outcome acceptance plan. Naming a future feature only to defer or exclude it does not request a roadmap.
 
 ## Existing issue → inspect and stop at the handoff
 
@@ -70,6 +72,18 @@ Give each proposal a short reference, fresh on replacement. Handle each reply in
 For each obligation, identify **which items** the source covers and **which property** it requires. Use that exact rule in the check. For inclusions and exclusions, use the authoritative classification and match by identity. A trait shared by the examples is not a classification rule. Reject a check if it could fail a conforming result.
 
 Check each promise where it becomes observable: output at the consumer handoff, a lifecycle constraint at its specified event. Describe downstream behavior only as established by the sources. The consumer's own behavior is in scope only if required. For per-item promises compare each item with its own reference. Include one counterexample a weaker check would miss, such as offsetting errors hidden by an unchanged total. Exercise exclusions with a known excluded item.
+
+## Shared epic checks — new plans and resumed comparisons only
+
+Design **one joint witness** on the integrated target. Trace each parent criterion to its contributing slices and the observation that checks it in that same case. Include inputs, expected inclusions and exclusions, and per-item comparisons where promised. Passing the children separately cannot establish this result.
+
+Call `inspect_slices` for each candidate, including revisions. When evaluating a supplied draft, inspect it **as given** before suggesting repairs. Pass:
+
+- `criteria`: all active parent criterion IDs from the spec, including any without a slice.
+- `slices`: each `{id, covers, blockedBy}`. Use only criterion IDs actually addressed and direct sibling prerequisite IDs. Use `[]` for none. Membership in the epic is not a blocker.
+- `joint`: only the criterion IDs actually checked by the joint witness.
+
+Report `initial` as independent **within the draft**, qualified by outside prerequisites, unresolved decisions or conflicting work. It is not a live frontier. Explain `uncovered`, `missingJoint`, `untraced`, any invalid reference or a `cycle` (each ID waits for the next). Any such defect makes the draft **incomplete**, even with independent work. Name the smallest repair; keep the diagnosis separate from a corrected version. Recheck after changes. If inspection is unavailable, state what remains unverified. A clean structure cannot establish that the slices or evidence mean what their IDs claim: compare them to the brief.
 
 ## Return one in-session draft
 

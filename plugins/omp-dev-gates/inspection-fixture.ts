@@ -18,6 +18,7 @@ export function inspectionFixture() {
           labels: connection([{ name: 'size:M' }, { name: 'enhancement' }]),
           parent: null,
           subIssuesSummary: { total: 0 },
+          subIssues: connection([]),
           issueDependenciesSummary: { blockedBy: 0, totalBlockedBy: 0 },
           blockedBy: connection([]),
           closedByPullRequestsReferences: connection([]),

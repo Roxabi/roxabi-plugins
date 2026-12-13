@@ -13,17 +13,7 @@ Name its target and list its agreed acceptance criteria with IDs. Preserve these
 - Give each proposed child a local ID, **one demonstrable result**, scope, responsibilities at the consumer interface, target, proposed tier with its basis, parent criterion IDs and an observable acceptance check (state, method, expected observation). State shared facts once. A slice must be demonstrable without its successors.
 - Apply the project's sizing rubric to each slice. Split XL into smaller end-to-end results and check coverage again. If the rubric is missing, identify that gap; mark estimates provisional. Keep research and decisions outside the delivery set. Include shared mechanics in the first behavior that needs them, not in a setup ticket by default.
 - Show proposed parent links separately from blocking links. For each blocker name the result consumed and why the dependent cannot be implemented or proved without it. Drop ordering preferences. Distinguish external prerequisites from sibling edges. If the tracker was not inspected, say **native graph unknown**: neither existence nor absence follows from the brief. Changes to a sketch affect only the proposal, not existing tickets.
-- Design **one joint witness** on the integrated target. Trace each parent criterion to its contributing slices and the observation that checks it in that same case. Include inputs, expected inclusions and exclusions, and per-item comparisons where promised. Passing the children separately cannot establish this result.
-
-## Inspect the exact draft
-
-Call `inspect_slices` for each candidate, including revisions. When evaluating a supplied draft, inspect it **as given** before suggesting repairs. Pass:
-
-- `criteria`: all active parent criterion IDs from the spec, including any without a slice.
-- `slices`: each `{id, covers, blockedBy}`. Use only criterion IDs actually addressed and direct sibling prerequisite IDs. Use `[]` for none. Membership in the epic is not a blocker.
-- `joint`: only the criterion IDs actually checked by the joint witness.
-
-Report `initial` as independent **within the draft**, qualified by outside prerequisites, unresolved decisions or conflicting work. It is not a live frontier. Explain `uncovered`, `missingJoint`, `untraced`, any invalid reference or a `cycle` (each ID waits for the next). Any such defect makes the draft **incomplete**, even with independent work. Name the smallest repair; keep the diagnosis separate from a corrected version. Recheck after changes. If inspection is unavailable, state what remains unverified. A clean structure cannot establish that the slices or evidence mean what their IDs claim: compare them to the brief.
+- Apply the shared epic checks in `SKILL.md` before asking for review.
 
 ## One review
 

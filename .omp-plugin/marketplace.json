@@ -30,8 +30,8 @@
     },
     {
       "name": "omp-dev-gates",
-      "version": "0.4.0",
-      "description": "Frame a request, map outcomes and check the active epic's slices, or inspect a GitHub issue with design-loop. Read-only planning.",
+      "version": "0.5.0",
+      "description": "Frame a request, check a breakdown, inspect an issue or resume a partial GitHub epic with design-loop. Read-only planning.",
       "source": "./plugins/omp-dev-gates",
       "category": "development"
     }

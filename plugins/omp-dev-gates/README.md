@@ -29,6 +29,18 @@ The result includes the issue URL, body, update time, comments and read limits. 
 
 `design-loop` uses those observations and the governing sources to explain whether to reuse the spec, investigate a gap or resume work. A ready leaf needs no second interview. It still needs a separate delivery mandate. A linked merge identifies integration, not deployment.
 
+## Resume an existing epic
+
+```text
+/skill:design-loop Compare Acme/Books#42 with this brief: the staging CSV must select invoices by date, keep each amount and total the selected rows. What is missing? Keep existing work.
+```
+
+Start in a fresh session with the epic reference and the current brief. Include known issue references, especially for work not yet attached to the epic. `inspect_issue` returns native `children` separately from `mentionedIssues`. The skill inspects candidates by URL and compares their actual commitments, evidence and linked work. A title alone cannot settle a match.
+
+The result is one proposed change list. For example, keep the filter, resume the amount issue's linked draft, and add just the missing prerequisite to the summary. `dependencies: blocked` alone cannot say which links are missing: `blockersComplete` reports whether the full incoming list was verified. `childrenComplete` and `parentKnown` qualify membership the same way. An incomplete read or ambiguous match leaves a gap, not a reason to create a duplicate.
+
+Ask again after a tracker change. When the observed plan matches, the proposal contains no writes, even if some work is still blocked or the joint check hasn't run. The comparison covers the inspected epic and identified candidates, not an exhaustive repository search.
+
 ## Plan several outcomes
 
 ```text
