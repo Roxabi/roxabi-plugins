@@ -21,6 +21,7 @@
     "vitest.integration.setup.ts",
     "plugins/issue-triage/**/*.ts",
     "plugins/omp-build/**/*.ts",
+    "plugins/omp-dev-gates/**/*.ts",
     "plugins/omp-review-loop/**/*.ts",
     "tools/ci-test-shards.ts",
     "tools/vitest-ci-report.ts",

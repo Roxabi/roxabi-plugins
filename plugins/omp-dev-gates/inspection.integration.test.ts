@@ -1,0 +1,227 @@
+import { spawnSync } from 'node:child_process'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { delimiter, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { expect, it } from 'vitest'
+
+it('inspects fresh native issue facts without changing the checkout or GitHub', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'inspect-issue-'))
+  try {
+    const cwd = join(dir, 'checkout')
+    const bin = join(dir, 'bin')
+    const response = join(dir, 'response.json')
+    const status = join(dir, 'status')
+    const calls = join(dir, 'calls')
+    mkdirSync(cwd)
+    mkdirSync(bin)
+    symlinkSync(fileURLToPath(new URL('../../node_modules', import.meta.url)), join(dir, 'node_modules'), 'dir')
+    writeFileSync(join(cwd, 'sentinel'), 'unchanged')
+    writeFileSync(status, '0')
+    writeFileSync(calls, '')
+    const gh = join(bin, 'gh')
+    writeFileSync(
+      gh,
+      `#!/bin/sh
+printf '%s\\0' '---' "$@" >> "$INSPECTION_CALLS"
+if [ "$1" != api ] || [ "$2" != graphql ]; then exit 90; fi
+cat "$INSPECTION_RESPONSE"
+exit "$(cat "$INSPECTION_STATUS")"
+`,
+    )
+    chmodSync(gh, 0o755)
+    const plugin = fileURLToPath(new URL('./index.ts', import.meta.url))
+    const fixture = fileURLToPath(new URL('./inspection-fixture.ts', import.meta.url))
+    const result = spawnSync(
+      'bun',
+      [
+        '--no-install',
+        '-e',
+        `
+      import assert from 'node:assert/strict'
+      import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
+      import * as zod from '@oh-my-pi/omptype/zod'
+      import { installLegacyPiSpecifierShim, loadLegacyPiModule } from '@oh-my-pi/pi-coding-agent/extensibility/plugins/legacy-pi-compat'
+      import { connection, inspectionFixture } from ${JSON.stringify(fixture)}
+      installLegacyPiSpecifierShim()
+      const { default: extension } = await loadLegacyPiModule(${JSON.stringify(plugin)})
+      const tools = {}
+      extension({ zod, registerTool: tool => { tools[tool.name] = tool } })
+      const ctx = { cwd: ${JSON.stringify(cwd)} }
+      const response = ${JSON.stringify(response)}
+      const status = ${JSON.stringify(status)}
+      let callCount = 0
+      const call = async (data, exit = 0) => {
+        callCount++
+        writeFileSync(response, JSON.stringify(data))
+        writeFileSync(status, String(exit))
+        const result = await tools.inspect_issue.execute('test', { issue: 'Acme/Books#42' }, undefined, undefined, ctx)
+        assert.deepEqual(JSON.parse(result.content[0].text), result.details)
+        return result.details
+      }
+      const clean = inspectionFixture()
+      const first = await call(clean)
+      assert.equal(first.repo.toLowerCase(), 'acme/books')
+      assert.equal(first.number, 42)
+      assert.equal(first.localBranchHints, null)
+      assert.deepEqual(first.issue, {
+        url: clean.data.repository.issue.url,
+        title: clean.data.repository.issue.title,
+        body: clean.data.repository.issue.body,
+        updatedAt: clean.data.repository.issue.updatedAt,
+        state: 'OPEN',
+      })
+      assert.deepEqual(first.labels, ['size:M', 'enhancement'])
+      assert.equal(first.size, 'M')
+      assert.equal(first.parent, null)
+      assert.equal(first.childCount, 0)
+      assert.deepEqual(first.blockers, [])
+      assert.equal(first.dependencies, 'clear')
+      assert.deepEqual(first.linkedPRs, [])
+      assert.deepEqual(first.mentionedPRs, [])
+      assert.deepEqual(first.linkedBranches, [])
+      assert.deepEqual(first.comments, [])
+      assert.deepEqual(first.limits, [])
+
+      const blocker = { url: 'https://github.com/Acme/Books/issues/9', title: 'Prerequisite', state: 'OPEN' }
+      const blocked = inspectionFixture()
+      blocked.data.repository.issue.body = 'No blockers remain.'
+      blocked.data.repository.issue.blockedBy = connection([blocker])
+      blocked.data.repository.issue.issueDependenciesSummary = { blockedBy: 1, totalBlockedBy: 1 }
+      const b = await call(blocked)
+      assert.equal(b.dependencies, 'blocked')
+      assert.deepEqual(b.blockers, [blocker])
+      assert.equal(b.issue.body, 'No blockers remain.')
+
+      const failed = inspectionFixture()
+      failed.data.repository.issue.blockedBy = null
+      failed.data.repository.issue.issueDependenciesSummary = { blockedBy: 0, totalBlockedBy: 1 }
+      failed.errors = [{ message: 'Cannot read blockers', path: ['repository', 'issue', 'blockedBy'] }]
+      const partial = await call(failed, 1)
+      assert.equal(partial.dependencies, 'unknown')
+      assert.deepEqual(partial.blockerCounts, { open: 0, total: 1 })
+      assert.equal(partial.blockers, null)
+      assert.equal(partial.issue.title, clean.data.repository.issue.title)
+      assert.ok(partial.limits.some(limit => /blockedBy/i.test(limit)))
+      const recovered = inspectionFixture()
+      const closed = { ...blocker, state: 'CLOSED' }
+      recovered.data.repository.issue.issueDependenciesSummary = { blockedBy: 0, totalBlockedBy: 1 }
+      recovered.data.repository.issue.blockedBy = connection([closed])
+      const restored = await call(recovered)
+      assert.equal(restored.dependencies, 'clear')
+      assert.deepEqual(restored.issue, partial.issue)
+      assert.deepEqual(restored.blockerCounts, partial.blockerCounts)
+      assert.deepEqual(restored.blockers, [closed])
+      assert.deepEqual(restored.limits, [])
+
+      const decision = inspectionFixture()
+      decision.data.repository.issue.body = 'Decision only: choose a direction before implementation.'
+      const d = await call(decision)
+      assert.equal(d.issue.body, decision.data.repository.issue.body)
+      assert.equal(d.dependencies, 'clear')
+      assert.deepEqual(d.linkedPRs, [])
+
+      const parent = inspectionFixture()
+      parent.data.repository.issue.labels = connection([{ name: 'size:XL' }])
+      parent.data.repository.issue.subIssuesSummary = { total: 3 }
+      parent.data.repository.issue.parent = { url: 'https://github.com/Acme/Books/issues/1', title: 'Roadmap', state: 'OPEN' }
+      const p = await call(parent)
+      assert.equal(p.size, 'XL')
+      assert.equal(p.childCount, 3)
+      assert.deepEqual(p.parent, parent.data.repository.issue.parent)
+
+      const pr = {
+        url: 'https://github.com/Acme/Books/pull/55', title: 'Catalog changes', state: 'OPEN', isDraft: true,
+        headRefName: 'feature/catalog', headRefOid: 'a'.repeat(40), baseRefName: 'main', mergedAt: null, mergeCommit: null,
+      }
+      const draft = inspectionFixture()
+      draft.data.repository.issue.closedByPullRequestsReferences = connection([pr])
+      draft.data.repository.issue.timelineItems = connection([{ source: { __typename: 'PullRequest', ...pr } }])
+      const draftResult = await call(draft)
+      assert.deepEqual(draftResult.linkedPRs, [pr])
+      assert.deepEqual(draftResult.mentionedPRs, [])
+      const merged = inspectionFixture()
+      const mergedPR = { ...pr, state: 'MERGED', isDraft: false, mergedAt: '2026-02-01T00:00:00Z', mergeCommit: { oid: 'b'.repeat(40) } }
+      merged.data.repository.issue.state = 'CLOSED'
+      merged.data.repository.issue.closedByPullRequestsReferences = connection([mergedPR])
+      const m = await call(merged)
+      assert.equal(m.issue.state, 'CLOSED')
+      assert.deepEqual(m.linkedPRs, [mergedPR])
+
+      const mentioned = inspectionFixture()
+      mentioned.data.repository.issue.timelineItems = connection([{ source: { __typename: 'PullRequest', ...pr } }])
+      const a = await call(mentioned)
+      assert.deepEqual(a.linkedPRs, [])
+      assert.deepEqual(a.mentionedPRs.map(p => [p.url, p.headRefOid]), [[pr.url, pr.headRefOid]])
+
+      const truncated = inspectionFixture()
+      truncated.data.repository.issue.blockedBy = { nodes: [], totalCount: 1, pageInfo: { hasNextPage: true } }
+      truncated.data.repository.issue.issueDependenciesSummary = { blockedBy: 0, totalBlockedBy: 1 }
+      truncated.data.repository.issue.comments = { nodes: [], totalCount: 1, pageInfo: { hasNextPage: true } }
+      const t = await call(truncated)
+      assert.equal(t.dependencies, 'unknown')
+      assert.ok(t.limits.some(limit => /blockedBy/i.test(limit)))
+      assert.ok(t.limits.some(limit => /comments/i.test(limit)))
+      truncated.data.repository.issue.issueDependenciesSummary = { blockedBy: 1, totalBlockedBy: 1 }
+      const summaryBlocked = await call(truncated)
+      assert.equal(summaryBlocked.dependencies, 'blocked')
+      assert.ok(summaryBlocked.limits.some(limit => /blockedBy/i.test(limit)))
+      truncated.data.repository.issue.blockedBy = { nodes: [blocker], totalCount: 2, pageInfo: { hasNextPage: true } }
+      const knownBlocked = await call(truncated)
+      assert.equal(knownBlocked.dependencies, 'blocked')
+      assert.deepEqual(knownBlocked.blockers, [blocker])
+      assert.ok(knownBlocked.limits.some(limit => /blockedBy/i.test(limit)))
+      const unclear = inspectionFixture()
+      unclear.data.repository.issue.labels = connection([{ name: 'size:S' }, { name: 'size:L' }])
+      assert.equal((await call(unclear)).size, null)
+      unclear.data.repository.issue.labels = connection([{ name: 'enhancement' }])
+      assert.equal((await call(unclear)).size, null)
+
+      const wrongRepo = inspectionFixture()
+      wrongRepo.data.repository.nameWithOwner = 'Other/Books'
+      await assert.rejects(call(wrongRepo))
+      const wrongIssue = inspectionFixture()
+      wrongIssue.data.repository.issue.number = 43
+      await assert.rejects(call(wrongIssue))
+      const wrongUrl = inspectionFixture()
+      wrongUrl.data.repository.issue.url = 'https://github.com/Other/Books/issues/42'
+      await assert.rejects(call(wrongUrl))
+      await assert.rejects(call({ data: null }))
+
+      assert.deepEqual(readdirSync(ctx.cwd), ['sentinel'])
+      assert.equal(readFileSync(ctx.cwd + '/sentinel', 'utf8'), 'unchanged')
+      const tokens = readFileSync(${JSON.stringify(calls)}, 'utf8').split('\\0').filter(Boolean)
+      const invocations = []
+      for (const token of tokens) {
+        if (token === '---') invocations.push([])
+        else invocations.at(-1).push(token)
+      }
+      assert.equal(invocations.length, callCount)
+      for (const args of invocations) {
+        assert.deepEqual(args.slice(0, 2), ['api', 'graphql'])
+        assert.ok(args.includes('--hostname') && args.includes('github.com'))
+        assert.ok(args.includes('owner=Acme') && args.includes('name=Books') && args.includes('number=42'))
+        const query = args.find(arg => arg.startsWith('query='))
+        assert.ok(query)
+        assert.doesNotMatch(query, /\\bmutation\\b/i)
+      }
+    `,
+      ],
+      {
+        cwd,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PATH: `${bin}${delimiter}${process.env.PATH ?? ''}`,
+          INSPECTION_RESPONSE: response,
+          INSPECTION_STATUS: status,
+          INSPECTION_CALLS: calls,
+        },
+        timeout: 30000,
+      },
+    )
+    expect(result.status, result.error?.message ?? result.stderr).toBe(0)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
