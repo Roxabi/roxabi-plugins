@@ -16,8 +16,17 @@ import { join, resolve } from 'node:path'
 import { expect, it } from 'vitest'
 
 const wrapper = resolve(import.meta.dirname, 'omp-heavy')
-const waiting = 'omp-heavy: waiting for exclusive admission\n'
+const waiting = 'omp-heavy: waiting for a validation slot\n'
 const invalidRuntime = 'omp-heavy: XDG_RUNTIME_DIR must be an absolute existing directory owned by the current user\n'
+const invalidThreshold =
+  'omp-heavy: OMP_HEAVY_SECOND_SLOT_MIN_AVAILABLE_GIB must be a non-negative number of GiB or inf\n'
+// The second slot opens whatever the memory level (0) or never (inf).
+const twoSlots = { OMP_HEAVY_SECOND_SLOT_MIN_AVAILABLE_GIB: '0' }
+const oneSlot = { OMP_HEAVY_SECOND_SLOT_MIN_AVAILABLE_GIB: 'inf' }
+// Prints the name of the inherited slot file, then holds it until stdin delivers data.
+const holdSlot = (code: number) =>
+  "const slot = require('node:fs').readlinkSync('/proc/self/fd/' + process.env.OMP_HEAVY_LOCK_FD).split('/').pop(); " +
+  `process.stdout.write('ready ' + slot + '\\n'); process.stdin.once('data', () => process.exit(${code}))`
 
 type Running = {
   child: ChildProcessWithoutNullStreams
@@ -27,10 +36,10 @@ type Running = {
   waitFor: (stream: 'stdout' | 'stderr', text: string) => Promise<void>
 }
 
-function start(cwd: string, runtime: string, args: string[]): Running {
+function start(cwd: string, runtime: string, args: string[], env: Record<string, string>): Running {
   const child = spawn(wrapper, args, {
     cwd,
-    env: { ...process.env, XDG_RUNTIME_DIR: runtime, OMP_HEAVY_TEST_VALUE: 'inherited value' },
+    env: { ...process.env, XDG_RUNTIME_DIR: runtime, OMP_HEAVY_TEST_VALUE: 'inherited value', ...env },
     detached: true,
     stdio: 'pipe',
   })
@@ -74,7 +83,7 @@ function start(cwd: string, runtime: string, args: string[]): Running {
 }
 
 it.skipIf(process.platform !== 'linux')(
-  'serializes independent working directories and safely cancels a waiting command',
+  'runs a second command beside the first and queues a cancellable third until a slot frees',
   async () => {
     const root = mkdtempSync(join(tmpdir(), 'omp-heavy-test-'))
     const runtime = join(root, 'runtime')
@@ -83,19 +92,21 @@ it.skipIf(process.platform !== 'linux')(
     for (const dir of [runtime, firstDir, secondDir]) mkdirSync(dir)
     const children: Running[] = []
     try {
-      const holder = start(firstDir, runtime, [
-        process.execPath,
-        '-e',
-        "process.stdout.write('ready\\n'); process.stdin.once('data', () => process.exit(23))",
-      ])
+      const holder = start(firstDir, runtime, [process.execPath, '-e', holdSlot(23)], twoSlots)
       children.push(holder)
-      await holder.waitFor('stdout', 'ready\n')
+      await holder.waitFor('stdout', 'ready omp-heavy.lock\n')
+      const beside = start(secondDir, runtime, [process.execPath, '-e', holdSlot(29)], twoSlots)
+      children.push(beside)
+      await beside.waitFor('stdout', 'ready omp-heavy.lock.1\n')
+      expect(holder.stdout).toBe('ready omp-heavy.lock\n')
+      expect(beside.stderr).toBe('')
 
-      const cancelled = start(secondDir, runtime, [
-        process.execPath,
-        '-e',
-        "process.stdout.write('unexpected start\\n')",
-      ])
+      const cancelled = start(
+        secondDir,
+        runtime,
+        [process.execPath, '-e', "process.stdout.write('unexpected start\\n')"],
+        twoSlots,
+      )
       children.push(cancelled)
       await cancelled.waitFor('stderr', waiting)
       expect(cancelled.stdout).toBe('')
@@ -106,7 +117,7 @@ it.skipIf(process.platform !== 'linux')(
 
       const script =
         "process.stdin.setEncoding('utf8'); let input = ''; process.stdin.on('data', chunk => input += chunk); process.stdin.on('end', () => { console.log(JSON.stringify({ args: process.argv.slice(1), cwd: process.cwd(), env: process.env.OMP_HEAVY_TEST_VALUE, input })); process.exit(37) })"
-      const waiter = start(secondDir, runtime, [process.execPath, '-e', script, 'one argument', 'two'])
+      const waiter = start(secondDir, runtime, [process.execPath, '-e', script, 'one argument', 'two'], twoSlots)
       children.push(waiter)
       await waiter.waitFor('stderr', waiting)
       expect(waiter.stdout).toBe('')
@@ -122,6 +133,51 @@ it.skipIf(process.platform !== 'linux')(
         input: 'input data\n',
       })
       expect(cancelled.stdout).toBe('')
+      beside.child.stdin.end('release\n')
+      expect((await beside.closed).code).toBe(29)
+    } finally {
+      for (const { child } of children) {
+        if (child.exitCode === null && child.signalCode === null && child.pid) {
+          try {
+            process.kill(-child.pid, 'SIGKILL')
+          } catch {
+            /* already exited */
+          }
+        }
+      }
+      await Promise.allSettled(children.map(({ closed }) => closed))
+      rmSync(root, { recursive: true, force: true })
+    }
+  },
+  15_000,
+)
+
+it.skipIf(process.platform !== 'linux')(
+  'admits commands one at a time in arrival order while memory is below the second-slot threshold',
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), 'omp-heavy-order-'))
+    const children: Running[] = []
+    try {
+      const holder = start(root, root, [process.execPath, '-e', holdSlot(23)], oneSlot)
+      children.push(holder)
+      await holder.waitFor('stdout', 'ready omp-heavy.lock\n')
+      expect(holder.stderr).toBe('')
+      const earlier = start(root, root, [process.execPath, '-e', holdSlot(31)], oneSlot)
+      children.push(earlier)
+      await earlier.waitFor('stderr', waiting)
+      const later = start(root, root, [process.execPath, '-e', "process.stdout.write('later\\n')"], oneSlot)
+      children.push(later)
+      await later.waitFor('stderr', waiting)
+
+      holder.child.stdin.end('release\n')
+      expect((await holder.closed).code).toBe(23)
+      await earlier.waitFor('stdout', 'ready omp-heavy.lock\n')
+      expect(later.stdout).toBe('')
+      earlier.child.stdin.end('release\n')
+      expect((await earlier.closed).code).toBe(31)
+      expect((await later.closed).code).toBe(0)
+      expect(later.stdout).toBe('later\n')
+      expect(later.stderr).toBe(waiting)
     } finally {
       for (const { child } of children) {
         if (child.exitCode === null && child.signalCode === null && child.pid) {
@@ -150,13 +206,12 @@ it.skipIf(process.platform !== 'linux')(
     const children: Running[] = []
     let holderClosed = false
     try {
-      const holder = start(root, root, [
-        'bash',
-        '-c',
-        '(printf "ready\\n"; read -r line < "$1") & wait',
-        'holder',
-        fifo,
-      ])
+      const holder = start(
+        root,
+        root,
+        ['bash', '-c', '(printf "ready\\n"; read -r line < "$1") & wait', 'holder', fifo],
+        oneSlot,
+      )
       children.push(holder)
       holder.closed.then(() => {
         holderClosed = true
@@ -165,7 +220,7 @@ it.skipIf(process.platform !== 'linux')(
       const exited = once(holder.child, 'exit')
       expect(holder.child.kill('SIGTERM')).toBe(true)
       expect(await exited).toEqual([null, 'SIGTERM'])
-      const waiter = start(root, root, [process.execPath, '-e', "process.stdout.write('started\\n')"])
+      const waiter = start(root, root, [process.execPath, '-e', "process.stdout.write('started\\n')"], oneSlot)
       children.push(waiter)
       await waiter.waitFor('stderr', waiting)
       expect(waiter.stdout).toBe('')
@@ -192,7 +247,7 @@ it.skipIf(process.platform !== 'linux')(
 )
 
 it.skipIf(process.platform !== 'linux')(
-  'refuses missing commands and invalid runtime directories without starting the command',
+  'refuses missing commands, invalid runtime directories and invalid thresholds without starting the command',
   () => {
     const root = mkdtempSync(join(tmpdir(), 'omp-heavy-invalid-'))
     try {
@@ -213,6 +268,13 @@ it.skipIf(process.platform !== 'linux')(
       })
       expect(noCommand.status).toBe(2)
       expect(noCommand.stderr).toBe('omp-heavy: usage: omp-heavy <command> [args...]\n')
+      for (const threshold of ['-1', 'nan', 'twelve']) {
+        const env = { ...process.env, XDG_RUNTIME_DIR: root, OMP_HEAVY_SECOND_SLOT_MIN_AVAILABLE_GIB: threshold }
+        const result = spawnSync(wrapper, command, { env, encoding: 'utf8', timeout: 5000 })
+        expect(result.status).toBe(2)
+        expect(result.stderr).toBe(invalidThreshold)
+        expect(result.stdout).toBe('')
+      }
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

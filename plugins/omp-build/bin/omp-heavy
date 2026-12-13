@@ -2,9 +2,69 @@
 
 import errno
 import fcntl
+import math
 import os
 import stat
 import sys
+import time
+
+# The first slot keeps the single-slot lock path: commands still waiting under an
+# older install stay bounded by it during an upgrade.
+SLOT_NAMES = ('omp-heavy.lock', 'omp-heavy.lock.1')
+QUEUE_NAME = 'omp-heavy.queue'
+SECOND_SLOT_ENV = 'OMP_HEAVY_SECOND_SLOT_MIN_AVAILABLE_GIB'
+SECOND_SLOT_DEFAULT_GIB = 12
+POLL_SECONDS = 0.5
+
+
+def open_lock(runtime, name):
+    path = os.path.join(runtime, name)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        raise OSError(errno.EINVAL, 'lock is not a regular file', path)
+    return fd
+
+
+def try_lock(fd):
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as error:
+        if error.errno not in (errno.EACCES, errno.EAGAIN):
+            raise
+        return False
+    return True
+
+
+def is_free(fd):
+    if not try_lock(fd):
+        return False
+    fcntl.flock(fd, fcntl.LOCK_UN)
+    return True
+
+
+def available_kib():
+    with open('/proc/meminfo') as meminfo:
+        for line in meminfo:
+            if line.startswith('MemAvailable:'):
+                return int(line.split()[1])
+    raise OSError(errno.ENODATA, 'MemAvailable is missing', '/proc/meminfo')
+
+
+def admit(slots, second_slot_min_kib):
+    """Lock and return a free slot, or None while the command must keep waiting."""
+    for slot in slots:
+        if not try_lock(slot):
+            continue
+        alone = all(is_free(other) for other in slots if other != slot)
+        if alone or available_kib() >= second_slot_min_kib:
+            return slot
+        fcntl.flock(slot, fcntl.LOCK_UN)
+        return None
+    return None
+
+
+def announce_wait():
+    print('omp-heavy: waiting for a validation slot', file=sys.stderr, flush=True)
 
 
 def main():
@@ -22,20 +82,33 @@ def main():
         print('omp-heavy: XDG_RUNTIME_DIR must be an absolute existing directory owned by the current user', file=sys.stderr)
         return 2
 
-    lock_path = os.path.join(runtime, 'omp-heavy.lock')
+    threshold = os.environ.get(SECOND_SLOT_ENV, '')
     try:
-        fd = os.open(lock_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise OSError(errno.EINVAL, 'lock is not a regular file', lock_path)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as error:
-            if error.errno not in (errno.EACCES, errno.EAGAIN):
-                raise
-            print('omp-heavy: waiting for exclusive admission', file=sys.stderr, flush=True)
-            fcntl.flock(fd, fcntl.LOCK_EX)
-        os.set_inheritable(fd, True)
-        os.environ['OMP_HEAVY_LOCK_FD'] = str(fd)
+        second_slot_min_gib = float(threshold) if threshold else SECOND_SLOT_DEFAULT_GIB
+    except ValueError:
+        second_slot_min_gib = math.nan
+    if not second_slot_min_gib >= 0:
+        print(f'omp-heavy: {SECOND_SLOT_ENV} must be a non-negative number of GiB or inf', file=sys.stderr)
+        return 2
+
+    try:
+        # Waiters pass through the queue one at a time, so slots go out in arrival order.
+        queue = open_lock(runtime, QUEUE_NAME)
+        slots = [open_lock(runtime, name) for name in SLOT_NAMES]
+        waiting = not try_lock(queue)
+        if waiting:
+            announce_wait()
+            fcntl.flock(queue, fcntl.LOCK_EX)
+        while (slot := admit(slots, second_slot_min_gib * 1024 * 1024)) is None:
+            if not waiting:
+                announce_wait()
+                waiting = True
+            time.sleep(POLL_SECONDS)
+        for fd in (queue, *slots):
+            if fd != slot:
+                os.close(fd)
+        os.set_inheritable(slot, True)
+        os.environ['OMP_HEAVY_LOCK_FD'] = str(slot)
     except OSError as error:
         print(f'omp-heavy: {error}', file=sys.stderr)
         return 1
