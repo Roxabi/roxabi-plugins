@@ -11,7 +11,7 @@ const options = [
   ['confirm', 'Accepter ce changement de mandat'],
   ['keep', 'Garder les exigences initiales et revoir le plan'],
   ['feedback', 'Demander une révision avec un commentaire'],
-  ['details', 'Voir le dossier complet et décider'],
+  ['details', 'Voir le dossier complet et décider', 'Dossier complet'],
 ] as const
 
 const bindings: Record<string, string> = {
@@ -26,7 +26,7 @@ const bindings: Record<string, string> = {
   'tui.select.pageDown': 'pageDown',
 }
 
-function mount(native: boolean, rows: (string | [string, string])[]) {
+function mount(native: boolean, rows: (string | [string, string])[], view: 'card' | 'dossier' = 'card') {
   const nativeMode = signal(native)
   vi.mocked(nativeRendering).mockImplementation(nativeMode)
   vi.mocked(nativeSupports).mockReturnValue(true)
@@ -47,7 +47,7 @@ function mount(native: boolean, rows: (string | [string, string])[]) {
       return result.promise
     },
   } as unknown as ExtensionContext['ui']
-  const choice = chooseInTerminal(ui, 'Décision de revue', rows, options)
+  const choice = chooseInTerminal(ui, 'Décision de revue', rows, options, view)
   const key = (raw: string, extra: Partial<KeyEvent> = {}) =>
     node.handlers.onKey?.({ raw, kind: 'press', ...extra } as KeyEvent)
   const paint = () => {
@@ -96,9 +96,23 @@ describe('terminal review form', () => {
     await expect(dialog.choice).resolves.toBeUndefined()
   })
 
-  it('exposes native strong fields and clickable actions, then falls back to ANSI', async () => {
+  it('keeps the native evidence dossier scrollable with the decision controls pinned', async () => {
+    const dialog = mount(true, ['Preuve détaillée'], 'dossier')
+    expect(dialog.node.props()).toMatchObject({ page: { dock: 1 } })
+    const [body, , dock] = dialog.node.children()
+    expect(body.children()[0].props()).toMatchObject({ spans: [{ t: 'Preuve détaillée' }] })
+    expect(dock.children().some((child) => child.props().role === 'omp.actions')).toBe(true)
+    dialog.key('escape')
+    await expect(dialog.choice).resolves.toBeUndefined()
+  })
+
+  it('keeps the question and its clickable actions together in a centered modal with ANSI fallback', async () => {
     const dialog = mount(true, [['Risque :', 'Un texte suffisamment long pour rester une seule ligne native logique.']])
-    const [content, viewport] = dialog.node.children()
+    expect(dialog.node.props()).toMatchObject({ modal: true, anchor: 'center', head: 'Décision de revue' })
+    expect(dialog.node.props()).not.toHaveProperty('page')
+    expect(dialog.node.props()).not.toMatchObject({ size: 'full' })
+    const [panel, viewport] = dialog.node.children()
+    const [content] = panel.children()
     const field = content?.children()[0]
     expect((field?.props() as { spans?: unknown } | undefined)?.spans).toEqual([
       { t: 'Risque :', s: 'strong' },
@@ -111,11 +125,17 @@ describe('terminal review form', () => {
     const fallback = dialog.paint()
     expect(fallback.join(' ')).toContain('Risque :')
     dialog.nativeMode.set(true)
-    const [, restoredViewport, dock] = dialog.node.children()
+    const [restoredPanel, restoredViewport] = dialog.node.children()
+    const dock = restoredPanel.children()[1]
     if (restoredViewport?.kind !== 'canvas') throw new Error('Expected restored viewport canvas')
     const restored = restoredViewport as UiNode<'canvas'>
     restored.props().paint(80)
     const actions = dock?.children().find((child) => child.props().role === 'omp.actions')
+    const last = actions?.children().at(-1)
+    expect(last?.reveal()).toBeUndefined()
+    dialog.key('left')
+    expect(last?.reveal()).toMatchObject({ at: 'nearest' })
+    expect(last?.props()).toMatchObject({ text: '› Dossier complet', title: 'Voir le dossier complet et décider' })
     const button = actions
       ?.children()
       .find((child) => (child.props().actions as { click?: string } | undefined)?.click === 'feedback')

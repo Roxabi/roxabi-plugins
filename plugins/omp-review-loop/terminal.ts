@@ -5,6 +5,7 @@ import { nativeRendering, nativeSupports } from '@oh-my-pi/pi-tui/host'
 import { onCleanup, signal as revisionSignal, structural } from '@oh-my-pi/pi-tui/reactive'
 
 type Scroll = { by: 'line-up' | 'line-down' | 'page-up' | 'page-down'; n: number }
+type Choice = readonly [key: string, label: string, compact?: string]
 
 // Conservative cell widths avoid depending on a separate native width shim.
 function cellWidth(text: string): number {
@@ -50,7 +51,7 @@ function layout(
   height: number,
   title: string,
   body: readonly string[],
-  options: readonly (readonly [string, string])[],
+  options: readonly Choice[],
   selected: number,
   offset: number,
 ) {
@@ -94,7 +95,8 @@ export async function chooseInTerminal(
   ui: ExtensionContext['ui'],
   title: string,
   rows: readonly (string | [string, string])[],
-  options: readonly (readonly [string, string])[],
+  options: readonly Choice[],
+  view: 'card' | 'dossier',
   signal?: AbortSignal,
 ): Promise<string | undefined> {
   if (signal?.aborted || options.length === 0) return undefined
@@ -102,6 +104,7 @@ export async function chooseInTerminal(
     return await ui.custom<string | undefined>(
       (tui, _theme, keys, done) => {
         let selected = 0
+        let selectionRevision = 0
         let offset = 0
         let maxOffset = 0
         let bodyHeight = 0
@@ -131,6 +134,13 @@ export async function chooseInTerminal(
           scroll = { by, n: (scroll?.n ?? 0) + 1 }
           refresh()
         }
+        const moveChoice = (step: number, native: boolean) => {
+          pasted = false
+          selected = (selected + step + options.length) % options.length
+          selectionRevision++
+          if (!native) actionable = false
+          refresh()
+        }
         const onKey = (key: KeyEvent) => {
           if (closed || signal?.aborted || key.kind === 'release') return true
           if (keys.matches(key, 'tui.select.cancel')) {
@@ -146,15 +156,9 @@ export async function chooseInTerminal(
           if (keys.matches(key, 'tui.select.confirm')) {
             if (!pasted) finish(options[selected]?.[0])
           } else if (keys.matches(key, 'tui.input.tab') || keys.matches(key, 'tui.editor.cursorRight')) {
-            pasted = false
-            selected = (selected + 1) % options.length
-            if (!native) actionable = false
-            refresh()
+            moveChoice(1, native)
           } else if (keys.matches(key, 'tui.editor.cursorLeft')) {
-            pasted = false
-            selected = (selected + options.length - 1) % options.length
-            if (!native) actionable = false
-            refresh()
+            moveChoice(-1, native)
           } else if (keys.matches(key, 'tui.select.up')) moveScroll('line-up', -1)
           else if (keys.matches(key, 'tui.select.down')) moveScroll('line-down', 1)
           else if (keys.matches(key, 'tui.select.pageUp')) moveScroll('page-up', -Math.max(1, bodyHeight))
@@ -188,11 +192,12 @@ export async function chooseInTerminal(
           },
         })
         if (!nativeRendering()) return ansi
+        const card = view === 'card'
         const content = jsx(
           'col',
           {
             role: 'omp.operator.review.body',
-            gap: 'sm',
+            gap: card ? 'xs' : 'sm',
             scroll: () => {
               revision()
               return scroll
@@ -210,12 +215,21 @@ export async function chooseInTerminal(
           },
           'body',
         )
-        const buttons = options.map(([key, label], index) => {
+        const buttons = options.map(([key, label, compact], index) => {
+          const caption = card && compact ? compact : label
           const props = {
             role: 'omp.btn',
+            title: caption === label ? undefined : label,
+            // A short pane scrolls the sheet. Reveal only after navigation, never past the initial question.
+            reveal: () => {
+              revision()
+              return card && selectionRevision && selected === index
+                ? { at: 'nearest' as const, n: selectionRevision }
+                : undefined
+            },
             text: () => {
               revision()
-              return `${selected === index ? '› ' : ''}${label}`
+              return `${selected === index ? '› ' : ''}${caption}`
             },
             actions: { click: key },
             onAction: (action: string) => {
@@ -229,16 +243,13 @@ export async function chooseInTerminal(
         const dock = jsx(
           'col',
           {
-            role: 'omp.editor.ask.confirmation',
+            role: card ? undefined : 'omp.editor.ask.confirmation',
             gap: 'sm',
             children: [
-              jsx('text', { text: title, tone: 'accent', wrap: 'word' }, 'title'),
+              card ? null : jsx('text', { text: title, tone: 'accent', wrap: 'word' }, 'title'),
               jsx(
                 'text',
-                {
-                  text: 'Cliquez sur un choix ou utilisez Tab puis Entrée. Échap laisse la demande en attente.',
-                  wrap: 'word',
-                },
+                { text: 'Tab : choisir · Entrée : valider · Échap : laisser en attente', wrap: 'word' },
                 'hints',
               ),
               jsx('row', { role: 'omp.actions', gap: 'sm', align: 'center', wrap: true, children: buttons }, 'actions'),
@@ -272,6 +283,20 @@ export async function chooseInTerminal(
             `viewport-${generation}`,
           )
         })
+        // Only the evidence dossier needs a page with pinned actions. Keep the question
+        // and its allowed replies on the same local surface, including on mirrored terminals.
+        if (card) {
+          const panel = jsx('col', { gap: 'md', children: [content, dock] }, 'card')
+          return jsx('overlay', {
+            anchor: 'center',
+            size: 'md',
+            modal: true,
+            head: title,
+            onKey,
+            onPaste,
+            children: () => (nativeRendering() ? [panel, viewport()] : [ansi]),
+          })
+        }
         return jsx('overlay', {
           size: 'full',
           role: 'omp.sheet.bare',

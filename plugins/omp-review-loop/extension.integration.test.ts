@@ -128,8 +128,9 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal(resume.spawn('reviewer').block,true)
       const impact={kind:'technical',criterion:'A reload preserves drafts',before:'Draft lost',after:'Draft retained',why:'Give the draft a stable owner'}
       const brief={goal:'Resume an edit after refresh',risk:'Writers lose unsaved changes',severity:'medium',recommendation:'Retain the draft outside the panel',tradeoff:'A draft remains until cleared',likelihood:'unknown',basis:'No frequency data',cause:'confirmed',evidence:'Reopening the parent drops the draft in a reload test',level:'Draft lifetime',check:'Refresh twice with unsaved edits'}
-      const decision={invariant:finding.invariant,assumption:'The panel outlives the refresh',choice:'redesign',plan:'Store drafts on the owner',impact,brief}
-      const change={...decision,brief:{...brief,recommendation:'Store drafts for all editors'},impact:{...impact,kind:'scope',after:'Store drafts for all editors',why:'Cross-device recovery needs wider storage'}}
+      const designReview={likelihood:'unknown',basis:'No evidence yet distinguishes a lifetime flaw from a local remount defect',failedApproach:'Keeping the draft inside the remounted panel'}
+      const decision={invariant:finding.invariant,assumption:'The panel outlives the refresh',choice:'redesign',plan:'Store drafts on the owner',impact,brief,designReview}
+      const change={...decision,plan:'Store drafts in a cross-device account',brief:{...brief,recommendation:'Store drafts for all editors'},impact:{...impact,kind:'scope',after:'Store drafts for all editors',why:'Cross-device recovery needs wider storage'}}
       const choose={kind:'decision',review:b.review,decision}
       await assert.rejects(resume.call({...choose,decision:{...decision,assumption:' '}}))
       assert.equal(resume.check('edit').block,true)
@@ -230,7 +231,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       const e=await fresh.call({...startSmall,sha:sha2})
       assert.equal((await fresh.call({...block,review:e.review,sha:sha2})).phase,'diagnosis')
       fresh.ctx.ui.formDialog=async html=>{ui.push(html);return {data:{action:'stop'}}}
-      assert.equal((await fresh.call({...choose,review:e.review})).phase,'operator')
+      assert.equal((await fresh.call({...choose,review:e.review,decision:{...decision,plan:'Store drafts in a durable session ledger'}})).phase,'operator')
       assert.equal((await fresh.call({kind:'arbitrate',review:e.review})).phase,'stopped')
       assert.equal(ui.length,2)
       assert.ok(!ui[1].includes('value="keep"'))
@@ -300,7 +301,11 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal(restored.wakes[0].options.triggerTurn,true)
       assert.match(restored.wakes[0].message.content,/original mandate/)
       assert.equal((await restored.call({kind:'status'})).phase,'diagnosis')
-      assert.equal((await restored.call({...choose,review:right.review})).phase,'correction')
+      // The duration stream already tried the owner-store plan on PR 13.
+      await assert.rejects(restored.call({...choose,review:right.review}),/already failed/)
+      assert.equal(restored.check('edit').block,true)
+      const sessionPlan={...decision,plan:'Keep the draft in the session history entry'}
+      assert.equal((await restored.call({...choose,review:right.review,decision:sessionPlan})).phase,'correction')
       assert.deepEqual(list().map(item=>item.pr),[16])
       dispatcher.ctx.ui.formDialog=async()=>({data:{action0:'confirm'}})
       await dispatcher.command('inbox')
@@ -326,13 +331,13 @@ it('holds owner and child edits until the pinned review is decided, including af
       process.env.OMP_REVIEW_COORDINATOR_SESSION='supervisor-a'
       process.env.OMP_REVIEW_COORDINATOR_INSTANCE='previous-incarnation'
       const delegated=session(next)
-      const startBounded={...startSmall,pr:18,budget:'bounded'}
+      const startBounded={...startSmall,pr:18,budget:'bounded',stream:'stale-coordinator'}
       const initial=await delegated.call(startBounded)
       await delegated.call({...block,review:initial.review})
       await delegated.call({...choose,review:initial.review})
       const excess=await delegated.call({...startBounded,sha:sha2})
       await delegated.call({...block,sha:sha2,review:excess.review})
-      const waiting=await delegated.call({...choose,review:excess.review})
+      const waiting=await delegated.call({...choose,review:excess.review,decision:{...decision,plan:'Store drafts in a durable session ledger'}})
       assert.equal(waiting.authority,'coordinator')
       assert.equal(list()[0].state,'awaiting_coordinator')
       assert.equal(delegated.check('write').block,true)
@@ -344,13 +349,13 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.ok(instance)
       process.env.OMP_REVIEW_COORDINATOR_INSTANCE=instance
       const coordinatorOwner=session(cwd)
-      const another={...startBounded,pr:21}
+      const another={...startBounded,pr:21,stream:'delegated-correction'}
       const original=await coordinatorOwner.call(another)
       await coordinatorOwner.call({...block,review:original.review})
       await coordinatorOwner.call({...choose,review:original.review})
       const second=await coordinatorOwner.call({...another,sha:sha2})
       await coordinatorOwner.call({...block,sha:sha2,review:second.review})
-      const extra=await coordinatorOwner.call({...choose,review:second.review})
+      const extra=await coordinatorOwner.call({...choose,review:second.review,decision:{...decision,plan:'Store drafts in a durable session ledger'}})
       const delegatedKey={...exact,review:extra.review,decisionId:extra.decisionId,tree:cwd}
       assert.ok(list().every(item=>!('coordinatorSession' in item)))
       coordinator.stdin.write(JSON.stringify([exact,delegatedKey])+'\\n')
@@ -371,13 +376,13 @@ it('holds owner and child edits until the pinned review is decided, including af
       process.env.OMP_REVIEW_COORDINATOR=String(process.pid)
       process.env.OMP_REVIEW_COORDINATOR_INSTANCE='previous-incarnation'
       const restoredDispatcher=session(next,'main',[],'supervisor-a')
-      const detached={...startBounded,pr:25}
+      const detached={...startBounded,pr:25,stream:'detached-dispatch'}
       const detachedFirst=await restoredDispatcher.call(detached)
       await restoredDispatcher.call({...block,review:detachedFirst.review})
       await restoredDispatcher.call({...choose,review:detachedFirst.review})
       const detachedNext=await restoredDispatcher.call({...detached,sha:sha2})
       await restoredDispatcher.call({...block,sha:sha2,review:detachedNext.review})
-      const heldDetached=await restoredDispatcher.call({...choose,review:detachedNext.review})
+      const heldDetached=await restoredDispatcher.call({...choose,review:detachedNext.review,decision:{...decision,plan:'Store drafts in a durable session ledger'}})
       assert.equal(heldDetached.phase,'operator')
       assert.deepEqual((await restoredDispatcher.call({kind:'delegated'})).delegated,[])
       await assert.rejects(restoredDispatcher.call({...exact,review:detachedNext.review,decisionId:heldDetached.decisionId}),/No matching/)
@@ -400,7 +405,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal(lateOwner.wakes.length,0)
       assert.equal(replaceOwner.wakes.length,1)
       assert.match(replaceOwner.wakes[0].message.content,/original mandate/)
-      await replaceOwner.call({...choose,review:originalProposal.review})
+      await replaceOwner.call({...choose,review:originalProposal.review,decision:sessionPlan})
       lateOwner.close()
       replaceOwner.close()
 

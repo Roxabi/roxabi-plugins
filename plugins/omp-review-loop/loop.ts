@@ -36,6 +36,8 @@ type Review = Candidate & {
   rejected?: { id: number; decision: StoredDecision }
   guarded: boolean
   blocks: number
+  attempt?: { review: number; plan: string }
+  failedFindings?: number[]
 }
 
 const limit = { S: 1, M: 2, L: 3 }
@@ -65,20 +67,41 @@ function held(r: Review) {
   return ['reviewing', 'comparing', 'diagnosis', 'operator'].includes(phase(r))
 }
 
+// Only a direct witness against the frozen source proves failure on this changed head.
+function markFailures(review: Review, matches: Match[]) {
+  if (!review.attempt) return
+  for (const match of matches) {
+    if (match.review !== review.attempt.review) continue
+    review.failedFindings ??= []
+    review.failedFindings.push(match.current)
+  }
+}
+
 function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
   if (event.kind === 'begin') {
     const { kind: _, ...candidate } = event
-    const first = [...reviews.values()].find((r) => r.pr === candidate.pr)
+    let latest: Review | undefined
+    let predecessor: Review | undefined
+    for (const prior of reviews.values()) {
+      if (prior.pr === candidate.pr) latest = prior
+      else if (prior.pr === candidate.from) predecessor = prior
+    }
+    // Freeze the plan under review before parallel checkouts can authorize or replace it.
+    const source = latest ?? predecessor
     reviews.set(id, {
       ...candidate,
-      budget: first?.budget ?? candidate.budget ?? 'strict',
-      coordinator: first ? first.coordinator : candidate.coordinator,
-      coordinatorSession: first ? first.coordinatorSession : candidate.coordinatorSession,
+      budget: latest?.budget ?? candidate.budget ?? 'strict',
+      coordinator: latest ? latest.coordinator : candidate.coordinator,
+      coordinatorSession: latest ? latest.coordinatorSession : candidate.coordinatorSession,
       id,
       tree,
       findings: [],
       guarded: false,
       blocks: 0,
+      attempt:
+        source?.decision && source.sha !== candidate.sha && phase(source) === 'correction'
+          ? { review: source.id, plan: normalized(source.decision.plan) }
+          : undefined,
     })
     return
   }
@@ -94,6 +117,8 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       break
     case 'compared':
       r.matches = event.matches
+      markFailures(r, event.matches)
+      if (event.additionalWitnesses) markFailures(r, event.additionalWitnesses)
       break
     case 'decision':
       r.decision = event.decision
@@ -133,8 +158,60 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
 
 const text = (value: unknown, max = 600): value is string =>
   typeof value === 'string' && value.trim().length > 0 && value.length <= max
+const normalized = (value: string) => value.trim().replace(/\s+/g, ' ').toLowerCase()
 
-function validateDecision(d: Decision) {
+// Similarity is not transitive. Compare the proposal only to the actual findings
+// that survived this plan, never to neighbours of their display witnesses.
+async function repeatsFailedPlan(reviews: Map<number, Review>, review: Review, plan: string, compare: Compare) {
+  if (!review.matches?.length) return false
+  const proposed = normalized(plan)
+  const failures: Prior[] = []
+  for (const prior of reviews.values()) {
+    if (prior.stream !== review.stream || !prior.failedFindings || prior.attempt?.plan !== proposed) continue
+    const failed = prior.failedFindings
+    if (prior === review || review.matches.some((m) => m.review === prior.id && failed.includes(m.previous)))
+      return true
+    failures.push({
+      review: prior.id,
+      pr: prior.pr,
+      sha: prior.sha,
+      findings: failed.map((index) => prior.findings[index]),
+    })
+  }
+  if (!failures.length) return false
+  const current = review.matches.map((m) => review.findings[m.current])
+  return (await compare(current, failures)).length > 0
+}
+
+// The single witness chosen for display can hide the plan source. Check only those
+// findings again against that source, preserving their original indices for replay.
+async function additionalWitnesses(r: Review, matches: Match[], history: Prior[], compare: Compare) {
+  if (!r.attempt) return
+  const source = history.find((prior) => prior.review === r.attempt?.review)
+  if (!source) return
+  const hidden = matches.filter((match) => match.review !== source.review)
+  if (!hidden.length) return
+  const direct = await compare(
+    hidden.map((match) => r.findings[match.current]),
+    [source],
+  )
+  if (direct.length) return direct.map((match) => ({ ...match, current: hidden[match.current].current }))
+}
+
+function validateDecision(d: Decision, requiresDesignReview: boolean) {
+  const assessment = d.designReview
+  if (
+    (requiresDesignReview && !assessment) ||
+    (assessment !== undefined &&
+      (!assessment ||
+        !['low', 'medium', 'high', 'unknown'].includes(assessment.likelihood) ||
+        !text(assessment.basis) ||
+        !text(assessment.failedApproach) ||
+        normalized(assessment.basis) === normalized(assessment.failedApproach)))
+  )
+    throw new Error(
+      'Assess the likelihood of an architectural flaw, its evidence or uncertainty, and the failed approach separately',
+    )
   if (
     ![d.invariant, d.assumption, d.plan].every((value) => text(value)) ||
     new Set([d.invariant, d.assumption, d.plan].map((s) => s.trim())).size !== 3
@@ -472,7 +549,7 @@ export class ReviewLoop {
       const r = this.current()
       if (!r || r.id !== action.review) throw new Error('Not the active review. Check review_loop status.')
       // A new mandate requires arbitration even on an otherwise routine first correction.
-      validateDecision(action.decision)
+      validateDecision(action.decision, !!r.matches?.length || r.blocks >= limit[r.tier])
       const change = changesMandate(action.decision)
       if (action.decision.impact.kind === 'integration' && (!r.integrationParent || r.matches?.length !== 0))
         throw new Error('Integration impact requires an approved integration parent and no recurrence matches')
@@ -484,6 +561,13 @@ export class ReviewLoop {
         throw new Error('No design decision for this active review')
       if ((r.operator === 'keep' || r.withdrawn !== undefined) && change)
         throw new Error('Design a correction within the original mandate')
+      const version = this.version
+      const repeated = await repeatsFailedPlan(this.reviews, r, action.decision.plan, compare)
+      if (version !== this.version) throw new Error('Review state changed during comparison; check status and retry')
+      if (repeated)
+        throw new Error(
+          'This correction plan already failed for a matched finding; propose a materially different plan',
+        )
       this.record(action)
       // Ownership follows this append, never a later proposal from a concurrent writer.
       return this.snapshot(r)
@@ -507,8 +591,9 @@ export class ReviewLoop {
     const history = previousBlockers(r, [...this.reviews.values()])
     const version = this.version
     const matches = history.length ? await compare(r.findings, history) : []
+    const extra = await additionalWitnesses(r, matches, history, compare)
     if (version !== this.version) throw new Error('Review state changed during comparison; check status and retry')
-    this.record({ kind: 'compared', review: r.id, matches })
+    this.record({ kind: 'compared', review: r.id, matches, additionalWitnesses: extra })
     return this.status()
   }
 }

@@ -23,8 +23,8 @@
     },
     {
       "name": "omp-review-loop",
-      "version": "0.3.2",
-      "description": "Short decision cards with on-demand evidence, bounded technical corrections and a local operator inbox. No GitHub writes.",
+      "version": "0.4.0",
+      "description": "Diagnose recurring blockers and design flaws before another correction. Compact Tern decisions with on-demand evidence. No GitHub writes.",
       "source": "./plugins/omp-review-loop",
       "category": "development"
     },
