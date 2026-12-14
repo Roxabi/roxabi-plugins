@@ -8,15 +8,24 @@ type JointCheck = {
   criterion: string
   source: string | null
   rule: string | null
+  method: string | null
   expected: string | null
+  contrast: { rule: string; expected: string } | null
   unresolved: string[]
+}
+
+type DeclaredRun = {
+  run: string[]
+  rows: { id: string; covers: string[] }[]
 }
 
 type SliceDraft = {
   criteria: string[]
   slices: Slice[]
   joint?: string[]
+  viaChecks?: DeclaredRun
   ambiguousJoint?: string[]
+  scenario?: { target: string | null; inputs: string | null }
   jointChecks?: JointCheck[]
 }
 
@@ -55,12 +64,36 @@ export function inspectSlices(draft: SliceDraft) {
   }
 }
 
+// Equal predictions cannot distinguish two rules. The planner still checks semantic differences.
+function distinguishes({ source, rule, method, expected, contrast, unresolved }: JointCheck) {
+  return source && rule && method && expected && contrast && contrast.expected !== expected && !unresolved.length
+}
+
+// Project the run's references before considering whether its checks are good enough.
+function* declaredCriteria({ run, rows }: DeclaredRun) {
+  const byId = new Map<string, string[]>()
+  for (const { id, covers } of rows) {
+    if (byId.has(id)) throw new Error(`Duplicate check ID: ${id}`)
+    byId.set(id, covers)
+  }
+  for (const id of run) {
+    const covers = byId.get(id)
+    if (!covers) throw new Error(`Unknown check in declared run: ${id}`)
+    yield* covers
+  }
+}
+
 // A proposal can become the next draft's declaration. The reverse requires fresh qualification.
-function inspectJoint(criteria: ReadonlySet<string>, { joint, ambiguousJoint, jointChecks }: SliceDraft) {
-  const entries = jointChecks ?? joint
-  if (!entries) throw new Error('Supply jointChecks for a proposal or joint for a draft (joint: [] if none declared)')
-  if (jointChecks && (joint || ambiguousJoint)) {
-    throw new Error('Supply jointChecks alone for a proposal, not with joint or ambiguousJoint')
+function inspectJoint(criteria: ReadonlySet<string>, draft: SliceDraft) {
+  const { joint, viaChecks, ambiguousJoint, scenario, jointChecks } = draft
+  if (joint && viaChecks) throw new Error('Use joint or viaChecks for a declaration, not both')
+  const declared = viaChecks ? declaredCriteria(viaChecks) : joint
+  const entries = jointChecks ?? declared
+  if (!entries) {
+    throw new Error('Supply scenario and jointChecks for a proposal or joint for a draft (joint: [] if none declared)')
+  }
+  if ((declared && (jointChecks || scenario)) || (jointChecks && ambiguousJoint)) {
+    throw new Error('Use joint or viaChecks with optional ambiguousJoint, or scenario and jointChecks for a proposal')
   }
 
   const coverage = { joint: [] as string[], ambiguousJoint: [] as string[], missingJoint: [] as string[] }
@@ -72,8 +105,8 @@ function inspectJoint(criteria: ReadonlySet<string>, { joint, ambiguousJoint, jo
       status.set(criterion, 'joint')
     } else {
       if (status.has(criterion)) throw new Error(`Duplicate joint check: ${criterion}`)
-      const { source, rule, expected, unresolved } = check
-      status.set(criterion, source && rule && expected && !unresolved.length ? 'joint' : 'missingJoint')
+      const qualified = scenario?.target && scenario.inputs && distinguishes(check)
+      status.set(criterion, qualified ? 'joint' : 'missingJoint')
     }
   }
   if (ambiguousJoint) {

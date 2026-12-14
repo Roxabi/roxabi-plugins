@@ -10,6 +10,8 @@ Use the current bodies, relevant comments, links and read limits, not the previo
 
 ## Match obligations, then links
 
+Build the criterion list from the **current epic** before mapping the supplied draft. Give each active prohibition its own check even when the corresponding feature is deferred. For example, “sending later” leaves the schedule open; “do not send now” requires observing no send at handoff. Check these side effects on the same run. A draft can be complete for its original scope but lack that check.
+
 Map each intended result to the issue URLs and specific clauses that establish its scope, consumer, target, exclusions and expected proof. Check the reverse direction too: existing work can cover several results or split one. Preserve that division and unrelated work. Do not equate titles, issue order or a proposed local ID with identity.
 
 | Observation | Disposition |
@@ -38,6 +40,6 @@ Lead with a fresh proposal reference for a changed comparison, the target and th
 - **Keep / resume** — cite the matching issues, links, valid evidence and ongoing work.
 - **Change** — the checked operations, with exact endpoints, direction and reason. Empty with gaps means **no change established yet**; an empty verified match means **no tracker changes**.
 - **Blocked / undecided** — list each `withheld` result here, not under **Change**. Its tracker status is **unknown**: name the source that could reveal an existing issue. Do not say there is no issue. Ask the operator only about a change of commitment.
-- **Integrated proof** — say which checks the supplied run already includes and what changes. Give the portable joint plan for the revision. Cite actual results separately with their covered state. A matching tracker is not delivery evidence.
+- **Integrated proof** — say what the supplied run covers and what changes. Include the full inspected case from `SKILL.md` even when only tracker access changed. Preserve unchanged check IDs **and their rows**. Cite actual results separately with their covered state. A matching tracker is not delivery evidence.
 
 When inputs change, recompute the delta before using an answer. Keep unaffected decisions and evidence. A reply to a superseded proposal settles neither version. End with the comparison, not a request for approval or a delivery next step. No publication, review, implementation or persistent workflow record.
