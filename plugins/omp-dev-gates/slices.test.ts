@@ -58,7 +58,13 @@ function purchasePlan() {
       suppliedRecords: [],
       responsibilities: 'The operator chooses the daily measure',
       exclusions: 'No access to other outputs',
-      decisions: ['Daily measure remains undecided'],
+      decisions: [
+        {
+          id: 'D1',
+          affects: ['daily-measure'],
+          detail: 'Sum yields 32 cents; mean yields 16 cents; which measure should be used?',
+        },
+      ],
     },
   }
 }
@@ -138,7 +144,7 @@ it('retains the criterion and an explicit older-build skip when the daily measur
     jointChecks: [
       {
         ...plan.jointChecks[0],
-        source: 'Operator chose sum',
+        source: 'Operator chose the sum for the daily measure',
         rule: 'Sum purchases by day',
         expected: '32 cents',
         unresolved: [],
@@ -147,7 +153,7 @@ it('retains the criterion and an explicit older-build skip when the daily measur
     report: {
       ...plan.report,
       reference: 'R2',
-      decisions: ['Use the sum for the daily measure'],
+      decisions: [],
       suppliedRecords: [record],
     },
   })
@@ -157,7 +163,8 @@ it('retains the criterion and an explicit older-build skip when the daily measur
   expect(details.proposal).toContain('S1')
   expect(details.proposal).toContain('A staging CSV with the daily sum on its last row')
   expect(details.proposal).not.toContain('A staging CSV with a daily measure')
-  expect(details.proposal).toContain('Use the sum for the daily measure')
+  expect(details.proposal).toContain('Operator chose the sum for the daily measure')
+  expect(details.proposal).not.toContain('**D1 →')
   expect(details.proposal).toContain('32 cents')
   expect(details.proposal.replace(/^ {4}/gm, '')).toContain(record)
   expect(details.proposal).toContain('"execution":"unknown"')
@@ -237,13 +244,21 @@ it('delivers a decision note without turning conditional predictions into observ
     report: {
       ...plan.report,
       reference: 'D1',
-      decisions: ['Sum yields 32 cents; mean yields 16 cents; neither has been chosen'],
+      decisions: [
+        {
+          id: 'D1',
+          affects: ['daily-measure'],
+          detail: 'Sum yields 32 cents; mean yields 16 cents; neither has been chosen',
+        },
+      ],
     },
   })
   const details = result.details as { proposal: string }
   expect(result.content[0].text).toBe(details.proposal)
   expect(details.proposal).toContain('A staging CSV with a daily measure')
-  expect(details.proposal).toContain('neither has been chosen')
+  expect(details.proposal).toContain(
+    '- **D1 → daily-measure** · Sum yields 32 cents; mean yields 16 cents; neither has been chosen',
+  )
   expect(details.proposal).toContain('"execution":"unknown"')
   expect(
     deliver(
@@ -621,6 +636,91 @@ describe('inspect_slices', () => {
       missingJoint: [],
     })
     expect(await inspect(declared)).toMatchObject({ jointBasis: 'declared', joint: criteria, missingJoint: [] })
+  })
+
+  it('withholds only decision-dependent criteria while keeping common checks and observation gaps', async () => {
+    const criteria = ['date-filter', 'amount-fidelity', 'summary', 'trace']
+    const draft = {
+      criteria,
+      slices: [{ id: 'Export', covers: criteria, blockedBy: [], outcome: 'Invoices and their weekly totals' }],
+      scenario: { ...scenario, observations: [...scenario.observations, { id: 'trace', source: null }] },
+      jointChecks: [
+        {
+          ...weekly,
+          id: 'dates',
+          criterion: 'date-filter',
+          source: 'Include invoices in the selected period',
+          rule: 'Exclude the invoice outside the selected period',
+          method: 'Read selected invoice IDs',
+          expected: 'The outside invoice is absent',
+          contrast: { rule: 'Include the outside invoice', expected: 'The outside invoice is present' },
+          observes: ['selected-ids'],
+        },
+        {
+          ...weekly,
+          id: 'amounts',
+          criterion: 'amount-fidelity',
+          source: 'Preserve invoice cents',
+          rule: 'Match each row to its ledger entry',
+          method: 'Compare each row by ID',
+          expected: 'Sunday: 100 and 50; Monday: 20',
+          contrast: { rule: 'Swap the two Sunday amounts', expected: 'Sunday: 50 and 100; Monday: 20' },
+          observes: ['line-amounts'],
+        },
+        weekly,
+        { ...weekly, id: 'trace-check', criterion: 'trace', observes: ['trace'] },
+      ],
+    }
+    const d1 = {
+      id: 'D1',
+      affects: ['amount-fidelity', 'summary', 'trace'],
+      detail: 'Deferred: keep ledger cents or apply the proposed discount before grouping?',
+    }
+    const d2 = { id: 'D2', affects: ['summary'], detail: 'Keep Monday weeks or switch to Sunday?' }
+    const run = async (decisions: unknown) => {
+      const result = await tools.inspect_slices.execute('decision-coverage', {
+        ...draft,
+        report: {
+          reference: 'R1',
+          suppliedRecords: [],
+          responsibilities: 'Give Finance invoice amounts and weekly totals',
+          exclusions: 'No delivery',
+          decisions,
+        },
+      })
+      return result.details as { proposal: string }
+    }
+
+    const open = await run([d1, d2])
+    expect(open).toMatchObject({
+      checks: { dates: 'planned', amounts: 'planned', 'weekly-sum': 'planned', 'trace-check': 'incomplete' },
+      joint: ['date-filter'],
+      missingJoint: ['amount-fidelity', 'summary', 'trace'],
+      evidence: { execution: 'unknown', required: ['selected-ids', 'line-amounts', 'weekly-totals', 'trace'] },
+    })
+    expect(open.proposal).toContain(`- **D1 → amount-fidelity, summary, trace** · ${d1.detail}`)
+    expect(open.proposal).toContain(`- **D2 → summary** · ${d2.detail}`)
+
+    expect(await run([d2])).toMatchObject({
+      joint: ['date-filter', 'amount-fidelity'],
+      missingJoint: ['summary', 'trace'],
+    })
+    expect(await run([])).toMatchObject({
+      joint: ['date-filter', 'amount-fidelity', 'summary'],
+      missingJoint: ['trace'],
+      checks: { 'weekly-sum': 'planned', 'trace-check': 'incomplete' },
+    })
+
+    for (const decision of [
+      { ...d1, affects: undefined },
+      { ...d1, affects: [] },
+      { ...d1, affects: ['unknown'] },
+      { ...d1, id: ' ' },
+    ]) {
+      await expect(run([decision])).rejects.toThrow(/decision/i)
+    }
+    await expect(run([d1, d1])).rejects.toThrow(/duplicate.*D1/i)
+    await expect(run(undefined)).rejects.toThrow(/decisions/)
   })
 
   it('carries qualified proposals into fresh declarations and reassesses new obligations', async () => {

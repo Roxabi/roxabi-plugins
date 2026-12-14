@@ -59,7 +59,7 @@ Call `inspect_delta` with the following fields. It qualifies the proposal and ch
 | `declaration` | Transcribe the supplied draft **before** repairs: original `slices` with `id`, `covers`, `blockedBy`, plus original `joint` or `viaChecks` and any `ambiguousJoint` per `SKILL.md`. Use the explicit fully planned list even if a partial check exists. Use `null` only if no draft was supplied. |
 | `criteria`, `scenario`, `jointChecks` | Entire integrated case from `SKILL.md`, even if every creation is withheld. Use the same slice IDs as above. |
 | `nonmatches` | For each `other`, give `{issue, distinctScope}`: issue reference and the commitment that differs from the intended outcome. Use `[]` if none. |
-| `decisions` | Open material choices only, each with affected IDs, options, recommendation and question. `[]` if settled. |
+| `decisions` | Required array of `{ id, affects, detail }` for open or deferred material choices only, per `SKILL.md`. `[]` if settled. These qualify the proposal, never the original declaration. |
 | `recordUrls` | Exact `comments[].url` or `issue.url` for each primary run record in the inspected issues. Preserve older builds. The tool quotes the refreshed source. Use `[]` if none. |
 | `suppliedRecords` | Only for a primary record supplied separately by the operator. Quote it verbatim, including attribution. Omit otherwise. |
 

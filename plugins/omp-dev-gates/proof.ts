@@ -70,6 +70,14 @@ export function evidence(lines: string[], plan: Proposal['evidence'], records: R
     quote(lines, 'Supplied separately (not tracker-verified):', record)
 }
 
+export function pendingDecisions(lines: string[], plan: Proposal) {
+  if (!plan.decisions?.length) return
+  lines.push('', '### Decisions')
+  for (const { id, affects, detail } of plan.decisions) {
+    lines.push(`- **${id} → ${affects.join(', ')}** · ${detail}`)
+  }
+}
+
 export function proof(lines: string[], plan: Proposal, rows: JointChecks, records: Records, verified?: Sources) {
   const { scenario, checks, joint, missingJoint, uncovered } = plan
   lines.push(

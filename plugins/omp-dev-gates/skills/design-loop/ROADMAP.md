@@ -19,4 +19,4 @@ Name its target and list its agreed acceptance criteria with IDs. Preserve these
 
 Fill the report fields with the active scope, decisions, proposed tracker changes and product effects, exclusions and risks. Cite shared checks by ID and include missing facts only where they affect the plan, with their verification method. The tool renders the checks and evidence; do not duplicate them.
 
-If complete, include **Keep this exact draft [reference] or revise it?** in `report.decisions`. Reuse approval only for an unchanged plan. Neither a sound graph nor design approval publishes anything or grants implementation rights. Stop at the proposal.
+The tool adds the review prompt when the proposal is complete; `report.decisions` contains only open or deferred material choices. Reuse approval only for an unchanged plan. Neither a sound graph nor design approval publishes anything or grants implementation rights. Stop at the proposal.

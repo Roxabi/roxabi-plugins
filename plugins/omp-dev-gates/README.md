@@ -110,6 +110,8 @@ A method can only rely on what the shared run makes visible. Each `observes` ID 
 
 `checks` reports `planned` or `incomplete` for each check ID. If the date range and exclusion reason share a selection criterion, the range is still planned without the trace. The criterion remains in `missingJoint` until both checks are planned.
 
+For a proposal, `report.decisions` is required: use `{ "id": "D1", "affects": ["amounts", "summary"], "detail": "Net or gross? Gross changes each amount and the total; choose or defer." }` for an open net/gross choice. IDs and the affected active-criterion list must be nonempty. Both criteria remain in `missingJoint`, even if the independent final TOTAL row position check is planned; date checks stay usable. Deferral keeps them missing. After choosing gross, remove D1, update the exact per-ID and total checks, and retain unrelated checks. A criterion returns to `joint` only when no other decision affects it and all its checks are planned; an unavailable observation still leaves a gap. Use `[]` when all decisions are resolved. Review prompts are generated for complete proposals, not entered as decisions.
+
 For a complete draft or revision, `design-loop` adds a `report` to the proposed case. It supplies a short reference, responsibilities, exclusions and decisions. Each slice carries its intended `outcome`, even a single `S1` with an open decision. A roadmap also includes the epic map. Only a proposed case can produce this report; an audit of an earlier draft cannot. For proposals and handoffs, put separately supplied records in `suppliedRecords` or use `[]` if there are none. Neither report accepts a second summary of what ran.
 
 ### Carry the plan into another session
@@ -123,7 +125,7 @@ To audit what the draft claims, replace `scenario` and `jointChecks` with one of
 
 In either case put criterion IDs with unclear links in `ambiguousJoint` instead of claiming or replacing those checks. `missingJoint` lists the remaining IDs without coverage.
 
-`jointBasis: declared` reports what the draft claims. A revised plan qualifies the checks again with `jointChecks` against the current requirements. Repair a weak contrast in the proposal without rewriting the audit.
+`jointBasis: declared` reports what the draft claims. A revised plan qualifies the checks again with `jointChecks` and its open or deferred decisions against the current requirements. Repair a weak contrast in the proposal without rewriting the audit.
 
 For `jointBasis: proposed`, `evidence.required` lists each observation ID used by the checks once, including any that still lack a source. `evidence.execution` stays `unknown` even when every check is fully planned. Only a separate report establishes what happened, for the checks and revision it covers. Neither mode writes to GitHub or grants a delivery mandate.
 

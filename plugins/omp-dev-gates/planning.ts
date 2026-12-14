@@ -1,21 +1,33 @@
 import type { ExtensionAPI } from '@oh-my-pi/pi-coding-agent'
-import { evidence, type JointChecks, type Observation, type Proposal, proof, references } from './proof.ts'
+import {
+  evidence,
+  type JointChecks,
+  type Observation,
+  type Proposal,
+  pendingDecisions,
+  proof,
+  references,
+} from './proof.ts'
 
 // The planner supplies commitments and sources, never a second answer or an execution verdict.
 export function planningReports(z: ExtensionAPI['zod']) {
   const id = z.string().trim().min(1)
   const suppliedRecords = z.array(z.string().regex(/\S/))
-  const shared = { exclusions: id, decisions: z.array(id), suppliedRecords }
+  const decisions = z.array(z.object({ id, affects: z.array(id).min(1), detail: id }))
   const epic = z.object({ id, outcome: id, prerequisites: id, invariants: id, exclusions: id, proof: id })
   const proposal = z.object({
-    ...shared,
+    exclusions: id,
+    decisions,
+    suppliedRecords,
     reference: id.regex(/^\S+$/),
     responsibilities: id,
     risks: z.array(id).optional(),
     epics: z.array(epic).min(1).optional(),
   })
   const handoff = z.object({
-    ...shared,
+    exclusions: id,
+    decisions: z.array(id),
+    suppliedRecords,
     observation: id,
     assessment: z.enum(['ready', 'not ready', 'unproved']),
     target: id,
@@ -24,19 +36,13 @@ export function planningReports(z: ExtensionAPI['zod']) {
     restrictions: id,
     recordUrls: z.array(id),
   })
-  return { id, suppliedRecords, proposal, handoff }
+  return { id, suppliedRecords, decisions, proposal, handoff }
 }
 
 type Reports = ReturnType<typeof planningReports>
 type PlanReport = ReturnType<Reports['proposal']['parse']>
 type Handoff = ReturnType<Reports['handoff']['parse']>
 type Slice = { id: string; covers: string[]; blockedBy: string[]; outcome?: string }
-
-function decisions(lines: string[], choices: string[]) {
-  if (!choices.length) return
-  lines.push('', '### Decisions')
-  for (const choice of choices) lines.push(`- ${choice}`)
-}
 
 function roadmap(lines: string[], epics: NonNullable<PlanReport['epics']>, plan: Proposal) {
   const active = epics[0]
@@ -65,19 +71,12 @@ export function renderProposal(plan: Proposal, report: PlanReport, slices: Slice
   }
   if (report.epics) lines.push('Native graph unknown. These are proposed links only.')
   lines.push(`**Proposed responsibilities:** ${report.responsibilities}`, `**Exclusions:** ${report.exclusions}`)
-  decisions(lines, report.decisions)
+  pendingDecisions(lines, plan)
   for (const risk of report.risks ?? []) lines.push(`- Risk: ${risk}`)
   if (plan.untraced.length) lines.push(`Untraced: ${plan.untraced.join(', ')}`)
   if (plan.cycle) lines.push(`Cyclic prerequisites: ${plan.cycle.join(' → ')}`)
   proof(lines, plan, rows, report)
-  if (
-    report.epics &&
-    !report.decisions.length &&
-    !plan.missingJoint.length &&
-    !plan.uncovered.length &&
-    !plan.untraced.length &&
-    !plan.cycle
-  ) {
+  if (report.epics && !plan.missingJoint.length && !plan.uncovered.length && !plan.untraced.length && !plan.cycle) {
     lines.push('', `Keep this exact draft ${report.reference} or revise it?`)
   }
   return lines.join('\n')
@@ -118,7 +117,10 @@ export function renderHandoff(source: Observation, report: Handoff) {
   if (source.linkedPRs?.some((pr) => pr.mergedAt)) lines.push('A merge shows integration, not deployment.')
   if (source.issue.state === 'CLOSED') lines.push('Closure alone proves neither integration nor deployment.')
   if (!report.checks.length) lines.push('Expected proof is missing. Establish the obligations before handoff.')
-  decisions(lines, report.decisions)
+  if (report.decisions.length) {
+    lines.push('', '### Decisions')
+    for (const choice of report.decisions) lines.push(`- ${choice}`)
+  }
   lines.push('', `### Expected checks · ${report.target}`, `Exclusions: ${report.exclusions}`)
   const required = new Set<string>()
   for (const { id, property, method, expected, observes } of report.checks) {

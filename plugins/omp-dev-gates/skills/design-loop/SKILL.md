@@ -1,7 +1,7 @@
 ---
 name: design-loop
 description: "Resume a partial GitHub epic against a brief, inspect an issue for handoff, draft acceptance checks or map outcomes and check a breakdown. Planning only."
-version: "0.10.0"
+version: "0.11.0"
 ---
 
 # Design loop
@@ -16,7 +16,7 @@ For a new multi-outcome brief, an epic breakdown or a revision of a draft alone,
 
 Interpret the brief, sources and decisions yourself. Expected checks describe what would pass on the target build, inputs or event, not execution. For every new or revised proposal, including decision notes and single outcomes, finish with `inspect_slices` using the proposed `scenario` and `jointChecks` and the `report` fields below. Its successful `content[0].text` is delivered as the immediately adjacent final answer, ending with a short reference; add no second summary or prose. Intermediate data-only inspections, errors and intervening messages do not deliver a report. A stale-proposal disposition or disambiguation-only reply needs no report.
 
-Use `report: { reference, responsibilities, exclusions, decisions, risks?, epics?, suppliedRecords }`. Give a short single-token `reference`. State who provides what to whom in `responsibilities`, and what stays outside the change in `exclusions` (strings). `decisions` and design `risks` are string arrays. Put conditional alternatives, their checks, recommendations and questions in `decisions`; use `[]` when settled. For a roadmap only, `epics` is an array of `{ id, outcome, prerequisites, invariants, exclusions, proof }` strings, active epic first. Keep unknown facts in `null` or `unresolved`, not invented requirements.
+Use `report: { reference, responsibilities, exclusions, decisions, risks?, epics?, suppliedRecords }`. Give a short single-token `reference`. State who provides what to whom in `responsibilities`, and what stays outside the change in `exclusions` (strings). `decisions` is a required array of `{ id, affects, detail }`: a nonempty ID, a nonempty list of affected active criterion IDs, and the alternatives, consequences and question or deferral in `detail`. Include only open or deferred material choices; use `[]` when all are resolved. Design `risks` is a string array. For a roadmap only, `epics` is an array of `{ id, outcome, prerequisites, invariants, exclusions, proof }` strings, active epic first. Keep unknown facts in `null` or `unresolved`, not invented requirements.
 
 **History belongs only in the evidence fields.** `suppliedRecords` is an array of verbatim operator statements or separately supplied records about an actual run, partial result or explicit skip. Preserve the attribution, build, scope and indentation. Use `[]` for no report, silence or hypothetical outputs. The tool renders these records separately from `execution: unknown` and the required observation IDs. Describe only commitments and predictions in the plan, never the history of execution or a summary of the evidence.
 
@@ -87,7 +87,7 @@ Give each proposal a short reference, fresh on replacement. Handle each reply in
 | Deferred | Retain the shared checks and identify what waits. Leave the choice open without repeating the question or selecting a default. |
 | To a replaced proposal | For that reply, report only the two references and disposition: neither is settled by this answer; the current draft, checks and other decisions stand unchanged. Stop processing that reply without reconstructing the alternatives. |
 | Ambiguous target | Clarify only which proposal the reply concerns. |
-| Matches the exact proposal still current for this choice | Merge the selected changes into the shared plan. Update affected criteria, exclusions, responsibilities and evidence together. Preserve unrelated answers and checks. Reassess dependent choices. |
+| Matches the exact proposal still current for this choice | Remove the resolved decision and merge the selected changes into the shared plan. Update affected criteria, exact checks, exclusions, responsibilities and evidence together. Preserve unrelated answers and checks. Reassess dependent choices. |
 
 ## Derive checks from commitments
 
@@ -116,6 +116,8 @@ Use `inspect_slices` for every proposal; use `inspect_delta.report` instead on r
 - No declaration → `joint: []`. For illegible or conflicting links, pass the readable part and put the uncertain criterion IDs in `ambiguousJoint`. Name the link to verify. Distinguish absence in the draft from a new requirement. Slice membership is not a declaration.
 
 **Your proposal → build one portable case.** Send `scenario` and `jointChecks` instead of `joint`. `scenario.target` names the integrated surface. `scenario.inputs` gives the reproducible setup: include the actual fixture rows, settings and boundaries or a stable reference a new session can resolve. A local fixture name alone isn't a reference.
+
+Link each open or deferred material choice to every affected active criterion in `report.decisions`. Those IDs stay in `missingJoint` even when their independent checks are planned; retain those checks and unaffected criteria. For example, an open net/gross choice affects per-ID amounts C2 and total C3, while the independent final TOTAL row position check remains planned. Deferral keeps C2 and C3 missing. Once gross is chosen, remove that decision and update the exact amount and total checks; a criterion returns to `joint` only when no other decision affects it and all its checks are planned. An unavailable observation remains missing. This qualifies the proposal, not the supplied declaration or execution.
 
 **Establish what is visible before choosing methods.** In `scenario.observations` list each observable as `{id, source}`. Cite the brief, interface or inspected fact that guarantees access on the shared run. A promised output is visible by contract. A proposed method, a separate slice test or a requirement about internal behavior does not grant access to logs, code or decisions. For an unconfirmed observation use `source: null`, not a description of where you hope to find it.
 
@@ -146,4 +148,4 @@ Compare the meaning of the slices and checks with the brief even when the struct
 
 On every revision, account for each baseline obligation with a shared check, a conditional check or an explicit replacement by a current decision. Trace every proposed criterion to a commitment. Separate missing facts from decisions.
 
-For each open choice, put its reference, today's commitment, alternative, consequences and conditional checks in `report.decisions`; mark deferred choices. Name the actual options, recommend one with a reason and ask whether to keep, change or defer. Carry unaffected responsibilities and shared checks in the proposal. A decision is not a deliverable; only the operator can defer it.
+For each open choice, put its ID and affected criteria in `report.decisions`, with today's commitment, alternatives, consequences and conditional checks in `detail`; mark deferred choices. Name the options, recommend one with a reason and ask whether to keep, change or defer. Carry unaffected responsibilities and shared checks in the proposal. A decision is not a deliverable; only the operator can defer it. Keep generic review prompts out of `decisions`: the tool adds one when the proposal is complete.

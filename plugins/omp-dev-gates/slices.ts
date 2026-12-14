@@ -16,6 +16,12 @@ type JointCheck = {
   unresolved: string[]
 }
 
+type PendingDecision = {
+  id: string
+  affects: string[]
+  detail: string
+}
+
 type DeclaredRun = {
   run: string[]
   rows: { id: string; covers: string[] }[]
@@ -35,7 +41,7 @@ type SliceDraft = {
   jointChecks?: JointCheck[]
 }
 
-export function inspectSlices(draft: SliceDraft) {
+export function inspectSlices(draft: SliceDraft, decisions?: PendingDecision[]) {
   const { criteria, slices } = draft
   const criterionIds = new Set<string>()
   for (const criterion of criteria) {
@@ -64,7 +70,7 @@ export function inspectSlices(draft: SliceDraft) {
   return {
     initial,
     uncovered: criteria.filter((criterion) => !covered.has(criterion)),
-    ...inspectJoint(criterionIds, draft),
+    ...inspectJoint(criterionIds, draft, decisions),
     untraced,
     cycle: checkBlockers(slicesById),
   }
@@ -111,7 +117,7 @@ function* declaredCriteria({ run, rows }: DeclaredRun) {
 }
 
 // A proposal can become the next draft's declaration. The reverse requires fresh qualification.
-function inspectJoint(criteria: ReadonlySet<string>, draft: SliceDraft) {
+function inspectJoint(criteria: ReadonlySet<string>, draft: SliceDraft, decisions?: PendingDecision[]) {
   const { joint, viaChecks, ambiguousJoint, scenario, jointChecks } = draft
   if (joint && viaChecks) throw new Error('Use joint or viaChecks for a declaration, not both')
   const declared = viaChecks ? declaredCriteria(viaChecks) : joint
@@ -136,9 +142,21 @@ function inspectJoint(criteria: ReadonlySet<string>, draft: SliceDraft) {
       if (!planned) status.set(criterion, 'missingJoint')
       else if (!status.has(criterion)) status.set(criterion, 'joint')
     }
+    // A common check can be planned while the exact expectation still depends on a choice.
+    if (decisions?.length) {
+      const ids = new Set<string>()
+      for (const { id, affects } of decisions) {
+        if (ids.has(id)) throw new Error(`Duplicate decision ID: ${id}`)
+        ids.add(id)
+        for (const criterion of affects) {
+          if (!criteria.has(criterion)) throw new Error(`Unknown criterion in decision ${id}: ${criterion}`)
+          status.set(criterion, 'missingJoint')
+        }
+      }
+    }
     for (const criterion of criteria) coverage[status.get(criterion) ?? 'missingJoint'].push(criterion)
     const evidence = { execution: 'unknown' as const, required: [...required] }
-    return { jointBasis: 'proposed' as const, scenario, checks, ...coverage, evidence }
+    return { jointBasis: 'proposed' as const, scenario, checks, decisions, ...coverage, evidence }
   }
 
   if (!declared) {
