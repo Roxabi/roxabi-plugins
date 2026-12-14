@@ -70,7 +70,7 @@ export function inspectSlices({ criteria, slices, joint, jointChecks }: SliceDra
 }
 
 // Keep walking after the first cycle: every reference must resolve, even in a disconnected component.
-function checkBlockers(slices: Map<string, Slice>) {
+export function checkBlockers(slices: ReadonlyMap<string, Pick<Slice, 'id' | 'blockedBy'>>) {
   const done = new Set<string>()
   const active = new Map<string, number>()
   let cycle: string[] | null = null

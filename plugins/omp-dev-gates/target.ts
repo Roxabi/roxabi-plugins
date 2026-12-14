@@ -73,7 +73,7 @@ async function configPin(root: string): Promise<string | null> {
   return pin
 }
 
-export async function resolveTarget(input: string, cwd: string, signal?: AbortSignal): Promise<Target> {
+export function parseReference(input: string) {
   const value = input.trim()
   const qualified = /^([^#]+)#(\d+)$/.exec(value)
   const url = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/(\d+)\/?$/i.exec(value)
@@ -85,9 +85,14 @@ export async function resolveTarget(input: string, cwd: string, signal?: AbortSi
     throw new Error(`Invalid issue reference. ${explicitHint}`)
   }
 
+  return { repo: match?.[1] ?? null, number, resolvedBy: url ? 'url' : 'explicit' }
+}
+
+export async function resolveTarget(input: string, cwd: string, signal?: AbortSignal): Promise<Target> {
+  const ref = parseReference(input)
+  const { number } = ref
+  let { repo, resolvedBy } = ref
   const root = await git(cwd, signal, 'rev-parse', '--show-toplevel')
-  let repo: string | null = match?.[1] ?? null
-  let resolvedBy = url ? 'url' : 'explicit'
   if (!repo && process.env.GITHUB_REPO !== undefined) {
     repo = process.env.GITHUB_REPO
     if (!slugPattern.test(repo)) throw new Error(`Invalid GITHUB_REPO pin. ${explicitHint}`)
