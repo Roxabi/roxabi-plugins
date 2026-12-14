@@ -2,7 +2,7 @@ import { completeSimple } from '@oh-my-pi/pi-ai'
 import type { ExtensionAPI, ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import { compare } from './compare.ts'
 import { askOperator } from './dialog.ts'
-import { coordinate, delegated, dispatcherFingerprint, dispatcherInstance, showInbox } from './inbox.ts'
+import { coordinate, delegated, dispatcherFingerprint, dispatcherInstance, inbox, showInbox } from './inbox.ts'
 import { continuations } from './resume.ts'
 import { decisionLimits } from './types.ts'
 import { reviewWorkspace } from './workspace.ts'
@@ -211,7 +211,7 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
         const { review, decision, decisionId } = status
         if (!decision || !decisionId) throw new Error('Missing proposal for operator arbitration')
         if (action.kind === 'arbitrate') {
-          const answer = await askOperator(ctx, { ...status, decision, at: status.decisionAt }, signal)
+          const answer = await askOperator(ctx, { ...status, decision, at: status.decisionAt }, inbox, signal)
           status = loop.status()
           if (answer && status.phase === 'operator' && status.review === review && status.decisionId === decisionId)
             status = loop.operator(review, answer, decisionId)

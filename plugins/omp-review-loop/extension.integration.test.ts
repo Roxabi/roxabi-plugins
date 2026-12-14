@@ -31,6 +31,21 @@ it('holds owner and child edits until the pinned review is decided, including af
     )
     const sibling = join(dir, 'sibling')
     git('worktree', 'add', '-q', '--detach', sibling, second)
+    const independent = join(dir, 'independent')
+    execFileSync('git', ['init', '-q', independent])
+    const independentGit = (...args: string[]) =>
+      execFileSync('git', args, { cwd: independent, encoding: 'utf8' }).trim()
+    const independentTree = independentGit('mktree')
+    const independentCommit = independentGit(
+      '-c',
+      'user.name=Test',
+      '-c',
+      'user.email=test@example.invalid',
+      'commit-tree',
+      independentTree,
+      '-m',
+      'independent',
+    )
     const plugin = join(dir, 'installed')
     cpSync(fileURLToPath(new URL('.', import.meta.url)), plugin, {
       recursive: true,
@@ -51,6 +66,8 @@ it('holds owner and child edits until the pinned review is decided, including af
       const {default:extension}=await loadLegacyPiModule(${JSON.stringify(join(plugin, 'index.ts'))})
       const cwd=${JSON.stringify(dir)}
       const next=${JSON.stringify(sibling)}
+      const independent=${JSON.stringify(independent)}
+      const independentSha=${JSON.stringify(independentCommit)}
       const sha=${JSON.stringify(first)}
       const sha2=${JSON.stringify(second)}
       const merge=${JSON.stringify(merged)}
@@ -411,6 +428,121 @@ it('holds owner and child edits until the pinned review is decided, including af
       dispatcher.close()
 
       delete process.env.OMP_REVIEW_COORDINATOR
+      // Separate repositories, not worktrees sharing a journal, can have the same PR number.
+      for (const mode of ['form','tui']) {
+        for (const surface of ['arbitrate','inbox']) {
+          process.env.OMP_REVIEW_LOOP_DIR=${JSON.stringify(dir)}+'/collision-'+mode+'-'+surface
+          const one=session(cwd)
+          const two=session(independent)
+          const submit=async (owner,pin)=>{
+            const {review}=await owner.call({...startSmall,pr:31,sha:pin})
+            await owner.call({...block,review,sha:pin})
+            return owner.call({...revised,review})
+          }
+          const firstPending=await submit(one,sha)
+          await submit(two,independentSha)
+          const targetIndex=surface==='inbox' ? list().findIndex(item=>item.tree===realpathSync(cwd)) : 0
+          assert.ok(targetIndex>=0)
+          const open=()=>surface==='arbitrate'
+            ? one.call({kind:'arbitrate',review:firstPending.review})
+            : one.command('inbox')
+          if (mode==='tui') {
+            one.ctx.mode='tui'
+            one.ctx.ui.editor=async (title,prompt)=>{
+              assert.ok(!prompt.includes('OUI :'))
+              return prompt+' OUI'
+            }
+          } else {
+            one.ctx.ui.formDialog=async html=>{
+              assert.ok(!html.includes('value="confirm"'))
+              return {data:{action:'confirm',action0:'confirm',action1:'confirm'}}
+            }
+          }
+          await open()
+          assert.equal((await one.call({kind:'status'})).phase,'operator')
+          assert.equal((await two.call({kind:'status'})).phase,'operator')
+          await one.command('inbox 31')
+          assert.match(one.notices.at(-1).message,/Plusieurs.*#31/)
+
+          if (mode==='tui') {
+            let cardIndex=0
+            one.ctx.ui.editor=async (title,prompt)=>{
+              if (prompt.includes('Dossier complet')) {
+                assert.ok(prompt.includes(realpathSync(cwd)))
+                return prompt+' OUI'
+              }
+              return cardIndex++===targetIndex ? prompt+' DOSSIER' : prompt
+            }
+          } else {
+            let page=0
+            one.ctx.ui.formDialog=async html=>{
+              page++
+              if (page===1) return {data:{[surface==='arbitrate'?'action':'action'+targetIndex]:'details'}}
+              assert.ok(html.includes('Dossier complet') && html.includes(realpathSync(cwd)))
+              assert.ok(!html.includes(realpathSync(independent)))
+              return {data:{['detail'+targetIndex]:'confirm'}}
+            }
+          }
+          await open()
+          assert.equal((await one.call({kind:'status'})).phase,'correction')
+          assert.equal((await two.call({kind:'status'})).phase,'operator')
+          one.close()
+          two.close()
+        }
+
+        // A unique new-format card may be answered directly.
+        process.env.OMP_REVIEW_LOOP_DIR=${JSON.stringify(dir)}+'/unique-'+mode
+        const unique=session(cwd)
+        const uniqueReview=await queue(unique,32)
+        if (mode==='tui') {
+          unique.ctx.mode='tui'
+          unique.ctx.ui.editor=async (title,prompt)=>{
+            assert.ok(prompt.includes('OUI :'))
+            return prompt+' OUI'
+          }
+        } else {
+          unique.ctx.ui.formDialog=async html=>{
+            assert.ok(html.includes('value="confirm"'))
+            return {data:{action:'confirm'}}
+          }
+        }
+        assert.equal((await unique.call({kind:'arbitrate',review:uniqueReview.review})).phase,'correction')
+        unique.close()
+
+        // Another repository can queue the same PR while a short card is open.
+        for (const surface of ['arbitrate','inbox']) {
+          process.env.OMP_REVIEW_LOOP_DIR=${JSON.stringify(dir)}+'/late-collision-'+mode+'-'+surface
+          const firstOwner=session(cwd)
+          const lateOwner=session(independent)
+          const firstReview=await queue(firstOwner,33)
+          const addCollision=async()=>{
+            const {review}=await lateOwner.call({...startSmall,pr:33,sha:independentSha})
+            await lateOwner.call({...block,review,sha:independentSha})
+            await lateOwner.call({...revised,review})
+          }
+          if (mode==='tui') {
+            firstOwner.ctx.mode='tui'
+            firstOwner.ctx.ui.editor=async (title,prompt)=>{
+              assert.ok(prompt.includes('OUI :'))
+              await addCollision()
+              return prompt+' OUI'
+            }
+          } else {
+            firstOwner.ctx.ui.formDialog=async html=>{
+              assert.ok(html.includes('value="confirm"'))
+              await addCollision()
+              return {data:{action:'confirm',action0:'confirm'}}
+            }
+          }
+          if (surface==='arbitrate') await firstOwner.call({kind:'arbitrate',review:firstReview.review})
+          else await firstOwner.command('inbox')
+          assert.equal((await firstOwner.call({kind:'status'})).phase,'operator')
+          assert.equal((await lateOwner.call({kind:'status'})).phase,'operator')
+          firstOwner.close()
+          lateOwner.close()
+        }
+      }
+
       process.env.OMP_REVIEW_LOOP_DIR=${JSON.stringify(join(dir, 'withdraw-state'))}
       const author=session(cwd,'main',[],'withdraw-author')
       const withdrawalReview=await author.call({...startSmall,pr:22,stream:'withdrawal'})

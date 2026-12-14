@@ -1,6 +1,6 @@
 import type { ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import { describe, expect, it, vi } from 'vitest'
-import { askInbox, askOperator, type Proposal } from './dialog.ts'
+import { type Proposal, askInbox as presentInbox, askOperator as presentOperator } from './dialog.ts'
 import type { Decision, StoredDecision } from './types.ts'
 
 const decision: Decision = {
@@ -56,6 +56,14 @@ const legacy: StoredDecision = {
   choice: 'split',
   plan: 'Ancien plan',
   changesScope: true,
+}
+
+function askOperator(ctx: ExtensionContext, item: Proposal, signal?: AbortSignal) {
+  return presentOperator(ctx, item, () => [item], signal)
+}
+
+function askInbox(ctx: ExtensionContext, items: Proposal[], signal?: AbortSignal) {
+  return presentInbox(ctx, items, items, () => items, signal)
 }
 
 function context(formDialog?: unknown, hasUI = true): ExtensionContext {
@@ -148,6 +156,18 @@ describe('terminal review decisions', () => {
     expect(await askOperator(terminal('DOSSIER', alter).ctx, proposal)).toBeUndefined()
   })
 
+  it('checks later terminal cards against arrivals during the first prompt', async () => {
+    const items = [proposal, change]
+    let queue = items
+    const { ctx, prompts } = terminal((prompt) => {
+      queue = [...items, { ...change, tree: '/another/repo' }]
+      return `${prompt}OUI`
+    }, 'OUI')
+    expect(await presentInbox(ctx, items, items, () => queue)).toEqual(['confirm', undefined])
+    expect(prompts[1]).toContain('Numéro de PR partagé')
+    expect(prompts[1]).not.toContain('OUI :')
+  })
+
   it('keeps explicit earlier votes on Escape but discards a batch on abort', async () => {
     const { ctx, prompts } = terminal('oui', 'DOSSIER', undefined, 'STOP')
     const items = [proposal, change, { ...proposal, pr: 44 }]
@@ -163,6 +183,18 @@ describe('terminal review decisions', () => {
 })
 
 describe('review decision forms', () => {
+  it('rechecks shortcuts after a different dossier but preserves that fully identified answer', async () => {
+    const items = [proposal, change]
+    let queue = items
+    const ctx = context(async (html: string) => {
+      if (!html.includes('Dossier complet')) return { data: { action0: 'confirm', action1: 'details' } }
+      queue = [...items, { ...proposal, tree: '/another/repo' }, { ...change, tree: '/third/repo' }]
+      return { data: { detail1: 'keep' } }
+    })
+    ctx.ui.notify = vi.fn()
+    expect(await presentInbox(ctx, items, items, () => queue)).toEqual([undefined, 'keep'])
+  })
+
   it('keeps long technical data out of the first screen without hiding the risk or cost', async () => {
     const { ctx, forms } = dialogs({ data: { action: 'confirm' } })
     const long = 'Un diagnostic technique. '.repeat(24)

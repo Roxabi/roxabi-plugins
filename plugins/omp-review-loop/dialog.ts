@@ -204,10 +204,29 @@ async function terminal(ui: ExtensionContext['ui'], p: Proposal, collision: bool
       const typed = result.slice(prompt.length).trim().toUpperCase()
       const key = choices.find(([key]) => words[key] === typed)?.[0]
       if (key === 'details') continue
-      if (key) return answer(key, p)
+      if (key) return { action: answer(key, p), full }
     }
     ui.notify('Texte modifié ou choix inconnu : demande laissée en attente.', 'warning')
     return undefined
+  }
+}
+
+type ReadPending = () => readonly Proposal[]
+
+// A PR number identifies a shortcut only when it names this exact pending
+// decision in the whole queue, not merely in the current window.
+function uniqueRequests(pending: readonly Proposal[]) {
+  const byPr = new Map<number, Proposal | null>()
+  for (const item of pending) byPr.set(item.pr, byPr.has(item.pr) ? null : item)
+  return (p: Proposal) => {
+    const item = byPr.get(p.pr)
+    return (
+      !!item &&
+      item.tree === p.tree &&
+      item.review === p.review &&
+      item.sha === p.sha &&
+      item.decisionId === p.decisionId
+    )
   }
 }
 
@@ -215,35 +234,53 @@ async function ask(
   ctx: ExtensionContext,
   proposals: Proposal[],
   fields: string[],
+  pending: readonly Proposal[],
+  readPending: ReadPending,
   signal?: AbortSignal,
 ): Promise<Array<Action | undefined>> {
   const answers = new Array<Action | undefined>(proposals.length).fill(undefined)
   if (!proposals.length || !ctx.hasUI || signal?.aborted) return answers
-  const counts = new Map<number, number>()
-  for (const p of proposals) counts.set(p.pr, (counts.get(p.pr) ?? 0) + 1)
-  const collision = (p: Proposal) => counts.get(p.pr) !== 1
+  const unique = uniqueRequests(pending)
+  const shortcuts: number[] = []
+  // Another request may have appeared while the user was answering the
+  // batch, including while a different item's dossier was open.
+  const finish = () => {
+    if (!shortcuts.length) return answers
+    const stillUnique = uniqueRequests(readPending())
+    for (const i of shortcuts) {
+      if (stillUnique(proposals[i])) continue
+      answers[i] = undefined
+      ctx.ui.notify(`PR #${proposals[i].pr} : file modifiée. Rouvrez la boîte pour vérifier le dossier.`, 'warning')
+    }
+    return answers
+  }
   try {
     if (ctx.mode === 'tui') {
       for (const [i, p] of proposals.entries()) {
-        const selected = await terminal(ctx.ui, p, collision(p), signal)
+        const direct = unique(p) && (i === 0 || uniqueRequests(readPending())(p))
+        const selected = await terminal(ctx.ui, p, !direct, signal)
         if (signal?.aborted) return answers.fill(undefined)
         if (selected === 'cancel') break
-        answers[i] = selected
+        answers[i] = selected?.action
+        if (selected?.action && !selected.full) shortcuts.push(i)
       }
-      return answers
+      return finish()
     }
     if (!ctx.ui.formDialog) return answers
-    const direct = proposals.map((p) => hasCard(p.decision) && !collision(p))
-    const cards = proposals.map((p, i) => section(card(p, collision(p)), fields[i], options(p, direct[i], true)))
+    const direct = proposals.map((p) => hasCard(p.decision) && unique(p))
+    const cards = proposals.map((p, i) => section(card(p, !unique(p)), fields[i], options(p, direct[i], true)))
     const result = await ctx.ui.formDialog(`<form>${cards.join('\n')}</form>`, { signal })
     if (signal?.aborted || !result || result.timedOut || !result.data) return answers
     const requested: number[] = []
     for (const [i, p] of proposals.entries()) {
       const value = result.data[fields[i]]
       if (value === 'details') requested.push(i)
-      else if (direct[i]) answers[i] = answer(value, p)
+      else if (direct[i]) {
+        answers[i] = answer(value, p)
+        if (answers[i]) shortcuts.push(i)
+      }
     }
-    if (!requested.length) return answers
+    if (!requested.length) return finish()
     const now = Date.now()
     const pages = requested.map((i) => {
       const p = proposals[i]
@@ -254,7 +291,7 @@ async function ask(
     if (detail && !detail.timedOut && detail.data) {
       for (const i of requested) answers[i] = answer(detail.data[`detail${i}`], proposals[i])
     }
-    return answers
+    return finish()
   } catch (error) {
     if (signal?.aborted || (error instanceof Error && error.name === 'AbortError')) return answers.fill(undefined)
     throw error
@@ -264,20 +301,26 @@ async function ask(
 export async function askOperator(
   ctx: ExtensionContext,
   proposal: Proposal,
+  readPending: ReadPending,
   signal?: AbortSignal,
 ): Promise<Action | undefined> {
-  return (await ask(ctx, [proposal], ['action'], signal))[0]
+  if (!ctx.hasUI || signal?.aborted) return undefined
+  return (await ask(ctx, [proposal], ['action'], readPending(), readPending, signal))[0]
 }
 
 export async function askInbox(
   ctx: ExtensionContext,
   proposals: Proposal[],
+  pending: readonly Proposal[],
+  readPending: ReadPending,
   signal?: AbortSignal,
 ): Promise<Array<Action | undefined>> {
   return ask(
     ctx,
     proposals,
     proposals.map((_, i) => `action${i}`),
+    pending,
+    readPending,
     signal,
   )
 }

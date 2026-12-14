@@ -19,7 +19,7 @@ Open the reviewed Git worktree in OMP. The main agent uses the `review_loop` too
 
 ## Decisions
 
-Open `/review-loop inbox` in any interactive main session, or `/review-loop inbox 42` for one PR. If several repositories have a pending PR with that number, use the full inbox and check the worktree in the dossier. `arbitrate` reopens just the current review at the operator’s request.
+Open `/review-loop inbox` in any interactive main session, or `/review-loop inbox 42` for one PR. If several repositories have a pending PR with that number, use the full inbox and check the worktree in the dossier. `arbitrate` reopens just the current review at the operator’s request, but checks for duplicates across the entire inbox. If another request with that number arrives while you are deciding, a vote from the short card is discarded. Reopen the inbox and use the full dossier.
 
 A card explains the feature, problem, harm, severity and likelihood, cause status, recommendation, tradeoff, and who can decide. A repeatable test is not a frequency estimate. Select **Voir le dossier complet et décider** to inspect the plan, evidence, exact criteria, checks, dependencies and worktree. Older requests and duplicate PR numbers require this step: an excerpt never authorizes a correction.
 

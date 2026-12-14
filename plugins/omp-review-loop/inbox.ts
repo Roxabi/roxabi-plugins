@@ -5,7 +5,7 @@ import { snapshots } from './journal.ts'
 import { type ProposalKey, pendingReviews } from './loop.ts'
 import { inReviewedTree } from './workspace.ts'
 
-function inbox() {
+export function inbox() {
   const items = []
   for (const { path, entries } of snapshots()) {
     for (const proposal of pendingReviews(entries)) {
@@ -71,7 +71,7 @@ export async function showInbox(ctx: ExtensionContext, pr?: number) {
     )
     return
   }
-  const answers = await askInbox(ctx, items)
+  const answers = await askInbox(ctx, items, all, inbox)
   for (const [index, item] of items.entries()) {
     const answer = answers[index]
     if (!answer) continue
