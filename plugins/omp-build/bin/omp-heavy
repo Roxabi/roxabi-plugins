@@ -178,8 +178,7 @@ def acquire(runtime, job):
     return slot
 
 
-def live_jobs(runtime, names):
-    """Status only observes held locks, never creating slots or reaping tickets."""
+def live_jobs(runtime, names, locked):
     jobs = {}
     for name in names:
         try:
@@ -187,7 +186,7 @@ def live_jobs(runtime, names):
         except FileNotFoundError:
             continue
         try:
-            if not try_lock(fd, fcntl.LOCK_SH):
+            if locked(fd):
                 jobs[name] = metadata(fd)
         finally:
             os.close(fd)
@@ -197,7 +196,8 @@ def live_jobs(runtime, names):
 def status(runtime):
     def snapshot():
         # Keep names: a replacement ticket can reuse a PID and its metadata.
-        return live_jobs(runtime, SLOT_NAMES), live_jobs(runtime, sorted(ticket_names(runtime)))
+        locked = command['lock_snapshot']()
+        return live_jobs(runtime, SLOT_NAMES, locked), live_jobs(runtime, sorted(ticket_names(runtime)), locked)
 
     active, waiting = snapshot()
     now = time.monotonic()
@@ -291,7 +291,8 @@ def main():
             return 0
         return command['execute'](args, runtime, acquire, record)
     except OSError as error:
-        print(f'omp-heavy: {error}', file=sys.stderr)
+        prefix = 'status unavailable: ' if args == ['status'] else ''
+        print(f'omp-heavy: {prefix}{error}', file=sys.stderr)
         return 1
 
 

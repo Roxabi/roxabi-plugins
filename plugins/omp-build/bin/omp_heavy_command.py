@@ -14,6 +14,27 @@ CANCEL_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
 LIMITS = ((8, 12, 20), (16, 20, 10))
 
 
+def lock_snapshot():
+    """Observe exclusive flocks without competing with an admission for a free slot."""
+    held = set()
+    with open('/proc/locks') as source:
+        for line in source:
+            fields = line.split()
+            # Blocked requests have an extra '->' before the lock type.
+            if len(fields) < 8:
+                raise OSError(errno.EIO, 'invalid /proc/locks record')
+            if fields[1] == 'FLOCK' and fields[3] == 'WRITE':
+                held.add(fields[5])
+
+    def locked(fd):
+        # Linux prints the device numbers in hex and the inode in decimal.
+        # The original owner PID can be gone while a descendant retains the fd.
+        info = os.fstat(fd)
+        return f'{os.major(info.st_dev):02x}:{os.minor(info.st_dev):02x}:{info.st_ino}' in held
+
+    return locked
+
+
 def pressure_limit(sample, ram, cpu):
     available, cpu_pressure, memory_pressure, _ = sample
     if available is None or available < ram:

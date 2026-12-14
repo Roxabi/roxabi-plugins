@@ -90,11 +90,16 @@ order, with repository, PID, elapsed time and the reason for the next admission.
 `RUN` shows the foreground command PID and assigned CPU count; `WAIT` shows
 the waiting wrapper PID. The CPU count and `next:` decision use the first
 waiter's current CPU set, or the caller's if nobody is waiting. `ready cpus=N`
-previews the grant. If the queue changes during the lookup or a grant is
-being published, `preview unavailable` replaces the estimate. Run `status`
-again for a fresh reading. Status does not join the queue. A lock without
-timing or CPU metadata (an older wrapper or a surviving hook) drains before another heavy
-launch; an unknown CPU count appears as `?`.
+previews the grant. If the queue changes during the lookup or the first
+waiter is taking a slot, `preview unavailable` replaces the estimate.
+Run `status` again for a fresh reading. A lock without timing or CPU metadata
+(an older wrapper or a surviving hook) drains before another heavy launch;
+an unknown CPU count appears as `?`.
+
+`status` reads `/proc/locks` without taking any queue, ticket or slot locks.
+Run it on the Linux host, not inside a container with a filtered view of
+locks. If the kernel table cannot be read, `status` exits with an error
+instead of reporting an idle queue. Admission still uses the locks directly.
 
 `$XDG_RUNTIME_DIR/omp-heavy.timings.jsonl` receives one private JSON line per invocation
 on completion. It includes a command label (not arguments), repository, wrapper PID,
