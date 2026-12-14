@@ -78,7 +78,23 @@ export type ReviewEvent =
   | { kind: 'decision'; review: number; decision: StoredDecision }
   | { kind: 'withdraw'; review: number; decisionId: number }
   | { kind: 'operator'; review: number; action: 'confirm' | 'keep' | 'stop'; feedback?: string }
-  | { kind: 'coordinator'; review: number; decisionId: number; coordinator: number }
+  | {
+      kind: 'delegation'
+      review: number
+      pr: number
+      expectedDelegationId?: number
+      target?: { pid: number; session: string }
+    }
+  | {
+      kind: 'coordinator'
+      review: number
+      decisionId: number
+      coordinator: number
+      delegationId?: number
+      session?: string
+      action?: 'confirm' | 'revise' | 'stop'
+      feedback?: string
+    }
   | { kind: 'guard'; review: number; tool: string }
 
 export type Entry = { id: number; at: number; tree: string; event: ReviewEvent }

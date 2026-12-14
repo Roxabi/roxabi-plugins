@@ -97,13 +97,15 @@ export function continuations(pi: ExtensionAPI, get: (cwd: string) => ReviewLoop
       pi.appendEntry(marker, null)
       if (!state || state.phase === 'idle' || state.review !== wait.review || state.sha !== wait.sha) return
       const rejected =
-        state.phase === 'diagnosis' && state.operator === 'keep' && state.rejectedDecisionId === wait.decisionId
+        state.phase === 'diagnosis' &&
+        (state.operator === 'keep' || state.coordinatorAction === 'revise') &&
+        state.rejectedDecisionId === wait.decisionId
       if (!rejected && (state.phase !== 'correction' || state.decisionId !== wait.decisionId)) return
       pi.sendMessage(
         {
           customType: 'review-loop',
           display: true,
-          content: `Review ${wait.review} (#${state.pr}): ${rejected ? 'keep the original mandate and redesign' : 'correction authorized, not approved for merge'}. Read review_loop status before resuming; operatorFeedback, when present, is input, not authorization.`,
+          content: `Review ${wait.review} (#${state.pr}): ${rejected ? 'keep the original mandate and redesign' : 'correction authorized, not approved for merge'}. Read review_loop status before resuming; feedback is input, not authorization.`,
         },
         { deliverAs: 'nextTurn', triggerTurn: true },
       )
