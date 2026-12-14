@@ -1,0 +1,290 @@
+import type { ExtensionContext } from '@oh-my-pi/pi-coding-agent'
+import type { KeyEvent } from '@oh-my-pi/pi-tui'
+import { jsx } from '@oh-my-pi/pi-tui/element'
+import { nativeRendering, nativeSupports } from '@oh-my-pi/pi-tui/host'
+import { onCleanup, signal as revisionSignal, structural } from '@oh-my-pi/pi-tui/reactive'
+
+type Scroll = { by: 'line-up' | 'line-down' | 'page-up' | 'page-down'; n: number }
+
+// Conservative cell widths avoid depending on a separate native width shim.
+function cellWidth(text: string): number {
+  let width = 0
+  for (const char of text) width += (char.codePointAt(0) ?? 0) < 128 ? 1 : 2
+  return width
+}
+
+function wrap(text: string, width: number): string[] {
+  const lines: string[] = []
+  for (const paragraph of text.split('\n')) {
+    let line = ''
+    let cells = 0
+    for (const token of paragraph.match(/\S+|\s+/gu) ?? []) {
+      const tokenWidth = cellWidth(token)
+      if (cells + tokenWidth <= width) {
+        line += token
+        cells += tokenWidth
+        continue
+      }
+      if (line.trimEnd()) lines.push(line.trimEnd())
+      line = ''
+      cells = 0
+      if (!token.trim()) continue
+      for (const char of token) {
+        const size = cellWidth(char)
+        if (cells + size > width && line) {
+          lines.push(line)
+          line = ''
+          cells = 0
+        }
+        line += size > width ? '?' : char
+        cells += Math.min(size, width)
+      }
+    }
+    if (line || !paragraph) lines.push(line.trimEnd())
+  }
+  return lines.length ? lines : ['']
+}
+
+function layout(
+  columns: number,
+  height: number,
+  title: string,
+  body: readonly string[],
+  options: readonly (readonly [string, string])[],
+  selected: number,
+  offset: number,
+) {
+  const width = Math.max(1, columns)
+  const actions: string[] = []
+  options.forEach(([, label], index) => {
+    const parts = wrap(`${index === selected ? '›' : ' '} ${label}`, width)
+    parts.forEach((part, partIndex) => {
+      const last = actions.length - 1
+      if (partIndex === 0 && last >= 0 && cellWidth(actions[last]) + cellWidth(part) + 2 <= width)
+        actions[last] += `  ${part}`
+      else actions.push(part)
+    })
+  })
+  const heading = wrap(title, width)
+  const hints = wrap('Tab / ← → : choisir · Entrée : valider · ↑ ↓ / Pg : défiler · Échap : fermer', width)
+  const bodyHeight = height - heading.length - hints.length - actions.length
+  if (columns < 20 || height < 5 || bodyHeight < 1) {
+    return {
+      lines: wrap('Fenêtre trop petite · Échap : fermer', width).slice(0, Math.max(0, height)),
+      offset: 0,
+      maxOffset: 0,
+      bodyHeight: 0,
+      actionable: false,
+    }
+  }
+  const maxOffset = Math.max(0, body.length - bodyHeight)
+  const position = Math.min(Math.max(0, offset), maxOffset)
+  const visible = body.slice(position, position + bodyHeight)
+  while (visible.length < bodyHeight) visible.push('')
+  return {
+    lines: [...heading, ...visible, ...hints, ...actions],
+    offset: position,
+    maxOffset,
+    bodyHeight,
+    actionable: true,
+  }
+}
+
+export async function chooseInTerminal(
+  ui: ExtensionContext['ui'],
+  title: string,
+  rows: readonly (string | [string, string])[],
+  options: readonly (readonly [string, string])[],
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  if (signal?.aborted || options.length === 0) return undefined
+  try {
+    return await ui.custom<string | undefined>(
+      (tui, _theme, keys, done) => {
+        let selected = 0
+        let offset = 0
+        let maxOffset = 0
+        let bodyHeight = 0
+        let scroll: Scroll | undefined
+        let paintedWidth: number | undefined
+        let paintedHeight: number | undefined
+        let bodyWidth: number | undefined
+        let body: string[] = []
+        let actionable = false
+        let nativeWidth: number | undefined
+        let closed = false
+        let pasted = false
+        const revision = revisionSignal(0)
+        const refresh = () => revision.update((value) => value + 1)
+        const finish = (value: string | undefined) => {
+          if (closed || signal?.aborted) return
+          closed = true
+          done(value)
+        }
+        const ready = (native: boolean) => {
+          const { columns, rows: height } = tui.size()
+          if (native) return nativeWidth === columns && columns >= 20 && height >= 5
+          return paintedWidth === columns && paintedHeight === height && actionable
+        }
+        const moveScroll = (by: Scroll['by'], delta: number) => {
+          offset = Math.max(0, Math.min(maxOffset, offset + delta))
+          scroll = { by, n: (scroll?.n ?? 0) + 1 }
+          refresh()
+        }
+        const onKey = (key: KeyEvent) => {
+          if (closed || signal?.aborted || key.kind === 'release') return true
+          if (keys.matches(key, 'tui.select.cancel')) {
+            finish(undefined)
+            return true
+          }
+          if (key.afterPaste) {
+            pasted = true
+            return true
+          }
+          const native = nativeRendering()
+          if (!ready(native)) return true
+          if (keys.matches(key, 'tui.select.confirm')) {
+            if (!pasted) finish(options[selected]?.[0])
+          } else if (keys.matches(key, 'tui.input.tab') || keys.matches(key, 'tui.editor.cursorRight')) {
+            pasted = false
+            selected = (selected + 1) % options.length
+            if (!native) actionable = false
+            refresh()
+          } else if (keys.matches(key, 'tui.editor.cursorLeft')) {
+            pasted = false
+            selected = (selected + options.length - 1) % options.length
+            if (!native) actionable = false
+            refresh()
+          } else if (keys.matches(key, 'tui.select.up')) moveScroll('line-up', -1)
+          else if (keys.matches(key, 'tui.select.down')) moveScroll('line-down', 1)
+          else if (keys.matches(key, 'tui.select.pageUp')) moveScroll('page-up', -Math.max(1, bodyHeight))
+          else if (keys.matches(key, 'tui.select.pageDown')) moveScroll('page-down', Math.max(1, bodyHeight))
+          return true
+        }
+        const onPaste = () => {
+          pasted = true
+          return true
+        }
+        const ansi = jsx('canvas', {
+          onKey,
+          onPaste,
+          paint(columns: number) {
+            revision()
+            const { rows: height } = tui.size()
+            paintedWidth = columns
+            paintedHeight = height
+            if (bodyWidth !== columns) {
+              bodyWidth = columns
+              body = rows.flatMap((row) =>
+                wrap(typeof row === 'string' ? row : `${row[0]} ${row[1]}`, Math.max(1, columns)),
+              )
+            }
+            const result = layout(columns, height, title, body, options, selected, offset)
+            offset = result.offset
+            maxOffset = result.maxOffset
+            bodyHeight = result.bodyHeight
+            actionable = result.actionable
+            return result.lines
+          },
+        })
+        if (!nativeRendering()) return ansi
+        const content = jsx(
+          'col',
+          {
+            role: 'omp.operator.review.body',
+            gap: 'sm',
+            scroll: () => {
+              revision()
+              return scroll
+            },
+            children: rows.map((row, index) =>
+              jsx(
+                'text',
+                {
+                  spans: typeof row === 'string' ? [{ t: row }] : [{ t: row[0], s: 'strong' }, { t: ` ${row[1]}` }],
+                  wrap: 'word',
+                },
+                String(index),
+              ),
+            ),
+          },
+          'body',
+        )
+        const buttons = options.map(([key, label], index) => {
+          const props = {
+            role: 'omp.btn',
+            text: () => {
+              revision()
+              return `${selected === index ? '› ' : ''}${label}`
+            },
+            actions: { click: key },
+            onAction: (action: string) => {
+              if (action === key && nativeRendering() && !signal?.aborted && ready(true)) finish(key)
+            },
+          }
+          return nativeSupports('button')
+            ? jsx('button', props, key)
+            : jsx('row', { ...props, children: [jsx('text', { text: props.text })] }, key)
+        })
+        const dock = jsx(
+          'col',
+          {
+            role: 'omp.editor.ask.confirmation',
+            gap: 'sm',
+            children: [
+              jsx('text', { text: title, tone: 'accent', wrap: 'word' }, 'title'),
+              jsx(
+                'text',
+                {
+                  text: 'Cliquez sur un choix ou utilisez Tab puis Entrée. Échap laisse la demande en attente.',
+                  wrap: 'word',
+                },
+                'hints',
+              ),
+              jsx('row', { role: 'omp.actions', gap: 'sm', align: 'center', wrap: true, children: buttons }, 'actions'),
+            ],
+          },
+          'dock',
+        )
+        const viewportGeneration = revisionSignal(0)
+        const viewport = structural(() => {
+          const generation = viewportGeneration()
+          let width: number | undefined
+          return jsx(
+            'canvas',
+            {
+              hidden: true,
+              paint(columns: number) {
+                if (generation !== viewportGeneration.peek()) return []
+                if (width !== undefined && width !== columns) {
+                  nativeWidth = undefined
+                  viewportGeneration.set(generation + 1)
+                } else {
+                  width = columns
+                  nativeWidth = columns
+                  onCleanup(() => {
+                    if (generation === viewportGeneration.peek()) nativeWidth = undefined
+                  })
+                }
+                return []
+              },
+            },
+            `viewport-${generation}`,
+          )
+        })
+        return jsx('overlay', {
+          size: 'full',
+          role: 'omp.sheet.bare',
+          page: { role: 'omp.operator.review', dock: 1 },
+          onKey,
+          onPaste,
+          children: () => (nativeRendering() ? [content, viewport(), dock] : [ansi]),
+        })
+      },
+      { overlay: true, fullscreen: true, signal },
+    )
+  } catch (error) {
+    if (signal?.aborted) return undefined
+    throw error
+  }
+}

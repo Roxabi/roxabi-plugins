@@ -79,32 +79,33 @@ function dialogs(...responses: unknown[]) {
   return { ctx, forms }
 }
 
-// Only non-terminal hosts use HTML; a guest sees the last text block before the choices.
+// Form relays receive the context of each named choice group with the group itself.
 function question(html: string) {
   const caption = html.match(/<p>([\s\S]*?)<\/p>\s*<label>/)?.[1]
   expect(caption).toBeDefined()
   return caption ?? ''
 }
 
+const pick = vi.hoisted(() => vi.fn())
+vi.mock('./terminal.ts', () => ({ chooseInTerminal: pick }))
+
 describe('terminal review decisions', () => {
-  function terminal(...choices: (string | undefined | ((prompt: string) => string))[]) {
-    const prompts: string[] = []
-    const editor = async (_title: string, prompt: string) => {
-      prompts.push(prompt)
-      const next = choices.shift()
-      if (typeof next === 'function') return next(prompt)
-      return next === undefined ? undefined : prompt + next
-    }
-    return {
-      ctx: { hasUI: true, mode: 'tui', ui: { editor, notify: vi.fn() } } as unknown as ExtensionContext,
-      prompts,
-    }
+  function terminal(...choices: (string | undefined | (() => string))[]) {
+    const pages: { text: string; actions: string[] }[] = []
+    const ctx = { ...context(), mode: 'tui' as const }
+    ctx.ui.notify = vi.fn()
+    pick.mockImplementation((_, title: string, rows: string[][], options: [string, string][]) => {
+      pages.push({ text: [title, ...rows.flat()].join(' '), actions: options.map(([key]) => key) })
+      const choice = choices.shift()
+      return typeof choice === 'function' ? choice() : choice
+    })
+    return { ctx, pages }
   }
 
-  it('carries the complete short card in the same scrollable request that accepts a vote', async () => {
-    const { ctx, prompts } = terminal(' OUI')
-    expect(await askOperator(ctx, proposal)).toBe('confirm')
-    const card = prompts[0]
+  it('shows recommendation, cost and context together with an explicit, neutral-first choice', async () => {
+    const { ctx, pages } = terminal('confirm')
+    expect(await askOperator(ctx, proposal)).toEqual({ action: 'confirm' })
+    const card = pages[0]
     for (const value of [
       'PR #42',
       'Décision 7',
@@ -114,75 +115,110 @@ describe('terminal review decisions', () => {
       decision.brief.recommendation,
       decision.brief.tradeoff,
       'Budget strict épuisé',
-      'OUI : Autoriser une correction',
-      'DOSSIER :',
-      'vide = en attente',
     ])
-      expect(card).toContain(value)
-    expect(card).not.toContain(decision.brief.evidence)
-    expect(card).not.toContain('GARDER :')
+      expect(card.text).toContain(value)
+    expect(card.text).not.toContain(decision.brief.evidence)
+    expect(card.actions).toEqual(['pending', 'confirm', 'revise', 'stop', 'details'])
   })
 
-  it('keeps the original and the allowed actions together for a late guest on each colliding or legacy PR', async () => {
+  it('requires the full identified original for every colliding or legacy PR, even for revision', async () => {
     const old = { ...proposal, pr: 44, decision: { ...legacy, plan: `${'Plan '.repeat(120)}fin` } }
     const items = [old, proposal, { ...change, pr: 42, tree: '/another/repo' }]
-    const forged = terminal('OUI', 'OUI', 'GARDER')
+    const forged = terminal('confirm', 'revise', 'keep')
     expect(await askInbox(forged.ctx, items)).toEqual([undefined, undefined, undefined])
-    const { ctx, prompts } = terminal('DOSSIER', 'OUI', 'DOSSIER', 'STOP', 'DOSSIER', 'GARDER')
-    expect(await askInbox(ctx, items)).toEqual(['confirm', 'stop', 'keep'])
+    const { ctx, pages } = terminal('details', 'confirm', 'details', 'stop', 'details', 'keep')
+    expect(await askInbox(ctx, items)).toEqual([{ action: 'confirm' }, { action: 'stop' }, { action: 'keep' }])
+    expect(pages[0].text).toContain(old.decision.plan)
     for (const [i, p] of items.entries()) {
-      const preview = prompts[i * 2]
-      expect(preview).toContain('DOSSIER :')
-      expect(preview).not.toMatch(/(?:OUI|GARDER|STOP) :/)
-      // A late join gets this request alone, never the preceding card.
-      const current = prompts[i * 2 + 1]
-      for (const value of [p.decision.plan, p.decision.invariant, p.tree, p.sha, 'Décision 7', 'OUI :'])
-        expect(current).toContain(value)
-      if ('impact' in p.decision) expect(current).toContain(p.decision.impact.criterion)
+      expect(pages[i * 2].actions).toEqual(['pending', 'details'])
+      const current = pages[i * 2 + 1]
+      expect(current.actions).toContain('confirm')
+      for (const value of [p.decision.plan, p.decision.invariant, p.tree, p.sha, 'Décision 7'])
+        expect(current.text).toContain(value)
+      if ('impact' in p.decision) expect(current.text).toContain(p.decision.impact.criterion)
     }
   })
 
-  it.each(['', 'GARDER', 'OUI NON', 'OUI\nSTOP', undefined])(
-    'ignores a blank, inapplicable or ambiguous vote: %s',
-    async (value) => {
-      expect(await askOperator(terminal(value).ctx, proposal)).toBeUndefined()
-      expect(await askOperator(terminal('DOSSIER', value).ctx, proposal)).toBeUndefined()
-    },
-  )
+  it.each(['pending', 'keep', 'OUI', 'confirm\nstop', undefined])('ignores a non-vote: %s', async (value) => {
+    expect(await askOperator(terminal(value).ctx, proposal)).toBeUndefined()
+    expect(await askOperator(terminal('details', value).ctx, proposal)).toBeUndefined()
+  })
 
-  it('rejects a changed prefill, including when a valid word follows it', async () => {
-    const alter = (prompt: string) => `${prompt.replace(decision.brief.risk, 'Aucun risque')}OUI`
-    expect(await askOperator(terminal(alter).ctx, proposal)).toBeUndefined()
-    expect(await askOperator(terminal('DOSSIER', alter).ctx, proposal)).toBeUndefined()
+  it('opens a separate feedback form only on an explicit request to revise', async () => {
+    const { ctx } = terminal('details', 'revise')
+    ctx.ui.formDialog = async (html) => {
+      expect(html).toContain('Décision 7')
+      expect(html).toContain('name="feedback"')
+      expect(html).not.toContain('value="confirm"')
+      return { data: { feedback: '  Préserver la version locale. ' } }
+    }
+    expect(await askOperator(ctx, proposal)).toEqual({ action: 'keep', feedback: 'Préserver la version locale.' })
   })
 
   it('checks later terminal cards against arrivals during the first prompt', async () => {
     const items = [proposal, change]
     let queue = items
-    const { ctx, prompts } = terminal((prompt) => {
+    const { ctx, pages } = terminal(() => {
       queue = [...items, { ...change, tree: '/another/repo' }]
-      return `${prompt}OUI`
-    }, 'OUI')
-    expect(await presentInbox(ctx, items, items, () => queue)).toEqual(['confirm', undefined])
-    expect(prompts[1]).toContain('Numéro de PR partagé')
-    expect(prompts[1]).not.toContain('OUI :')
+      return 'confirm'
+    }, 'confirm')
+    expect(await presentInbox(ctx, items, items, () => queue)).toEqual([{ action: 'confirm' }, undefined])
+    expect(pages[1].text).toContain('Numéro de PR partagé')
+    expect(pages[1].actions).toEqual(['pending', 'details'])
   })
 
   it('keeps explicit earlier votes on Escape but discards a batch on abort', async () => {
-    const { ctx, prompts } = terminal('oui', 'DOSSIER', undefined, 'STOP')
+    const { ctx, pages } = terminal('confirm', 'details', undefined, 'stop')
     const items = [proposal, change, { ...proposal, pr: 44 }]
-    expect(await askInbox(ctx, items)).toEqual(['confirm', undefined, undefined])
-    expect(prompts).toHaveLength(3)
+    expect(await askInbox(ctx, items)).toEqual([{ action: 'confirm' }, undefined, undefined])
+    expect(pages).toHaveLength(3)
     const controller = new AbortController()
-    const aborted = terminal('OUI', 'DOSSIER', (prompt) => {
+    const aborted = terminal('confirm', 'details', () => {
       controller.abort()
-      return `${prompt}GARDER`
+      return 'keep'
     })
     expect(await askInbox(aborted.ctx, items, controller.signal)).toEqual([undefined, undefined, undefined])
   })
 })
 
 describe('review decision forms', () => {
+  it('synthesizes an older brief from complete recorded fields without changing the proposal', async () => {
+    const { severity: _, recommendation: _r, tradeoff: _t, ...brief } = decision.brief
+    const goal = `Retrouver ${'la dernière sauvegarde de '.repeat(5)}son travail.`
+    const risk = `Perdre ${'les dernières modifications de '.repeat(4)}la veille.`
+    const before = `Après la fermeture, ${'la dernière modification du texte '.repeat(5)}disparaît.`
+    const after = 'Le brouillon réapparaît intégralement, sans intervention.'
+    const item = {
+      ...proposal,
+      decision: { ...decision, brief: { ...brief, goal, risk }, impact: { ...decision.impact, before, after } },
+    }
+    const original = structuredClone(item)
+    const { ctx, forms } = dialogs(
+      { data: { action: 'details' } },
+      { data: { detail0: 'revise' } },
+      { data: { feedback: 'Revoir la durée.' } },
+    )
+    expect(await askOperator(ctx, item)).toEqual({ action: 'keep', feedback: 'Revoir la durée.' })
+    const preview = question(forms[0])
+    for (const value of [goal, risk, before, after, 'Recommandation', 'Gravité : inconnue'])
+      expect(preview).toContain(value)
+    expect(preview).not.toContain('…')
+    expect(forms[0]).not.toContain('value="revise"')
+    expect(forms[1]).toContain(decision.plan)
+    expect(item).toEqual(original)
+  })
+
+  it.each([
+    undefined,
+    { data: {} },
+    { data: { feedback: '  ' } },
+    { data: { feedback: 'a'.repeat(601) } },
+    { data: { feedback: 'x' }, timedOut: true },
+  ])('does not apply an empty, cancelled or invalid revision request %#', async (response) => {
+    const { ctx } = dialogs({ data: { action: 'revise' } }, response)
+    ctx.ui.notify = vi.fn()
+    expect(await askOperator(ctx, proposal)).toBeUndefined()
+  })
   it('rechecks shortcuts after a different dossier but preserves that fully identified answer', async () => {
     const items = [proposal, change]
     let queue = items
@@ -192,7 +228,7 @@ describe('review decision forms', () => {
       return { data: { detail1: 'keep' } }
     })
     ctx.ui.notify = vi.fn()
-    expect(await presentInbox(ctx, items, items, () => queue)).toEqual([undefined, 'keep'])
+    expect(await presentInbox(ctx, items, items, () => queue)).toEqual([undefined, { action: 'keep' }])
   })
 
   it('keeps long technical data out of the first screen without hiding the risk or cost', async () => {
@@ -209,7 +245,7 @@ describe('review decision forms', () => {
         impact: { ...decision.impact, why: long, criterion: long },
       },
     }
-    expect(await askOperator(ctx, item)).toBe('confirm')
+    expect(await askOperator(ctx, item)).toEqual({ action: 'confirm' })
     expect(forms).toHaveLength(1)
     const html = forms[0]
     const card = question(html)
@@ -239,7 +275,7 @@ describe('review decision forms', () => {
 
   it('shows the complete dossier on request, including all evidence, references and the exact change', async () => {
     const { ctx, forms } = dialogs({ data: { action: 'details' } }, { data: { detail0: 'keep' } })
-    expect(await askOperator(ctx, change)).toBe('keep')
+    expect(await askOperator(ctx, change)).toEqual({ action: 'keep' })
     expect(forms).toHaveLength(2)
     expect(question(forms[0])).toContain('Changement de périmètre')
     expect(forms[0]).not.toContain('Budget strict épuisé')
@@ -283,7 +319,7 @@ describe('review decision forms', () => {
         decision: { ...legacy, plan },
         findings: [{ surface: '<surface>', mechanism: '<mechanism>', invariant: '<finding>' }],
       }),
-    ).toBe('stop')
+    ).toEqual({ action: 'stop' })
     for (const form of forms) {
       const rendered = form.replaceAll('\n', '')
       expect(rendered).not.toMatch(/\p{Cc}/u)
@@ -334,13 +370,13 @@ describe('review decision forms', () => {
       { data: { action0: 'details', action1: 'details' } },
       { data: { detail0: 'confirm', detail1: 'keep' } },
     )
-    expect(await askInbox(opened.ctx, items)).toEqual(['confirm', 'keep'])
+    expect(await askInbox(opened.ctx, items)).toEqual([{ action: 'confirm' }, { action: 'keep' }])
     for (const value of [legacy.plan, legacy.invariant, old.plan, old.brief.risk])
       expect(opened.forms[1]).toContain(value)
     const duplicate = dialogs({ data: { action0: 'confirm', action1: 'details' } }, { data: { detail1: 'stop' } })
     expect(await askInbox(duplicate.ctx, [proposal, { ...proposal, tree: '/another/repo' }])).toEqual([
       undefined,
-      'stop',
+      { action: 'stop' },
     ])
     expect(duplicate.forms[1]).toContain('/another/repo')
     expect(duplicate.forms[1]).not.toContain('/work/repo')
@@ -358,7 +394,7 @@ describe('review decision forms', () => {
         { ...proposal, pr: 44, authority: 'coordinator', budget: 'bounded', blocks: 3 },
         { ...proposal, pr: 45, budget: 'bounded' },
       ]),
-    ).toEqual([undefined, 'keep', 'confirm', undefined])
+    ).toEqual([undefined, { action: 'keep' }, { action: 'confirm' }, undefined])
     expect(forms[0]).toContain('Orchestrateur d’origine habilité')
     expect(forms[0]).toContain('Dernière prolongation épuisée')
     expect(forms[1]).toContain('PR #43')

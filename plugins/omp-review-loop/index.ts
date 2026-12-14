@@ -131,6 +131,9 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
       }),
       z.object({ kind: z.literal('retry'), review }),
       z.object({ kind: z.literal('arbitrate'), review }),
+      z
+        .object({ kind: z.literal('present'), pr: review, tree: z.string().min(1), sha, review, decisionId: review })
+        .strict(),
       z.object({ kind: z.literal('coordinate'), tree: z.string().min(1), sha, review, decisionId: review }),
       z.object({ kind: z.literal('withdraw'), tree: z.string().min(1), sha, review, decisionId: review }).strict(),
       z.object({
@@ -176,10 +179,14 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
     loadMode: 'essential',
     parameters,
     description:
-      'Begin before PR review. Freeze budget (strict by default; bounded only if authorized). One verdict per SHA, blockers only. Keep stream across PRs; from = predecessor. On recurrence, tier limit or mandate change submit a concise business decision with recommendation, allowed change, tradeoff and impact. Only the author may withdraw a pending exception. Only the designated orchestrator may coordinate an extra technical correction. No code, secrets or raw reports.',
+      'Begin before PR review. Freeze budget (strict by default; bounded only if authorized). One verdict per SHA, blockers only. Keep stream across PRs; from = predecessor. On recurrence, tier limit or mandate change submit a concise business decision with recommendation, allowed change, tradeoff and impact. On explicit request, present opens an existing PR decision for the human from any interactive session. Only the author may withdraw a pending exception. Only the designated orchestrator may coordinate an extra technical correction. No code, secrets or raw reports.',
     async execute(_id, params, signal, _update, ctx) {
       if (ctx.agent.kind !== 'main') throw new Error('The review owner consolidates all axes in the main session')
       const { action } = parameters.parse(params)
+      if (action.kind === 'present') {
+        const details = await showInbox(ctx, action.pr, action, signal)
+        return { content: [{ type: 'text', text: JSON.stringify(details) }], details }
+      }
       if (action.kind === 'coordinate' || action.kind === 'delegated') {
         const session = ctx.sessionManager.getSessionId()
         const details = action.kind === 'coordinate' ? coordinate(action, session) : { delegated: delegated(session) }
@@ -214,7 +221,7 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
           const answer = await askOperator(ctx, { ...status, decision, at: status.decisionAt }, inbox, signal)
           status = loop.status()
           if (answer && status.phase === 'operator' && status.review === review && status.decisionId === decisionId)
-            status = loop.operator(review, answer, decisionId)
+            status = loop.operator(review, answer.action, decisionId, answer.feedback)
         } else {
           resume.queue(ctx, review, decisionId, status.sha)
           if (ctx.hasUI) {
@@ -284,7 +291,10 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
     async handler(args, ctx) {
       if (ctx.agent.kind !== 'main') throw new Error('Operator command only')
       const inbox = /^inbox(?:\s+#?([1-9]\d*))?$/.exec(args.trim())
-      if (inbox) return showInbox(ctx, inbox[1] ? Number(inbox[1]) : undefined)
+      if (inbox) {
+        await showInbox(ctx, inbox[1] ? Number(inbox[1]) : undefined)
+        return
+      }
       const loop = workspace.get(ctx.cwd)
       const status = loop?.status()
       if (!args.trim() || args.trim() === 'status') {

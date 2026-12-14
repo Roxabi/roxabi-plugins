@@ -19,6 +19,7 @@ export type Proposal = {
 }
 
 type Action = 'confirm' | 'keep' | 'stop'
+type Reply = { action: Action; feedback?: string }
 
 function plain(value: string) {
   return value.replace(/[\p{Cc}\u2028\u2029]/gu, ' ')
@@ -62,19 +63,6 @@ function identity(p: Proposal) {
 
 type Row = string | [label: string, value: string]
 
-function text(rows: Row[]) {
-  return rows.map((row) => plain(typeof row === 'string' ? row : row.join(' '))).join('\n')
-}
-
-// A legacy excerpt is for locating the request, never for authorizing it.
-function excerpt(text: string, length: number) {
-  if (text.length <= length) return text
-  const prefix = text.slice(0, length).replace(/[\uD800-\uDBFF]$/, '')
-  const sentence = prefix.lastIndexOf('. ')
-  const end = sentence >= 0 ? sentence + 1 : prefix.lastIndexOf(' ')
-  return `${(end > 0 ? prefix.slice(0, end) : prefix).trimEnd()}…`
-}
-
 function hasCard(d: StoredDecision): d is Decision {
   return 'brief' in d && !!d.brief.recommendation && !!d.brief.tradeoff && !!d.brief.severity
 }
@@ -82,28 +70,33 @@ function hasCard(d: StoredDecision): d is Decision {
 function card(p: Proposal, collision: boolean) {
   const d = p.decision
   const brief = 'brief' in d ? d.brief : undefined
-  const problem = 'impact' in d ? d.impact.before : (p.findings?.[0]?.mechanism ?? d.assumption)
-  const goal = brief?.goal ?? p.findings?.[0]?.surface ?? p.stream ?? d.invariant
   const checkout = p.tree?.split('/').at(-1)
-  const label = checkout ? ` · ${excerpt(checkout, 38)}` : ''
-  const why = `${reason(p)} · ${p.blocks} blocages, seuil ${p.limit}`
-  const facts = `Gravité : ${grades[brief?.severity ?? 'unknown']} · Probabilité : ${grades[brief?.likelihood ?? 'unknown']} · Cause : ${causes[brief?.cause ?? 'unknown']}`
   const owner = !changesMandate(d) && p.authority === 'coordinator' ? 'Orchestrateur habilité' : 'Opérateur'
-  const lines: Row[] = [`${identity(p)} · ${owner}${label}`, excerpt(goal, 80), ['Problème :', excerpt(problem, 120)]]
-  if (brief) lines.push(['Risque :', excerpt(brief.risk, 100)])
-  lines.push(facts)
+  const lines: Row[] = [
+    `${identity(p)} · ${owner}${checkout ? ` · ${checkout}` : ''}`,
+    ['Objectif :', brief?.goal ?? d.invariant],
+  ]
   if (hasCard(d)) {
-    lines.push(
-      ['Recommandation :', d.brief.recommendation],
-      ['Contrepartie :', d.brief.tradeoff],
-      ['Niveau :', d.brief.level],
-    )
+    lines.push(['Recommandation :', d.brief.recommendation], ['Contrepartie :', d.brief.tradeoff])
   } else {
-    lines.push(['Proposition initiale :', excerpt(d.plan, 140)])
-    lines.push('Ancien format : consultez le dossier complet pour décider.')
+    // Older records provide the intended outcome, not a separately worded recommendation.
+    // For the oldest shape only the original plan describes the proposed change.
+    lines.push(
+      'impact' in d
+        ? ['Recommandation · résultat visé :', d.brief.recommendation ?? d.impact.after]
+        : ['Recommandation · plan initial :', d.plan],
+    )
+    if (brief?.tradeoff) lines.push(['Contrepartie :', brief.tradeoff])
   }
+  lines.push(['Problème :', 'impact' in d ? d.impact.before : (p.findings?.[0]?.mechanism ?? d.assumption)])
+  if (brief) lines.push(['Risque :', brief.risk])
+  lines.push(
+    `Gravité : ${grades[brief?.severity ?? 'unknown']} · Probabilité : ${grades[brief?.likelihood ?? 'unknown']} · Cause : ${causes[brief?.cause ?? 'unknown']}`,
+  )
+  if (brief) lines.push(['Niveau :', brief.level])
+  if (!hasCard(d)) lines.push('Demande antérieure : ouvrez le dossier pour examiner le plan original et décider.')
   if (collision) lines.push('Numéro de PR partagé : vérifiez le dossier et le dépôt.')
-  lines.push(`${why} · Sans fusion`)
+  lines.push(`${reason(p)} · ${p.blocks} blocages, seuil ${p.limit} · Sans fusion`)
   return lines
 }
 
@@ -119,11 +112,9 @@ function dossier(p: Proposal, now: number) {
     add('Problème', d.impact.before)
     add('Attendu', d.impact.after)
     add('Risque', b.risk)
-    if (hasCard(d)) {
-      add('Gravité', grades[d.brief.severity])
-      add('Recommandation', d.brief.recommendation)
-      add('Contrepartie', d.brief.tradeoff)
-    }
+    add('Gravité', grades[b.severity ?? 'unknown'])
+    add('Recommandation', b.recommendation)
+    add('Contrepartie', b.tradeoff)
     add('Probabilité', `${grades[b.likelihood]} · ${b.basis}`)
     add('Cause', `${causes[b.cause]} · ${b.evidence}`)
     add('Niveau', b.level)
@@ -153,7 +144,7 @@ function dossier(p: Proposal, now: number) {
   return rows
 }
 
-type Option = [Action | 'pending' | 'details', string]
+type Option = [Action | 'pending' | 'details' | 'revise', string]
 
 function options(p: Proposal, canDecide: boolean, details: boolean) {
   const choices: Option[] = [['pending', 'Laisser en attente']]
@@ -161,15 +152,35 @@ function options(p: Proposal, canDecide: boolean, details: boolean) {
     const change = changesMandate(p.decision)
     choices.push(['confirm', change ? 'Accepter ce changement de mandat' : 'Autoriser une correction de plus'])
     if (change) choices.push(['keep', 'Garder les exigences initiales et revoir le plan'])
-    choices.push(['stop', 'Arrêter sans approuver'])
+    choices.push(['revise', 'Demander une révision avec un commentaire'], ['stop', 'Arrêter sans approuver'])
   }
   if (details) choices.push(['details', 'Voir le dossier complet et décider'])
   return choices
 }
 
-function answer(value: unknown, p: Proposal): Action | undefined {
-  if (value === 'confirm' || value === 'stop' || (value === 'keep' && changesMandate(p.decision))) return value
-  return undefined
+async function answer(
+  ui: ExtensionContext['ui'],
+  value: unknown,
+  p: Proposal,
+  signal?: AbortSignal,
+): Promise<Reply | undefined> {
+  if (value === 'confirm' || value === 'stop' || (value === 'keep' && changesMandate(p.decision)))
+    return { action: value }
+  if (value !== 'revise' || !ui.formDialog || signal?.aborted) return
+  const title = escapeHtml(`${identity(p)} · ${p.tree ?? p.stream ?? ''}`)
+  const result = await ui.formDialog(
+    `<form><p><strong>${title}</strong><br>Demander une révision dans le mandat initial, sans autoriser ce plan.</p>
+<label>Que doit revoir la session ? (600 caractères maximum, sans données sensibles)
+<textarea name="feedback" rows="4" maxlength="600" required></textarea></label></form>`,
+    { signal },
+  )
+  if (!result || result.timedOut || signal?.aborted) return
+  const text = result.data.feedback
+  if (typeof text !== 'string' || !text.trim() || text.trim().length > 600) {
+    ui.notify('Commentaire vide ou trop long : demande laissée en attente.', 'warning')
+    return
+  }
+  return { action: 'keep', feedback: text.trim() }
 }
 
 function section(rows: Row[], name: string, choices: Option[]) {
@@ -183,31 +194,22 @@ function section(rows: Row[], name: string, choices: Option[]) {
   return `<fieldset><p>${question.join('<br>')}</p>\n${radios.join('\n')}</fieldset>`
 }
 
-const words = { confirm: 'OUI', keep: 'GARDER', stop: 'STOP', details: 'DOSSIER', pending: '' }
-
-// Only the current request is replayed to a joining terminal. Never rely on
-// another reader's previous screen or a fixed-height selector for context.
 async function terminal(ui: ExtensionContext['ui'], p: Proposal, collision: boolean, signal?: AbortSignal) {
+  const { chooseInTerminal } = await import('./terminal.ts')
   for (const full of [false, true]) {
-    const rows = full ? dossier(p, Date.now()) : card(p, collision)
+    const [title, ...rows] = full ? dossier(p, Date.now()) : card(p, collision)
     const choices = options(p, full || (hasCard(p.decision) && !collision), !full)
-    const actions = choices.slice(1).map(([key, label]) => {
-      if (key === 'details') return 'DOSSIER : détails'
-      if (key === 'keep') return 'GARDER : mandat initial'
-      return `${words[key]} : ${label}`
-    })
-    const prompt = `${text(rows)}\n${actions.join(' · ')}\nChoix (vide = en attente) :`
-    const title = `${identity(p)} · ↑ Lire ${full ? 'le dossier' : 'la fiche'} · Choix en bas`
-    const result = await ui.editor(title, prompt, { signal })
-    if (signal?.aborted || result === undefined) return 'cancel'
-    if (result.startsWith(prompt)) {
-      const typed = result.slice(prompt.length).trim().toUpperCase()
-      const key = choices.find(([key]) => words[key] === typed)?.[0]
-      if (key === 'details') continue
-      if (key) return { action: answer(key, p), full }
-    }
-    ui.notify('Texte modifié ou choix inconnu : demande laissée en attente.', 'warning')
-    return undefined
+    const key = await chooseInTerminal(
+      ui,
+      plain(String(title)),
+      rows.map((row): Row => (typeof row === 'string' ? plain(row) : [row[0], plain(row[1])])),
+      choices,
+      signal,
+    )
+    if (signal?.aborted || key === undefined) return 'cancel'
+    if (!choices.some(([choice]) => choice === key)) return
+    if (key === 'details') continue
+    return { reply: await answer(ui, key, p, signal), full }
   }
 }
 
@@ -237,8 +239,8 @@ async function ask(
   pending: readonly Proposal[],
   readPending: ReadPending,
   signal?: AbortSignal,
-): Promise<Array<Action | undefined>> {
-  const answers = new Array<Action | undefined>(proposals.length).fill(undefined)
+): Promise<Array<Reply | undefined>> {
+  const answers = new Array<Reply | undefined>(proposals.length).fill(undefined)
   if (!proposals.length || !ctx.hasUI || signal?.aborted) return answers
   const unique = uniqueRequests(pending)
   const shortcuts: number[] = []
@@ -261,8 +263,8 @@ async function ask(
         const selected = await terminal(ctx.ui, p, !direct, signal)
         if (signal?.aborted) return answers.fill(undefined)
         if (selected === 'cancel') break
-        answers[i] = selected?.action
-        if (selected?.action && !selected.full) shortcuts.push(i)
+        answers[i] = selected?.reply
+        if (selected?.reply && !selected.full) shortcuts.push(i)
       }
       return finish()
     }
@@ -276,7 +278,8 @@ async function ask(
       const value = result.data[fields[i]]
       if (value === 'details') requested.push(i)
       else if (direct[i]) {
-        answers[i] = answer(value, p)
+        answers[i] = await answer(ctx.ui, value, p, signal)
+        if (signal?.aborted) return answers.fill(undefined)
         if (answers[i]) shortcuts.push(i)
       }
     }
@@ -289,7 +292,10 @@ async function ask(
     const detail = await ctx.ui.formDialog(`<form>${pages.join('\n')}</form>`, { signal })
     if (signal?.aborted) return answers.fill(undefined)
     if (detail && !detail.timedOut && detail.data) {
-      for (const i of requested) answers[i] = answer(detail.data[`detail${i}`], proposals[i])
+      for (const i of requested) {
+        answers[i] = await answer(ctx.ui, detail.data[`detail${i}`], proposals[i], signal)
+        if (signal?.aborted) return answers.fill(undefined)
+      }
     }
     return finish()
   } catch (error) {
@@ -303,7 +309,7 @@ export async function askOperator(
   proposal: Proposal,
   readPending: ReadPending,
   signal?: AbortSignal,
-): Promise<Action | undefined> {
+): Promise<Reply | undefined> {
   if (!ctx.hasUI || signal?.aborted) return undefined
   return (await ask(ctx, [proposal], ['action'], readPending(), readPending, signal))[0]
 }
@@ -314,7 +320,7 @@ export async function askInbox(
   pending: readonly Proposal[],
   readPending: ReadPending,
   signal?: AbortSignal,
-): Promise<Array<Action | undefined>> {
+): Promise<Array<Reply | undefined>> {
   return ask(
     ctx,
     proposals,
