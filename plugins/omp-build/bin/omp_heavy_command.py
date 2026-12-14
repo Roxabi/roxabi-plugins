@@ -1,4 +1,4 @@
-"""Classify a validation, supervise the foreground command and preserve its exit status."""
+"""Classify a validation, allocate its CPU budget and supervise the foreground command."""
 
 import errno
 import json
@@ -10,6 +10,90 @@ import time
 from pathlib import Path
 
 CANCEL_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
+# Each additional slot: minimum CPUs, minimum available GiB, maximum CPU PSI (exclusive).
+LIMITS = ((8, 12, 20), (16, 20, 10))
+
+
+def lock_snapshot():
+    """Observe exclusive flocks without competing with an admission for a free slot."""
+    held = set()
+    with open('/proc/locks') as source:
+        for line in source:
+            fields = line.split()
+            # Blocked requests have an extra '->' before the lock type.
+            if len(fields) < 8:
+                raise OSError(errno.EIO, 'invalid /proc/locks record')
+            if fields[1] == 'FLOCK' and fields[3] == 'WRITE':
+                held.add(fields[5])
+
+    # /proc/locks uses the superblock device. A subvolume (notably Btrfs)
+    # can report a different device for the same inode through fstat.
+    devices = {}
+    with open('/proc/self/mountinfo', 'rb') as mounts:
+        for line in mounts:
+            fields = line.split(None, 3)
+            if len(fields) < 3:
+                raise OSError(errno.EIO, 'invalid /proc/self/mountinfo record')
+            devices[fields[0]] = fields[2]
+
+    def locked(fd):
+        info = os.fstat(fd)
+        major, minor = os.major(info.st_dev), os.minor(info.st_dev)
+        with open(f'/proc/self/fdinfo/{fd}', 'rb') as source:
+            mount = next((line.split(b':', 1)[1].strip() for line in source if line.startswith(b'mnt_id:')), None)
+        if devices.get(mount) != b'%d:%d' % (major, minor):
+            raise OSError(errno.ENOTSUP, 'cannot verify lock device against its mount')
+        # The original owner PID can be gone while a descendant retains the fd.
+        return f'{major:02x}:{minor:02x}:{info.st_ino}' in held
+
+    return locked
+
+
+def pressure_limit(sample, ram, cpu):
+    available, cpu_pressure, memory_pressure, _ = sample
+    if available is None or available < ram:
+        return f'RAM: need {ram} GiB available'
+    if memory_pressure is None or memory_pressure >= 1:
+        return 'RAM: need memory pressure below 1%'
+    if cpu_pressure is None or cpu_pressure >= cpu:
+        return f'CPU: need pressure below {cpu}%'
+    return ''
+
+
+def allocation(active, sample, now, ramp):
+    """Return a wait reason or the CPU IDs available to the FIFO head."""
+    if len(active) > len(LIMITS):
+        return 'limit: all slots busy', ()
+    if any('started' not in job or not job.get('cpus') for job in active):
+        return 'ramp: waiting for a slot without a CPU budget to drain', ()
+
+    allowed = sample[3]
+    cores = len(allowed)
+    # Leave room for another validation, except on hosts that can run only one.
+    budget = (cores + 1) // 2 if cores >= LIMITS[0][0] else cores
+    if not active:
+        # Never strand the first command, even when telemetry is missing.
+        if pressure_limit(sample, *LIMITS[0][1:]):
+            budget = max(1, budget // 2)
+        return '', sorted(allowed)[:budget]
+
+    minimum, ram, cpu = LIMITS[len(active) - 1]
+    if cores < minimum:
+        return f'CPU limit: need {minimum} logical CPUs', ()
+    reason = pressure_limit(sample, ram, cpu)
+    if reason:
+        return reason, ()
+    remaining = max(job['started'] for job in active) + ramp - now
+    if remaining > 0:
+        return f'ramp: {remaining:.1f}s', ()
+
+    free = allowed.difference(*(job['cpus'] for job in active))
+    if not free:
+        return 'CPU: all allowed CPUs assigned', ()
+    if len(active) == 1 and cores >= LIMITS[1][0]:
+        # Keep a third of the remaining IDs for a possible third validation.
+        budget = min(budget, max(1, len(free) * 2 // 3))
+    return '', sorted(free)[:budget]
 
 
 def describe(args):

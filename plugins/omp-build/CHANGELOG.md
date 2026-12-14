@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.21.35 (unreleased)
+
+- `omp-heavy` assigns each heavy validation a CPU budget at launch and drops the inherited `VITEST_MAX_WORKERS` override for that validation. `omp-heavy status` shows the allocation, and the timing journal records it as `cpu_count`.
+
+## 0.21.34 (unreleased)
+
+- `omp-heavy` rotates the local timing journal at 5 MB and keeps one archive. Read `omp-heavy.timings.jsonl` and `omp-heavy.timings.jsonl.1` after upgrading; older commands can finish writing to `omp-heavy.jsonl` separately.
+
 ## 0.21.33 (unreleased)
 
 - `omp-heavy` admits heavy commands in order using available memory and CPU and memory pressure, not per-command thresholds. Targeted tests and light checks skip the queue. `omp-heavy status` shows the queue and admission reason; the local timing log separates waiting from execution.

@@ -67,21 +67,59 @@ still-running launch. Each needs memory pressure below 1% and the following:
 | 3 | ≥16 | ≥20 GiB | <10% |
 
 Pressure is Linux PSI `some avg10`. Missing readings limit the queue to one.
-The wrapper never stops running jobs to reduce concurrency.
+
+At launch, each heavy command gets a fixed subset of the caller's allowed
+logical CPUs, excluding IDs held by other validations. Git, hooks, builds and
+test runners inherit this Linux affinity. It limits CPU access, not Node heap
+size or the number of processes a tool can create. For admitted commands the
+wrapper removes the inherited `VITEST_MAX_WORKERS` override so Vitest can use
+the CPUs it sees and respect explicit project settings. Light commands keep
+the caller's affinity and worker settings.
+
+Below eight CPUs, a single validation can use them all. Otherwise the ceiling
+per launch is half the caller's CPUs, rounded up. If the first launch lacks the
+RAM or pressure headroom for a second, it gets half its usual budget (rounded
+down, at least one CPU). From 16 CPUs, the second launch takes at most two
+thirds of the remaining CPUs, rounded down with a minimum of one. On an idle
+24-CPU machine, three successive admissions therefore get 12, 8 and 4 CPUs.
+The wrapper never resizes running jobs. Freed CPUs become available at the
+next admission. A waiter whose allowed CPUs are all assigned waits its turn.
 
 `omp-heavy status` shows the current readings, running commands and waiters in
 order, with repository, PID, elapsed time and the reason for the next admission.
-`RUN` shows the foreground command PID; `WAIT` shows the waiting wrapper PID.
-Status does not join the queue. A lock without timing metadata (for example
-from an older wrapper or a surviving hook) appears as `?` and drains before
-another heavy launch.
+`RUN` shows the foreground command PID and assigned CPU count; `WAIT` shows
+the waiting wrapper PID. The CPU count and `next:` decision use the first
+waiter's current CPU set, or the caller's if nobody is waiting. `ready cpus=N`
+previews the grant. If the queue changes during the lookup or the first
+waiter is taking a slot, `preview unavailable` replaces the estimate.
+Run `status` again for a fresh reading. A lock without timing or CPU metadata
+(an older wrapper or a surviving hook) drains before another heavy launch;
+an unknown CPU count appears as `?`.
 
-`$XDG_RUNTIME_DIR/omp-heavy.jsonl` receives one private JSON line per invocation
+`status` reads `/proc/locks` without taking any queue, ticket or slot locks.
+Run it on the Linux host, not inside a container with a filtered view of
+locks. `status` checks the device of each open file against its mount using
+`/proc/self/fdinfo` and `/proc/self/mountinfo`. If these readings are unavailable
+or the device numbers differ (as on some Btrfs subvolumes), it exits with
+`status unavailable` instead of reporting an idle queue. Admission still
+uses the locks directly.
+
+`$XDG_RUNTIME_DIR/omp-heavy.timings.jsonl` receives one private JSON line per invocation
 on completion. It includes a command label (not arguments), repository, wrapper PID,
 `kind`, `ended_at` (Unix seconds), `wait_ms`, `run_ms` and `exit_code` (negative
-for signals). Cancelled waiters have zero run time. Execution ends when the
-foreground command exits, even if a descendant retains the lock. The journal
-lasts for the runtime directory's lifetime; an uncatchable kill leaves no record.
+for signals). Admitted heavy jobs also record `cpu_count`. Cancelled waiters
+have zero run time. Execution ends when the foreground command exits, even if
+a descendant retains the lock. An uncatchable kill leaves no record.
+
+Before a new line would take the journal over 5 MB (5,000,000 bytes), the
+wrapper moves it to `omp-heavy.timings.jsonl.1`, replacing the previous archive.
+The new line starts a fresh journal. Both files live in the runtime directory;
+no timer or separate cleanup command is needed.
+
+On upgrade, point readers at `omp-heavy.timings.jsonl`. Older commands can
+still finish writing to `omp-heavy.jsonl` without the rotation lock. The new
+wrapper leaves that file and its archive untouched; the size limit applies
+only to the new journal and its archive.
 
 ### Local authoring (link)
 

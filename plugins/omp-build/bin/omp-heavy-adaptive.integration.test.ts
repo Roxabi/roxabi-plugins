@@ -222,7 +222,7 @@ it.skipIf(process.platform !== 'linux')(
       expect((await full.closed).code).toBe(0)
       expect((await coverage.closed).code).toBe(0)
 
-      const log = readFileSync(join(runtime, 'omp-heavy.jsonl'), 'utf8')
+      const log = readFileSync(join(runtime, 'omp-heavy.timings.jsonl'), 'utf8')
       const records = log
         .trim()
         .split('\n')
