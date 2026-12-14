@@ -9,6 +9,7 @@ type JointCheck = {
   source: string | null
   rule: string | null
   method: string | null
+  observes: string[]
   expected: string | null
   contrast: { rule: string; expected: string } | null
   unresolved: string[]
@@ -25,7 +26,11 @@ type SliceDraft = {
   joint?: string[]
   viaChecks?: DeclaredRun
   ambiguousJoint?: string[]
-  scenario?: { target: string | null; inputs: string | null }
+  scenario?: {
+    target: string | null
+    inputs: string | null
+    observations: { id: string; source: string | null }[]
+  }
   jointChecks?: JointCheck[]
 }
 
@@ -64,9 +69,30 @@ export function inspectSlices(draft: SliceDraft) {
   }
 }
 
+// A proposed method cannot grant itself access to an observation.
+function availableObservations(scenario: SliceDraft['scenario']) {
+  if (!scenario?.target || !scenario.inputs) return
+  const sources = new Map<string, string | null>()
+  for (const { id, source } of scenario.observations) {
+    if (sources.has(id)) throw new Error(`Duplicate observation: ${id}`)
+    sources.set(id, source)
+  }
+  return sources
+}
+
 // Equal predictions cannot distinguish two rules. The planner still checks semantic differences.
-function distinguishes({ source, rule, method, expected, contrast, unresolved }: JointCheck) {
-  return source && rule && method && expected && contrast && contrast.expected !== expected && !unresolved.length
+function distinguishes(check: JointCheck, sources: ReadonlyMap<string, string | null>) {
+  const { source, rule, method, expected, contrast, unresolved, observes } = check
+  return (
+    source &&
+    rule &&
+    method &&
+    expected &&
+    contrast &&
+    contrast.expected !== expected &&
+    !unresolved.length &&
+    observes.every((id) => sources.get(id))
+  )
 }
 
 // Project the run's references before considering whether its checks are good enough.
@@ -96,6 +122,7 @@ function inspectJoint(criteria: ReadonlySet<string>, draft: SliceDraft) {
     throw new Error('Use joint or viaChecks with optional ambiguousJoint, or scenario and jointChecks for a proposal')
   }
 
+  const sources = availableObservations(scenario)
   const coverage = { joint: [] as string[], ambiguousJoint: [] as string[], missingJoint: [] as string[] }
   const status = new Map<string, keyof typeof coverage>()
   for (const check of entries) {
@@ -105,7 +132,7 @@ function inspectJoint(criteria: ReadonlySet<string>, draft: SliceDraft) {
       status.set(criterion, 'joint')
     } else {
       if (status.has(criterion)) throw new Error(`Duplicate joint check: ${criterion}`)
-      const qualified = scenario?.target && scenario.inputs && distinguishes(check)
+      const qualified = sources && distinguishes(check, sources)
       status.set(criterion, qualified ? 'joint' : 'missingJoint')
     }
   }
@@ -117,7 +144,9 @@ function inspectJoint(criteria: ReadonlySet<string>, draft: SliceDraft) {
     }
   }
   for (const criterion of criteria) coverage[status.get(criterion) ?? 'missingJoint'].push(criterion)
-  return { jointBasis: jointChecks ? 'proposed' : 'declared', ...coverage }
+  if (!jointChecks) return { jointBasis: 'declared', ...coverage }
+  // Carry the setup alongside its qualification, even when some checks are incomplete.
+  return { jointBasis: 'proposed', scenario, ...coverage }
 }
 
 // Keep walking after the first cycle: every reference must resolve, even in a disconnected component.

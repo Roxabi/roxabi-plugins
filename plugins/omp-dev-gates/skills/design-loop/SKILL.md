@@ -85,20 +85,22 @@ Call `inspect_slices` for each candidate and revision. Pass every active parent 
 
 **Your proposal → build one portable case.** Send `scenario` and `jointChecks` instead of `joint`. `scenario.target` names the integrated surface. `scenario.inputs` gives the reproducible setup: include the actual fixture rows, settings and boundaries or a stable reference a new session can resolve. A local fixture name alone isn't a reference.
 
+**Establish what is visible before choosing methods.** In `scenario.observations` list each observable as `{id, source}`. Cite the brief, interface or inspected fact that guarantees access on the shared run. A promised output is visible by contract. A proposed method, a separate slice test or a requirement about internal behavior does not grant access to logs, code or decisions. For an unconfirmed observation use `source: null`, not a description of where you hope to find it.
+
 Give `jointChecks` one row per criterion, grouping all its checks:
 
 - `criterion` — parent ID. `source` — exact clause. `rule` — derive the result from the source inputs and contributing slices.
-- `method` — what to observe and where. `expected` — the independent prediction, including per-item values and exclusions. Never derive it from the output under test.
+- `method` — what to observe and where. `observes` — IDs of **all** observations this method needs, including unconfirmed ones. `expected` — the independent prediction, including per-item values and exclusions. Never derive it from the output under test.
 - `contrast` — a plausible wrong `rule` and its `expected` observation on **the same inputs**, in the same format. Check that the method can tell the two outcomes apart. Different wording is not a difference in behavior.
-- `unresolved` — what changes the prediction on **these inputs** or prevents this method from distinguishing the rules. Use `[]` when neither applies. Set unavailable fields to `null`. Record setup details to verify before execution separately. A possible different dataset or implementation is not a gap in this prediction.
+- `unresolved` — what changes the prediction on these inputs or prevents this method from distinguishing the rules, including missing access. Use `[]` when neither applies. Set unavailable fields to `null`. Test the agreed surface, not every hypothetical implementation. A fixture is test input, not a tracker claim: it need not also appear in an issue. Prefer a contrast based on known inputs over one that requires guessing a missing value.
 
-Keep the supplied data fixed. For a classification, if an incidental property predicts the same output, add an observation of the decision on that run. For example, if the only credit note is also the only negative amount, check the selection predicate used for that row: document type versus a sign test. The ID list alone cannot distinguish them. If no distinguishing observation is possible, record the gap. Test duplicate output by counting occurrences per expected ID; it needs no duplicate input.
+Keep the supplied data fixed. If the only credit note is also the only negative amount, type and sign filters produce identical IDs. A CSV cannot tell you why a row was excluded. A method that also reads the decision needs `observes: ["csv", "decision"]`. Without an explicit guarantee of that trace, use `{"id":"decision","source":null}` and keep the classification **incomplete**, even when both reasons can be predicted. Reassess it if the trace becomes available. Checks that need only the CSV, such as counting occurrences per ID, remain independent.
 
 For grouped results, source **both** membership and the value to report. “Weekly summary using amounts” does not say whether to sum, average or do something else. Even with a known calendar, set `rule: null`, `expected: null` and `unresolved: ["which measure"]` if the calculation is missing. Once both rules are known, use multiple items in one group and items across a boundary. Check the exact groups and their respective results; a single grand total must fail.
 
 **Return the inspected case in full on every revision**, including a tracker-only refresh. Use `jointBasis: proposed`. A fresh reader must be able to reproduce the predictions from this answer alone. Keep the case compact by stating inputs once, not by referring to earlier drafts:
 
-1. Target and inputs from `scenario`, including the data needed to recompute the expectations.
+1. **Copy the returned `scenario.inputs` verbatim in a text block**, even in a short comparison with no proposed changes. This is the only copy of the test data the next reader receives. Never substitute “unchanged” or a previous table. Give the returned target and observation sources, separating guaranteed from unconfirmed access.
 2. Copy the returned lists explicitly: **Fully planned — `joint: […]` · Incomplete — `missingJoint: […]`**.
 3. Under the corresponding list give each check ID → criterion ID · method · expected observation · contrasting outcome. Keep multiple checks for the same criterion. For partial checks name the open facts. Recheck if the rows or qualifications change. A prediction is neither an observed result nor a reason for a tracker edit.
 

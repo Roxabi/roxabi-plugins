@@ -65,22 +65,23 @@ You get one draft for review: an outcome map, proposed issues only for the activ
   ],
   "scenario": {
     "target": "Staging CSV",
-    "inputs": "April invoices. Ledger (date, cents): A Apr 1 10, B Apr 30 20, C May 1 40."
+    "inputs": "April invoices. Ledger (date, cents): A Apr 1 10, B Apr 30 20, C May 1 40.",
+    "observations": [{ "id": "csv", "source": "Export contract: CSV with invoice IDs, amounts and a final total" }]
   },
   "jointChecks": [
     {
       "criterion": "dates", "source": "Brief: filter by invoice date", "rule": "Keep in-range invoices",
-      "method": "Read the ID column", "expected": "A and B only",
+      "method": "Read the ID column", "observes": ["csv"], "expected": "A and B only",
       "contrast": { "rule": "Exclude the last day", "expected": "A only" }, "unresolved": []
     },
     {
       "criterion": "amounts", "source": "Brief: preserve each amount", "rule": "Match by invoice ID",
-      "method": "Compare each row to the ledger", "expected": "A: 10, B: 20 cents",
+      "method": "Compare each row to the ledger", "observes": ["csv"], "expected": "A: 10, B: 20 cents",
       "contrast": { "rule": "Swap the amounts", "expected": "A: 20, B: 10 cents" }, "unresolved": []
     },
     {
       "criterion": "summary", "source": "Brief: sum the selected amounts", "rule": "Add the included cents",
-      "method": "Read the final total", "expected": "30 cents",
+      "method": "Read the final total", "observes": ["csv"], "expected": "30 cents",
       "contrast": { "rule": "Sum the entire ledger", "expected": "70 cents" }, "unresolved": []
     }
   ]
@@ -89,11 +90,13 @@ You get one draft for review: an outcome map, proposed issues only for the activ
 
 The initial set is `filter` and `values`. Remove the date coverage from the slice and `dates` is uncovered. Make `filter` depend on `total` and the tool returns a cycle even though `values` has no blockers.
 
-If the brief only says “summary”, the calculation is unknown. Use `null` for the missing rule, expectation and contrast and list the open question in `unresolved`. The criterion stays in `missingJoint` even if a conditional example gives a number. Missing setup, a missing method or identical predictions also prevent qualification. `jointBasis: proposed` checks recorded gaps and literal equality. The planner still has to check the sources and catch equivalent predictions expressed differently.
+If the brief only says “summary”, the calculation is unknown. Use `null` for the missing rule, expectation and contrast and list the open question in `unresolved`. The criterion stays in `missingJoint` even if a conditional example gives a number. Missing setup, a missing method or identical predictions also prevent qualification.
+
+A method can only rely on what the shared run makes visible. Each `observes` ID needs an entry in `scenario.observations` with a source that guarantees access. For example, the CSV shows which IDs were selected, not why a row was excluded. If a check also needs a decision trace, list both IDs and use `source: null` for the trace until access is established. Only checks that need it stay incomplete. The tool checks references and literal equality; the planner verifies the sources and whether predictions differ in meaning.
 
 ### Carry the plan into another session
 
-Paste the draft as written. Each revision includes the target, fixture data and check rows, even after a tracker refresh. For the example above, `inspect_slices` returns `joint: ["dates", "amounts", "summary"]`. Two checks for `summary` (the value and the position of the final row) can travel together under one criterion ID.
+Paste the draft as written. `inspect_slices` returns the proposed `scenario` alongside its coverage, even when incomplete. Each revision carries the same input block, target, observation sources and check rows, including after a tracker refresh. The example above gives `joint: ["dates", "amounts", "summary"]`. Two checks for `summary` (the value and the position of the final row) can travel together under one criterion ID.
 
 To audit what the draft claims, replace `scenario` and `jointChecks` with one of these inputs:
 

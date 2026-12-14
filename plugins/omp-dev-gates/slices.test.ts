@@ -84,6 +84,12 @@ describe('inspect_slices', () => {
     target: 'Invoice selection and weekly summary',
     inputs:
       'Sunday invoices of 100 and 50 cents, Monday invoice of 20 cents, an invoice outside the selected period, and an unsent draft with no scheduled delivery',
+    observations: [
+      { id: 'weekly-totals', source: 'The summary exposes totals by week' },
+      { id: 'selected-ids', source: 'The selection exposes invoice IDs' },
+      { id: 'line-amounts', source: 'The draft exposes selected line amounts' },
+      { id: 'delivery-state', source: 'The draft exposes its state and delivery schedule' },
+    ],
   }
   const weekly = {
     criterion: 'summary',
@@ -91,6 +97,7 @@ describe('inspect_slices', () => {
     rule: 'Add selected amounts by Monday week, including two Sunday sales and one on Monday',
     expected: 'Sunday: 150 cents; Monday: 20 cents',
     method: 'Compare the weekly totals against independently calculated sums',
+    observes: ['weekly-totals'],
     contrast: { rule: 'Combine all selected amounts into one week', expected: 'Sunday: 170 cents; Monday: 0 cents' },
     unresolved: [],
   }
@@ -136,6 +143,8 @@ describe('inspect_slices', () => {
     })
     await expect(proposed({ ...weekly, method: undefined })).rejects.toThrow()
     await expect(proposed({ ...weekly, contrast: undefined })).rejects.toThrow()
+    await expect(proposed({ ...weekly, observes: undefined })).rejects.toThrow()
+    await expect(proposed({ ...weekly, observes: [] })).rejects.toThrow()
     await expect(proposed({ ...weekly, unresolved: undefined })).rejects.toThrow()
   })
 
@@ -146,6 +155,13 @@ describe('inspect_slices', () => {
       /(?=.*joint\b)(?=.*jointChecks)/i,
     )
     await expect(inspect({ ...plan, joint: ['summary'], scenario })).rejects.toThrow()
+    await expect(
+      inspect({
+        ...plan,
+        scenario: { ...scenario, observations: [...scenario.observations, scenario.observations[0]] },
+        jointChecks: [weekly],
+      }),
+    ).rejects.toThrow(/duplicate.*observation/i)
     await expect(inspect(plan)).rejects.toThrow(/joint:\s*\[\]/)
   })
 
@@ -156,6 +172,9 @@ describe('inspect_slices', () => {
       const incomplete = { ...scenario, [field]: null }
       expect(await inspect({ ...plan, scenario: incomplete, jointChecks: [weekly] })).toMatchObject(gap)
     }
+    await expect(
+      inspect({ ...plan, scenario: { ...scenario, observations: undefined }, jointChecks: [weekly] }),
+    ).rejects.toThrow()
     expect(await proposed(weekly)).toMatchObject({ joint: ['summary'], missingJoint: [] })
   })
 
@@ -168,6 +187,10 @@ describe('inspect_slices', () => {
     const originalScenario = {
       target: 'Invoice selection and draft retention',
       inputs: 'Sale A +100 cents, credit note B -50 cents, and an unsent, unscheduled draft',
+      observations: [
+        { id: 'selected-ids', source: 'The selection exposes invoice IDs' },
+        { id: 'delivery-state', source: 'The draft exposes its state and delivery schedule' },
+      ],
     }
     const selection = {
       criterion: 'selection',
@@ -175,6 +198,7 @@ describe('inspect_slices', () => {
       rule: 'Select documents whose type is sale',
       expected: 'A',
       method: 'Compare selected IDs to the independently classified documents',
+      observes: ['selected-ids'],
       contrast: { rule: 'Select documents with a positive amount', expected: 'A' },
       unresolved: [],
     }
@@ -184,6 +208,7 @@ describe('inspect_slices', () => {
       rule: 'Retain the draft without scheduling or sending',
       expected: 'The draft remains unsent and unscheduled',
       method: 'Inspect the draft state and delivery schedule',
+      observes: ['delivery-state'],
       contrast: { rule: 'Schedule the draft for sending', expected: 'The draft is scheduled' },
       unresolved: [],
     }
@@ -202,6 +227,42 @@ describe('inspect_slices', () => {
       ambiguousJoint: [],
       missingJoint: ['selection'],
     })
+
+    const traceCheck = {
+      ...selection,
+      expected: 'A selected because it is a sale',
+      method: 'Compare selected IDs and predicate trace to the independently classified documents',
+      observes: ['selected-ids', 'predicate-trace'],
+      contrast: {
+        rule: 'Select documents with a positive amount',
+        expected: 'A selected because its amount is positive',
+      },
+    }
+    const traceGap = { jointBasis: 'proposed', joint: ['retention'], ambiguousJoint: [], missingJoint: ['selection'] }
+    expect(
+      await inspect({ criteria, slices, scenario: originalScenario, jointChecks: [traceCheck, retention] }),
+    ).toMatchObject(traceGap)
+    const traceUnknown = {
+      ...originalScenario,
+      observations: [...originalScenario.observations, { id: 'predicate-trace', source: null }],
+    }
+    const partial = (await inspect({
+      criteria,
+      slices,
+      scenario: traceUnknown,
+      jointChecks: [traceCheck, retention],
+    })) as { scenario: typeof traceUnknown }
+    expect(partial).toMatchObject(traceGap)
+    const traceAvailable = {
+      ...partial.scenario,
+      observations: [
+        ...originalScenario.observations,
+        { id: 'predicate-trace', source: 'The selection exposes the predicate used for each selected invoice' },
+      ],
+    }
+    expect(
+      await inspect({ criteria, slices, scenario: traceAvailable, jointChecks: [traceCheck, retention] }),
+    ).toMatchObject({ jointBasis: 'proposed', joint: criteria, ambiguousJoint: [], missingJoint: [] })
 
     const distinguishingScenario = {
       ...originalScenario,
@@ -237,6 +298,7 @@ describe('inspect_slices', () => {
       rule: 'Select invoices in the requested period',
       expected: 'An invoice outside the period is excluded',
       method: 'Compare selected IDs to the requested date range',
+      observes: ['selected-ids'],
       contrast: { rule: 'Include invoices outside the period', expected: 'The outside invoice is included' },
     }
     const amount = {
@@ -246,6 +308,7 @@ describe('inspect_slices', () => {
       rule: 'Preserve each selected amount',
       expected: 'A line of 100 cents remains 100 cents',
       method: 'Compare each selected line to its original amount',
+      observes: ['line-amounts'],
       contrast: { rule: 'Change the line amount', expected: 'The 100-cent line becomes 101 cents' },
     }
     const conditional = { ...weekly, unresolved: ['Which measure?'] }
@@ -295,6 +358,7 @@ describe('inspect_slices', () => {
       rule: 'Retain the draft without scheduling or sending',
       expected: 'The draft remains unsent and unscheduled',
       method: 'Inspect the draft state and delivery schedule',
+      observes: ['delivery-state'],
       contrast: { rule: 'Schedule the draft for sending', expected: 'The draft is scheduled' },
     }
     expect(
