@@ -53,7 +53,8 @@ export function coordinate(key: ProposalKey, sessionId: string) {
 }
 
 export async function showInbox(ctx: ExtensionContext, pr?: number) {
-  if (!ctx.hasUI || !ctx.ui.formDialog) throw new Error('Open the inbox in an interactive session')
+  if (!ctx.hasUI || (ctx.mode !== 'tui' && !ctx.ui.formDialog))
+    throw new Error('Open the inbox in an interactive session')
   const all = inbox()
   const items = pr === undefined ? all : all.filter((item) => item.pr === pr)
   if (pr !== undefined && items.length > 1) {

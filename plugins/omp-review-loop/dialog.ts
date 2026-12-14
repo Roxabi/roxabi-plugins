@@ -20,9 +20,12 @@ export type Proposal = {
 
 type Action = 'confirm' | 'keep' | 'stop'
 
-function escapeHtml(value: string | number): string {
-  return String(value)
-    .replace(/\p{Cc}/gu, ' ')
+function plain(value: string) {
+  return value.replace(/[\p{Cc}\u2028\u2029]/gu, ' ')
+}
+
+function escapeHtml(value: string) {
+  return plain(value)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -57,8 +60,10 @@ function identity(p: Proposal) {
   return `PR #${p.pr}${p.decisionId === undefined ? '' : ` · Décision ${p.decisionId}`}`
 }
 
-function line(label: string, value: string) {
-  return `<strong>${label}</strong> ${escapeHtml(value)}`
+type Row = string | [label: string, value: string]
+
+function text(rows: Row[]) {
+  return rows.map((row) => plain(typeof row === 'string' ? row : row.join(' '))).join('\n')
 }
 
 // A legacy excerpt is for locating the request, never for authorizing it.
@@ -74,43 +79,38 @@ function hasCard(d: StoredDecision): d is Decision {
   return 'brief' in d && !!d.brief.recommendation && !!d.brief.tradeoff && !!d.brief.severity
 }
 
-function summary(p: Proposal) {
+function summary(p: Proposal, inspected = false) {
   const d = p.decision
   const brief = 'brief' in d ? d.brief : undefined
   const problem = 'impact' in d ? d.impact.before : (p.findings?.[0]?.mechanism ?? d.assumption)
   const goal = brief?.goal ?? p.findings?.[0]?.surface ?? p.stream ?? d.invariant
   const checkout = p.tree?.split('/').at(-1)
-  const label = checkout ? ` · ${escapeHtml(excerpt(checkout, 38))}` : ''
-  const title = `<strong>${escapeHtml(excerpt(goal, 80))}</strong><br>${identity(p)}${label}`
+  const label = checkout ? ` · ${excerpt(checkout, 38)}` : ''
   const why = `${reason(p)} · ${p.blocks} blocages, seuil ${p.limit}`
   const facts = `Gravité : ${grades[brief?.severity ?? 'unknown']} · Probabilité : ${grades[brief?.likelihood ?? 'unknown']} · Cause : ${causes[brief?.cause ?? 'unknown']}`
-  const lines = [title, '', line('Problème :', excerpt(problem, 120))]
-  if (brief) lines.push(line('Risque :', excerpt(brief.risk, 100)))
-  lines.push(facts, '')
+  const owner = !changesMandate(d) && p.authority === 'coordinator' ? 'Orchestrateur habilité' : 'Opérateur'
+  const lines: Row[] = [`${identity(p)} · ${owner}${label}`, excerpt(goal, 80), ['Problème :', excerpt(problem, 120)]]
+  if (brief) lines.push(['Risque :', excerpt(brief.risk, 100)])
+  lines.push(facts)
   if (hasCard(d)) {
     lines.push(
-      line('Recommandation :', d.brief.recommendation),
-      line('Contrepartie :', d.brief.tradeoff),
-      line('Niveau :', d.brief.level),
+      ['Recommandation :', d.brief.recommendation],
+      ['Contrepartie :', d.brief.tradeoff],
+      ['Niveau :', d.brief.level],
     )
   } else {
-    lines.push(
-      line('Proposition initiale :', excerpt(d.plan, 140)),
-      'Ancien format : consultez le dossier complet pour décider.',
-    )
+    lines.push(['Proposition initiale :', excerpt(d.plan, 140)])
+    if (!inspected) lines.push('Ancien format : consultez le dossier complet pour décider.')
   }
-  lines.push('', `<strong>${why}</strong> · Sans fusion`)
-  return lines.join('<br>')
+  lines.push(`${why} · Sans fusion`)
+  return lines
 }
 
 function dossier(p: Proposal, now: number) {
   const d = p.decision
-  const rows = [
-    `<strong>${identity(p)} · Dossier complet</strong>`,
-    `${reason(p)} · ${p.blocks} blocages, seuil ${p.limit}`,
-  ]
+  const rows: Row[] = [`${identity(p)} · Dossier complet`, `${reason(p)} · ${p.blocks} blocages, seuil ${p.limit}`]
   const add = (label: string, value?: string) => {
-    if (value) rows.push(line(`${label} :`, value))
+    if (value) rows.push([`${label} :`, value])
   }
   if ('brief' in d) {
     const b = d.brief
@@ -149,21 +149,21 @@ function dossier(p: Proposal, now: number) {
   if (p.review !== undefined) add('Revue', String(p.review))
   if (p.at !== undefined) add('En attente depuis', `${Math.max(0, Math.floor((now - p.at) / 60_000))} min`)
   rows.push(`${identity(p)} · Cette décision ne valide ni ne fusionne la PR.`)
-  return rows.join('<br>')
+  return rows
 }
 
-function actions(change: boolean, name: string) {
-  const option = (value: string, label: string) =>
-    `<label><input type="radio" name="${name}" value="${value}"> ${label}</label>`
-  return {
-    pending: option('pending', 'Laisser en attente'),
-    details: option('details', 'Voir le dossier complet et décider'),
-    decide: [
-      option('confirm', change ? 'Accepter ce changement de mandat' : 'Autoriser une correction de plus'),
-      change ? option('keep', 'Garder les exigences initiales et revoir le plan') : '',
-      option('stop', 'Arrêter sans approuver'),
-    ].join('\n'),
+type Option = [Action | 'pending' | 'details', string]
+
+function options(p: Proposal, canDecide: boolean, details: boolean) {
+  const choices: Option[] = [['pending', 'Laisser en attente']]
+  if (canDecide) {
+    const change = changesMandate(p.decision)
+    choices.push(['confirm', change ? 'Accepter ce changement de mandat' : 'Autoriser une correction de plus'])
+    if (change) choices.push(['keep', 'Garder les exigences initiales et revoir le plan'])
+    choices.push(['stop', 'Arrêter sans approuver'])
   }
+  if (details) choices.push(['details', 'Voir le dossier complet et décider'])
+  return choices
 }
 
 function answer(value: unknown, p: Proposal): Action | undefined {
@@ -171,10 +171,50 @@ function answer(value: unknown, p: Proposal): Action | undefined {
   return undefined
 }
 
-// A guest sees just the text block immediately before a choice. Keep the entire
-// short question there, not in a section title or in separate, host-only blocks.
-function section(question: string, options: string) {
-  return `<fieldset><p>${question}</p>\n${options}</fieldset>`
+function section(rows: Row[], name: string, choices: Option[]) {
+  const question = rows.map((row, i) => {
+    if (typeof row !== 'string') return `<strong>${escapeHtml(row[0])}</strong> ${escapeHtml(row[1])}`
+    return i < 2 || i === rows.length - 1 ? `<strong>${escapeHtml(row)}</strong>` : escapeHtml(row)
+  })
+  const radios = choices.map(
+    ([key, label]) => `<label><input type="radio" name="${name}" value="${key}"> ${label}</label>`,
+  )
+  return `<fieldset><p>${question.join('<br>')}</p>\n${radios.join('\n')}</fieldset>`
+}
+
+function card(p: Proposal, collision: boolean, inspected = false) {
+  const rows = summary(p, inspected)
+  if (collision) {
+    if (inspected && p.tree) rows.push(['Arbre :', p.tree])
+    else rows.push('Numéro de PR partagé : vérifiez le dossier et le dépôt.')
+  }
+  return rows
+}
+
+// A mirrored HTML form flattens the caption into a clipped one-line title.
+// A native selector keeps the following lines as wrapping details on both terminals.
+async function terminal(ui: ExtensionContext['ui'], p: Proposal, collision: boolean, signal?: AbortSignal) {
+  let inspected = false
+  while (!signal?.aborted) {
+    const choices = options(p, inspected || (hasCard(p.decision) && !collision), true)
+    const selected = await ui.select(
+      text(card(p, collision, inspected)),
+      choices.map(([, label]) => label),
+      { signal },
+    )
+    if (signal?.aborted || selected === undefined) return 'cancel'
+    const key = choices.find(([, label]) => label === selected)?.[0]
+    if (key !== 'details') return answer(key, p)
+    const original = text(dossier(p, Date.now()))
+    const copy = await ui.editor(`${identity(p)} · Dossier · Soumettre tel quel pour revenir`, original, { signal })
+    if (copy === undefined || signal?.aborted) return 'cancel'
+    if (copy !== original) {
+      ui.notify('Dossier modifié : aucune décision enregistrée pour cette demande.', 'warning')
+      return undefined
+    }
+    inspected = true
+  }
+  return 'cancel'
 }
 
 async function ask(
@@ -184,19 +224,23 @@ async function ask(
   signal?: AbortSignal,
 ): Promise<Array<Action | undefined>> {
   const answers = new Array<Action | undefined>(proposals.length).fill(undefined)
-  if (!proposals.length || !ctx.hasUI || !ctx.ui.formDialog || signal?.aborted) return answers
+  if (!proposals.length || !ctx.hasUI || signal?.aborted) return answers
   const counts = new Map<number, number>()
   for (const p of proposals) counts.set(p.pr, (counts.get(p.pr) ?? 0) + 1)
-  const direct = proposals.map((p) => hasCard(p.decision) && counts.get(p.pr) === 1)
-  const cards = proposals.map((p, i) => {
-    const controls = actions(changesMandate(p.decision), fields[i])
-    const context = counts.get(p.pr) === 1 ? '' : '<br>Numéro de PR partagé : vérifiez le dossier et le dépôt.'
-    return section(
-      summary(p) + context,
-      [controls.pending, direct[i] ? controls.decide : '', controls.details].join('\n'),
-    )
-  })
+  const collision = (p: Proposal) => counts.get(p.pr) !== 1
   try {
+    if (ctx.mode === 'tui') {
+      for (const [i, p] of proposals.entries()) {
+        const selected = await terminal(ctx.ui, p, collision(p), signal)
+        if (signal?.aborted) return answers.fill(undefined)
+        if (selected === 'cancel') break
+        answers[i] = selected
+      }
+      return answers
+    }
+    if (!ctx.ui.formDialog) return answers
+    const direct = proposals.map((p) => hasCard(p.decision) && !collision(p))
+    const cards = proposals.map((p, i) => section(card(p, collision(p)), fields[i], options(p, direct[i], true)))
     const result = await ctx.ui.formDialog(`<form>${cards.join('\n')}</form>`, { signal })
     if (signal?.aborted || !result || result.timedOut || !result.data) return answers
     const requested: number[] = []
@@ -209,8 +253,7 @@ async function ask(
     const now = Date.now()
     const pages = requested.map((i) => {
       const p = proposals[i]
-      const controls = actions(changesMandate(p.decision), `detail${i}`)
-      return section(dossier(p, now), `${controls.pending}\n${controls.decide}`)
+      return section(dossier(p, now), `detail${i}`, options(p, true, false))
     })
     const detail = await ctx.ui.formDialog(`<form>${pages.join('\n')}</form>`, { signal })
     if (signal?.aborted) return answers.fill(undefined)
