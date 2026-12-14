@@ -29,6 +29,11 @@ export type Decision = {
   assumption: string
   choice: 'redesign' | 'remove' | 'split'
   plan: string
+  designReview?: {
+    likelihood: 'low' | 'medium' | 'high' | 'unknown'
+    basis: string
+    failedApproach: string
+  }
   brief: {
     goal: string
     risk: string

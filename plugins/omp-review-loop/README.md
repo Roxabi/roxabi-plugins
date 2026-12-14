@@ -12,7 +12,7 @@ Open the reviewed Git worktree in OMP. The main agent uses the `review_loop` too
 | --- | --- |
 | `reviewing` | Review the pinned local commit. The owner submits one consolidated verdict after all required axes return. |
 | `comparing` | The refusal is already durable. On error, fix the model availability or response issue, then use `retry` with the same review ID. |
-| `diagnosis` | On recurrence or reaching the tier limit, the owner names the invariant and faulty assumption, then proposes a redesign, removal or split. |
+| `diagnosis` | The owner steps back from the failing patch and proposes a redesign, removal or split. This does not by itself require a human decision. |
 | `operator` | The proposal is in the inbox. The affected checkout stays read-only. The tool returns without a modal, so independent work can continue. |
 | `correction` | The owner corrects within the mandate, verifies and dispatches the delta review. Declare any change to scope, criteria or accepted risk before editing, even below the limit. |
 | `approved` or `stopped` | No automatic publication, delivery or further review. |
@@ -23,7 +23,7 @@ Open `/review-loop inbox` in any interactive main session, or `/review-loop inbo
 
 The card shows the objective, recommendation, tradeoff, problem, harm, severity and likelihood, cause status and who can decide. A repeatable test is not a frequency estimate. Older records show the intended outcome or, if absent, the original plan. Nothing is rewritten. Select **Voir le dossier complet et décider** for the proposal, evidence, criteria, checks and worktree. Older requests and duplicate PR numbers require this step before any answer.
 
-In Tern click a button. In a terminal use Tab or Left/Right to choose, Enter to submit, Up/Down or Page Up/Page Down to scroll. The first choice leaves the proposal pending. Escape leaves this and later requests pending; earlier explicit choices still count. No keyword is needed. A stale answer cannot act on a replacement proposal.
+In Tern the short card opens in a centered modal with clickable choices. The complete dossier opens as a scrollable page. If PR numbers collide, the card shows the full worktree path before you open the dossier. In a terminal use Tab or Left/Right to choose, Enter to submit, Up/Down or Page Up/Page Down to scroll. The first choice leaves the proposal pending. Escape leaves this and later requests pending; earlier explicit choices still count. A stale answer cannot act on a replacement proposal.
 
 **Demander une révision avec un commentaire** returns the plan to its owner without authorizing the correction. Submit up to 600 characters of feedback, without sensitive data. Cancelling or submitting an empty or overlong comment leaves the decision pending. The owner reads the comment in `status` and redesigns within the original mandate. Existing review limits still apply. The comment is stored with the operator response in the local journal.
 
@@ -45,7 +45,9 @@ While held, the hook admits inspection, waiting and the owner's checkpoint. Only
 
 Use one stable workstream across worktrees of the same clone. Pass the predecessor PR as `from` when replacing or splitting. A new PR has a fresh tier budget but inherits the workstream’s evidence. Only refusals consume the PR budget: S one, M two, L three. Approval never resets it. A merge whose first parent was approved on this PR and whose findings do not recur is classified as an integration, not a recurrence. This does not reset the budget either.
 
-The first `begin` freezes the PR budget. `strict` (default, including earlier journals) permits one design-led correction and verification at the limit. When the manual mandate explicitly allows it, `bounded` permits one more technical correction, delegated to the coordinator if dispatched. A further refusal always needs the operator. A change to the mandate always needs the operator regardless of budget. For the impact fields and classification see the [procedure](skills/review-loop/SKILL.md).
+**Step back before another fix.** On a recurrence or at the tier limit, the owner must explain why the current approach fails and assess how likely a design flaw is. The assessment distinguishes a local mistake from a structural problem, such as two modules owning the same state. It names evidence or a way to resolve uncertainty. This is separate from the likelihood of harm to users. Repeating a failed plan for a matched blocker does not unlock edits. The owner identifies where the invariant belongs, corrects there and verifies a regression case with the affected callers. The dossier shows the reasoning when arbitration is needed.
+
+The first `begin` freezes the PR budget. `strict` (default, including earlier journals) permits one design-led correction and verification at the limit. For new manual PRs, use `bounded` when the explicit mandate and repository both allow it. It permits one more technical correction after a fresh diagnosis, delegated to the original coordinator if dispatched. A further refusal always needs the operator. A change to the mandate always needs the operator regardless of budget. For the impact fields and classification see the [procedure](skills/review-loop/SKILL.md).
 
 Matching uses one specific operation, invariant or causal mechanism. Exact normalized fields match locally. For remaining findings, the extension sends compact cards and PR/commit references to the session's configured model, not the full review or chat. This consumes model resources. A match must cite actual earlier and current findings. Invalid output leaves corrections held. Model judgments can be wrong: inspect the cited pair before choosing a design. The operator can stop a mistaken or abandoned review.
 

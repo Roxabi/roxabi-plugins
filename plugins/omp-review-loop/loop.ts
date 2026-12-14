@@ -36,6 +36,7 @@ type Review = Candidate & {
   rejected?: { id: number; decision: StoredDecision }
   guarded: boolean
   blocks: number
+  correctionPlans: string[]
 }
 
 const limit = { S: 1, M: 2, L: 3 }
@@ -79,6 +80,7 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       findings: [],
       guarded: false,
       blocks: 0,
+      correctionPlans: [],
     })
     return
   }
@@ -129,12 +131,34 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       r.guarded = true
       break
   }
+  if (
+    (event.kind === 'decision' ||
+      (event.kind === 'operator' && event.action === 'confirm') ||
+      event.kind === 'coordinator') &&
+    r.decision &&
+    phase(r) === 'correction'
+  )
+    r.correctionPlans.push(r.decision.plan)
 }
 
 const text = (value: unknown, max = 600): value is string =>
   typeof value === 'string' && value.trim().length > 0 && value.length <= max
+const normalized = (value: string) => value.trim().replace(/\s+/g, ' ').toLowerCase()
 
-function validateDecision(d: Decision) {
+function validateDecision(d: Decision, requiresDesignReview: boolean) {
+  const assessment = d.designReview
+  if (
+    (requiresDesignReview && !assessment) ||
+    (assessment !== undefined &&
+      (!assessment ||
+        !['low', 'medium', 'high', 'unknown'].includes(assessment.likelihood) ||
+        !text(assessment.basis) ||
+        !text(assessment.failedApproach) ||
+        normalized(assessment.basis) === normalized(assessment.failedApproach)))
+  )
+    throw new Error(
+      'Assess the likelihood of an architectural flaw, its evidence or uncertainty, and the failed approach separately',
+    )
   if (
     ![d.invariant, d.assumption, d.plan].every((value) => text(value)) ||
     new Set([d.invariant, d.assumption, d.plan].map((s) => s.trim())).size !== 3
@@ -472,7 +496,7 @@ export class ReviewLoop {
       const r = this.current()
       if (!r || r.id !== action.review) throw new Error('Not the active review. Check review_loop status.')
       // A new mandate requires arbitration even on an otherwise routine first correction.
-      validateDecision(action.decision)
+      validateDecision(action.decision, !!r.matches?.length || r.blocks >= limit[r.tier])
       const change = changesMandate(action.decision)
       if (action.decision.impact.kind === 'integration' && (!r.integrationParent || r.matches?.length !== 0))
         throw new Error('Integration impact requires an approved integration parent and no recurrence matches')
@@ -484,6 +508,17 @@ export class ReviewLoop {
         throw new Error('No design decision for this active review')
       if ((r.operator === 'keep' || r.withdrawn !== undefined) && change)
         throw new Error('Design a correction within the original mandate')
+      if (
+        currentPhase === 'diagnosis' &&
+        r.matches?.some((match) =>
+          this.reviews
+            .get(match.review)
+            ?.correctionPlans.some((plan) => normalized(plan) === normalized(action.decision.plan)),
+        )
+      )
+        throw new Error(
+          'This correction plan already failed for a matched finding; propose a materially different plan',
+        )
       this.record(action)
       // Ownership follows this append, never a later proposal from a concurrent writer.
       return this.snapshot(r)
