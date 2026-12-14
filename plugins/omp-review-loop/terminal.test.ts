@@ -12,6 +12,7 @@ const options = [
   ['confirm', 'Accepter ce changement de mandat'],
   ['keep', 'Garder les exigences initiales et revoir le plan'],
   ['feedback', 'Demander une révision avec un commentaire'],
+  ['stop', 'Arrêter sans approuver'],
   ['details', 'Voir le dossier complet et décider', 'Dossier complet'],
 ] as const
 
@@ -27,7 +28,7 @@ const bindings: Record<string, string> = {
   'tui.select.pageDown': 'pageDown',
 }
 
-function mount(native: boolean, rows: Row[], view: 'card' | 'dossier' = 'card') {
+function mount(native: boolean, rows: Row[], view: 'card' | 'dossier' = 'card', title = 'Décision de revue') {
   const nativeMode = signal(native)
   vi.mocked(nativeRendering).mockImplementation(nativeMode)
   vi.mocked(nativeSupports).mockReturnValue(true)
@@ -49,7 +50,7 @@ function mount(native: boolean, rows: Row[], view: 'card' | 'dossier' = 'card') 
     },
   } as unknown as ExtensionContext['ui']
   const choices = view === 'card' ? options : [...options.slice(0, -1), ['back', 'Retour au résumé'] as const]
-  const choice = chooseInTerminal(ui, 'Décision de revue', rows, choices, view)
+  const choice = chooseInTerminal(ui, title, rows, choices, view)
   const key = (raw: string, extra: Partial<KeyEvent> = {}) =>
     node.handlers.onKey?.({ raw, kind: 'press', ...extra } as KeyEvent)
   const paint = () => {
@@ -133,6 +134,33 @@ describe('terminal review form', () => {
     expect(text).toContain('Revue : 8')
     dialog.key('left')
     expect(dialog.paint().join(' ')).toContain('› Retour au résumé')
+    dialog.key('enter')
+    await expect(dialog.choice).resolves.toBe('back')
+  })
+
+  it('keeps evidence and every mandate choice usable in a 40 × 12 ANSI split', async () => {
+    const dialog = mount(
+      false,
+      ['Dépôt A', ...Array(15).fill('Preuve'), 'Dernier critère'],
+      'dossier',
+      'PR #77 · Décision 12 · Dossier complet',
+    )
+    dialog.size.columns = 40
+    dialog.size.rows = 12
+    const screen = () => dialog.paint().join(' ').replace(/\s+/g, ' ')
+    expect(screen()).toContain('Dépôt A')
+    expect(screen()).toContain('Laisser en attente')
+    for (const [, label] of options.slice(1, -1)) {
+      dialog.key('tab')
+      expect(screen()).toContain(label)
+    }
+    dialog.key('tab')
+    expect(screen()).toContain('Retour au résumé')
+    for (let i = 0; i < 16; i++) {
+      dialog.key('pageDown')
+      dialog.paint()
+    }
+    expect(screen()).toContain('Dernier critère')
     dialog.key('enter')
     await expect(dialog.choice).resolves.toBe('back')
   })

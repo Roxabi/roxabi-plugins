@@ -70,7 +70,7 @@ function layout(
   offset: number,
 ) {
   const width = Math.max(1, columns)
-  const actions: string[] = []
+  let actions: string[] = []
   options.forEach(([, label], index) => {
     const parts = wrap(`${index === selected ? '›' : ' '} ${label}`, width)
     parts.forEach((part, partIndex) => {
@@ -82,7 +82,13 @@ function layout(
   })
   const heading = wrap(title, width)
   const hints = wrap('Tab / ← → : choisir · Entrée : valider · ↑ ↓ / Pg : défiler · Échap : fermer', width)
-  const bodyHeight = height - heading.length - hints.length - actions.length
+  const available = height - heading.length - hints.length
+  // In a short split, cycle through one full label at a time rather than
+  // letting the action list take the last scrollable line of evidence.
+  if (actions.length >= available) {
+    actions = wrap(`‹ ${selected + 1}/${options.length} › ${options[selected][1]}`, width)
+  }
+  const bodyHeight = available - actions.length
   if (columns < 20 || height < 5 || bodyHeight < 1) {
     return {
       lines: wrap('Fenêtre trop petite · Échap : fermer', width).slice(0, Math.max(0, height)),
