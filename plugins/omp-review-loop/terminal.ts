@@ -1,8 +1,10 @@
 import type { ExtensionContext } from '@oh-my-pi/pi-coding-agent'
-import type { KeyEvent } from '@oh-my-pi/pi-tui'
+import type { KeyEvent, PasteEvent, TextEdit } from '@oh-my-pi/pi-tui'
 import { jsx } from '@oh-my-pi/pi-tui/element'
 import { nativeRendering, nativeSupports } from '@oh-my-pi/pi-tui/host'
+import { UiNode } from '@oh-my-pi/pi-tui/node'
 import { onCleanup, signal as revisionSignal, structural } from '@oh-my-pi/pi-tui/reactive'
+import { widgetContext, widgetFor } from '@oh-my-pi/pi-tui/term/widgets'
 import type { Row } from './dialog.ts'
 
 type Scroll = { by: 'line-up' | 'line-down' | 'page-up' | 'page-down'; n: number }
@@ -14,11 +16,17 @@ function spans(row: Row) {
   return [{ t: row[0], s: 'strong' }, { t: ` ${row[1]}` }]
 }
 
-// Tern list lines are taller than terminal rows. Budget half the rows (below
-// OMP's narrow-pane expansion threshold), reserving more for wrapped buttons.
-function bodyLines({ columns, rows }: { columns: number; rows: number }) {
-  const reserve = columns < 52 ? 11 : columns < 75 ? 9 : 7
-  return Math.max(1, Math.floor(rows / 2) - reserve)
+// Tern scrolls the list itself only with a line cap. Two list lines take
+// about three terminal rows with margins. Reserve the title, note, hints
+// and buttons (each extra button row takes about two list lines).
+function evidenceLimit({ columns, rows }: { columns: number; rows: number }) {
+  const extraRows = columns < 52 ? 2 : columns < 75 ? 1 : 0
+  const space = Math.floor((2 * rows) / 3) - 11 - 2 * extraRows
+  // OMP can measure a wide sheet against the new, narrow pane before the
+  // resized list paints. Promotion to fullscreen then lasts until dismissal.
+  // Keep the list plus the dock below that threshold across width changes.
+  const floating = Math.floor((rows - 1) / 2) - 5 - extraRows
+  return Math.max(1, Math.min(space, floating))
 }
 
 // Conservative cell widths avoid depending on a separate native width shim.
@@ -68,6 +76,7 @@ function layout(
   options: readonly Choice[],
   selected: number,
   offset: number,
+  draft: string,
 ) {
   const width = Math.max(1, columns)
   let actions: string[] = []
@@ -82,7 +91,8 @@ function layout(
   })
   const heading = wrap(title, width)
   const hints = wrap('Tab / ← → : choisir · Entrée : valider · ↑ ↓ / Pg : défiler · Échap : fermer', width)
-  const available = height - heading.length - hints.length
+  const note = wrap(`Note facultative (600 max) : ${draft || '—'}`, width)[0]
+  const available = height - heading.length - hints.length - 1
   // In a short split, cycle through one full label at a time rather than
   // letting the action list take the last scrollable line of evidence.
   if (actions.length >= available) {
@@ -103,7 +113,7 @@ function layout(
   const visible = body.slice(position, position + bodyHeight)
   while (visible.length < bodyHeight) visible.push('')
   return {
-    lines: [...heading, ...visible, ...hints, ...actions],
+    lines: [...heading, ...visible, note, ...hints, ...actions],
     offset: position,
     maxOffset,
     bodyHeight,
@@ -116,12 +126,12 @@ export async function chooseInTerminal(
   title: string,
   rows: readonly Row[],
   options: readonly Choice[],
-  view: 'card' | 'dossier',
   signal?: AbortSignal,
-): Promise<string | undefined> {
+  draft = '',
+): Promise<{ key: string; feedback?: string } | undefined> {
   if (signal?.aborted || options.length === 0) return undefined
   try {
-    return await ui.custom<string | undefined>(
+    return await ui.custom<{ key: string; feedback?: string } | undefined>(
       (tui, _theme, keys, done) => {
         let selected = 0
         let selectionRevision = 0
@@ -135,18 +145,23 @@ export async function chooseInTerminal(
         let body: string[] = []
         let actionable = false
         let nativeWidth: number | undefined
+        let nativeHeight: number | undefined
         let closed = false
         let pasted = false
+        let armed = false
+        const line = revisionSignal({ text: draft, cursor: draft.length })
+        const ansiOptions: readonly Choice[] = [...options, ['note', draft ? 'Modifier la note…' : 'Ajouter une note…']]
         const revision = revisionSignal(0)
         const refresh = () => revision.update((value) => value + 1)
-        const finish = (value: string | undefined) => {
+        const finish = (key: string | undefined) => {
           if (closed || signal?.aborted) return
           closed = true
-          done(value)
+          const feedback = line.peek().text
+          done(key === undefined ? undefined : { key, ...(feedback ? { feedback } : {}) })
         }
         const ready = (native: boolean) => {
           const { columns, rows: height } = tui.size()
-          if (native) return nativeWidth === columns && columns >= 20 && height >= 5
+          if (native) return nativeWidth === columns && nativeHeight === height && columns >= 20 && height >= 5
           return paintedWidth === columns && paintedHeight === height && actionable
         }
         const moveScroll = (by: Scroll['by'], delta: number) => {
@@ -156,7 +171,9 @@ export async function chooseInTerminal(
         }
         const moveChoice = (step: number, native: boolean) => {
           pasted = false
-          selected = (selected + step + options.length) % options.length
+          const choices = native ? options : ansiOptions
+          selected = (selected + step + choices.length) % choices.length
+          armed = true
           selectionRevision++
           if (!native) actionable = false
           refresh()
@@ -169,29 +186,38 @@ export async function chooseInTerminal(
           }
           if (key.afterPaste) {
             pasted = true
+            armed = false
             return true
           }
           const native = nativeRendering()
+          if (native && selected >= options.length) {
+            selected = 0
+            armed = false
+          }
           if (!ready(native)) return true
           if (keys.matches(key, 'tui.select.confirm')) {
-            if (!pasted) finish(options[selected]?.[0])
-          } else if (keys.matches(key, 'tui.input.tab') || keys.matches(key, 'tui.editor.cursorRight')) {
+            if (!pasted && (!native || armed || selected === 0)) finish((native ? options : ansiOptions)[selected]?.[0])
+          } else if (keys.matches(key, 'tui.input.tab')) {
+            moveChoice(key.id === 'shift+tab' ? -1 : 1, native)
+          } else if (!native && keys.matches(key, 'tui.editor.cursorRight')) {
             moveChoice(1, native)
-          } else if (keys.matches(key, 'tui.editor.cursorLeft')) {
+          } else if (!native && keys.matches(key, 'tui.editor.cursorLeft')) {
             moveChoice(-1, native)
           } else if (keys.matches(key, 'tui.select.up')) moveScroll('line-up', -1)
           else if (keys.matches(key, 'tui.select.down')) moveScroll('line-down', 1)
           else if (keys.matches(key, 'tui.select.pageUp')) moveScroll('page-up', -Math.max(1, bodyHeight))
           else if (keys.matches(key, 'tui.select.pageDown')) moveScroll('page-down', Math.max(1, bodyHeight))
+          else if (native) return false
           return true
         }
-        const onPaste = () => {
+        const markPaste = () => {
           pasted = true
+          armed = false
           return true
         }
         const ansi = jsx('canvas', {
           onKey,
-          onPaste,
+          onPaste: markPaste,
           paint(columns: number) {
             revision()
             const { rows: height } = tui.size()
@@ -205,7 +231,7 @@ export async function chooseInTerminal(
                 return wrap('heading' in row ? `── ${row.heading} ──` : `${row[0]} ${row[1]}`, width)
               })
             }
-            const result = layout(columns, height, title, body, options, selected, offset)
+            const result = layout(columns, height, title, body, ansiOptions, selected, offset, line.peek().text)
             offset = result.offset
             maxOffset = result.maxOffset
             bodyHeight = result.bodyHeight
@@ -214,7 +240,6 @@ export async function chooseInTerminal(
           },
         })
         if (!nativeRendering()) return ansi
-        const card = view === 'card'
         const content = jsx(
           'col',
           {
@@ -256,18 +281,44 @@ export async function chooseInTerminal(
             ? jsx('button', props, key)
             : jsx('row', { ...props, children: [jsx('text', { text: props.text })] }, key)
         })
+        const note = new UiNode(
+          'input',
+          {
+            role: 'omp.operator.review.note',
+            prompt: '> ',
+            placeholder: 'Ajouter une note…',
+            max: { h: '2lines' },
+            sendable: false,
+            text: () => line().text,
+            cursor: () => line().cursor,
+            onEdit: (edit: TextEdit) => {
+              const current = line.peek()
+              if (edit.len !== current.text.length) return
+              line.set({
+                text: `${current.text.slice(0, edit.from)}${edit.text}${current.text.slice(edit.to)}`,
+                cursor: edit.cursor,
+              })
+              armed = false
+            },
+          },
+          'note',
+        )
+        // ui.custom focuses the overlay, not the input it draws. Route raw
+        // keys through the host's field editor, including selection and paste.
+        const editor = widgetFor(note)
+        const field = widgetContext([note], { focus: () => {}, pageRows: 1 })
         const dock = jsx(
           'col',
           {
             gap: 'sm',
             shrink: 0,
             children: [
+              jsx('text', { text: 'Note facultative (600 caractères max)', wrap: 'word' }, 'note-label'),
+              note,
               jsx(
                 'text',
                 {
-                  text: card
-                    ? 'Tab : choisir · Entrée : valider · Échap : laisser en attente'
-                    : '↑ ↓ : défiler · Tab : choisir · Entrée : valider · Échap : laisser en attente',
+                  text: '↑ ↓ : défiler · Tab : choisir · Entrée : valider · Échap : laisser en attente',
                   wrap: 'word',
                 },
                 'hints',
@@ -281,20 +332,28 @@ export async function chooseInTerminal(
         const viewport = structural(() => {
           const generation = viewportGeneration()
           let width: number | undefined
+          let height: number | undefined
           return jsx(
             'canvas',
             {
               hidden: true,
               paint(columns: number) {
                 if (generation !== viewportGeneration.peek()) return []
-                if (width !== undefined && width !== columns) {
+                const rows = tui.size().rows
+                if (width !== undefined && (width !== columns || height !== rows)) {
                   nativeWidth = undefined
+                  nativeHeight = undefined
                   viewportGeneration.set(generation + 1)
                 } else {
                   width = columns
+                  height = rows
                   nativeWidth = columns
+                  nativeHeight = rows
                   onCleanup(() => {
-                    if (generation === viewportGeneration.peek()) nativeWidth = undefined
+                    if (generation === viewportGeneration.peek()) {
+                      nativeWidth = undefined
+                      nativeHeight = undefined
+                    }
                   })
                 }
                 return []
@@ -303,17 +362,30 @@ export async function chooseInTerminal(
             `viewport-${generation}`,
           )
         })
-        // Only the evidence scrolls; the modal owns its title and actions.
-        const scroller = jsx('list', { max: () => ({ lines: bodyLines(tui.size()) }), children: [content] }, 'evidence')
-        const panel = jsx('col', { gap: 'md', children: [scroller, dock] }, view)
+        const scroller = jsx(
+          'list',
+          { max: () => ({ lines: evidenceLimit(tui.size()) }), children: [content] },
+          'evidence',
+        )
+        const panel = jsx('col', { gap: 'md', children: [scroller, dock] }, 'dossier')
         return jsx('overlay', {
           anchor: 'center',
-          size: card ? 'md' : 'lg',
+          size: 'lg',
           modal: true,
           head: title,
-          onKey,
-          onPaste,
-          children: () => (nativeRendering() ? [panel, viewport()] : [ansi]),
+          onKey: (key: KeyEvent) => onKey(key) || editor?.key?.(note, key, field) === true,
+          onPaste: (paste: PasteEvent) => {
+            markPaste()
+            if (!closed && !signal?.aborted && nativeRendering()) editor?.paste?.(note, paste, field)
+            return true
+          },
+          children: () => {
+            if (nativeRendering() && selected >= options.length) {
+              selected = 0
+              armed = false
+            }
+            return nativeRendering() ? [panel, viewport()] : [ansi]
+          },
         })
       },
       { overlay: true, fullscreen: true, signal },

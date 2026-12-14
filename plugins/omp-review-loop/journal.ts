@@ -47,6 +47,24 @@ export function* snapshots() {
   }
 }
 
+// Only an explicitly delegated session watches a journal. Check its append
+// cursor before replaying, without acquiring a write handle or running Git.
+export function observeJournal(path: string) {
+  const db = new Database(path, { readonly: true })
+  const last = db.query<{ id: number | null }, []>('SELECT MAX(id) AS id FROM entries')
+  const rows = db.query<Row, []>(selectEntries)
+  let cursor = 0
+  return {
+    changes() {
+      if (last.get()?.id === cursor) return
+      const entries = rows.all().map(decode)
+      cursor = entries.at(-1)?.id ?? 0
+      return entries
+    },
+    close: () => db.close(),
+  }
+}
+
 function connect(path: string): Journal {
   const db = new Database(path, { readwrite: true, create: false })
   try {

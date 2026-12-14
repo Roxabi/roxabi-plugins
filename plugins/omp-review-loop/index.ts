@@ -2,7 +2,8 @@ import { completeSimple } from '@oh-my-pi/pi-ai'
 import type { ExtensionAPI, ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import { compare } from './compare.ts'
 import { askOperator } from './dialog.ts'
-import { coordinate, delegated, dispatcherFingerprint, dispatcherInstance, inbox, showInbox } from './inbox.ts'
+import { coordinate, delegated, delegations, dispatcherFingerprint, dispatcherInstance, showInbox } from './inbox.ts'
+import type { PendingReview } from './loop.ts'
 import { continuations } from './resume.ts'
 import { decisionLimits } from './types.ts'
 import { reviewWorkspace } from './workspace.ts'
@@ -11,7 +12,7 @@ const reviewers = ['reviewer', 'security-reviewer', 'R-adversarial', 'R-security
 const inspection = ['read', 'find', 'grep', 'glob', 'web_search', 'wait', 'todo', 'ask']
 const tool = 'review_loop'
 const policy =
-  'Own PR reviews: review_loop status then begin BEFORE dispatch. For new manual PRs use bounded when both the explicit mandate and repository permit it; otherwise strict. Keep the stream across splits and replacements; one verdict per SHA. On recurrence or tier limit, assess design flaws and correct at the responsible layer within mandate. Declare scope, criteria and risk changes before edits. Check delegated before coordinate. Do not duplicate inbox decisions. See skill://review-loop.'
+  'Own PR reviews: review_loop status then begin BEFORE dispatch. Use bounded when the explicit manual mandate and repository permit it; otherwise strict. Keep the stream across splits and replacements; one verdict per SHA. Exclude risks requiring hypothetical future development: no blocker, hardening or escalation. On recurrence or tier limit assess design flaws. Necessary structural fixes within mandate stay technical. Declare actual mandate changes before edits. On explicit request use delegate in the orchestrator session. Check delegated before coordinate. Do not duplicate inbox decisions. See skill://review-loop.'
 
 const comparisonTool = {
   name: 'report_matches',
@@ -70,13 +71,14 @@ async function infer(ctx: ExtensionContext, prompt: string, signal?: AbortSignal
 }
 
 const next = {
-  reviewing: 'Read only. Collect all axes on this SHA; submit one verdict. Use read git:// or pr:// for diffs.',
+  reviewing:
+    'Read only. Collect all axes on this SHA. Require a reachable trigger in supported use or a violated current criterion. Exclude hypothetical future development, not unmeasured current exposure. Submit one verdict. Use read git:// or pr:// for diffs.',
   comparing: 'Comparison incomplete. Use retry with this review ID. Corrections remain paused.',
   diagnosis:
     'Stop local patches. On recurrence or tier limit include decision.designReview: failedApproach, likelihood of a design flaw and basis for that assessment. Contrast local error with structural cause. Name the broken assumption, responsible layer, corrective plan and regression check. Prefer an in-mandate decision without asking the operator. After keep or withdrawal stay within mandate.',
   operator:
     'Queued. Hold this checkout. To abandon your own unanswered mandate change, withdraw with tree, review, sha and decisionId, then redesign within mandate. Otherwise report and end the turn. No polling or second question. Use arbitrate only on explicit request.',
-  stopped: 'Operator stopped this review. No approval or permission to resume is implied.',
+  stopped: 'Review stopped. No approval or permission to resume is implied.',
   approved: 'Verdict recorded. This is not permission to merge.',
   correction:
     'Correct within mandate. Submit decision before changing scope, criteria or accepted risk. Verify and dispatch delta review on a new SHA. A correction is not approval.',
@@ -98,6 +100,7 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
   if (process.env.OMP_REVIEW_LOOP === '0') return
   const workspace = reviewWorkspace()
   const resume = continuations(pi, workspace.get)
+  const manageDelegation = delegations(pi, resume.owns)
   process.env.OMP_REVIEW_DISPATCH_INSTANCE = dispatcherInstance
   const pid = Number(process.env.OMP_REVIEW_COORDINATOR)
   const coordinator = Number.isSafeInteger(pid) && pid > 0 ? pid : undefined
@@ -135,7 +138,19 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
       z
         .object({ kind: z.literal('present'), pr: review, tree: z.string().min(1), sha, review, decisionId: review })
         .strict(),
-      z.object({ kind: z.literal('coordinate'), tree: z.string().min(1), sha, review, decisionId: review }),
+      z.object({ kind: z.literal('delegate'), pr: review, tree: z.string().min(1).optional() }).strict(),
+      z.object({ kind: z.literal('revoke'), pr: review, tree: z.string().min(1).optional() }).strict(),
+      z
+        .object({
+          kind: z.literal('coordinate'),
+          tree: z.string().min(1),
+          sha,
+          review,
+          decisionId: review,
+          action: z.enum(['confirm', 'revise', 'stop']).optional(),
+          feedback: text.optional(),
+        })
+        .strict(),
       z.object({ kind: z.literal('withdraw'), tree: z.string().min(1), sha, review, decisionId: review }).strict(),
       z.object({
         kind: z.literal('decision'),
@@ -188,7 +203,7 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
     loadMode: 'essential',
     parameters,
     description:
-      'Begin before PR review. Freeze budget (bounded for explicitly authorized manual reviews where permitted; otherwise strict). One verdict per SHA, blockers only. Keep stream across PRs; from = predecessor. Recurrence or tier limit requires decision.designReview (failed approach, design flaw likelihood and evidence). Submit decision before any mandate change. On explicit request, present opens an existing PR decision for the human. Only the author may withdraw a pending exception. Only the designated orchestrator may coordinate an extra technical correction. No code, secrets or raw reports.',
+      'Begin before review. Freeze budget; bounded only if authorized. One verdict per SHA, current blockers only. No speculative hardening. Keep stream across PRs; from = predecessor. Recurrence or tier limit requires decision.designReview. Submit decision before mandate changes. Only the author may withdraw an exception. On explicit request present for the human or delegate/revoke via interactive confirmation. Check delegated before coordinate. Explicit grants require feedback: confirm/revise/stop for technical corrections, revise only for hypothetical risk. No code, secrets or raw reports.',
     async execute(_id, params, signal, _update, ctx) {
       if (ctx.agent.kind !== 'main') throw new Error('The review owner consolidates all axes in the main session')
       const { action } = parameters.parse(params)
@@ -196,9 +211,17 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
         const details = await showInbox(ctx, action.pr, action, signal)
         return { content: [{ type: 'text', text: JSON.stringify(details) }], details }
       }
+      if (action.kind === 'delegate' || action.kind === 'revoke') {
+        const details = await manageDelegation(ctx, action, false, signal)
+        return { content: [{ type: 'text', text: JSON.stringify(details) }], details }
+      }
       if (action.kind === 'coordinate' || action.kind === 'delegated') {
         const session = ctx.sessionManager.getSessionId()
-        const details = action.kind === 'coordinate' ? coordinate(action, session) : { delegated: delegated(session) }
+        const owns = (item: PendingReview) => resume.owns(ctx, item, item.decision)
+        const details =
+          action.kind === 'coordinate'
+            ? coordinate(action, session, owns)
+            : { delegated: delegated(session).filter((item) => !owns(item)) }
         return { content: [{ type: 'text', text: JSON.stringify(details) }], details }
       }
       const loop = workspace.get(ctx.cwd, action.kind === 'begin')
@@ -227,14 +250,15 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
         const { review, decision, decisionId } = status
         if (!decision || !decisionId) throw new Error('Missing proposal for operator arbitration')
         if (action.kind === 'arbitrate') {
-          const answer = await askOperator(ctx, { ...status, decision, at: status.decisionAt }, inbox, signal)
+          const answer = await askOperator(ctx, { ...status, decision, at: status.decisionAt }, signal)
           status = loop.status()
           if (answer && status.phase === 'operator' && status.review === review && status.decisionId === decisionId)
             status = loop.operator(review, answer.action, decisionId, answer.feedback)
         } else {
           resume.queue(ctx, review, decisionId, status.sha)
           if (ctx.hasUI) {
-            const recipient = status.authority === 'coordinator' ? 'Orchestrateur' : 'Opérateur'
+            const recipient =
+              status.authority === 'coordinator' || status.reviewRiskOnly ? 'Orchestrateur' : 'Opérateur'
             const goal = 'brief' in decision ? decision.brief.goal : status.stream
             ctx.ui.notify(
               `${recipient} · PR #${status.pr} · ${goal.replace(/\p{Cc}/gu, ' ')} · décision ${decisionId} · /review-loop inbox ${status.pr}`,
@@ -296,9 +320,21 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
   })
 
   pi.registerCommand('review-loop', {
-    description: 'Review decisions: /review-loop inbox [PR number], status or stop <review ID>',
+    description: 'Review decisions: inbox [PR], delegate <PR> [tree], revoke <PR> [tree], status or stop <review ID>',
     async handler(args, ctx) {
       if (ctx.agent.kind !== 'main') throw new Error('Operator command only')
+      const delegation = /^(delegate|revoke)\s+#?([1-9]\d*)(?:\s+(.+))?$/.exec(args.trim())
+      if (delegation) {
+        const kind = delegation[1] === 'delegate' ? 'delegate' : 'revoke'
+        const result = await manageDelegation(ctx, { kind, pr: Number(delegation[2]), tree: delegation[3] }, true)
+        const labels = {
+          cancelled: 'Opération annulée',
+          delegated: 'Arbitrages techniques délégués à cette session',
+          revoked: 'Délégation révoquée',
+        }
+        ctx.ui.notify(`PR #${result.pr} · ${labels[result.state]}`, 'info')
+        return
+      }
       const inbox = /^inbox(?:\s+#?([1-9]\d*))?$/.exec(args.trim())
       if (inbox) {
         await showInbox(ctx, inbox[1] ? Number(inbox[1]) : undefined)
@@ -324,7 +360,9 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
         status.review !== Number(match[1]) ||
         !loop.gate()
       )
-        throw new Error('Use /review-loop inbox [PR number], status or stop <review ID> in the owning checkout')
+        throw new Error(
+          'Use /review-loop inbox [PR], delegate <PR> [tree], revoke <PR> [tree], status or stop <review ID>',
+        )
       const title = `Arrêter la revue de la PR #${status.pr} ?`
       if (!(await ctx.ui.confirm(title, 'Aucune correction ni fusion ne sera approuvée.'))) return
       const result = loop.operator(status.review, 'stop', status.decisionId)

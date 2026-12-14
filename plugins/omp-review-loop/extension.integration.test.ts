@@ -172,21 +172,17 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal((await restart.call(reopen)).phase,'operator')
       assert.equal(restart.check('edit').block,true)
       restart.ctx.hasUI=true
-      let showedSummary=false
       restart.ctx.ui.formDialog=async html=>{
-        if(!showedSummary){
-          showedSummary=true
-          assert.ok(html.includes(change.brief.recommendation) && !html.includes(brief.evidence))
-          return {data:{action:'details'}}
-        }
-        assert.ok(html.includes(change.plan))
+        assert.ok(html.includes(change.brief.recommendation) && html.includes(change.plan))
         assert.ok(html.includes(brief.evidence) && html.includes(brief.check))
         assert.ok(!html.includes('"bindings"'))
-        return {data:{detail0:'confirm'}}
+        return {data:{action:'confirm',feedback:'  Accord limité à ce dossier.  '}}
       }
       const accepted=await restart.call(reopen)
       assert.equal(accepted.phase,'correction')
       assert.equal(accepted.verdict,'block')
+      assert.equal(accepted.operator,'confirm')
+      assert.equal(accepted.operatorFeedback,'Accord limité à ce dossier.')
       assert.equal(restart.check('edit'),undefined)
       await assert.rejects(restart.call(reopen))
       restart.tick()
@@ -217,22 +213,28 @@ it('holds owner and child edits until the pinned review is decided, including af
 
       const fresh=session(cwd)
       const ui=[]
-      fresh.ctx.ui.formDialog=async html=>{ui.push(html);return {data:{action:'keep'}}}
+      fresh.ctx.ui.formDialog=async html=>{ui.push(html);return {data:{action:'keep',feedback:'  Garder le mandat initial.  '}}}
       const startSmall={...start,pr:13,tier:'S',stream:'duration'}
       const d=await fresh.call(startSmall)
       assert.equal((await fresh.call({...block,review:d.review})).phase,'diagnosis')
       const revised={...choose,review:d.review,decision:change}
       assert.equal((await fresh.call(revised)).phase,'operator')
-      assert.equal((await fresh.call({kind:'arbitrate',review:d.review})).phase,'diagnosis')
+      const kept=await fresh.call({kind:'arbitrate',review:d.review})
+      assert.equal(kept.phase,'diagnosis')
+      assert.equal(kept.operator,'keep')
+      assert.equal(kept.operatorFeedback,'Garder le mandat initial.')
       assert.equal(ui.length,1)
       assert.equal(fresh.check('write').block,true)
       assert.equal((await fresh.call({...choose,review:d.review})).phase,'correction')
       assert.equal(fresh.check('write'),undefined)
       const e=await fresh.call({...startSmall,sha:sha2})
       assert.equal((await fresh.call({...block,review:e.review,sha:sha2})).phase,'diagnosis')
-      fresh.ctx.ui.formDialog=async html=>{ui.push(html);return {data:{action:'stop'}}}
+      fresh.ctx.ui.formDialog=async html=>{ui.push(html);return {data:{action:'stop',feedback:'  Arrêt demandé.  '}}}
       assert.equal((await fresh.call({...choose,review:e.review,decision:{...decision,plan:'Store drafts in a durable session ledger'}})).phase,'operator')
-      assert.equal((await fresh.call({kind:'arbitrate',review:e.review})).phase,'stopped')
+      const stopped=await fresh.call({kind:'arbitrate',review:e.review})
+      assert.equal(stopped.phase,'stopped')
+      assert.equal(stopped.operator,'stop')
+      assert.equal(stopped.operatorFeedback,'Arrêt demandé.')
       assert.equal(ui.length,2)
       assert.ok(!ui[1].includes('value="keep"'))
 
@@ -282,7 +284,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       dispatcher.ctx.ui.formDialog=async html=>{
         assert.ok(html.includes('PR #16') && html.includes('PR #17'))
         assert.ok(html.includes(brief.goal) && html.includes(brief.tradeoff) && html.includes(brief.level))
-        return {data:{action1:'keep'}}
+        return {data:{action1:'keep',feedback1:'  Réserver au mandat initial.  ',feedback0:'Ne pas enregistrer'}}
       }
       const batch=dispatcher.ctx.ui.formDialog
       dispatcher.ctx.ui.formDialog=async html=>{
@@ -300,7 +302,12 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal(restored.wakes.length,1)
       assert.equal(restored.wakes[0].options.triggerTurn,true)
       assert.match(restored.wakes[0].message.content,/original mandate/)
-      assert.equal((await restored.call({kind:'status'})).phase,'diagnosis')
+      const keptInbox=await restored.call({kind:'status'})
+      assert.equal(keptInbox.phase,'diagnosis')
+      assert.equal(keptInbox.operator,'keep')
+      assert.equal(keptInbox.operatorFeedback,'Réserver au mandat initial.')
+      assert.equal((await dispatcher.call({kind:'status'})).operatorFeedback,undefined)
+      assert.ok(!restored.wakes[0].message.content.includes('Réserver au mandat initial.'))
       // The duration stream already tried the owner-store plan on PR 13.
       await assert.rejects(restored.call({...choose,review:right.review}),/already failed/)
       assert.equal(restored.check('edit').block,true)
@@ -418,14 +425,16 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal(blocked.cause,'integration')
       const pendingMerge=await dispatcher.call({...revised,review:afterMerge.review})
       dispatcher.ctx.ui.formDialog=async html=>{
-        if(!html.includes('Dossier complet'))return {data:{action0:'details'}}
+        assert.ok(html.includes('PR #19') && html.includes(change.plan))
         dispatcher.ctx.ui.confirm=async()=>true
         await dispatcher.command('stop '+pendingMerge.review)
-        return {data:{detail0:'confirm'}}
+        return {data:{action0:'confirm',feedback0:'Ne doit pas être enregistré'}}
       }
       await dispatcher.command('inbox #19')
       dispatcher.tick()
-      assert.equal((await dispatcher.call({kind:'status'})).phase,'stopped')
+      const stoppedMerge=await dispatcher.call({kind:'status'})
+      assert.equal(stoppedMerge.phase,'stopped')
+      assert.equal(stoppedMerge.operatorFeedback,undefined)
       assert.equal(dispatcher.notices.at(-1).level,'error')
       assert.equal(dispatcher.wakes.length,1)
       const differentPR=await dispatcher.call({...integrate,pr:20,sha:merge})
@@ -451,12 +460,9 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal((await requesting.call({kind:'status'})).phase,'operator')
       const comment='Limiter la conservation à cette session.'
       relay.ctx.ui.formDialog=async html=>{
-        if(html.includes('name="feedback"')) {
-          assert.ok(!html.includes('value="confirm"'))
-          return {data:{feedback:comment}}
-        }
         assert.ok(html.includes('PR #30') && html.includes('value="revise"'))
-        return {data:{action0:'revise'}}
+        assert.ok(html.includes(realpathSync(cwd)) && html.includes(change.plan))
+        return {data:{action0:'revise',feedback0:'  '+comment+'  '}}
       }
       assert.deepEqual(await relay.call(present),{state:'recorded',recorded:[{pr:30,decisionId:present.decisionId,action:'revise'}]})
       requesting.tick()
@@ -469,6 +475,24 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal(requesting.check('edit').block,true)
       await assert.rejects(relay.call(present),/no longer pending/)
       assert.equal(relay.wakes.length,0)
+      assert.equal((await requesting.call({...choose,review:queued.review,decision:sessionPlan})).phase,'correction')
+      const anotherQueued=await queue(requesting,34)
+      const anotherPresent={...present,pr:34,review:anotherQueued.review,decisionId:anotherQueued.decisionId}
+      relay.ctx.ui.formDialog=async()=>({data:{action0:'pending',feedback0:'Ne pas conserver'}})
+      assert.equal((await relay.call(anotherPresent)).state,'not_recorded')
+      assert.equal((await requesting.call({kind:'status'})).operatorFeedback,undefined)
+      relay.ctx.ui.formDialog=async()=>({data:{action0:'confirm',feedback0:'x'.repeat(601)}})
+      assert.equal((await relay.call(anotherPresent)).state,'not_recorded')
+      assert.equal((await requesting.call({kind:'status'})).phase,'operator')
+      const keepComment='Conserver le périmètre actuel.'
+      relay.ctx.ui.formDialog=async()=>({data:{action0:'keep',feedback0:'  '+keepComment+'  '}})
+      assert.deepEqual(await relay.call(anotherPresent),{state:'recorded',recorded:[{pr:34,decisionId:anotherPresent.decisionId,action:'keep'}]})
+      const keptPresent=await requesting.call({kind:'status'})
+      assert.equal(keptPresent.phase,'diagnosis')
+      assert.equal(keptPresent.operator,'keep')
+      assert.equal(keptPresent.operatorFeedback,keepComment)
+      requesting.tick()
+      assert.ok(!requesting.wakes.at(-1).message.content.includes(keepComment))
       requesting.close()
       relay.close()
       // Separate repositories, not worktrees sharing a journal, can have the same PR number.
@@ -492,51 +516,51 @@ it('holds owner and child edits until the pinned review is decided, including af
             if(surface==='arbitrate') return one.call({kind:'arbitrate',review:firstPending.review})
             return one.command('inbox')
           }
+          one.ctx.ui.formDialog=async()=>assert.fail('never guess which PR to open')
+          if(surface==='present') await assert.rejects(one.call({...exactRequest,sha:independentSha}),/no longer pending/)
+          await one.command('inbox 31')
+          assert.match(one.notices.at(-1).message,/Plusieurs.*#31/)
+          const note='Note uniquement pour le premier dépôt.'
           if (mode==='tui') {
             one.ctx.mode='tui'
             one.ctx.ui.formDialog=async()=>assert.fail('not a feedback request')
-            one.ctx.ui.custom=async()=>'confirm'
+            const votes=surface!=='inbox' ? [{key:'confirm',feedback:note}] :
+              targetIndex===0 ? [{key:'confirm',feedback:note},{key:'pending',feedback:'Ne pas enregistrer'}] :
+                [{key:'pending',feedback:'Ne pas enregistrer'},{key:'confirm',feedback:note}]
+            one.ctx.ui.custom=async()=>votes.shift()
           } else {
             one.ctx.ui.formDialog=async html=>{
-              assert.ok(!html.includes('value="confirm"'))
-              return {data:{action:'confirm',action0:'confirm',action1:'confirm'}}
+              assert.ok(html.includes(realpathSync(cwd)) && html.includes(change.plan))
+              if(surface==='inbox') assert.ok(html.includes(realpathSync(independent)))
+              else assert.ok(!html.includes(realpathSync(independent)))
+              return {data:{[surface==='arbitrate'?'action':'action'+targetIndex]:'confirm',
+                [surface==='arbitrate'?'feedback':'feedback'+targetIndex]:'  '+note+'  ',
+                ...(surface==='inbox'?{['feedback'+(1-targetIndex)]:'Ne pas enregistrer'}:{})}}
             }
           }
-          if(surface==='present') await assert.rejects(one.call({...exactRequest,sha:independentSha}),/no longer pending/)
-          await open()
-          assert.equal((await one.call({kind:'status'})).phase,'operator')
-          assert.equal((await two.call({kind:'status'})).phase,'operator')
-          await one.command('inbox 31')
-          assert.match(one.notices.at(-1).message,/Plusieurs.*#31/)
-
-          if (mode==='tui') {
-            const clicks=surface!=='inbox' ? ['details','confirm'] :
-              targetIndex===0 ? ['details','confirm','pending'] : ['pending','details','confirm']
-            one.ctx.ui.custom=async()=>clicks.shift()
-          } else {
-            let page=0
-            one.ctx.ui.formDialog=async html=>{
-              page++
-              if (page===1) return {data:{[surface==='arbitrate'?'action':'action'+targetIndex]:'details'}}
-              assert.ok(html.includes('Dossier complet') && html.includes(realpathSync(cwd)))
-              assert.ok(!html.includes(realpathSync(independent)))
-              return {data:{['detail'+targetIndex]:'confirm'}}
-            }
+          const receipt=await open()
+          if(surface==='present') {
+            assert.deepEqual(receipt,{state:'recorded',recorded:[{pr:31,decisionId:firstPending.decisionId,action:'confirm'}]})
+            assert.ok(!JSON.stringify(receipt).includes(note))
           }
-          await open()
-          assert.equal((await one.call({kind:'status'})).phase,'correction')
-          assert.equal((await two.call({kind:'status'})).phase,'operator')
+          const decided=await one.call({kind:'status'})
+          assert.equal(decided.phase,'correction')
+          assert.equal(decided.operator,'confirm')
+          assert.equal(decided.operatorFeedback,note)
+          const untouched=await two.call({kind:'status'})
+          assert.equal(untouched.phase,'operator')
+          assert.equal(untouched.operatorFeedback,undefined)
           one.close()
           two.close()
         }
 
-        // A unique new-format card may be answered directly.
+        // A unique dossier may be answered directly.
         process.env.OMP_REVIEW_LOOP_DIR=${JSON.stringify(dir)}+'/unique-'+mode
         const unique=session(cwd)
         const uniqueReview=await queue(unique,32)
         if (mode==='tui') {
           unique.ctx.mode='tui'
-          unique.ctx.ui.custom=async()=>'confirm'
+          unique.ctx.ui.custom=async()=>({key:'confirm'})
         } else {
           unique.ctx.ui.formDialog=async html=>{
             assert.ok(html.includes('value="confirm"'))
@@ -546,7 +570,7 @@ it('holds owner and child edits until the pinned review is decided, including af
         assert.equal((await unique.call({kind:'arbitrate',review:uniqueReview.review})).phase,'correction')
         unique.close()
 
-        // Another repository can queue the same PR while a short card is open.
+        // Another repository can queue the same PR while the full dossier is open.
         for (const surface of ['arbitrate','inbox']) {
           process.env.OMP_REVIEW_LOOP_DIR=${JSON.stringify(dir)}+'/late-collision-'+mode+'-'+surface
           const firstOwner=session(cwd)
@@ -562,23 +586,191 @@ it('holds owner and child edits until the pinned review is decided, including af
             firstOwner.ctx.ui.formDialog=async()=>assert.fail('not a feedback request')
             firstOwner.ctx.ui.custom=async()=>{
               await addCollision()
-              return 'confirm'
+              return {key:'confirm',feedback:'Pour le dossier affiché.'}
             }
           } else {
             firstOwner.ctx.ui.formDialog=async html=>{
               assert.ok(html.includes('value="confirm"'))
               await addCollision()
-              return {data:{action:'confirm',action0:'confirm'}}
+              return {data:{action:'confirm',action0:'confirm',feedback:'Pour le dossier affiché.',feedback0:'Pour le dossier affiché.'}}
             }
           }
           if (surface==='arbitrate') await firstOwner.call({kind:'arbitrate',review:firstReview.review})
           else await firstOwner.command('inbox')
-          assert.equal((await firstOwner.call({kind:'status'})).phase,'operator')
-          assert.equal((await lateOwner.call({kind:'status'})).phase,'operator')
+          const firstStatus=await firstOwner.call({kind:'status'})
+          assert.equal(firstStatus.phase,'correction')
+          assert.equal(firstStatus.operatorFeedback,'Pour le dossier affiché.')
+          const lateStatus=await lateOwner.call({kind:'status'})
+          assert.equal(lateStatus.phase,'operator')
+          assert.equal(lateStatus.operatorFeedback,undefined)
           firstOwner.close()
           lateOwner.close()
         }
       }
+
+      // Explicit delegation is granted by a human in the orchestrator's own
+      // session, not by the worker or by claiming a coordinator in a tool call.
+      process.env.OMP_REVIEW_LOOP_DIR=${JSON.stringify(join(dir, 'explicit-delegation'))}
+      const orchestrator=session(independent,'main',[],'explicit-orchestrator')
+      const impostor=session(independent,'main',[],'different-orchestrator-session')
+      const explicitWorker=session(cwd,'main',[],'explicit-worker')
+      const explicitStart={...startSmall,pr:70,stream:'explicit-technical'}
+      const explicitFirst=await explicitWorker.call(explicitStart)
+      await explicitWorker.call({...block,review:explicitFirst.review})
+      await explicitWorker.call({...choose,review:explicitFirst.review})
+      const explicitSecond=await explicitWorker.call({...explicitStart,sha:sha2})
+      await explicitWorker.call({...block,review:explicitSecond.review,sha:sha2})
+      const technicalPlan={...decision,plan:'Keep drafts in the session journal'}
+      const technical=await explicitWorker.call({...choose,review:explicitSecond.review,decision:technicalPlan})
+      assert.equal(technical.phase,'operator')
+      assert.equal(technical.authority,'operator')
+      const technicalKey={kind:'coordinate',tree:realpathSync(cwd),sha:sha2,review:technical.review,decisionId:technical.decisionId}
+      await assert.rejects(orchestrator.call(technicalKey))
+      await assert.rejects(orchestrator.call({...technicalKey,coordinator:process.pid,session:'explicit-orchestrator'}))
+      assert.deepEqual((await orchestrator.call({kind:'delegated'})).delegated,[])
+      let confirmations=0
+      orchestrator.ctx.ui.confirm=async()=>{confirmations++;return false}
+      const cancelled=await orchestrator.call({kind:'delegate',pr:70})
+      assert.equal(cancelled.state,'cancelled')
+      assert.equal(confirmations,1)
+      assert.deepEqual((await orchestrator.call({kind:'delegated'})).delegated,[])
+      orchestrator.ctx.hasUI=false
+      await assert.rejects(orchestrator.call({kind:'delegate',pr:70}))
+      assert.equal(confirmations,1)
+      assert.deepEqual((await orchestrator.call({kind:'delegated'})).delegated,[])
+      orchestrator.ctx.hasUI=true
+      explicitWorker.ctx.ui.confirm=async()=>true
+      await assert.rejects(explicitWorker.call({kind:'delegate',pr:70}))
+
+      // Same PR number in an unrelated repository must not pick a target.
+      const collisionOwner=session(independent,'main',[],'collision-owner')
+      await collisionOwner.call({...explicitStart,sha:independentSha})
+      orchestrator.ctx.ui.confirm=async()=>{confirmations++;return true}
+      await assert.rejects(orchestrator.call({kind:'delegate',pr:70}))
+      assert.equal(confirmations,1)
+      await orchestrator.call({kind:'delegate',pr:70,tree:realpathSync(cwd)})
+      assert.equal(confirmations,2)
+      const pendingExplicit=(await orchestrator.call({kind:'delegated'})).delegated
+      assert.equal(pendingExplicit.length,1)
+      assert.equal(pendingExplicit[0].decisionId,technical.decisionId)
+      assert.ok(!('coordinatorSession' in pendingExplicit[0]))
+      assert.deepEqual((await impostor.call({kind:'delegated'})).delegated,[])
+      await assert.rejects(impostor.call({...technicalKey,feedback:'Wrong session'}))
+      await assert.rejects(explicitWorker.call({...technicalKey,feedback:'Worker cannot grant itself access'}))
+      await assert.rejects(orchestrator.call({...technicalKey,feedback:' '}))
+      await assert.rejects(orchestrator.call({...technicalKey,feedback:'x'.repeat(601)}))
+      const feedback='Use the session journal; keep the lifetime local.'
+      const receipt=await orchestrator.call({...technicalKey,action:'revise',feedback:'  '+feedback+'  '})
+      assert.ok(!JSON.stringify(receipt).includes(feedback))
+      explicitWorker.tick()
+      assert.equal(explicitWorker.wakes.length,1)
+      assert.ok(!explicitWorker.wakes[0].message.content.includes(feedback))
+      const revisedTechnical=await explicitWorker.call({kind:'status'})
+      assert.equal(revisedTechnical.phase,'diagnosis')
+      assert.equal(revisedTechnical.rejectedDecisionId,technical.decisionId)
+      assert.equal(revisedTechnical.coordinatorAction,'revise')
+      assert.equal(revisedTechnical.coordinatorFeedback,feedback)
+      assert.equal(explicitWorker.check('edit').block,true)
+      await assert.rejects(explicitWorker.call({...choose,review:technical.review,decision:technicalPlan}))
+      const replanned=await explicitWorker.call({...choose,review:technical.review,decision:{...decision,plan:'Retain the draft in the owning session entry'}})
+      assert.equal(replanned.phase,'operator')
+      assert.equal(replanned.authority,'coordinator')
+      orchestrator.tick()
+      orchestrator.tick()
+      assert.equal(orchestrator.wakes.length,1)
+      assert.match(orchestrator.wakes[0].message.content,/delegated/)
+      assert.ok(!orchestrator.wakes[0].message.content.includes(feedback))
+      assert.equal((await explicitWorker.call({kind:'status'})).authority,'coordinator')
+      const replanKey={...technicalKey,decisionId:replanned.decisionId}
+      await assert.rejects(orchestrator.command('revoke 70'))
+      await orchestrator.call({kind:'revoke',pr:70,tree:realpathSync(cwd)})
+      assert.deepEqual((await orchestrator.call({kind:'delegated'})).delegated,[])
+      await assert.rejects(orchestrator.call({...replanKey,feedback:'Revoked access'}))
+      await orchestrator.command('delegate 70 '+realpathSync(cwd))
+      const confirmed=await orchestrator.call({...replanKey,action:'confirm',feedback:'The revised plan stays within the mandate.'})
+      assert.ok(!JSON.stringify(confirmed).includes('The revised plan stays within the mandate.'))
+      const confirmedStatus=await explicitWorker.call({kind:'status'})
+      assert.equal(confirmedStatus.phase,'correction')
+      assert.equal(confirmedStatus.coordinatorConfirmed,true)
+      assert.equal(confirmedStatus.coordinatorAction,'confirm')
+      assert.equal(confirmedStatus.coordinatorFeedback,'The revised plan stays within the mandate.')
+      assert.equal(explicitWorker.check('edit'),undefined)
+
+      // An explicit grant never authorizes a change of mandate.
+      const scopePending=await explicitWorker.call({...choose,review:technical.review,decision:change})
+      assert.equal(scopePending.phase,'operator')
+      assert.equal(scopePending.authority,'operator')
+      await assert.rejects(orchestrator.call({...technicalKey,decisionId:scopePending.decisionId,feedback:'Approve scope'}))
+      assert.equal((await explicitWorker.call({kind:'status'})).phase,'operator')
+      await orchestrator.command('revoke 70 '+realpathSync(cwd))
+      assert.deepEqual((await orchestrator.call({kind:'delegated'})).delegated,[])
+      await assert.rejects(orchestrator.call({...technicalKey,decisionId:scopePending.decisionId,feedback:'After revocation'}))
+      orchestrator.close()
+      impostor.close()
+      explicitWorker.close()
+      collisionOwner.close()
+
+      // Commands use the same confirmation gate as the tool.
+      process.env.OMP_REVIEW_LOOP_DIR=${JSON.stringify(join(dir, 'explicit-command'))}
+      const commandOwner=session(cwd,'main',[],'command-worker')
+      const commandReview=await commandOwner.call({...startSmall,pr:71,stream:'command-grant'})
+      await commandOwner.call({...block,review:commandReview.review})
+      const commandCoordinator=session(independent,'main',[],'command-coordinator')
+      commandCoordinator.ctx.ui.confirm=async()=>false
+      await commandCoordinator.command('delegate 71')
+      commandCoordinator.ctx.ui.confirm=async()=>true
+      await commandCoordinator.command('delegate 71')
+      await commandCoordinator.command('revoke 71')
+      assert.deepEqual((await commandCoordinator.call({kind:'delegated'})).delegated,[])
+      commandOwner.close()
+      commandCoordinator.close()
+
+      // A risk-only proposal stays operator-owned, but the delegate can send
+      // it back for diagnosis when the risk has no reachable current trigger.
+      process.env.OMP_REVIEW_LOOP_DIR=${JSON.stringify(join(dir, 'explicit-risk-review'))}
+      const riskOwner=session(cwd,'main',[],'risk-worker')
+      const riskCoordinator=session(independent,'main',[],'risk-coordinator')
+      const wrongRiskSession=session(independent,'main',[],'wrong-risk-coordinator')
+      const riskReview=await riskOwner.call({...startSmall,pr:72,stream:'hypothetical-risk'})
+      await riskOwner.call({...block,review:riskReview.review})
+      const riskChange={...decision,plan:'Add a safeguard for a hypothetical future caller',
+        impact:{...impact,kind:'risk',after:'Accept a hypothetical future failure',why:'A future caller might behave differently'}}
+      const riskProposal=await riskOwner.call({...choose,review:riskReview.review,decision:riskChange})
+      assert.equal(riskProposal.phase,'operator')
+      assert.equal(riskProposal.authority,'operator')
+      riskCoordinator.ctx.ui.confirm=async()=>true
+      await riskCoordinator.call({kind:'delegate',pr:72})
+      const riskDelegated=(await riskCoordinator.call({kind:'delegated'})).delegated
+      assert.equal(riskDelegated.length,1)
+      assert.equal(riskDelegated[0].reviewRiskOnly,true)
+      assert.equal(riskDelegated[0].authority,'operator')
+      const riskKey={kind:'coordinate',tree:realpathSync(cwd),sha,review:riskReview.review,decisionId:riskProposal.decisionId}
+      const riskFeedback='No current caller can reach the proposed trigger.'
+      await assert.rejects(riskCoordinator.call({...riskKey,feedback:riskFeedback}))
+      await assert.rejects(riskCoordinator.call({...riskKey,action:'confirm',feedback:riskFeedback}))
+      await assert.rejects(riskCoordinator.call({...riskKey,action:'stop',feedback:riskFeedback}))
+      await assert.rejects(riskCoordinator.call({...riskKey,action:'revise',feedback:' '}))
+      await assert.rejects(wrongRiskSession.call({...riskKey,action:'revise',feedback:riskFeedback}))
+      const riskReceipt=await riskCoordinator.call({...riskKey,action:'revise',feedback:riskFeedback})
+      assert.ok(!JSON.stringify(riskReceipt).includes(riskFeedback))
+      riskOwner.tick()
+      riskOwner.tick()
+      assert.equal(riskOwner.wakes.length,1)
+      assert.ok(!riskOwner.wakes[0].message.content.includes(riskFeedback))
+      const riskReturned=await riskOwner.call({kind:'status'})
+      assert.equal(riskReturned.phase,'diagnosis')
+      assert.equal(riskReturned.coordinatorAction,'revise')
+      assert.equal(riskReturned.coordinatorFeedback,riskFeedback)
+      assert.equal(riskReturned.rejectedDecisionId,riskProposal.decisionId)
+      assert.equal(riskOwner.check('edit').block,true)
+      const riskReplanned=await riskOwner.call({...choose,review:riskReview.review,
+        decision:{...decision,plan:'Retain the draft in the owning session entry'}})
+      assert.equal(riskReplanned.phase,'correction')
+      assert.equal(riskReplanned.decision.impact.kind,'technical')
+      assert.equal(riskOwner.check('edit'),undefined)
+      riskOwner.close()
+      riskCoordinator.close()
+      wrongRiskSession.close()
 
       process.env.OMP_REVIEW_LOOP_DIR=${JSON.stringify(join(dir, 'withdraw-state'))}
       const author=session(cwd,'main',[],'withdraw-author')
@@ -654,8 +846,11 @@ it('holds owner and child edits until the pinned review is decided, including af
       await ambiguous.command('inbox 23')
       assert.match(ambiguous.notices.at(-1).message,/Plusieurs.*#23/)
       ambiguous.ctx.ui.formDialog=async html=>{
-        assert.equal(html.split('PR #23').length,3)
-        assert.ok(!html.includes('value="confirm"'))
+        assert.ok(html.includes('PR #23'))
+        assert.ok(html.includes('name="action0"') && html.includes('name="action1"'))
+        assert.ok(html.includes('value="confirm"'))
+        assert.ok(html.includes(canonicalTree) && html.includes(next))
+        assert.ok(html.includes(legacy.plan))
         return {data:{action0:'pending',action1:'pending'}}
       }
       await ambiguous.command('inbox')
