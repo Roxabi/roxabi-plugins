@@ -40,7 +40,7 @@ function deliver(text: string, details: object) {
 }
 
 export default function devGates(pi: ExtensionAPI) {
-  const { id, suppliedRecords, handoff, proposal } = planningReports(pi.zod)
+  const { id, suppliedRecords, decisions, handoff, proposal } = planningReports(pi.zod)
   const parameters = pi.zod.object({ issue: id, report: handoff.optional() })
   pi.registerTool({
     name: 'inspect_issue',
@@ -98,13 +98,14 @@ export default function devGates(pi: ExtensionAPI) {
     ...draftFields,
     scenario: scenario.optional(),
     jointChecks: jointChecks.optional(),
+    decisions: decisions.optional(),
     report: proposal.optional(),
   })
   pi.registerTool({
     name: 'inspect_slices',
     label: 'Inspect active epic slices',
     description:
-      'For a design-loop plan, decision or revision, send scenario, jointChecks and report together for direct delivery as the next final answer. Include an outcome on every slice, even a single S1. For roadmaps add report.epics. Separate output checks from reasons. Give each property a unique check ID, its own observations and contrasting predictions. Omit report for data only. To audit a declaration use viaChecks (run and rows) or joint, optionally ambiguousJoint, instead of a proposal.',
+      'For every proposed plan or revision send scenario, jointChecks and top-level decisions, even for data only. Link each open or deferred choice to every affected criterion; use [] when settled. Separate output checks from reasons. Give each property its own check ID, observations and contrasting predictions. For direct delivery as the next final answer add report and an outcome on every slice, even a single S1. For roadmaps add report.epics. Audit a declaration with viaChecks or joint, optionally ambiguousJoint, instead of a proposal.',
     approval: 'read',
     loadMode: 'essential',
     parameters: sliceParameters,
@@ -140,7 +141,7 @@ export default function devGates(pi: ExtensionAPI) {
         scenario,
         jointChecks,
         nonmatches: pi.zod.array(pi.zod.object({ issue: id, distinctScope: id })),
-        decisions: pi.zod.array(id),
+        decisions,
         recordUrls: pi.zod.array(id),
         suppliedRecords: suppliedRecords.optional(),
       })
@@ -150,7 +151,7 @@ export default function devGates(pi: ExtensionAPI) {
     name: 'inspect_delta',
     label: 'Check proposed epic changes',
     description:
-      'Recheck inspect_issue observations for epic, slice.match and other nonmatches. Omit match for new work. Only unresolved tracker candidates can hold creations, not local names. Omit report for data only. For direct delivery as the next final answer, include report and each slice’s covers and outcome. Select exact inspect_issue comment or issue URLs in recordUrls for verbatim run evidence. Only separately provided primary records go in suppliedRecords.',
+      'Recheck inspect_issue observations for epic, slice.match and other nonmatches. Omit match for new work. Only unresolved tracker candidates can hold creations, not local names. Omit report for data only. For direct delivery include report and each slice’s covers and outcome. Link each open or deferred decision to affected current criteria, not the draft audit. Select exact inspect_issue comment or issue URLs in recordUrls for verbatim run evidence. Only separately provided primary records go in suppliedRecords.',
     approval: 'read',
     loadMode: 'essential',
     parameters: deltaParameters,
@@ -170,6 +171,7 @@ export default function devGates(pi: ExtensionAPI) {
         criteria: report.criteria,
         scenario: report.scenario,
         jointChecks: report.jointChecks,
+        decisions: report.decisions,
         slices,
       })
       if (plan.jointBasis !== 'proposed') throw new Error('A comparison requires a proposed proof.')

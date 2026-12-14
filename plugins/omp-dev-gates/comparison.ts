@@ -1,5 +1,5 @@
 import type { inspectDelta } from './delta.ts'
-import { type Observation, type Proposal, proof, references } from './proof.ts'
+import { type Observation, type Proposal, pendingDecisions, proof, references } from './proof.ts'
 import type { inspectSlices } from './slices.ts'
 
 type Delta = Awaited<ReturnType<typeof inspectDelta>>['delta']
@@ -10,7 +10,6 @@ type ComparisonInput = {
   report: {
     reference: string
     nonmatches: { issue: string; distinctScope: string }[]
-    decisions: string[]
     recordUrls: string[]
     suppliedRecords?: string[]
     jointChecks: NonNullable<Parameters<typeof inspectSlices>[0]['jointChecks']>
@@ -40,9 +39,7 @@ export function renderComparison(
   if (delta.withheld.length) lines.push(`- Withheld (unknown): ${delta.withheld.join(', ')}`)
   for (const gap of delta.gaps) lines.push(`- Tracker gap: ${gap}`)
   if (declaration) lines.push('', '### Draft audit', '```json', JSON.stringify(declaration), '```')
-  lines.push('', '### Decisions')
-  if (!report.decisions.length) lines.push('No open decisions.')
-  for (const row of report.decisions) lines.push(`- ${row}`)
+  pendingDecisions(lines, plan)
   lines.push('', '### Keep / resume', `No sibling prerequisite: ${plan.initial.join(', ') || 'none'}`)
   for (const slice of slices) {
     const match = slice.match ? ` · ${slice.match.split('@')[0]}` : ''

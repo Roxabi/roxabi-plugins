@@ -36,7 +36,14 @@ function comparison(suppliedRecords: string[] = [], recordUrls: string[] = []) {
     },
   ]
   const slices = [{ id: 'Export', covers: ['selection'], blockedBy: [], outcome: 'Deliver the April export' }]
-  const plan = inspectSlices({ criteria: ['selection'], slices, scenario, jointChecks })
+  const decisions = [
+    {
+      id: 'D2',
+      affects: ['selection'],
+      detail: 'Include the last day or exclude it? The choice changes whether C appears.',
+    },
+  ]
+  const plan = inspectSlices({ criteria: ['selection'], slices, scenario, jointChecks, decisions })
   if (plan.jointBasis !== 'proposed') throw new Error('Expected a proposed plan')
   const input = {
     epic: 'fictional/ledger#42@missing',
@@ -44,7 +51,6 @@ function comparison(suppliedRecords: string[] = [], recordUrls: string[] = []) {
     report: {
       reference: 'comparison cedar',
       nonmatches: [{ issue: 'Acme/Books#44', distinctScope: 'Writer interface only' }],
-      decisions: ['D2: include or exclude the last day?'],
       recordUrls,
       suppliedRecords,
       jointChecks,
@@ -72,7 +78,9 @@ describe('renderComparison', () => {
     expect(text).toContain('Epic observation unavailable')
     expect(text).toContain('Export')
     expect(text).toContain('Writer interface only')
-    expect(text).toContain('D2: include or exclude the last day?')
+    expect(text).toContain(
+      '- **D2 → selection** · Include the last day or exclude it? The choice changes whether C appears.',
+    )
   })
 
   it('keeps a sourced skip on its named build while execution on the new target remains unknown', () => {

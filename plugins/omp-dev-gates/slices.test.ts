@@ -53,12 +53,18 @@ function purchasePlan() {
         unresolved: ['Choose sum or mean: sum 32 cents; mean 16 cents'],
       },
     ],
+    decisions: [
+      {
+        id: 'D1',
+        affects: ['daily-measure'],
+        detail: 'Sum yields 32 cents; mean yields 16 cents; which measure should be used?',
+      },
+    ],
     report: {
       reference: 'R1',
       suppliedRecords: [],
       responsibilities: 'The operator chooses the daily measure',
       exclusions: 'No access to other outputs',
-      decisions: ['Daily measure remains undecided'],
     },
   }
 }
@@ -138,16 +144,16 @@ it('retains the criterion and an explicit older-build skip when the daily measur
     jointChecks: [
       {
         ...plan.jointChecks[0],
-        source: 'Operator chose sum',
+        source: 'Operator chose the sum for the daily measure',
         rule: 'Sum purchases by day',
         expected: '32 cents',
         unresolved: [],
       },
     ],
+    decisions: [],
     report: {
       ...plan.report,
       reference: 'R2',
-      decisions: ['Use the sum for the daily measure'],
       suppliedRecords: [record],
     },
   })
@@ -157,7 +163,8 @@ it('retains the criterion and an explicit older-build skip when the daily measur
   expect(details.proposal).toContain('S1')
   expect(details.proposal).toContain('A staging CSV with the daily sum on its last row')
   expect(details.proposal).not.toContain('A staging CSV with a daily measure')
-  expect(details.proposal).toContain('Use the sum for the daily measure')
+  expect(details.proposal).toContain('Operator chose the sum for the daily measure')
+  expect(details.proposal).not.toContain('**D1 →')
   expect(details.proposal).toContain('32 cents')
   expect(details.proposal.replace(/^ {4}/gm, '')).toContain(record)
   expect(details.proposal).toContain('"execution":"unknown"')
@@ -234,16 +241,24 @@ it('delivers a decision note without turning conditional predictions into observ
   const plan = purchasePlan()
   const result = await tools.inspect_slices.execute('decision', {
     ...plan,
+    decisions: [
+      {
+        id: 'D1',
+        affects: ['daily-measure'],
+        detail: 'Sum yields 32 cents; mean yields 16 cents; neither has been chosen',
+      },
+    ],
     report: {
       ...plan.report,
       reference: 'D1',
-      decisions: ['Sum yields 32 cents; mean yields 16 cents; neither has been chosen'],
     },
   })
   const details = result.details as { proposal: string }
   expect(result.content[0].text).toBe(details.proposal)
   expect(details.proposal).toContain('A staging CSV with a daily measure')
-  expect(details.proposal).toContain('neither has been chosen')
+  expect(details.proposal).toContain(
+    '- **D1 → daily-measure** · Sum yields 32 cents; mean yields 16 cents; neither has been chosen',
+  )
   expect(details.proposal).toContain('"execution":"unknown"')
   expect(
     deliver(
@@ -345,7 +360,7 @@ describe('inspect_slices', () => {
     criteria: ['summary'],
     slices: [{ id: 'Weekly', covers: ['summary'], blockedBy: [] }],
   }
-  const proposed = (...jointChecks: unknown[]) => inspect({ ...plan, scenario, jointChecks })
+  const proposed = (...jointChecks: unknown[]) => inspect({ ...plan, scenario, jointChecks, decisions: [] })
 
   it('does not count a conditional total as a joint check even with a complete-looking example', async () => {
     const gap = { uncovered: [], jointBasis: 'proposed', joint: [], ambiguousJoint: [], missingJoint: ['summary'] }
@@ -391,7 +406,7 @@ describe('inspect_slices', () => {
   it('rejects unknown, duplicate or mixed joint checks instead of masking a gap', async () => {
     await expect(proposed({ ...weekly, criterion: 'archive' })).rejects.toThrow(/joint.*archive/)
     await expect(proposed({ ...weekly, rule: null }, weekly)).rejects.toThrow(/Duplicate.*weekly-sum/)
-    await expect(inspect({ ...plan, joint: ['summary'], jointChecks: [] })).rejects.toThrow(
+    await expect(inspect({ ...plan, joint: ['summary'], jointChecks: [], decisions: [] })).rejects.toThrow(
       /(?=.*joint\b)(?=.*jointChecks)/i,
     )
     await expect(inspect({ ...plan, joint: ['summary'], scenario })).rejects.toThrow()
@@ -400,6 +415,7 @@ describe('inspect_slices', () => {
         ...plan,
         scenario: { ...scenario, observations: [...scenario.observations, scenario.observations[0]] },
         jointChecks: [weekly],
+        decisions: [],
       }),
     ).rejects.toThrow(/duplicate.*observation/i)
     await expect(inspect(plan)).rejects.toThrow(/joint:\s*\[\]/)
@@ -407,13 +423,13 @@ describe('inspect_slices', () => {
 
   it('requires a target and inputs before a proposal can cover a criterion', async () => {
     const gap = { jointBasis: 'proposed', joint: [], ambiguousJoint: [], missingJoint: ['summary'] }
-    expect(await inspect({ ...plan, jointChecks: [weekly] })).toMatchObject(gap)
+    expect(await inspect({ ...plan, jointChecks: [weekly], decisions: [] })).toMatchObject(gap)
     for (const field of ['target', 'inputs']) {
       const incomplete = { ...scenario, [field]: null }
-      expect(await inspect({ ...plan, scenario: incomplete, jointChecks: [weekly] })).toMatchObject(gap)
+      expect(await inspect({ ...plan, scenario: incomplete, jointChecks: [weekly], decisions: [] })).toMatchObject(gap)
     }
     await expect(
-      inspect({ ...plan, scenario: { ...scenario, observations: undefined }, jointChecks: [weekly] }),
+      inspect({ ...plan, scenario: { ...scenario, observations: undefined }, jointChecks: [weekly], decisions: [] }),
     ).rejects.toThrow()
     expect(await proposed(weekly)).toMatchObject({ joint: ['summary'], missingJoint: [] })
   })
@@ -442,7 +458,7 @@ describe('inspect_slices', () => {
       unresolved: [],
     }
     const compare = (rule: string, expected: string) =>
-      inspect({ ...draft, jointChecks: [{ ...counts, contrast: { rule, expected } }] })
+      inspect({ ...draft, jointChecks: [{ ...counts, contrast: { rule, expected } }], decisions: [] })
 
     expect(await compare('Emit every source record', counts.expected)).toMatchObject({
       joint: [],
@@ -492,6 +508,7 @@ describe('inspect_slices', () => {
           ],
         },
         jointChecks,
+        decisions: [],
       })
 
     const partial = {
@@ -553,7 +570,13 @@ describe('inspect_slices', () => {
       missingJoint: [],
     })
     expect(
-      await inspect({ criteria, slices, scenario: originalScenario, jointChecks: [selection, retention] }),
+      await inspect({
+        criteria,
+        slices,
+        scenario: originalScenario,
+        jointChecks: [selection, retention],
+        decisions: [],
+      }),
     ).toMatchObject({
       jointBasis: 'proposed',
       joint: ['retention'],
@@ -579,7 +602,13 @@ describe('inspect_slices', () => {
       evidence: { execution: 'unknown', required: ['selected-ids', 'predicate-trace', 'delivery-state'] },
     }
     expect(
-      await inspect({ criteria, slices, scenario: originalScenario, jointChecks: [traceCheck, retention] }),
+      await inspect({
+        criteria,
+        slices,
+        scenario: originalScenario,
+        jointChecks: [traceCheck, retention],
+        decisions: [],
+      }),
     ).toMatchObject(traceGap)
     const traceUnknown = {
       ...originalScenario,
@@ -590,6 +619,7 @@ describe('inspect_slices', () => {
       slices,
       scenario: traceUnknown,
       jointChecks: [traceCheck, retention],
+      decisions: [],
     })) as { scenario: typeof traceUnknown }
     expect(partial).toMatchObject(traceGap)
     const traceAvailable = {
@@ -600,7 +630,13 @@ describe('inspect_slices', () => {
       ],
     }
     expect(
-      await inspect({ criteria, slices, scenario: traceAvailable, jointChecks: [traceCheck, retention] }),
+      await inspect({
+        criteria,
+        slices,
+        scenario: traceAvailable,
+        jointChecks: [traceCheck, retention],
+        decisions: [],
+      }),
     ).toMatchObject({ ...traceGap, joint: criteria, missingJoint: [] })
 
     const distinguishingScenario = {
@@ -613,7 +649,13 @@ describe('inspect_slices', () => {
       contrast: { ...selection.contrast, expected: 'A' },
     }
     expect(
-      await inspect({ criteria, slices, scenario: distinguishingScenario, jointChecks: [distinguished, retention] }),
+      await inspect({
+        criteria,
+        slices,
+        scenario: distinguishingScenario,
+        jointChecks: [distinguished, retention],
+        decisions: [],
+      }),
     ).toMatchObject({
       jointBasis: 'proposed',
       joint: criteria,
@@ -621,6 +663,97 @@ describe('inspect_slices', () => {
       missingJoint: [],
     })
     expect(await inspect(declared)).toMatchObject({ jointBasis: 'declared', joint: criteria, missingJoint: [] })
+  })
+
+  it('withholds only decision-dependent criteria while keeping common checks and observation gaps', async () => {
+    const criteria = ['date-filter', 'amount-fidelity', 'summary', 'trace']
+    const draft = {
+      criteria,
+      slices: [{ id: 'Export', covers: criteria, blockedBy: [], outcome: 'Invoices and their weekly totals' }],
+      scenario: { ...scenario, observations: [...scenario.observations, { id: 'trace', source: null }] },
+      jointChecks: [
+        {
+          ...weekly,
+          id: 'dates',
+          criterion: 'date-filter',
+          source: 'Include invoices in the selected period',
+          rule: 'Exclude the invoice outside the selected period',
+          method: 'Read selected invoice IDs',
+          expected: 'The outside invoice is absent',
+          contrast: { rule: 'Include the outside invoice', expected: 'The outside invoice is present' },
+          observes: ['selected-ids'],
+        },
+        {
+          ...weekly,
+          id: 'amounts',
+          criterion: 'amount-fidelity',
+          source: 'Preserve invoice cents',
+          rule: 'Match each row to its ledger entry',
+          method: 'Compare each row by ID',
+          expected: 'Sunday: 100 and 50; Monday: 20',
+          contrast: { rule: 'Swap the two Sunday amounts', expected: 'Sunday: 50 and 100; Monday: 20' },
+          observes: ['line-amounts'],
+        },
+        weekly,
+        { ...weekly, id: 'trace-check', criterion: 'trace', observes: ['trace'] },
+      ],
+    }
+    const d1 = {
+      id: 'D1',
+      affects: ['amount-fidelity', 'summary', 'trace'],
+      detail: 'Deferred: keep ledger cents or apply the proposed discount before grouping?',
+    }
+    const d2 = { id: 'D2', affects: ['summary'], detail: 'Keep Monday weeks or switch to Sunday?' }
+    const report = {
+      reference: 'R1',
+      suppliedRecords: [],
+      responsibilities: 'Give Finance invoice amounts and weekly totals',
+      exclusions: 'No delivery',
+    }
+    const checks = { dates: 'planned', amounts: 'planned', 'weekly-sum': 'planned', 'trace-check': 'incomplete' }
+    for (const withReport of [false, true]) {
+      const run = async (decisions: unknown) => {
+        const input = { ...draft, decisions, ...(withReport ? { report } : {}) }
+        return (await tools.inspect_slices.execute('decision-coverage', input)).details as { proposal: string }
+      }
+
+      const open = await run([d1, d2])
+      expect(open).toMatchObject({
+        decisions: [d1, d2],
+        checks,
+        joint: ['date-filter'],
+        missingJoint: ['amount-fidelity', 'summary', 'trace'],
+        evidence: { execution: 'unknown', required: ['selected-ids', 'line-amounts', 'weekly-totals', 'trace'] },
+      })
+      if (withReport) {
+        expect(open.proposal).toContain(`- **D1 → amount-fidelity, summary, trace** · ${d1.detail}`)
+        expect(open.proposal).toContain(`- **D2 → summary** · ${d2.detail}`)
+      }
+
+      expect(await run([d2])).toMatchObject({
+        decisions: [d2],
+        checks,
+        joint: ['date-filter', 'amount-fidelity'],
+        missingJoint: ['summary', 'trace'],
+      })
+      expect(await run([])).toMatchObject({
+        decisions: [],
+        checks,
+        joint: ['date-filter', 'amount-fidelity', 'summary'],
+        missingJoint: ['trace'],
+      })
+
+      for (const decision of [
+        { ...d1, affects: undefined },
+        { ...d1, affects: [] },
+        { ...d1, affects: ['unknown'] },
+        { ...d1, id: ' ' },
+      ]) {
+        await expect(run([decision])).rejects.toThrow(/decision/i)
+      }
+      await expect(run([d1, d1])).rejects.toThrow(/duplicate.*D1/i)
+      await expect(inspect({ ...draft, ...(withReport ? { report } : {}) })).rejects.toThrow(/decisions/)
+    }
   })
 
   it('carries qualified proposals into fresh declarations and reassesses new obligations', async () => {
@@ -653,9 +786,13 @@ describe('inspect_slices', () => {
       contrast: { rule: 'Change the line amount', expected: 'The 100-cent line becomes 101 cents' },
     }
     const conditional = { ...weekly, unresolved: ['Which measure?'] }
-    const partial = (await inspect({ criteria, slices, scenario, jointChecks: [conditional, amount, date] })) as {
-      joint: string[]
-    }
+    const partial = (await inspect({
+      criteria,
+      slices,
+      scenario,
+      jointChecks: [conditional, amount, date],
+      decisions: [],
+    })) as { joint: string[] }
     expect(partial).toMatchObject({
       jointBasis: 'proposed',
       joint: ['date-filter', 'amount-fidelity'],
@@ -677,9 +814,13 @@ describe('inspect_slices', () => {
       cycle: null,
     })
 
-    const settled = (await inspect({ criteria, slices, scenario, jointChecks: [weekly, amount, date] })) as {
-      joint: string[]
-    }
+    const settled = (await inspect({
+      criteria,
+      slices,
+      scenario,
+      jointChecks: [weekly, amount, date],
+      decisions: [],
+    })) as { joint: string[] }
     expect(settled).toMatchObject({
       jointBasis: 'proposed',
       joint: criteria,
@@ -710,6 +851,7 @@ describe('inspect_slices', () => {
         slices: changedSlices,
         scenario,
         jointChecks: [noSend, weekly, { ...amount, unresolved: ['Which amount?'] }, date],
+        decisions: [],
       }),
     ).toMatchObject({
       jointBasis: 'proposed',
@@ -723,6 +865,7 @@ describe('inspect_slices', () => {
         slices: changedSlices,
         scenario,
         jointChecks: [noSend, weekly, amount, date],
+        decisions: [],
       }),
     ).toMatchObject({
       jointBasis: 'proposed',
@@ -780,9 +923,9 @@ describe('inspect_slices', () => {
   })
 
   it('rejects invalid or conflicting ambiguous declarations', async () => {
-    await expect(inspect({ ...plan, scenario, jointChecks: [weekly], ambiguousJoint: ['summary'] })).rejects.toThrow(
-      /ambiguousJoint/,
-    )
+    await expect(
+      inspect({ ...plan, scenario, jointChecks: [weekly], decisions: [], ambiguousJoint: ['summary'] }),
+    ).rejects.toThrow(/ambiguousJoint/)
     await expect(inspect({ ...plan, ambiguousJoint: ['summary'] })).rejects.toThrow()
     await expect(inspect({ ...plan, joint: [], ambiguousJoint: ['archive'] })).rejects.toThrow(/archive/)
     await expect(inspect({ ...plan, joint: ['summary'], ambiguousJoint: ['summary'] })).rejects.toThrow(/summary/)
