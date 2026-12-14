@@ -35,9 +35,9 @@ Even with zero open blockers, a hidden prerequisite can be the amount issue itse
 
 ## Return one read-only delta
 
-Lead with a fresh proposal reference for a changed comparison, the target and the disposition. Keep it short:
+Lead with a fresh proposal reference for a changed comparison, the target and the disposition. In the supplied-draft audit report discrepancies only. Put the sibling graph once in **Keep / resume**, with holds inline. Omit start recommendations throughout the comparison, including the headline and audit.
 
-- **Keep / resume** — apply the work evidence table in `SKILL.md`. For a conflict, say **“Keep this draft; the affected work waits for [decision]”** here, even with no open native blockers. A retained draft is not a go-ahead.
+- **Keep / resume** — apply the reference table and graph format in `SKILL.md`. Keep a disputed draft on hold for the decision even when native blockers are closed. After a decision, distinguish the revised plan from any tracker text that still conflicts with it.
 - **Change** — the checked operations, with exact endpoints, direction and reason. Empty with gaps means **no change established yet**; an empty verified match means **no tracker changes**.
 - **Blocked / undecided** — distinguish open decisions from `withheld` results. A decision can remain open even with an empty `withheld` list. List withheld results here, not under **Change**: their tracker status is **unknown**. Name the source that could reveal an existing issue.
 - **Integrated proof** — say what the supplied run covers and what changes. Use the full inspected case from `SKILL.md`, including the literal `scenario.inputs` block. Keep it even if every change is withheld. Preserve unchanged check IDs **and their rows**. Give verified or unverified results separately using the proof forms in `SKILL.md`, not a history of runs.
