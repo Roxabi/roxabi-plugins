@@ -23,8 +23,8 @@
     },
     {
       "name": "omp-review-loop",
-      "version": "0.2.0",
-      "description": "Drive bounded review corrections across commits and replacement PRs. Ask only on mandate changes or a persistent block. Local journal, no GitHub writes.",
+      "version": "0.3.0",
+      "description": "Bounded review corrections, delegated technical decisions and a local operator inbox across worktrees. No GitHub writes.",
       "source": "./plugins/omp-review-loop",
       "category": "development"
     },

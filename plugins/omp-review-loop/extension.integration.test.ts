@@ -15,6 +15,20 @@ it('holds owner and child edits until the pinned review is decided, including af
       git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit-tree', tree, '-m', subject)
     const first = commit('first')
     const second = commit('second')
+    const merged = git(
+      '-c',
+      'user.name=Test',
+      '-c',
+      'user.email=test@example.invalid',
+      'commit-tree',
+      tree,
+      '-p',
+      first,
+      '-p',
+      second,
+      '-m',
+      'integrate',
+    )
     const sibling = join(dir, 'sibling')
     git('worktree', 'add', '-q', '--detach', sibling, second)
     const plugin = join(dir, 'installed')
@@ -29,19 +43,31 @@ it('holds owner and child edits until the pinned review is decided, including af
         '-e',
         `
       import assert from 'node:assert/strict'
+      import {realpathSync} from 'node:fs'
       import * as zod from '@oh-my-pi/omptype/zod'
       import { installLegacyPiSpecifierShim, loadLegacyPiModule } from '@oh-my-pi/pi-coding-agent/extensibility/plugins/legacy-pi-compat'
+      import {openJournal} from ${JSON.stringify(join(plugin, 'journal.ts'))}
       installLegacyPiSpecifierShim()
       const {default:extension}=await loadLegacyPiModule(${JSON.stringify(join(plugin, 'index.ts'))})
       const cwd=${JSON.stringify(dir)}
       const next=${JSON.stringify(sibling)}
       const sha=${JSON.stringify(first)}
       const sha2=${JSON.stringify(second)}
-      function session(cwd,kind='main') {
-        const handlers={}
-        const ctx={cwd,agent:{kind},hasUI:true,ui:{confirm:async()=>false,notify:()=>{}}}
-        extension({zod,on:(event,fn)=>handlers[event]=fn,registerTool:t=>handlers[t.name]=t,registerCommand:(key,c)=>handlers[key]=c})
+      const merge=${JSON.stringify(merged)}
+      function session(cwd,kind='main',entries=[],sessionId=cwd,header={id:sessionId,cwd}) {
+        const handlers={}, timers=new Set(), wakes=[], notices=[]
+        const ctx={cwd,agent:{kind},hasUI:true,ui:{confirm:async()=>false,notify:(message,level)=>notices.push({message,level})},
+          sessionManager:{getSessionId:()=>sessionId,getBranch:()=>entries,getHeader:()=>header},
+          setInterval:fn=>{timers.add(fn);return fn}, clearTimer:fn=>timers.delete(fn)}
+        extension({zod,on:(event,fn)=>{
+          const previous=handlers[event]
+          handlers[event]=previous ? (...args)=>{previous(...args);return fn(...args)} : fn
+        },registerTool:t=>handlers[t.name]=t,registerCommand:(key,c)=>handlers[key]=c,
+          appendEntry:(customType,data)=>entries.push({type:'custom',customType,data}),
+          sendMessage:(message,options)=>wakes.push({message,options})})
+        handlers.session_start?.({},ctx)
         return {
+          wakes,entries,notices,tick:()=>{for(const fn of timers)fn()},
           hooks:handlers,
           call:async action=>(await handlers.review_loop.execute('test',{action},undefined,undefined,ctx)).details,
           check:toolName=>handlers.tool_call({toolName},ctx),
@@ -53,6 +79,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       process.env.OMP_REVIEW_LOOP='0'
       assert.deepEqual(Object.keys(session(cwd).hooks),[])
       delete process.env.OMP_REVIEW_LOOP
+      delete process.env.OMP_REVIEW_COORDINATOR
       const owner=session(cwd)
       const child=session(cwd,'sub')
       assert.equal(owner.spawn('reviewer').block,true)
@@ -82,7 +109,10 @@ it('holds owner and child edits until the pinned review is decided, including af
       for(const tool of ['edit','write','bash','eval','task','apply_patch']) assert.equal(resume.check(tool).block,true)
       assert.equal(resume.check('read'),undefined)
       assert.equal(resume.spawn('reviewer').block,true)
-      const decision={invariant:finding.invariant,assumption:'The panel outlives the refresh',choice:'redesign',plan:'Store drafts on the owner',changesScope:false}
+      const impact={kind:'technical',criterion:'A reload preserves drafts',before:'Draft lost',after:'Draft retained',why:'Give the draft a stable owner'}
+      const brief={goal:'Resume an edit after refresh',risk:'Writers lose unsaved changes',likelihood:'unknown',basis:'No frequency data',cause:'confirmed',evidence:'Reopening the parent drops the draft in a reload test',level:'Draft lifetime',check:'Refresh twice with unsaved edits'}
+      const decision={invariant:finding.invariant,assumption:'The panel outlives the refresh',choice:'redesign',plan:'Store drafts on the owner',impact,brief}
+      const change={...decision,impact:{...impact,kind:'scope',after:'Store drafts for all editors',why:'Cross-device recovery needs wider storage'}}
       const choose={kind:'decision',review:b.review,decision}
       await assert.rejects(resume.call({...choose,decision:{...decision,assumption:' '}}))
       assert.equal(resume.check('edit').block,true)
@@ -94,11 +124,17 @@ it('holds owner and child edits until the pinned review is decided, including af
       await resume.call({...block,review:c.review})
       const forms=[]
       resume.ctx.ui.formDialog=async html=>{forms.push(html)}
-      const held=await resume.call({...choose,review:c.review,decision:{...decision,changesScope:true}})
+      await assert.rejects(resume.call({...choose,review:c.review,decision:{...decision,changesScope:true}}))
+      await assert.rejects(resume.call({...choose,review:c.review,decision:{...change,brief:{...brief,likelihood:'95%'}}}))
+      await assert.rejects(resume.call({...choose,review:c.review,decision:{...change,brief:undefined}}))
+      const held=await resume.call({...choose,review:c.review,decision:change})
       assert.equal(held.phase,'operator')
-      assert.equal(forms.length,1)
-      assert.ok(forms[0].includes(decision.plan))
-      assert.ok(!forms[0].includes('"bindings"'))
+      assert.equal(held.state,'awaiting_operator')
+      assert.equal(forms.length,0)
+      assert.match(resume.notices.at(-1).message,/inbox/)
+      assert.ok(resume.notices.at(-1).message.includes(brief.goal))
+      resume.tick()
+      assert.equal(resume.wakes.length,0)
       await assert.rejects(resume.call({kind:'operator',review:c.review,action:'confirm'}))
       await assert.rejects(resume.command('confirm '+c.review))
       assert.equal(resume.check('edit').block,true)
@@ -106,10 +142,10 @@ it('holds owner and child edits until the pinned review is decided, including af
       resume.ctx.ui.notify=text=>notice=text
       await resume.command('status')
       assert.match(notice,/PR #12.*Arbitrage/)
-      assert.equal(forms.length,1)
+      assert.equal(forms.length,0)
       resume.close()
 
-      const restart=session(next)
+      const restart=session(next,'main',resume.entries)
       const reopen={kind:'arbitrate',review:c.review}
       await assert.rejects(restart.call({...reopen,review:b.review}))
       restart.ctx.hasUI=false
@@ -117,7 +153,9 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal(restart.check('edit').block,true)
       restart.ctx.hasUI=true
       restart.ctx.ui.formDialog=async html=>{
-        assert.equal(html,forms[0])
+        assert.ok(html.includes(change.plan))
+        assert.ok(html.includes(brief.evidence) && html.includes(brief.check))
+        assert.ok(!html.includes('"bindings"'))
         return {data:{action:'confirm'}}
       }
       const accepted=await restart.call(reopen)
@@ -125,7 +163,9 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal(accepted.verdict,'block')
       assert.equal(restart.check('edit'),undefined)
       await assert.rejects(restart.call(reopen))
-      const revise=plan=>({...choose,review:c.review,decision:{...decision,changesScope:true,plan}})
+      restart.tick()
+      assert.equal(restart.wakes.length,0)
+      const revise=plan=>({...choose,review:c.review,decision:{...change,plan}})
       const parallel=session(next)
       const pending=[]
       parallel.ctx.ui.formDialog=async html=>{
@@ -137,11 +177,13 @@ it('holds owner and child edits until the pinned review is decided, including af
         assert.equal((await parallel.call(revise('Move the drafts to a shared store'))).phase,'operator')
         return {data:{action:'confirm'}}
       }
-      const stale=await restart.call(revise('Move the drafts to a user account'))
+      await restart.call(revise('Move the drafts to a user account'))
+      const stale=await restart.call(reopen)
       assert.equal(stale.phase,'operator')
       assert.equal(restart.check('edit').block,true)
+      assert.equal(pending.length,1)
       assert.ok(pending[0].includes('user account'))
-      assert.ok(pending[1].includes('shared store'))
+      assert.ok(stale.decision.plan.includes('shared store'))
       restart.ctx.ui.formDialog=async()=>({data:{action:'confirm'}})
       assert.equal((await restart.call(reopen)).phase,'correction')
       parallel.close()
@@ -153,8 +195,9 @@ it('holds owner and child edits until the pinned review is decided, including af
       const startSmall={...start,pr:13,tier:'S',stream:'duration'}
       const d=await fresh.call(startSmall)
       assert.equal((await fresh.call({...block,review:d.review})).phase,'diagnosis')
-      const revised={...choose,review:d.review,decision:{...decision,changesScope:true}}
-      assert.equal((await fresh.call(revised)).phase,'diagnosis')
+      const revised={...choose,review:d.review,decision:change}
+      assert.equal((await fresh.call(revised)).phase,'operator')
+      assert.equal((await fresh.call({kind:'arbitrate',review:d.review})).phase,'diagnosis')
       assert.equal(ui.length,1)
       assert.equal(fresh.check('write').block,true)
       assert.equal((await fresh.call({...choose,review:d.review})).phase,'correction')
@@ -162,7 +205,8 @@ it('holds owner and child edits until the pinned review is decided, including af
       const e=await fresh.call({...startSmall,sha:sha2})
       assert.equal((await fresh.call({...block,review:e.review,sha:sha2})).phase,'diagnosis')
       fresh.ctx.ui.formDialog=async html=>{ui.push(html);return {data:{action:'stop'}}}
-      assert.equal((await fresh.call({...choose,review:e.review})).phase,'stopped')
+      assert.equal((await fresh.call({...choose,review:e.review})).phase,'operator')
+      assert.equal((await fresh.call({kind:'arbitrate',review:e.review})).phase,'stopped')
       assert.equal(ui.length,2)
       assert.ok(!ui[1].includes('value="keep"'))
 
@@ -186,9 +230,297 @@ it('holds owner and child edits until the pinned review is decided, including af
         await other.command('stop '+f.review)
         return {data:{action:'confirm'}}
       }
-      assert.equal((await fresh.call({...revised,review:f.review})).phase,'stopped')
+      assert.equal((await fresh.call({...revised,review:f.review})).phase,'operator')
+      assert.equal((await fresh.call({kind:'arbitrate',review:f.review})).phase,'stopped')
       other.close()
       fresh.close()
+
+      const dispatcher=session(cwd)
+      const worker=session(next)
+      const queue=async (owner,pr)=>{
+        const {review}=await owner.call({...startSmall,pr})
+        await owner.call({...block,review})
+        return owner.call({...revised,review})
+      }
+      const left=await queue(dispatcher,16)
+      const right=await queue(worker,17)
+      const list=()=>JSON.parse(Bun.spawnSync([process.execPath,'--no-install',${JSON.stringify(join(plugin, 'inbox.ts'))}]).stdout.toString())
+      assert.deepEqual(list().map(item=>item.pr),[16,17])
+      const key={kind:'coordinate',tree:next,sha,review:right.review,decisionId:right.decisionId}
+      await assert.rejects(dispatcher.call(key),/No matching technical/)
+      dispatcher.ctx.ui.formDialog=async html=>{
+        assert.ok(html.includes('PR #16') && html.includes('PR #17'))
+        assert.ok(html.includes(brief.goal) && html.includes(brief.basis) && html.includes(brief.level))
+        return {data:{action1:'keep'}}
+      }
+      worker.close()
+      const restored=session(next,'main',worker.entries)
+      await dispatcher.command('inbox')
+      restored.tick()
+      restored.tick()
+      assert.equal(restored.wakes.length,1)
+      assert.equal(restored.wakes[0].options.triggerTurn,true)
+      assert.match(restored.wakes[0].message.content,/original mandate/)
+      assert.equal((await restored.call({kind:'status'})).phase,'diagnosis')
+      assert.equal((await restored.call({...choose,review:right.review})).phase,'correction')
+      assert.deepEqual(list().map(item=>item.pr),[16])
+      dispatcher.ctx.ui.formDialog=async()=>({data:{action0:'confirm'}})
+      await dispatcher.command('inbox')
+      dispatcher.tick()
+      assert.equal(dispatcher.wakes.length,1)
+      assert.equal((await dispatcher.call({kind:'status'})).review,left.review)
+      assert.equal(dispatcher.check('edit'),undefined)
+      assert.deepEqual(list(),[])
+      restored.close()
+
+      const coordinatorScript=
+        "import {coordinate,dispatcherInstance} from "+JSON.stringify(${JSON.stringify(join(plugin, 'inbox.ts'))})+
+        ";import assert from 'node:assert/strict';console.log(dispatcherInstance);for await(const line of console) {"+
+        "const [prior,key]=JSON.parse(line);assert.throws(()=>coordinate(prior,'supervisor-a'),/No matching/);"+
+        "assert.throws(()=>coordinate(key,'different-session'),/No matching/);coordinate(key,'supervisor-a');break}"
+      const coordinator=Bun.spawn([process.execPath,'--no-install','-e',coordinatorScript],{stdin:'pipe',stdout:'pipe',stderr:'pipe'})
+      // Both workers have the same PID and session. Only the second was actually
+      // launched by this instance, so the first still needs the operator.
+      process.env.OMP_REVIEW_COORDINATOR=String(coordinator.pid)
+      process.env.OMP_REVIEW_COORDINATOR_SESSION='supervisor-a'
+      process.env.OMP_REVIEW_COORDINATOR_INSTANCE='previous-incarnation'
+      const delegated=session(next)
+      const startBounded={...startSmall,pr:18,budget:'bounded'}
+      const initial=await delegated.call(startBounded)
+      await delegated.call({...block,review:initial.review})
+      await delegated.call({...choose,review:initial.review})
+      const excess=await delegated.call({...startBounded,sha:sha2})
+      await delegated.call({...block,sha:sha2,review:excess.review})
+      const waiting=await delegated.call({...choose,review:excess.review})
+      assert.equal(waiting.authority,'coordinator')
+      assert.equal(list()[0].state,'awaiting_coordinator')
+      assert.equal(delegated.check('write').block,true)
+      const exact={...key,review:excess.review,decisionId:waiting.decisionId,sha:sha2}
+      await assert.rejects(dispatcher.call({...exact,sha}),/No matching/)
+      await assert.rejects(dispatcher.call(exact),/No matching/)
+      await assert.rejects(delegated.call(exact),/No matching/)
+      const instance=new TextDecoder().decode((await coordinator.stdout.getReader().read()).value).trim()
+      assert.ok(instance)
+      process.env.OMP_REVIEW_COORDINATOR_INSTANCE=instance
+      const coordinatorOwner=session(cwd)
+      const another={...startBounded,pr:21}
+      const original=await coordinatorOwner.call(another)
+      await coordinatorOwner.call({...block,review:original.review})
+      await coordinatorOwner.call({...choose,review:original.review})
+      const second=await coordinatorOwner.call({...another,sha:sha2})
+      await coordinatorOwner.call({...block,sha:sha2,review:second.review})
+      const extra=await coordinatorOwner.call({...choose,review:second.review})
+      const delegatedKey={...exact,review:extra.review,decisionId:extra.decisionId,tree:cwd}
+      assert.ok(list().every(item=>!('coordinatorSession' in item)))
+      coordinator.stdin.write(JSON.stringify([exact,delegatedKey])+'\\n')
+      await coordinator.stdin.end()
+      assert.equal(await coordinator.exited,0,await new Response(coordinator.stderr).text())
+      coordinatorOwner.tick()
+      assert.equal(coordinatorOwner.wakes.length,1)
+      assert.equal((await coordinatorOwner.call({kind:'status'})).coordinatorConfirmed,true)
+      coordinatorOwner.close()
+      dispatcher.ctx.ui.formDialog=async()=>({data:{action0:'confirm'}})
+      await dispatcher.command('inbox')
+      delegated.tick()
+      assert.equal(delegated.wakes.length,1)
+      assert.equal((await delegated.call({kind:'status'})).operator,'confirm')
+      assert.equal(delegated.check('edit'),undefined)
+      delegated.close()
+      // Restoring the same session with the same PID must not inherit a prior dispatch.
+      process.env.OMP_REVIEW_COORDINATOR=String(process.pid)
+      process.env.OMP_REVIEW_COORDINATOR_INSTANCE='previous-incarnation'
+      const restoredDispatcher=session(next,'main',[],'supervisor-a')
+      const detached={...startBounded,pr:25}
+      const detachedFirst=await restoredDispatcher.call(detached)
+      await restoredDispatcher.call({...block,review:detachedFirst.review})
+      await restoredDispatcher.call({...choose,review:detachedFirst.review})
+      const detachedNext=await restoredDispatcher.call({...detached,sha:sha2})
+      await restoredDispatcher.call({...block,sha:sha2,review:detachedNext.review})
+      const heldDetached=await restoredDispatcher.call({...choose,review:detachedNext.review})
+      assert.equal(heldDetached.phase,'operator')
+      await assert.rejects(restoredDispatcher.call({...exact,review:detachedNext.review,decisionId:heldDetached.decisionId}),/No matching/)
+      dispatcher.ctx.ui.formDialog=async()=>({data:{action0:'confirm'}})
+      await dispatcher.command('inbox')
+      restoredDispatcher.close()
+      const originalOwner=session(next,'main',[],'first-author')
+      const replaceOwner=session(next,'main',[],'second-author')
+      const originalProposal=await queue(originalOwner,24)
+      originalOwner.close()
+      replaceOwner.ctx.ui.formDialog=async()=>({data:{action:'confirm'}})
+      await replaceOwner.call({kind:'arbitrate',review:originalProposal.review})
+      const newProposal=await replaceOwner.call({...revised,review:originalProposal.review})
+      assert.notEqual(newProposal.decisionId,originalProposal.decisionId)
+      dispatcher.ctx.ui.formDialog=async()=>({data:{action0:'keep'}})
+      await dispatcher.command('inbox')
+      const lateOwner=session(next,'main',originalOwner.entries,'first-author')
+      lateOwner.tick()
+      replaceOwner.tick()
+      assert.equal(lateOwner.wakes.length,0)
+      assert.equal(replaceOwner.wakes.length,1)
+      assert.match(replaceOwner.wakes[0].message.content,/original mandate/)
+      await replaceOwner.call({...choose,review:originalProposal.review})
+      lateOwner.close()
+      replaceOwner.close()
+
+      const integrate={...startSmall,pr:19,stream:'integration'}
+      const approved=await dispatcher.call(integrate)
+      await dispatcher.call({kind:'verdict',review:approved.review,sha,verdict:'approve',findings:[]})
+      const afterMerge=await dispatcher.call({...integrate,sha:merge})
+      assert.equal(afterMerge.integrationParent,sha)
+      const blocked=await dispatcher.call({...block,review:afterMerge.review,sha:merge})
+      assert.equal(blocked.cause,'integration')
+      const pendingMerge=await dispatcher.call({...revised,review:afterMerge.review})
+      dispatcher.ctx.ui.formDialog=async()=>{
+        dispatcher.ctx.ui.confirm=async()=>true
+        await dispatcher.command('stop '+pendingMerge.review)
+        return {data:{action0:'confirm'}}
+      }
+      await dispatcher.command('inbox')
+      dispatcher.tick()
+      assert.equal((await dispatcher.call({kind:'status'})).phase,'stopped')
+      assert.equal(dispatcher.notices.at(-1).level,'error')
+      assert.equal(dispatcher.wakes.length,1)
+      const differentPR=await dispatcher.call({...integrate,pr:20,sha:merge})
+      assert.equal(differentPR.integrationParent,undefined)
+      dispatcher.close()
+
+      delete process.env.OMP_REVIEW_COORDINATOR
+      process.env.OMP_REVIEW_LOOP_DIR=${JSON.stringify(join(dir, 'withdraw-state'))}
+      const author=session(cwd,'main',[],'withdraw-author')
+      const withdrawalReview=await author.call({...startSmall,pr:22,stream:'withdrawal'})
+      await author.call({...block,review:withdrawalReview.review})
+      const proposal=await author.call({...revised,review:withdrawalReview.review})
+      assert.equal(proposal.tree,cwd)
+      const withdraw={kind:'withdraw',tree:cwd,review:proposal.review,sha:proposal.sha,decisionId:proposal.decisionId}
+      assert.equal(author.entries.at(-1).customType,'review-loop-wait')
+      author.close()
+
+      const unrelated=session(cwd,'main',[],'unrelated')
+      const copied=session(cwd,'main',structuredClone(author.entries),'copied-session')
+      const siblingOwner=session(next,'main',structuredClone(author.entries),'withdraw-author')
+      const sub=session(cwd,'sub',structuredClone(author.entries),'withdraw-author')
+      for (const instance of [unrelated,copied,siblingOwner,sub]) await assert.rejects(instance.call(withdraw))
+      const restoredAuthor=session(cwd,'main',author.entries,'withdraw-author')
+      for (const wrong of [
+        {...withdraw,tree:next},
+        {...withdraw,review:withdraw.review+1},
+        {...withdraw,sha:sha2},
+        {...withdraw,decisionId:withdraw.decisionId+1},
+      ]) await assert.rejects(restoredAuthor.call(wrong))
+      let withdrawalDialogs=0
+      restoredAuthor.ctx.ui.formDialog=async()=>{withdrawalDialogs++;return {data:{action:'confirm'}}}
+      const withdrawn=await restoredAuthor.call(withdraw)
+      assert.equal(withdrawn.phase,'diagnosis')
+      assert.equal(withdrawn.withdrawn,proposal.decisionId)
+      assert.equal(withdrawn.decision,undefined)
+      assert.equal(withdrawn.decisionId,undefined)
+      assert.equal(withdrawn.operator,undefined)
+      for (const field of ['tree','review','sha','tier','budget','blocks','limit','matches']) {
+        assert.deepEqual(withdrawn[field],proposal[field])
+      }
+      assert.equal(withdrawalDialogs,0)
+      assert.equal(restoredAuthor.entries.at(-1).customType,'review-loop-wait')
+      assert.equal(restoredAuthor.entries.at(-1).data,null)
+      for (const instance of [restoredAuthor,unrelated,copied,siblingOwner,sub]) {
+        instance.tick()
+        assert.equal(instance.wakes.length,0)
+        instance.close()
+      }
+      const afterWithdraw=session(cwd,'main',author.entries,'withdraw-author')
+      afterWithdraw.tick()
+      assert.equal(afterWithdraw.wakes.length,0)
+      await assert.rejects(afterWithdraw.call(withdraw))
+      await assert.rejects(afterWithdraw.call({...revised,review:withdraw.review}))
+      assert.equal((await afterWithdraw.call({...choose,review:withdraw.review})).phase,'correction')
+      afterWithdraw.close()
+
+      // Seed a 0.2.0 proposal into a separate disposable journal; never reset the first one.
+      process.env.OMP_REVIEW_LOOP_DIR=${JSON.stringify(join(dir, 'legacy-state'))}
+      const canonicalTree=realpathSync(cwd)
+      const journal=openJournal(realpathSync(cwd+'/.git'))
+      const append=event=>journal.append(journal.lastId(),canonicalTree,event)
+      const legacyStart=append({kind:'begin',stream:'legacy-withdrawal',pr:23,tier:'S',sha,budget:'strict'})
+      append({kind:'verdict',review:legacyStart.id,verdict:'block',findings:[finding]})
+      append({kind:'compared',review:legacyStart.id,matches:[]})
+      const legacy={invariant:finding.invariant,assumption:'The panel outlives the refresh',choice:'redesign',plan:'Store drafts on the owner',changesScope:true}
+      const legacyProposal=append({kind:'decision',review:legacyStart.id,decision:legacy})
+      const seeded=journal.read()
+      journal.close()
+      const legacyKey={kind:'withdraw',tree:canonicalTree,review:legacyStart.id,sha,decisionId:legacyProposal.id}
+      const callId='legacy-decision-call'
+      const legacyCall={type:'message',message:{role:'assistant',content:[{type:'toolCall',id:callId,name:'review_loop',arguments:{action:{kind:'decision',review:legacyStart.id,decision:legacy}}}]}}
+      const legacyResult={type:'message',message:{role:'toolResult',toolName:'review_loop',toolCallId:callId,isError:false,details:{phase:'operator',review:legacyStart.id,decisionId:legacyProposal.id,sha,decision:legacy}}}
+      const paddedCall=structuredClone(legacyCall)
+      paddedCall.message.content[0].arguments.action.decision.plan='  '+legacy.plan+'  '
+      const legacyEntries=[paddedCall,legacyResult]
+      const legacyId='legacy-original'
+      const inherited=session(canonicalTree,'main',structuredClone(legacyEntries),legacyId,{id:legacyId,cwd:canonicalTree,parentSession:'parent'})
+      const previous=session(canonicalTree,'main',structuredClone(legacyEntries),legacyId,{id:legacyId,cwd:canonicalTree,previousSessionFiles:['parent.jsonl']})
+      const statusOnly=session(canonicalTree,'main',[{type:'message',message:{role:'toolResult',toolName:'review_loop',toolCallId:'status',isError:false,details:legacyResult.message.details}}],legacyId)
+      const mismatched=session(canonicalTree,'main',[legacyCall,{...legacyResult,message:{...legacyResult.message,toolCallId:'another-call'}}],legacyId)
+      const failed=session(canonicalTree,'main',[legacyCall,{...legacyResult,message:{...legacyResult.message,isError:true}}],legacyId)
+      const arbitrateCall={...legacyCall,message:{...legacyCall.message,content:[{...legacyCall.message.content[0],arguments:{action:{kind:'arbitrate',review:legacyStart.id}}}]}}
+      const arbitrateOnly=session(canonicalTree,'main',[arbitrateCall,legacyResult],legacyId)
+      for (const instance of [inherited,previous,statusOnly,mismatched,failed,arbitrateOnly]) {
+        await assert.rejects(instance.call(legacyKey))
+        instance.close()
+      }
+      const legacyAuthor=session(canonicalTree,'main',legacyEntries,legacyId,{id:legacyId,cwd:canonicalTree})
+      let legacyDialogs=0
+      legacyAuthor.ctx.ui.formDialog=async()=>{legacyDialogs++;return {data:{action:'confirm'}}}
+      const legacyWithdrawn=await legacyAuthor.call(legacyKey)
+      assert.equal(legacyWithdrawn.phase,'diagnosis')
+      assert.equal(legacyWithdrawn.withdrawn,legacyProposal.id)
+      assert.equal(legacyWithdrawn.decision,undefined)
+      assert.equal(legacyWithdrawn.operator,undefined)
+      assert.equal(legacyDialogs,0)
+      legacyAuthor.tick()
+      assert.equal(legacyAuthor.wakes.length,0)
+      legacyAuthor.close()
+      const persisted=openJournal(realpathSync(cwd+'/.git'))
+      const events=persisted.read()
+      persisted.close()
+      assert.deepEqual(events.slice(0,seeded.length),seeded)
+      assert.deepEqual(events.at(-1).event,{kind:'withdraw',review:legacyStart.id,decisionId:legacyProposal.id})
+      assert.equal(events.length,seeded.length+1)
+
+      // A 0.2 author may still be offline when the inbox answers the restored proposal.
+      for(const answer of ['confirm','keep']) {
+        process.env.OMP_REVIEW_LOOP_DIR=${JSON.stringify(dir)}+'/legacy-'+answer
+        const db=openJournal(realpathSync(cwd+'/.git'))
+        for(const row of seeded)db.append(db.lastId(),row.tree,row.event)
+        // Same pending receipt, but a completed 0.2 arbitration was already returned
+        // in this branch. Refreshing the session must not trigger another agent turn.
+        const delivered=structuredClone(legacyResult)
+        delivered.message.toolCallId='legacy-answer'
+        delivered.message.details.phase=answer==='keep'?'diagnosis':'correction'
+        delivered.message.details.operator=answer
+        if(answer==='keep'){
+          delete delivered.message.details.decision
+          delete delivered.message.details.decisionId
+        }
+        const entries=structuredClone([paddedCall,legacyResult])
+        const restore=()=>session(canonicalTree,'main',entries,legacyId)
+        const waiting=answer==='confirm'?restore():undefined
+        waiting?.tick()
+        if(waiting)assert.equal(waiting.wakes.length,0)
+        db.append(db.lastId(),canonicalTree,{kind:'operator',action:answer,review:legacyStart.id})
+        db.close()
+        const seen=session(canonicalTree,'main',structuredClone([paddedCall,legacyResult,delivered]),legacyId)
+        seen.tick()
+        assert.equal(seen.wakes.length,0)
+        seen.close()
+        const recipient=waiting??restore()
+        recipient.tick()
+        recipient.tick()
+        assert.equal(recipient.wakes.length,1)
+        assert.match(recipient.wakes[0].message.content,answer==='keep'?/original mandate/:/correction authorized/)
+        recipient.close()
+        const consumed=restore()
+        consumed.tick()
+        assert.equal(consumed.wakes.length,0)
+        consumed.close()
+      }
     `,
       ],
       { encoding: 'utf8', env: { ...process.env, OMP_REVIEW_LOOP_DIR: join(dir, 'state') }, timeout: 20000 },

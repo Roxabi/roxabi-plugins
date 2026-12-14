@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { compare } from './compare'
-import { ReviewLoop } from './loop'
-import type { Candidate, Compare, Decision, Entry, Finding, Journal, Match, ReviewEvent } from './types'
+import { pendingReviews, ReviewLoop } from './loop'
+import type { Candidate, Compare, Decision, Entry, Finding, Journal, Match, ReviewEvent, StoredDecision } from './types'
 
 class MemoryJournal implements Journal {
   private entries: Entry[] = []
@@ -39,7 +39,23 @@ const design: Decision = {
   assumption: 'Submission runs only once',
   choice: 'redesign',
   plan: 'Persist a unique purchase key before charging',
-  changesScope: false,
+  brief: {
+    goal: 'Let customers retry checkout safely',
+    risk: 'A customer can pay twice on retry',
+    likelihood: 'unknown',
+    basis: 'No retry rates are available',
+    cause: 'confirmed',
+    evidence: 'Two inserts succeed for the same purchase in the retry test',
+    level: 'Purchase storage',
+    check: 'Retry the same purchase and verify one charge',
+  },
+  impact: {
+    kind: 'technical',
+    criterion: 'One charge',
+    before: 'Duplicates possible',
+    after: 'One charge',
+    why: 'Serialize purchases',
+  },
 }
 const realCompare: Compare = (current, history) => compare(current, history, async () => [])
 
@@ -156,7 +172,11 @@ describe('review loop', () => {
     const loop = new ReviewLoop(journal, 'tree-a')
     const review = await begin(loop, candidate(1, 'a', 'S'))
     expect(await block(loop, review, 'a', [first])).toMatchObject({ phase: 'diagnosis', matches: [] })
-    const changed = { kind: 'decision', review, decision: { ...design, changesScope: true } } as const
+    const changed = {
+      kind: 'decision',
+      review,
+      decision: { ...design, impact: { ...design.impact, kind: 'scope' as const } },
+    } as const
     expect((await loop.run(changed, realCompare)).phase).toBe('operator')
     expect(answer(loop, review, 'keep')).toMatchObject({ phase: 'diagnosis', decision: undefined })
     const resumed = new ReviewLoop(journal, 'tree-a')
@@ -181,7 +201,11 @@ describe('review loop', () => {
     await loop.run({ kind: 'decision', review: initial, decision: design }, realCompare)
     const review = await begin(loop, candidate(1, 'b', 'S'))
     await block(loop, review, 'b', [first])
-    const proposal = { ...design, changesScope: true, plan: 'Require callers to supply a unique token' }
+    const proposal = {
+      ...design,
+      impact: { ...design.impact, kind: 'scope' as const },
+      plan: 'Require callers to supply a unique token',
+    }
     await loop.run({ kind: 'decision', review, decision: proposal }, realCompare)
     expect(answer(loop, review, 'keep').phase).toBe('diagnosis')
     const resumed = new ReviewLoop(journal, 'tree-a')
@@ -196,7 +220,11 @@ describe('review loop', () => {
     const loop = new ReviewLoop(journal, 'tree-a')
     const review = await begin(loop, candidate(1, 'a', 'M'))
     await block(loop, review, 'a', [first])
-    const proposal = { ...design, changesScope: true, plan: 'Require unique submission tokens' }
+    const proposal = {
+      ...design,
+      impact: { ...design.impact, kind: 'scope' as const },
+      plan: 'Require unique submission tokens',
+    }
     const original = await loop.run({ kind: 'decision', review, decision: proposal }, realCompare)
     if (original.phase !== 'operator') throw new Error('Expected a pending proposal')
     expect(answer(loop, review, 'confirm').phase).toBe('correction')
@@ -213,7 +241,11 @@ describe('review loop', () => {
     const loop = new ReviewLoop(new MemoryJournal(), 'tree-a')
     const review = await begin(loop, candidate(1, 'a'))
     await block(loop, review, 'a', [first])
-    const changed = { kind: 'decision', review, decision: { ...design, changesScope: true } } as const
+    const changed = {
+      kind: 'decision',
+      review,
+      decision: { ...design, impact: { ...design.impact, kind: 'scope' as const } },
+    } as const
     expect((await loop.run(changed, realCompare)).phase).toBe('operator')
     expect(loop.gate()).toMatchObject({ review })
     expect(answer(loop, review, 'stop')).toMatchObject({ phase: 'stopped', verdict: 'block' })
@@ -228,7 +260,7 @@ describe('review loop', () => {
     await block(loop, b, 'b', [first])
     expect(() => answer(loop, b, 'confirm')).toThrow('No operator decision')
     const result = await loop.run(
-      { kind: 'decision', review: b, decision: { ...design, changesScope: true } },
+      { kind: 'decision', review: b, decision: { ...design, impact: { ...design.impact, kind: 'scope' as const } } },
       realCompare,
     )
     expect(result).toMatchObject({ phase: 'operator', blocks: 2, limit: 3 })
@@ -295,6 +327,438 @@ describe('review loop', () => {
     resolve(design)
     await expect(pending).rejects.toThrow('active review')
     expect(loop.status()).toMatchObject({ phase: 'stopped', operator: 'stop', decision: undefined })
+  })
+
+  it('allows one bounded manual extra correction and freezes the budget across worktrees', async () => {
+    const journal = new MemoryJournal()
+    const loop = new ReviewLoop(journal, 'tree-a')
+    const firstReview = await begin(loop, { ...candidate(1, 'a', 'S'), budget: 'bounded' })
+    await block(loop, firstReview, 'a', [first])
+    await loop.run({ kind: 'decision', review: firstReview, decision: design }, realCompare)
+    const resumed = new ReviewLoop(journal, 'tree-b')
+    await expect(begin(resumed, { ...candidate(1, 'b', 'S'), budget: 'strict' })).rejects.toThrow('budget')
+    const extra = await begin(resumed, candidate(1, 'b', 'S'))
+    await block(resumed, extra, 'b', [first])
+    expect(await resumed.run({ kind: 'decision', review: extra, decision: design }, realCompare)).toMatchObject({
+      phase: 'correction',
+      budget: 'bounded',
+      blocks: 2,
+    })
+    const exhausted = await begin(resumed, candidate(1, 'c', 'S'))
+    await block(resumed, exhausted, 'c', [first])
+    expect(await resumed.run({ kind: 'decision', review: exhausted, decision: design }, realCompare)).toMatchObject({
+      phase: 'operator',
+      authority: 'operator',
+      blocks: 3,
+    })
+  })
+
+  it('returns the author’s own receipt even if another proposal lands before the response', async () => {
+    const journal = new MemoryJournal()
+    const loop = new ReviewLoop(journal, 'tree-a')
+    const review = await begin(loop, candidate(1, 'a', 'S'))
+    await block(loop, review, 'a', [first])
+    const proposal = { ...design, impact: { ...design.impact, kind: 'scope' as const } }
+    const next = { ...proposal, plan: 'Move the requirement to the purchase ledger' }
+    const append = journal.append.bind(journal)
+    vi.spyOn(journal, 'append').mockImplementationOnce((version, tree, event) => {
+      const receipt = append(version, tree, event)
+      const answer = append(receipt.id, tree, { kind: 'operator', review, action: 'confirm' })
+      append(answer.id, tree, { kind: 'decision', review, decision: next })
+      return receipt
+    })
+    const response = await loop.run({ kind: 'decision', review, decision: proposal }, realCompare)
+    if (response.phase !== 'operator' || response.decisionId === undefined) throw new Error('Expected receipt')
+    expect(response.decision).toEqual(proposal)
+    expect(loop.status()).toMatchObject({ phase: 'operator', decision: next })
+    const key = { tree: 'tree-a', sha: sha('a'), review, decisionId: response.decisionId }
+    expect(() => loop.withdraw(key, () => true)).toThrow('matching')
+  })
+
+  it('binds coordinator authorization to the exact pending proposal and PID', async () => {
+    const journal = new MemoryJournal()
+    const loop = new ReviewLoop(journal, 'tree-a')
+    const firstReview = await begin(loop, {
+      ...candidate(1, 'a', 'S'),
+      budget: 'bounded',
+      coordinator: 123,
+      coordinatorSession: 'original',
+    })
+    await block(loop, firstReview, 'a', [first])
+    await loop.run({ kind: 'decision', review: firstReview, decision: design }, realCompare)
+    await expect(begin(loop, { ...candidate(1, 'b', 'S'), coordinator: 124 })).rejects.toThrow('coordinator')
+    await expect(
+      begin(loop, { ...candidate(1, 'b', 'S'), coordinator: 123, coordinatorSession: 'other' }),
+    ).rejects.toThrow('coordinator')
+    const extra = await begin(loop, candidate(1, 'b', 'S'))
+    await block(loop, extra, 'b', [first])
+    const proposal = await loop.run({ kind: 'decision', review: extra, decision: design }, realCompare)
+    if (proposal.phase !== 'operator' || proposal.decisionId === undefined) throw new Error('Expected proposal')
+    expect(proposal).toMatchObject({ authority: 'coordinator', coordinator: 123 })
+    expect(pendingReviews(journal.read())).toMatchObject([
+      {
+        tree: 'tree-a',
+        review: extra,
+        decisionId: proposal.decisionId,
+        at: proposal.decisionAt,
+        authority: 'coordinator',
+        decision: design,
+      },
+    ])
+    const id = proposal.decisionId
+    expect(() => loop.coordinate(extra, id, 124)).toThrow('matching')
+    expect(() => loop.coordinate(extra, id + 1, 123)).toThrow('matching')
+    expect(loop.coordinate(extra, id, 123)).toMatchObject({
+      phase: 'correction',
+      coordinator: 123,
+      coordinatorConfirmed: true,
+    })
+    expect(pendingReviews(journal.read())).toEqual([])
+    expect(() => loop.coordinate(extra, id, 123)).toThrow()
+  })
+
+  it('does not add a coordinator to a PR that began without one', async () => {
+    const journal = new MemoryJournal()
+    const first = new ReviewLoop(journal, 'tree-a')
+    const review = await begin(first, { ...candidate(1, 'a', 'S'), budget: 'bounded' })
+    await first.run({ kind: 'verdict', review, sha: sha('a'), verdict: 'approve', findings: [] }, realCompare)
+    const resumed = new ReviewLoop(journal, 'tree-b')
+    expect(resumed.approved(1, sha('a'))).toBe(true)
+    await expect(begin(resumed, { ...candidate(1, 'b', 'S'), coordinator: 123 })).rejects.toThrow('coordinator')
+    await begin(resumed, candidate(1, 'b', 'S'))
+    expect(resumed.status()).toMatchObject({ coordinator: undefined, budget: 'bounded' })
+  })
+
+  it('keeps a rejected mandate proposal with the operator even for a bounded coordinator', async () => {
+    const journal = new MemoryJournal()
+    const loop = new ReviewLoop(journal, 'tree-a')
+    const a = await begin(loop, {
+      ...candidate(1, 'a', 'S'),
+      budget: 'bounded',
+      coordinator: 123,
+      coordinatorSession: 'original',
+    })
+    await block(loop, a, 'a', [first])
+    await loop.run({ kind: 'decision', review: a, decision: design }, realCompare)
+    const b = await begin(loop, { ...candidate(1, 'b', 'S'), coordinator: 123 })
+    await block(loop, b, 'b', [first])
+    await loop.run(
+      {
+        kind: 'decision',
+        review: b,
+        decision: {
+          ...design,
+          impact: { ...design.impact, kind: 'risk' },
+        },
+      },
+      realCompare,
+    )
+    answer(loop, b, 'keep')
+    const replacement = await loop.run({ kind: 'decision', review: b, decision: design }, realCompare)
+    if (replacement.phase !== 'operator' || replacement.decisionId === undefined) throw new Error('Expected proposal')
+    expect(replacement.authority).toBe('operator')
+    const id = replacement.decisionId
+    expect(() => loop.coordinate(b, id, 123)).toThrow('matching')
+    expect(answer(loop, b, 'confirm').phase).toBe('correction')
+  })
+
+  it('does not queue an incomplete assessment, but accepts explicit uncertainty', async () => {
+    const journal = new MemoryJournal()
+    const loop = new ReviewLoop(journal, 'tree-a')
+    const review = await begin(loop, candidate(1, 'a', 'S'))
+    await block(loop, review, 'a', [first])
+    const plan = { ...design, impact: { ...design.impact, kind: 'scope' as const } }
+    const brief = { ...design.brief, cause: 'unknown' as const, evidence: 'No trace for the second insert' }
+    await expect(
+      loop.run({ kind: 'decision', review, decision: { ...plan, brief: { ...brief, basis: ' ' } } }, realCompare),
+    ).rejects.toThrow('brief')
+    expect(loop.status().phase).toBe('diagnosis')
+    expect(pendingReviews(journal.read())).toEqual([])
+    await loop.run({ kind: 'decision', review, decision: { ...plan, brief } }, realCompare)
+    expect(pendingReviews(journal.read())).toMatchObject([
+      { review, stream: 'checkout', budget: 'strict', findings: [first], decision: { brief } },
+    ])
+  })
+
+  it('replays legacy pending decisions without accepting legacy new inputs', async () => {
+    const journal = new MemoryJournal()
+    const loop = new ReviewLoop(journal, 'tree-a')
+    const review = await begin(loop, candidate(1, 'a', 'S'))
+    await block(loop, review, 'a', [first])
+    const legacy = {
+      invariant: design.invariant,
+      assumption: design.assumption,
+      choice: design.choice,
+      plan: design.plan,
+      changesScope: true,
+    }
+    await expect(
+      loop.run({ kind: 'decision', review, decision: legacy as unknown as Decision }, realCompare),
+    ).rejects.toThrow('impact')
+    journal.append(journal.lastId(), 'tree-a', { kind: 'decision', review, decision: legacy })
+    expect(new ReviewLoop(journal, 'tree-a').status()).toMatchObject({
+      phase: 'operator',
+      budget: 'strict',
+      decision: legacy,
+    })
+    expect(pendingReviews(journal.read())).toMatchObject([{ review, authority: 'operator', decision: legacy }])
+  })
+
+  it('separates a verified integration failure from a recurrent blocker', async () => {
+    const loop = new ReviewLoop(new MemoryJournal(), 'tree-a')
+    const approved = await begin(loop, candidate(1, 'a', 'S'))
+    await loop.run({ kind: 'verdict', review: approved, sha: sha('a'), verdict: 'approve', findings: [] }, realCompare)
+    expect(loop.approved(1, sha('a'))).toBe(true)
+    expect(loop.approved(2, sha('a'))).toBe(false)
+    expect(loop.approved(1, sha('b'))).toBe(false)
+    await expect(begin(loop, { ...candidate(1, 'b', 'S'), integrationParent: sha('c') })).rejects.toThrow(
+      'approved SHA',
+    )
+    const merged = await begin(loop, { ...candidate(1, 'b', 'S'), integrationParent: sha('a') })
+    expect(await block(loop, merged, 'b', [first])).toMatchObject({ cause: 'integration', blocks: 1 })
+    const integration: Decision = { ...design, impact: { ...design.impact, kind: 'integration' } }
+    await loop.run({ kind: 'decision', review: merged, decision: integration }, realCompare)
+    const recurrent = await begin(loop, { ...candidate(1, 'c', 'S'), integrationParent: sha('a') })
+    expect(await block(loop, recurrent, 'c', [first])).toMatchObject({ cause: 'recurrence', blocks: 2 })
+    await expect(loop.run({ kind: 'decision', review: recurrent, decision: integration }, realCompare)).rejects.toThrow(
+      'no recurrence',
+    )
+  })
+
+  it('validates every new impact field and optional unblocks', async () => {
+    const loop = new ReviewLoop(new MemoryJournal(), 'tree-a')
+    const review = await begin(loop, candidate(1, 'a', 'S'))
+    await block(loop, review, 'a', [first])
+    for (const bad of ['', ' ', 'x'.repeat(601)]) {
+      for (const key of ['criterion', 'before', 'after', 'why'] as const) {
+        await expect(
+          loop.run(
+            {
+              kind: 'decision',
+              review,
+              decision: {
+                ...design,
+                impact: { ...design.impact, [key]: bad },
+              },
+            },
+            realCompare,
+          ),
+        ).rejects.toThrow('impact')
+      }
+      await expect(
+        loop.run({ kind: 'decision', review, decision: { ...design, unblocks: bad } }, realCompare),
+      ).rejects.toThrow('impact')
+    }
+  })
+
+  it('withdraws an ordinary below-limit mandate proposal and replays its diagnosis without an operator answer', async () => {
+    const journal = new MemoryJournal()
+    const loop = new ReviewLoop(journal, 'tree-a')
+    const review = await begin(loop, candidate(1, 'a', 'L'))
+    expect(await block(loop, review, 'a', [first])).toMatchObject({
+      phase: 'correction',
+      blocks: 1,
+      limit: 3,
+      matches: [],
+    })
+    const proposal = { ...design, impact: { ...design.impact, kind: 'scope' as const } }
+    const pending = await loop.run({ kind: 'decision', review, decision: proposal }, realCompare)
+    if (pending.phase !== 'operator' || pending.decisionId === undefined) throw new Error('Expected proposal')
+    const key = { tree: 'tree-a', review, sha: sha('a'), decisionId: pending.decisionId }
+    const owns = vi.fn((decision: StoredDecision) => decision.plan === proposal.plan)
+
+    loop.gate('edit')
+    const before = journal.read()
+    const withdrawn = loop.withdraw(key, owns)
+    expect(owns).toHaveBeenCalledOnce()
+    expect(owns).toHaveBeenCalledWith(proposal)
+    expect(withdrawn).toMatchObject({
+      phase: 'diagnosis',
+      tree: 'tree-a',
+      review,
+      sha: sha('a'),
+      tier: 'L',
+      budget: 'strict',
+      blocks: 1,
+      limit: 3,
+      findings: [first],
+      matches: [],
+      withdrawn: pending.decisionId,
+      decision: undefined,
+      decisionId: undefined,
+      operator: undefined,
+    })
+    expect(journal.read().slice(before.length)).toMatchObject([
+      { tree: 'tree-a', event: { kind: 'withdraw', review, decisionId: pending.decisionId } },
+    ])
+    expect(journal.read().filter((entry) => entry.event.kind === 'operator')).toEqual([])
+    expect(pendingReviews(journal.read())).toEqual([])
+    const restored = new ReviewLoop(journal, 'tree-a')
+    expect(restored.status()).toMatchObject({
+      phase: 'diagnosis',
+      tree: 'tree-a',
+      withdrawn: pending.decisionId,
+      decision: undefined,
+      decisionId: undefined,
+      operator: undefined,
+      blocks: 1,
+      matches: [],
+    })
+    expect(restored.gate('edit')).toMatchObject({ review, phase: 'diagnosis' })
+    expect(journal.read().filter((entry) => entry.event.kind === 'guard')).toHaveLength(1)
+    await expect(restored.run({ kind: 'decision', review, decision: proposal }, realCompare)).rejects.toThrow()
+    expect(await restored.run({ kind: 'decision', review, decision: design }, realCompare)).toMatchObject({
+      phase: 'correction',
+      decision: design,
+      operator: undefined,
+      withdrawn: undefined,
+      blocks: 1,
+    })
+    await begin(restored, candidate(1, 'b', 'L'))
+    expect(restored.status()).toMatchObject({ priorDecision: design })
+  })
+
+  it('validates the full proposal identity before checking authorship and rejects non-authors', async () => {
+    const journal = new MemoryJournal()
+    const loop = new ReviewLoop(journal, 'tree-a')
+    const review = await begin(loop, candidate(1, 'a', 'S'))
+    await block(loop, review, 'a', [first])
+    const proposal = { ...design, impact: { ...design.impact, kind: 'risk' as const } }
+    const pending = await loop.run({ kind: 'decision', review, decision: proposal }, realCompare)
+    if (pending.phase !== 'operator' || pending.decisionId === undefined) throw new Error('Expected proposal')
+    const key = { tree: 'tree-a', review, sha: sha('a'), decisionId: pending.decisionId }
+    const owns = vi.fn(() => true)
+    const snapshot = journal.read()
+    for (const invalid of [
+      { ...key, tree: 'tree-b' },
+      { ...key, review: review + 1 },
+      { ...key, sha: sha('b') },
+      { ...key, decisionId: key.decisionId + 1 },
+    ]) {
+      expect(() => loop.withdraw(invalid, owns)).toThrow()
+    }
+    expect(owns).not.toHaveBeenCalled()
+    const otherTree = new ReviewLoop(journal, 'tree-b')
+    expect(() => otherTree.withdraw(key, owns)).toThrow()
+    expect(owns).not.toHaveBeenCalled()
+    const notAuthor = vi.fn(() => false)
+    expect(() => loop.withdraw(key, notAuthor)).toThrow()
+    expect(notAuthor).toHaveBeenCalledWith(proposal)
+    expect(journal.read()).toEqual(snapshot)
+    expect(loop.status()).toMatchObject({ phase: 'operator', decision: proposal, decisionId: key.decisionId })
+  })
+
+  it.each([
+    ['strict', 'operator'],
+    ['bounded', 'correction'],
+  ] as const)('preserves %s exhaustion rules and recurrence after withdrawal', async (budget, expectedPhase) => {
+    const journal = new MemoryJournal()
+    const loop = new ReviewLoop(journal, 'tree-a')
+    const firstReview = await begin(loop, { ...candidate(1, 'a', 'S'), budget })
+    await block(loop, firstReview, 'a', [first])
+    await loop.run({ kind: 'decision', review: firstReview, decision: design }, realCompare)
+    const review = await begin(loop, candidate(1, 'b', 'S'))
+    const blocked = await block(loop, review, 'b', [first])
+    if (blocked.phase === 'idle') throw new Error('Expected review status')
+    const proposal = { ...design, impact: { ...design.impact, kind: 'criteria' as const } }
+    const pending = await loop.run({ kind: 'decision', review, decision: proposal }, realCompare)
+    if (pending.phase !== 'operator' || pending.decisionId === undefined) throw new Error('Expected proposal')
+    const key = { tree: 'tree-a', review, sha: sha('b'), decisionId: pending.decisionId }
+    loop.withdraw(key, () => true)
+    const restored = new ReviewLoop(journal, 'tree-a')
+    expect(restored.status()).toMatchObject({
+      phase: 'diagnosis',
+      budget,
+      blocks: 2,
+      limit: 1,
+      matches: blocked.matches,
+      priorDecision: design,
+      withdrawn: pending.decisionId,
+      operator: undefined,
+    })
+    const replacement = await restored.run({ kind: 'decision', review, decision: design }, realCompare)
+    expect(replacement).toMatchObject({ phase: expectedPhase, budget, blocks: 2, matches: blocked.matches })
+    expect(journal.read().filter((entry) => entry.event.kind === 'operator')).toEqual([])
+    if (budget === 'strict') {
+      expect(replacement).toMatchObject({ authority: 'operator' })
+    } else {
+      const next = await begin(restored, candidate(1, 'c', 'S'))
+      await block(restored, next, 'c', [first])
+      expect(await restored.run({ kind: 'decision', review: next, decision: design }, realCompare)).toMatchObject({
+        phase: 'operator',
+        blocks: 3,
+        budget: 'bounded',
+      })
+    }
+  })
+
+  it('rejects stale operator replies across withdrawal and a replacement proposal', async () => {
+    const journal = new MemoryJournal()
+    const loop = new ReviewLoop(journal, 'tree-a')
+    const firstReview = await begin(loop, candidate(1, 'a', 'S'))
+    await block(loop, firstReview, 'a', [first])
+    await loop.run({ kind: 'decision', review: firstReview, decision: design }, realCompare)
+    const review = await begin(loop, candidate(1, 'b', 'S'))
+    await block(loop, review, 'b', [first])
+    const proposal = { ...design, impact: { ...design.impact, kind: 'scope' as const } }
+    const pending = await loop.run({ kind: 'decision', review, decision: proposal }, realCompare)
+    if (pending.phase !== 'operator' || pending.decisionId === undefined) throw new Error('Expected proposal')
+    const key = { tree: 'tree-a', review, sha: sha('b'), decisionId: pending.decisionId }
+    const other = new ReviewLoop(journal, 'tree-a')
+    other.withdraw(key, () => true)
+    for (const action of ['confirm', 'keep', 'stop'] as const) {
+      expect(() => loop.operator(review, action, key.decisionId)).toThrow()
+    }
+    const replacement = await other.run({ kind: 'decision', review, decision: design }, realCompare)
+    if (replacement.phase !== 'operator' || replacement.decisionId === undefined)
+      throw new Error('Expected replacement')
+    expect(replacement.decisionId).not.toBe(key.decisionId)
+    for (const action of ['confirm', 'keep', 'stop'] as const) {
+      expect(() => loop.operator(review, action, key.decisionId)).toThrow()
+    }
+    expect(() => loop.withdraw(key, () => true)).toThrow()
+    expect(loop.status()).toMatchObject({ phase: 'operator', decision: design, decisionId: replacement.decisionId })
+    expect(loop.operator(review, 'confirm', replacement.decisionId)).toMatchObject({
+      phase: 'correction',
+      decision: design,
+    })
+  })
+
+  it.each(['confirm', 'keep', 'stop'] as const)('rejects withdrawal after operator %s', async (action) => {
+    const journal = new MemoryJournal()
+    const loop = new ReviewLoop(journal, 'tree-a')
+    const review = await begin(loop, candidate(1, 'a', 'S'))
+    await block(loop, review, 'a', [first])
+    const proposal = { ...design, impact: { ...design.impact, kind: 'scope' as const } }
+    const pending = await loop.run({ kind: 'decision', review, decision: proposal }, realCompare)
+    if (pending.phase !== 'operator' || pending.decisionId === undefined) throw new Error('Expected proposal')
+    const key = { tree: 'tree-a', review, sha: sha('a'), decisionId: pending.decisionId }
+    const other = new ReviewLoop(journal, 'tree-a')
+    other.operator(review, action, key.decisionId)
+    const snapshot = journal.read()
+    const owns = vi.fn(() => true)
+    expect(() => loop.withdraw(key, owns)).toThrow()
+    expect(owns).not.toHaveBeenCalled()
+    expect(journal.read()).toEqual(snapshot)
+  })
+
+  it('rejects withdrawal of a pending technical proposal', async () => {
+    const journal = new MemoryJournal()
+    const loop = new ReviewLoop(journal, 'tree-a')
+    const firstReview = await begin(loop, candidate(1, 'a', 'S'))
+    await block(loop, firstReview, 'a', [first])
+    await loop.run({ kind: 'decision', review: firstReview, decision: design }, realCompare)
+    const review = await begin(loop, candidate(1, 'b', 'S'))
+    await block(loop, review, 'b', [first])
+    const pending = await loop.run({ kind: 'decision', review, decision: design }, realCompare)
+    if (pending.phase !== 'operator' || pending.decisionId === undefined) throw new Error('Expected proposal')
+    const owns = vi.fn(() => true)
+    const snapshot = journal.read()
+    const key = { tree: 'tree-a', review, sha: sha('b'), decisionId: pending.decisionId }
+    expect(() => loop.withdraw(key, owns)).toThrow('No matching pending mandate change')
+    expect(owns).not.toHaveBeenCalled()
+    expect(journal.read()).toEqual(snapshot)
+    expect(loop.status()).toMatchObject({ phase: 'operator', decision: design })
   })
 
   it('rejects an asynchronous comparison after another instance stops the review', async () => {

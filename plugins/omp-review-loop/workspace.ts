@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { realpathSync } from 'node:fs'
-import { existingJournal, openJournal } from './journal.ts'
+import { existingJournal, journalPath, openJournal } from './journal.ts'
 import { ReviewLoop } from './loop.ts'
 import type { Journal } from './types.ts'
 
@@ -17,6 +17,19 @@ function locate(cwd: string) {
   }
   const [common, root] = git.stdout.trimEnd().split('\n')
   return { repo: realpathSync(common), tree: realpathSync(root) }
+}
+
+export function inReviewedTree<T>(tree: string, path: string, run: (loop: ReviewLoop) => T): T {
+  const location = locate(tree)
+  if (!location || location.tree !== tree || journalPath(location.repo) !== path)
+    throw new Error('Review checkout no longer matches the original journal')
+  const journal = existingJournal(location.repo)
+  if (!journal) throw new Error('Missing review journal')
+  try {
+    return run(new ReviewLoop(journal, tree))
+  } finally {
+    journal.close()
+  }
 }
 
 export function reviewWorkspace() {
@@ -57,13 +70,15 @@ export function reviewWorkspace() {
       return loop
     },
     requireCommit(cwd: string, sha: string) {
-      const hash = execFileSync('git', ['rev-parse', '--verify', '--end-of-options', `${sha}^{commit}`], {
+      const commit = execFileSync('git', ['--no-replace-objects', 'rev-list', '--parents', '-1', sha, '--'], {
         cwd,
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
         env: { ...process.env, GIT_NO_LAZY_FETCH: '1' },
       }).trim()
+      const [hash, first, second] = commit.split(' ')
       if (hash !== sha) throw new Error('The full reviewed SHA must name an existing local commit')
+      return second ? first : undefined
     },
   }
 }

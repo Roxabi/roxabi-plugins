@@ -1,4 +1,16 @@
-import type { Candidate, Compare, Decision, Entry, Finding, Journal, Match, Prior, ReviewEvent } from './types.ts'
+import type {
+  Candidate,
+  Compare,
+  Decision,
+  Entry,
+  Finding,
+  Journal,
+  Match,
+  Prior,
+  ReviewEvent,
+  StoredDecision,
+} from './types.ts'
+import { changesMandate } from './types.ts'
 
 export type Action =
   | ({ kind: 'begin' } & Candidate)
@@ -14,9 +26,13 @@ type Review = Candidate & {
   verdictId?: number
   findings: Finding[]
   matches?: Match[]
-  decision?: Decision
+  decision?: StoredDecision
   decisionId?: number
+  decisionAt?: number
+  withdrawn?: number
   operator?: Extract<ReviewEvent, { kind: 'operator' }>['action']
+  coordinatorConfirmed?: boolean
+  rejected?: { id: number; decision: StoredDecision }
   guarded: boolean
   blocks: number
 }
@@ -29,10 +45,18 @@ function phase(r: Review): Phase {
   if (!r.verdict) return 'reviewing'
   if (r.verdict === 'approve') return 'approved'
   if (!r.matches) return 'comparing'
-  if (r.operator === 'confirm') return 'correction'
+  if (r.operator === 'confirm' || r.coordinatorConfirmed) return 'correction'
   // At the limit one design-led correction remains. Only its failure exhausts the extension.
-  if (!r.decision && (r.matches.length || r.blocks >= limit[r.tier] || r.operator === 'keep')) return 'diagnosis'
-  if (!r.operator && (r.blocks > limit[r.tier] || r.decision?.changesScope)) return 'operator'
+  if (
+    !r.decision &&
+    (r.matches.length || r.blocks >= limit[r.tier] || r.operator === 'keep' || r.withdrawn !== undefined)
+  )
+    return 'diagnosis'
+  if (r.decision && changesMandate(r.decision)) return 'operator'
+  if (r.decision && r.blocks > limit[r.tier]) {
+    const extra = r.budget === 'bounded' && r.blocks === limit[r.tier] + 1 && !r.rejected
+    if (!extra || r.coordinator !== undefined) return 'operator'
+  }
   return 'correction'
 }
 
@@ -40,10 +64,21 @@ function held(r: Review) {
   return ['reviewing', 'comparing', 'diagnosis', 'operator'].includes(phase(r))
 }
 
-function apply(reviews: Map<number, Review>, { id, tree, event }: Entry) {
+function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
   if (event.kind === 'begin') {
     const { kind: _, ...candidate } = event
-    reviews.set(id, { ...candidate, id, tree, findings: [], guarded: false, blocks: 0 })
+    const first = [...reviews.values()].find((r) => r.pr === candidate.pr)
+    reviews.set(id, {
+      ...candidate,
+      budget: first?.budget ?? candidate.budget ?? 'strict',
+      coordinator: first ? first.coordinator : candidate.coordinator,
+      coordinatorSession: first ? first.coordinatorSession : candidate.coordinatorSession,
+      id,
+      tree,
+      findings: [],
+      guarded: false,
+      blocks: 0,
+    })
     return
   }
   const r = reviews.get(event.review)
@@ -62,14 +97,30 @@ function apply(reviews: Map<number, Review>, { id, tree, event }: Entry) {
     case 'decision':
       r.decision = event.decision
       r.decisionId = id
+      r.decisionAt = at
+      r.withdrawn = undefined
       r.operator = undefined
+      r.coordinatorConfirmed = false
+      break
+    case 'withdraw':
+      if (phase(r) !== 'operator' || r.decisionId !== event.decisionId || !r.decision || !changesMandate(r.decision))
+        throw new Error('Review journal contains an invalid withdrawal')
+      r.withdrawn = event.decisionId
+      r.decision = undefined
+      r.decisionId = undefined
+      r.decisionAt = undefined
       break
     case 'operator':
       r.operator = event.action
       if (event.action === 'keep') {
+        if (r.decision && r.decisionId !== undefined) r.rejected = { id: r.decisionId, decision: r.decision }
         r.decision = undefined
         r.decisionId = undefined
+        r.decisionAt = undefined
       }
+      break
+    case 'coordinator':
+      r.coordinatorConfirmed = true
       break
     case 'guard':
       r.guarded = true
@@ -77,7 +128,8 @@ function apply(reviews: Map<number, Review>, { id, tree, event }: Entry) {
   }
 }
 
-const text = (value: string) => value.trim().length > 0 && value.length <= 600
+const text = (value: unknown): value is string =>
+  typeof value === 'string' && value.trim().length > 0 && value.length <= 600
 
 function validateDecision(d: Decision) {
   if (
@@ -85,8 +137,23 @@ function validateDecision(d: Decision) {
     new Set([d.invariant, d.assumption, d.plan].map((s) => s.trim())).size !== 3
   )
     throw new Error('Give the violated invariant, invalidated design assumption and concrete plan separately')
-  if (!['redesign', 'remove', 'split'].includes(d.choice) || typeof d.changesScope !== 'boolean')
-    throw new Error('Choose redesign, remove or split and declare whether the mandate changes')
+  if (!['redesign', 'remove', 'split'].includes(d.choice)) throw new Error('Choose redesign, remove or split')
+  if (
+    !d.impact ||
+    !['technical', 'integration', 'scope', 'criteria', 'risk'].includes(d.impact.kind) ||
+    ![d.impact.criterion, d.impact.before, d.impact.after, d.impact.why].every(text) ||
+    (d.unblocks !== undefined && !text(d.unblocks)) ||
+    'changesScope' in d
+  )
+    throw new Error('Provide a complete impact and optional unblocks, each within 600 characters')
+  const b = d.brief
+  if (
+    !b ||
+    ![b.goal, b.risk, b.basis, b.evidence, b.level, b.check].every(text) ||
+    !['low', 'medium', 'high', 'unknown'].includes(b.likelihood) ||
+    !['confirmed', 'suspected', 'unknown'].includes(b.cause)
+  )
+    throw new Error('Provide a decision brief with a grounded likelihood and cause, or explicitly mark them unknown')
 }
 
 function validateCandidate(c: Candidate, all: Review[]) {
@@ -98,10 +165,31 @@ function validateCandidate(c: Candidate, all: Review[]) {
   )
     throw new Error('Use a stable workstream key, a positive PR number and its original S/M/L tier')
   if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(c.sha)) throw new Error('Pin the full reviewed commit SHA')
+  if (c.budget !== undefined && !['strict', 'bounded'].includes(c.budget)) throw new Error('Invalid review budget')
+  if (c.coordinator !== undefined && (!Number.isSafeInteger(c.coordinator) || c.coordinator < 1))
+    throw new Error('Coordinator must be a positive process ID')
   const previous = all.filter((x) => x.pr === c.pr)
+  if (
+    c.integrationParent !== undefined &&
+    (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(c.integrationParent) ||
+      !previous.some((x) => x.sha === c.integrationParent && x.verdict === 'approve'))
+  )
+    throw new Error('Integration parent must be an approved SHA on this PR')
   if (previous.some((x) => held(x))) throw new Error('This PR already has a pending review in another worktree')
-  if (previous.some((x) => x.stream !== c.stream || x.tier !== c.tier))
+  if (
+    previous.some(
+      (x) => x.stream !== c.stream || x.tier !== c.tier || (c.budget !== undefined && x.budget !== c.budget),
+    )
+  )
     throw new Error('Cannot change a PR’s workstream or budget')
+  if (
+    previous.some(
+      (x) =>
+        (c.coordinator !== undefined && x.coordinator !== c.coordinator) ||
+        (c.coordinatorSession !== undefined && x.coordinatorSession !== c.coordinatorSession),
+    )
+  )
+    throw new Error('Cannot change a PR’s coordinator')
   if (previous.some((x) => x.sha === c.sha && (x.verdict || !x.operator)))
     throw new Error('Already reviewed: consolidate all axes once per PR and SHA')
   if (c.from !== undefined && (c.from === c.pr || !all.some((x) => x.pr === c.from && x.stream === c.stream)))
@@ -124,6 +212,68 @@ function previousBlockers(r: Review, all: Review[]): Prior[] {
   return history.sort((a, b) => Number(b.pr === r.pr) - Number(a.pr === r.pr) || b.review - a.review)
 }
 
+function authority(r: Review): 'operator' | 'coordinator' {
+  return r.budget === 'bounded' &&
+    r.blocks === limit[r.tier] + 1 &&
+    r.coordinator !== undefined &&
+    r.coordinatorSession !== undefined &&
+    !r.rejected &&
+    r.decision !== undefined &&
+    !changesMandate(r.decision)
+    ? 'coordinator'
+    : 'operator'
+}
+
+export type PendingReview = {
+  tree: string
+  stream: string
+  budget: 'strict' | 'bounded'
+  findings: Finding[]
+  pr: number
+  sha: string
+  review: number
+  decisionId: number
+  at: number
+  tier: Candidate['tier']
+  blocks: number
+  limit: number
+  authority: 'operator' | 'coordinator'
+  decision: StoredDecision
+  coordinator?: number
+  coordinatorSession?: string
+}
+
+export type ProposalKey = Pick<PendingReview, 'tree' | 'review' | 'sha' | 'decisionId'>
+
+export function pendingReviews(entries: Entry[]): PendingReview[] {
+  const reviews = new Map<number, Review>()
+  for (const entry of entries) apply(reviews, entry)
+  return [...reviews.values()].flatMap((r) =>
+    phase(r) === 'operator' && r.decision !== undefined && r.decisionId !== undefined && r.decisionAt !== undefined
+      ? [
+          {
+            tree: r.tree,
+            stream: r.stream,
+            budget: r.budget ?? 'strict',
+            findings: r.findings,
+            pr: r.pr,
+            sha: r.sha,
+            review: r.id,
+            decisionId: r.decisionId,
+            at: r.decisionAt,
+            tier: r.tier,
+            blocks: r.blocks,
+            limit: limit[r.tier],
+            authority: authority(r),
+            decision: r.decision,
+            coordinator: r.coordinator,
+            coordinatorSession: r.coordinatorSession,
+          },
+        ]
+      : [],
+  )
+}
+
 function stats(all: Review[]) {
   const blocks = all.filter((x) => x.verdict === 'block')
   const recurrent = blocks.filter((x) => x.matches?.length)
@@ -133,7 +283,7 @@ function stats(all: Review[]) {
     recurrences: recurrent.length,
     crossPR: recurrent.filter((x) => x.matches?.some((m) => all.some((y) => y.id === m.review && y.pr !== x.pr)))
       .length,
-    diagnoses: all.filter((x) => x.decision).length,
+    diagnoses: all.filter((x) => x.decision || x.withdrawn !== undefined).length,
     operatorConfirmed: all.filter((x) => x.operator === 'confirm').length,
     stopped: all.filter((x) => x.operator === 'stop').length,
     heldToolAttempts: all.filter((x) => x.guarded).length,
@@ -175,15 +325,35 @@ export class ReviewLoop {
     return r
   }
 
+  approved(pr: number, sha: string): boolean {
+    this.current()
+    for (const r of this.reviews.values()) {
+      if (r.pr === pr && r.sha === sha && r.verdict === 'approve') return true
+    }
+    return false
+  }
+
   gate(tool?: string) {
     const r = this.current()
     if (!r || !held(r)) return undefined
     if (tool && !r.guarded) this.record({ kind: 'guard', review: r.id, tool })
-    return { review: r.id, phase: phase(r), pr: r.pr, sha: r.sha } as const
+    return { review: r.id, phase: phase(r), pr: r.pr, sha: r.sha, decisionId: r.decisionId } as const
+  }
+
+  legacyProposal() {
+    const r = this.current()
+    if (!r || r.operator === 'stop') return
+    const decision = r.operator === 'keep' ? r.rejected?.decision : r.decision
+    const decisionId = r.operator === 'keep' ? r.rejected?.id : r.decisionId
+    if (!decision || !('changesScope' in decision) || decisionId === undefined) return
+    return { tree: r.tree, sha: r.sha, review: r.id, decisionId, decision }
   }
 
   status() {
-    const r = this.current()
+    return this.snapshot(this.current())
+  }
+
+  private snapshot(r: Review | undefined) {
     const all = [...this.reviews.values()]
     const bindings = new Map(all.map((x) => [x.pr, { pr: x.pr, stream: x.stream, tier: x.tier }]))
     const base = { stats: stats(all), bindings: [...bindings.values()] }
@@ -194,12 +364,27 @@ export class ReviewLoop {
     return {
       ...base,
       phase: phase(r),
+      tree: r.tree,
       review: r.id,
       pr: r.pr,
       stream: r.stream,
       from: r.from,
       sha: r.sha,
       tier: r.tier,
+      budget: r.budget ?? 'strict',
+      coordinator: r.coordinator,
+      coordinatorConfirmed: r.coordinatorConfirmed,
+      integrationParent: r.integrationParent,
+      cause:
+        r.matches === undefined
+          ? undefined
+          : r.matches.length
+            ? ('recurrence' as const)
+            : r.integrationParent
+              ? ('integration' as const)
+              : ('new' as const),
+      authority: authority(r),
+      decisionAt: r.decisionAt,
       blocks: r.blocks,
       limit: limit[r.tier],
       verdict: r.verdict,
@@ -210,17 +395,49 @@ export class ReviewLoop {
       }),
       decision: r.decision,
       decisionId: r.decisionId,
+      withdrawn: r.withdrawn,
+      rejectedDecisionId: r.rejected?.id,
       operator: r.operator,
       priorDecision: previous?.decision,
     } as const
+  }
+
+  withdraw(key: ProposalKey, owns: (decision: StoredDecision) => boolean) {
+    const r = this.pending(key.review)
+    if (
+      r.tree !== key.tree ||
+      r.sha !== key.sha ||
+      r.decisionId !== key.decisionId ||
+      phase(r) !== 'operator' ||
+      !r.decision ||
+      !changesMandate(r.decision)
+    )
+      throw new Error('No matching pending mandate change in this worktree')
+    if (!owns(r.decision)) throw new Error('Only the original proposing session can withdraw this exception')
+    this.record({ kind: 'withdraw', review: r.id, decisionId: key.decisionId })
+    return this.status()
   }
 
   operator(review: number, action: NonNullable<Review['operator']>, decisionId: number | undefined) {
     const r = this.pending(review)
     if (r.decisionId !== decisionId) throw new Error('The active proposal has changed')
     if (action !== 'stop' && phase(r) !== 'operator') throw new Error('No operator decision is pending')
-    if (action === 'keep' && !r.decision?.changesScope) throw new Error('No change of mandate is proposed')
+    if (action === 'keep' && (!r.decision || !changesMandate(r.decision)))
+      throw new Error('No change of mandate is proposed')
     this.record({ kind: 'operator', review, action })
+    return this.status()
+  }
+
+  coordinate(review: number, decisionId: number, coordinator: number) {
+    const r = this.pending(review)
+    if (
+      phase(r) !== 'operator' ||
+      authority(r) !== 'coordinator' ||
+      r.decisionId !== decisionId ||
+      r.coordinator !== coordinator
+    )
+      throw new Error('No matching coordinator proposal is pending')
+    this.record({ kind: 'coordinator', review, decisionId, coordinator })
     return this.status()
   }
 
@@ -236,14 +453,21 @@ export class ReviewLoop {
       const r = this.current()
       if (!r || r.id !== action.review) throw new Error('Not the active review. Check review_loop status.')
       // A new mandate requires arbitration even on an otherwise routine first correction.
-      const change = action.decision.changesScope
-      const currentPhase = phase(r)
-      if (currentPhase !== 'diagnosis' && !(currentPhase === 'correction' && change))
-        throw new Error('No design decision for this active review')
-      if (r.operator === 'keep' && change) throw new Error('Design a correction within the original mandate')
       validateDecision(action.decision)
+      const change = changesMandate(action.decision)
+      if (action.decision.impact.kind === 'integration' && (!r.integrationParent || r.matches?.length !== 0))
+        throw new Error('Integration impact requires an approved integration parent and no recurrence matches')
+      const currentPhase = phase(r)
+      if (
+        currentPhase !== 'diagnosis' &&
+        !(currentPhase === 'correction' && (change || action.decision.impact.kind === 'integration'))
+      )
+        throw new Error('No design decision for this active review')
+      if ((r.operator === 'keep' || r.withdrawn !== undefined) && change)
+        throw new Error('Design a correction within the original mandate')
       this.record(action)
-      return this.status()
+      // Ownership follows this append, never a later proposal from a concurrent writer.
+      return this.snapshot(r)
     }
     const r = this.pending(action.review)
     if (action.kind === 'verdict') {
