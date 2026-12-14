@@ -1,14 +1,14 @@
 ---
 name: design-loop
 description: "Resume a partial GitHub epic against a brief, inspect an issue for handoff, draft acceptance checks or map outcomes and check a breakdown. Planning only."
-version: "0.5.0"
+version: "0.6.0"
 ---
 
 # Design loop
 
 Work read-only in the operator's language. A design answer changes only the in-session draft. Neither the answer nor the draft authorizes edits, execution of proposed checks, publication or delivery. Stop before any of those actions.
 
-**Existing epic + brief, comparing tracker work or revisiting a partial epic:** read [Resume an epic](RESUME.md). Use its delta format, not a handoff, new roadmap or approval request. This includes follow-up observations and answers.
+**Existing epic + brief, comparing tracker work or revisiting a partial epic:** read [Resume an epic](RESUME.md). On every comparison, including follow-ups and answers, use `inspect_delta` for the change list. Return its checked delta, not a handoff, new roadmap or approval request.
 
 For a new multi-outcome brief, an epic breakdown or a revision of a draft alone, read [Roadmap and slices](ROADMAP.md) first. Use the decision and proof rules below, then return **one roadmap proposal** instead of the single-outcome acceptance plan. Naming a future feature only to defer or exclude it does not request a roadmap.
 

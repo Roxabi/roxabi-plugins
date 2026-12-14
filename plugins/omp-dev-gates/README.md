@@ -41,6 +41,10 @@ The result is one proposed change list. For example, keep the filter, resume the
 
 Ask again after a tracker change. When the observed plan matches, the proposal contains no writes, even if some work is still blocked or the joint check hasn't run. The comparison covers the inspected epic and identified candidates, not an exhaustive repository search.
 
+`inspect_delta` checks proposed tracker changes separately from `inspect_slices`. For example, a filter can have **zero open prerequisites** but one invisible closed prerequisite. The filter's linked draft survives. The plan still needs a check for amounts, but a new amount issue and links to it are withheld: the invisible prerequisite could already cover that work. After access returns, the proposal either reuses that issue or adds the missing slice. A verified repair between known issues can still appear during a partial read.
+
+To check a comparison directly, copy the `observation` values returned by `inspect_issue` into `epic`, each existing slice's `match`, and `other` for inspected nonmatches. Each `slices` entry has a local `id` and `blockedBy` list of local IDs. Omit `match` for an unmapped outcome. Put unresolved leads in `unresolved`. The tool rereads the issues and checks the classifications against current membership, references and dependencies. A changed observation needs a new comparison. `changes` lists proposed creations under the epic, attachments and prerequisite links; `withheld` and `gaps` explain what still needs investigating. These are read-only proposals, not a publication mechanism. The operator and agent still judge which issue covers which commitment.
+
 ## Plan several outcomes
 
 ```text
