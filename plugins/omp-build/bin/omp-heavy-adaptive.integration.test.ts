@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -15,6 +16,81 @@ import {
   twoSlots,
   waiting,
 } from './omp-heavy-test-fixture'
+
+it.skipIf(process.platform !== 'linux')(
+  'reports the foreground command PID so it can be killed without killing the supervisor',
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), 'omp-heavy-status-pid-'))
+    const children: Running[] = []
+    try {
+      const holder = start(
+        root,
+        root,
+        [process.execPath, '-e', "console.log('command-pid=' + process.pid); process.stdin.resume()"],
+        oneSlot,
+      )
+      children.push(holder)
+      await holder.waitFor('stdout', '\n')
+      const pid = Number(/command-pid=(\d+)/.exec(holder.stdout)?.[1])
+      expect(Number.isInteger(pid) && pid > 0).toBe(true)
+
+      const status = start(root, root, ['status'], oneSlot)
+      children.push(status)
+      expect((await status.closed).code).toBe(0)
+      const reported = /^RUN pid=(\d+)\b/m.exec(status.stdout)
+      expect(reported).not.toBeNull()
+      expect(Number(reported?.[1])).toBe(pid)
+      expect(pid).not.toBe(holder.child.pid)
+
+      process.kill(pid, 'SIGKILL')
+      expect(await holder.closed).toEqual({ code: null, signal: 'SIGKILL' })
+      const free = spawnSync('flock', ['-n', join(root, 'omp-heavy.lock'), 'true'], { timeout: 5000 })
+      expect(free.status).toBe(0)
+    } finally {
+      await settle(children, root)
+    }
+  },
+  15_000,
+)
+
+it.skipIf(process.platform !== 'linux')(
+  'respects ramp while an older wrapper holds an empty legacy slot',
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), 'omp-heavy-legacy-ramp-'))
+    const children: Running[] = []
+    try {
+      const legacy = start(
+        root,
+        root,
+        [
+          '-c',
+          "import fcntl, os, sys\nfd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT, 0o600)\nfcntl.flock(fd, fcntl.LOCK_EX)\nprint('holding', flush=True)\nsys.stdin.read()",
+          join(root, 'omp-heavy.lock'),
+        ],
+        {},
+        'python3',
+      )
+      children.push(legacy)
+      await legacy.waitFor('stdout', 'holding\n')
+      expect(readFileSync(join(root, 'omp-heavy.lock'), 'utf8')).toBe('')
+
+      const next = start(root, root, [process.execPath, '-e', "process.stdout.write('admitted\\n')"], {
+        ...threeSlots,
+        ramp: true,
+      })
+      children.push(next)
+      await next.waitFor('stderr', waiting)
+      expect(next.stdout).toBe('')
+      legacy.child.stdin.end()
+      expect((await legacy.closed).code).toBe(0)
+      expect((await next.closed).code).toBe(0)
+      expect(next.stdout).toBe('admitted\n')
+    } finally {
+      await settle(children, root)
+    }
+  },
+  15_000,
+)
 
 it.skipIf(process.platform !== 'linux')(
   'enforces resource boundaries for the second and third slots and ignores the obsolete threshold',

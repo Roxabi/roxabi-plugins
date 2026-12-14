@@ -1,10 +1,72 @@
 import { type ChildProcess, execFileSync, spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { closeSync, constants, mkdirSync, mkdtempSync, openSync, rmSync, writeFileSync, writeSync } from 'node:fs'
+import {
+  closeSync,
+  constants,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+  writeSync,
+} from 'node:fs'
 import { watch } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { expect, it } from 'vitest'
+
+it.skipIf(process.platform !== 'linux')(
+  'preserves an inherited descriptor through a wrapped manual Git push and its pre-push hook',
+  () => {
+    const root = mkdtempSync(join(tmpdir(), 'omp-heavy-git-fd-'))
+    const cwd = join(root, 'worktree')
+    const runtime = join(root, 'runtime')
+    const marker = join(root, 'hook-marker')
+    const git = (...args: string[]) => execFileSync('git', args, { cwd, stdio: 'pipe', timeout: 5000 })
+    try {
+      mkdirSync(cwd)
+      mkdirSync(runtime)
+      git('init', '-q', '--initial-branch=main')
+      git(
+        '-c',
+        'user.name=Slot Test',
+        '-c',
+        'user.email=slot@example.test',
+        'commit',
+        '-qm',
+        'fixture',
+        '--allow-empty',
+      )
+      git('init', '-q', '--bare', join(root, 'origin.git'))
+      git('remote', 'add', 'origin', join(root, 'origin.git'))
+      writeFileSync(join(cwd, '.git', 'hooks', 'pre-push'), '#!/bin/sh\nprintf "hook marker\\n" >&8\n', {
+        mode: 0o700,
+      })
+
+      const result = spawnSync(
+        'bash',
+        [
+          '-c',
+          'exec 8>"$1"; shift; exec "$@"',
+          'push-fixture',
+          marker,
+          join(import.meta.dirname, 'omp-heavy'),
+          'git',
+          'push',
+          'origin',
+          'main',
+        ],
+        { cwd, env: { ...process.env, XDG_RUNTIME_DIR: runtime }, encoding: 'utf8', timeout: 10_000 },
+      )
+      expect(result.status, result.stderr).toBe(0)
+      expect(readFileSync(marker, 'utf8')).toBe('hook marker\n')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  },
+  15_000,
+)
 
 it.skipIf(process.platform !== 'linux')(
   'holds the slot through Git pre-push after the Bun caller exits',

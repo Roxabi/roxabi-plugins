@@ -1,10 +1,10 @@
 """Classify a validation, supervise the foreground command and preserve its exit status."""
 
 import errno
+import json
 import os
 import re
 import signal
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -73,32 +73,44 @@ def display_label(text):
     return ''.join(c if c.isprintable() else '?' for c in text[:128])
 
 
-def run(args, slot):
-    # Retain the descriptor in the child too: a surviving Git hook must keep its
-    # slot even if this supervisor or the feature launcher has already exited.
-    child = None
-    pending = []
+def launch(args, slot, job, mask):
+    # Execute in the process advertised by status. execvp preserves the caller's
+    # inheritable descriptors as well as the slot passed through to Git hooks.
+    try:
+        for sig in CANCEL_SIGNALS:
+            signal.signal(sig, signal.SIG_DFL)
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+        if slot is not None:
+            os.set_inheritable(slot, True)
+            os.environ['OMP_HEAVY_LOCK_FD'] = str(slot)
+            job['pid'] = os.getpid()
+            job['started'] = time.monotonic()
+            os.pwrite(slot, json.dumps(job).encode(), 0)
+        os.execvp(args[0], args)
+    except OSError as error:
+        print(f'omp-heavy: {error}', file=sys.stderr, flush=True)
+        os._exit(127 if error.errno == errno.ENOENT else 126)
 
+
+def run(args, slot, job):
     def forward(signum, frame):
-        if child is None:
-            pending.append(signum)
-        else:
-            child.send_signal(signum)
+        if child:
+            try:
+                os.kill(child, signum)
+            except ProcessLookupError:
+                pass  # The foreground process has already exited.
 
+    # A cancellation during fork must reach the command, not the waiter's handler.
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, CANCEL_SIGNALS)
+    child = os.fork()
+    if child == 0:
+        launch(args, slot, job, mask)
     for sig in CANCEL_SIGNALS:
         signal.signal(sig, forward)
-    descriptors = ()
-    if slot is not None:
-        os.environ['OMP_HEAVY_LOCK_FD'] = str(slot)
-        descriptors = (slot,)
-    try:
-        child = subprocess.Popen(args, pass_fds=descriptors)
-    except OSError as error:
-        print(f'omp-heavy: {error}', file=sys.stderr)
-        return 127 if error.errno == errno.ENOENT else 126
-    for sig in pending:
-        child.send_signal(sig)
-    return child.wait()
+    signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+    _, status = os.waitpid(child, 0)
+    child = 0
+    return os.waitstatus_to_exitcode(status)
 
 
 class Cancelled(Exception):
@@ -122,11 +134,14 @@ def execute(args, runtime, acquire, record):
             for sig in CANCEL_SIGNALS:
                 signal.signal(sig, cancel)
             slot = acquire(runtime, job)
-        code = run(args, slot)
+        code = run(args, slot, job)
     except Cancelled as error:
         code = -error.args[0]
     finished = time.monotonic()
     if slot is not None:
+        # A surviving descendant may still hold this slot. Never advertise the
+        # finished command's PID as a cancellation target.
+        os.ftruncate(slot, 0)
         os.close(slot)
     record(runtime, job, code, finished)
     if code < 0:

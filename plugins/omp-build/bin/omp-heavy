@@ -73,6 +73,8 @@ def blocked(active, sample, now):
         return ''
     if len(active) >= len(SLOT_NAMES):
         return 'limit: all slots busy'
+    if any('started' not in job for job in active):
+        return 'ramp: waiting for an untimed slot to drain'
     cores, ram, cpu = LIMITS[len(active) - 1]
     available, cpu_pressure, memory_pressure, cpus = sample
     if cpus < cores:
@@ -84,7 +86,7 @@ def blocked(active, sample, now):
     if cpu_pressure is None or cpu_pressure >= cpu:
         return f'CPU: need pressure below {cpu}%'
     # Let the previous launch register in the 10-second pressure window before admitting another.
-    remaining = max(job.get('started', 0) for job in active) + RAMP_SECONDS - now
+    remaining = max(job['started'] for job in active) + RAMP_SECONDS - now
     return f'ramp: {remaining:.1f}s' if remaining > 0 else ''
 
 
@@ -159,9 +161,9 @@ def admit(slots, job):
     if active and blocked(active, resources(), time.monotonic()):
         fcntl.flock(free, fcntl.LOCK_UN)
         return None
-    job['started'] = time.monotonic()
+    # Until the foreground process publishes its PID, this is an untimed slot.
     os.ftruncate(free, 0)
-    os.pwrite(free, encode(job), 0)
+    job['started'] = time.monotonic()
     return free
 
 

@@ -71,10 +71,13 @@ The wrapper never stops running jobs to reduce concurrency.
 
 `omp-heavy status` shows the current readings, running commands and waiters in
 order, with repository, PID, elapsed time and the reason for the next admission.
-It does not join the queue. An older process without metadata appears as `?`.
+`RUN` shows the foreground command PID; `WAIT` shows the waiting wrapper PID.
+Status does not join the queue. A lock without timing metadata (for example
+from an older wrapper or a surviving hook) appears as `?` and drains before
+another heavy launch.
 
 `$XDG_RUNTIME_DIR/omp-heavy.jsonl` receives one private JSON line per invocation
-on completion. It includes a command label (not arguments), repository, PID,
+on completion. It includes a command label (not arguments), repository, wrapper PID,
 `kind`, `ended_at` (Unix seconds), `wait_ms`, `run_ms` and `exit_code` (negative
 for signals). Cancelled waiters have zero run time. Execution ends when the
 foreground command exits, even if a descendant retains the lock. The journal
