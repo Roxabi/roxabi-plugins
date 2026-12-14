@@ -1,7 +1,7 @@
 ---
 name: design-loop
 description: "Resume a partial GitHub epic against a brief, inspect an issue for handoff, draft acceptance checks or map outcomes and check a breakdown. Planning only."
-version: "0.6.0"
+version: "0.7.0"
 ---
 
 # Design loop
@@ -77,7 +77,10 @@ Check each promise where it becomes observable: output at the consumer handoff, 
 
 Call `inspect_slices` for each candidate and revision. Pass every active parent criterion ID in `criteria`, even if uncovered. In `slices` give each `{id, covers, blockedBy}` with just the criteria addressed and direct sibling prerequisite IDs (`[]` for none). Membership is not a blocker.
 
-**Supplied draft:** inspect it as given before suggesting repairs. If it declares joint coverage by ID, pass that list in `joint`. `jointBasis: declared` audits the claim only. Never use a declaration to qualify a proposed check.
+**Supplied draft → audit first.** Trace the shared run to its checks, then to their criterion IDs. A run naming a range of checks includes every referenced row, even those testing one slice. For example, “one run checks A–C” with A→dates, B→sum and C→sum declares `joint: ["dates", "sum"]`. Keep both sum checks. Slice coverage alone says nothing about the run.
+
+- Pass `joint` with the declared criterion IDs (`[]` if none). If a reference is unclear or contradicts the rows, put just the affected IDs in `ambiguousJoint` instead. Name the link to verify. Neither credit it nor call it absent.
+- `jointBasis: declared` describes only this draft. Check `missingJoint` against the cited rows before claiming a check is absent. Separate new obligations from omissions in the original scope. Preserve the diagnosis before revising.
 
 **Your proposal, including a resumed comparison:** design one case on the integrated target. Before reporting coverage, pass `jointChecks` instead of `joint`, with one row per criterion. Use the same input data throughout. Build the row from the source, not from a guessed test:
 
@@ -87,9 +90,9 @@ Call `inspect_slices` for each candidate and revision. Pass every active parent 
 
 For grouped results, source **both** membership and the value to report. “Weekly summary using amounts” does not say whether to sum, average or do something else. Even with a known calendar, set `rule: null`, `expected: null` and `unresolved: ["which measure"]` if the calculation is missing. Once both rules are known, use multiple items in one group and items across a boundary. Check the exact groups and their respective results; a single grand total must fail.
 
-Use `jointBasis: proposed` and carry `missingJoint` into the report. If a qualification surfaces while writing, update the row and recheck before reporting. Keep supported partial checks, but don't credit the whole criterion. A proof gap alone does not justify a tracker edit.
+**Portable joint plan.** Use `jointBasis: proposed`. In the draft, name the target and shared inputs once, then give **Planned together: `joint`** with the exact returned IDs. List the checks under that line: check ID → criterion ID · method · expected observation. Keep every check for a criterion in its one qualification row. Carry partial checks and `missingJoint` separately with their open facts. Recheck if the rows and summary disagree. This is a prediction, not a result or a reason for a tracker edit.
 
-Report `initial` as independent **within the draft**, qualified by outside prerequisites, unresolved decisions or conflicting work. It is not a live frontier. Explain `uncovered`, `missingJoint`, `untraced`, any invalid reference or a `cycle` (each ID waits for the next). Any such defect makes the draft **incomplete**, even with independent work. Name the smallest repair; keep the diagnosis separate from a corrected version. Recheck after changes. If inspection is unavailable, state what remains unverified. A clean structure cannot establish that the slices or evidence mean what their IDs claim: compare them to the brief.
+Report `initial` as independent **within the draft**, qualified by outside prerequisites, unresolved decisions or conflicting work. It is not a live frontier. Explain `uncovered`, `missingJoint`, `ambiguousJoint`, `untraced`, any invalid reference or a `cycle` (each ID waits for the next). Any such gap makes the draft **incomplete**, even with independent work. Name the smallest repair. Recheck after changes. If inspection is unavailable, state what remains unverified. Compare the meaning of the slices and checks with the brief even when the structure is sound.
 
 ## Return one in-session draft
 

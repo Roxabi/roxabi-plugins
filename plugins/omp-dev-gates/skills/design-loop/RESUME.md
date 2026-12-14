@@ -21,7 +21,7 @@ Map each intended result to the issue URLs and specific clauses that establish i
 
 ## Derive changes from the current reads
 
-1. Check the intended graph and integrated case with `inspect_slices` as in `SKILL.md`. Retain existing sibling prerequisites; keep parent links separate. A clean graph establishes neither absence nor authority.
+1. Apply the shared epic checks in `SKILL.md`: audit the supplied draft, then check the current proposal separately with `inspect_slices`. Reuse unchanged checks by ID and reassess expectations against current sources. Retain existing sibling prerequisites; keep parent links separate. A clean graph establishes neither absence nor authority.
 2. Call `inspect_delta` before reporting changes. Copy exact `observation` strings from this comparison's `inspect_issue` results, not URLs or plain numbers:
    - `epic`: the parent observation.
    - `slices`: one `{id, blockedBy, match?}` per intended issue. Use the same local IDs and direct sibling prerequisite IDs as the graph. Include `match` for every existing match, even if closed or not yet attached. Omit `match` for an unmapped result.
@@ -38,6 +38,6 @@ Lead with a fresh proposal reference for a changed comparison, the target and th
 - **Keep / resume** — cite the matching issues, links, valid evidence and ongoing work.
 - **Change** — the checked operations, with exact endpoints, direction and reason. Empty with gaps means **no change established yet**; an empty verified match means **no tracker changes**.
 - **Blocked / undecided** — list each `withheld` result here, not under **Change**. Its tracker status is **unknown**: name the source that could reveal an existing issue. Do not say there is no issue. Ask the operator only about a change of commitment.
-- **Integrated proof** — give the joint observation on the intended target and its verification status. A matching tracker is not delivery evidence.
+- **Integrated proof** — say which checks the supplied run already includes and what changes. Give the portable joint plan for the revision. Cite actual results separately with their covered state. A matching tracker is not delivery evidence.
 
 When inputs change, recompute the delta before using an answer. Keep unaffected decisions and evidence. A reply to a superseded proposal settles neither version. End with the comparison, not a request for approval or a delivery next step. No publication, review, implementation or persistent workflow record.

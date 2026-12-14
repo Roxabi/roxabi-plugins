@@ -75,7 +75,13 @@ The initial set is `filter` and `values`. Remove the date coverage from the slic
 
 If the brief only says “summary”, the calculation is unknown. Use `null` for the missing rule and expectation and list the open question in `unresolved`. The criterion stays in `missingJoint` even if a conditional example gives a number. `jointBasis: proposed` checks for recorded gaps, not the truth of a source or a test result. The skill still has to explain why each observation distinguishes a correct result.
 
-To audit a supplied draft's own claims, pass its list of IDs as `joint` instead. `jointBasis: declared` describes only what that draft claims to check. Neither form writes to GitHub or grants a delivery mandate.
+### Carry the plan into another session
+
+Paste the draft as written. It names the target and shared inputs, then lists what the run checks together. For the example above, `inspect_slices` returns `joint: ["dates", "amounts", "summary"]`. Each check names its criterion. Two checks for `summary` (the value and the position of the final row) travel together under one criterion ID.
+
+To audit the draft directly, pass those IDs in `joint` **instead of** `jointChecks`. Follow the run's references to the check rows if there is no separate list. Use `joint: []` for no declaration. If a row could refer to `summary` but the link is unclear, put that ID in `ambiguousJoint` instead of `joint`. It needs clarification, not a replacement check. `missingJoint` lists the remaining IDs without coverage.
+
+`jointBasis: declared` reports what the draft claims. A revised plan qualifies the checks again with `jointChecks` against the current requirements. Neither mode establishes execution, writes to GitHub or grants a delivery mandate.
 
 ## Frame a settled request
 

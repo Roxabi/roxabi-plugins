@@ -38,6 +38,8 @@ describe('inspect_slices', () => {
     expect(await inspect(invoiceDraft())).toEqual({
       initial: ['Date', 'Amount'],
       uncovered: [],
+      joint: ['date-filter', 'amount-fidelity', 'summary'],
+      ambiguousJoint: [],
       missingJoint: [],
       jointBasis: 'declared',
       untraced: [],
@@ -55,7 +57,13 @@ describe('inspect_slices', () => {
     })
     draft.slices[0].covers = ['date-filter']
     draft.joint.shift()
-    expect(await inspect(draft)).toMatchObject({ uncovered: [], untraced: [], missingJoint: ['date-filter'] })
+    expect(await inspect(draft)).toMatchObject({
+      uncovered: [],
+      untraced: [],
+      joint: ['amount-fidelity', 'summary'],
+      ambiguousJoint: [],
+      missingJoint: ['date-filter'],
+    })
   })
 
   it('reports all parent criteria as uncovered after the last slice is removed', async () => {
@@ -63,6 +71,8 @@ describe('inspect_slices', () => {
     expect(await inspect({ criteria, slices: [], joint: criteria })).toEqual({
       initial: [],
       uncovered: criteria,
+      joint: criteria,
+      ambiguousJoint: [],
       missingJoint: [],
       jointBasis: 'declared',
       untraced: [],
@@ -84,18 +94,27 @@ describe('inspect_slices', () => {
   const proposed = (...jointChecks: unknown[]) => inspect({ ...plan, jointChecks })
 
   it('does not count a conditional total as a joint check even with a complete-looking example', async () => {
-    const gap = { uncovered: [], jointBasis: 'proposed', missingJoint: ['summary'] }
+    const gap = { uncovered: [], jointBasis: 'proposed', joint: [], ambiguousJoint: [], missingJoint: ['summary'] }
     const measure = { ...weekly, source: 'Weekly figure, Monday UTC', unresolved: ['Which measure?'] }
     const calendar = { ...weekly, source: 'Sum each week', unresolved: ['Which week boundary?'] }
     expect(await proposed(measure)).toMatchObject(gap)
     expect(await proposed(calendar)).toMatchObject(gap)
-    expect(await proposed(weekly)).toMatchObject({ jointBasis: 'proposed', missingJoint: [] })
+    expect(await proposed(weekly)).toMatchObject({
+      jointBasis: 'proposed',
+      joint: ['summary'],
+      ambiguousJoint: [],
+      missingJoint: [],
+    })
     expect(await proposed()).toMatchObject(gap)
   })
 
   it('keeps unsourced or incomplete expectations out of the joint witness', async () => {
     for (const field of ['source', 'rule', 'expected']) {
-      expect(await proposed({ ...weekly, [field]: null })).toMatchObject({ missingJoint: ['summary'] })
+      expect(await proposed({ ...weekly, [field]: null })).toMatchObject({
+        joint: [],
+        ambiguousJoint: [],
+        missingJoint: ['summary'],
+      })
       await expect(proposed({ ...weekly, [field]: '  ' })).rejects.toThrow()
     }
     await expect(proposed({ ...weekly, unresolved: undefined })).rejects.toThrow()
@@ -104,8 +123,133 @@ describe('inspect_slices', () => {
   it('rejects unknown, duplicate or mixed joint checks instead of masking a gap', async () => {
     await expect(proposed({ ...weekly, criterion: 'archive' })).rejects.toThrow(/joint.*archive/)
     await expect(proposed({ ...weekly, rule: null }, weekly)).rejects.toThrow(/Duplicate.*summary/)
-    await expect(inspect({ ...plan, joint: ['summary'], jointChecks: [] })).rejects.toThrow(/either/)
-    await expect(inspect(plan)).rejects.toThrow(/either/)
+    await expect(inspect({ ...plan, joint: ['summary'], jointChecks: [] })).rejects.toThrow(
+      /(?=.*joint\b)(?=.*jointChecks)/i,
+    )
+    await expect(inspect(plan)).rejects.toThrow(/joint:\s*\[\]/)
+  })
+
+  it('carries qualified proposals into fresh declarations and reassesses new obligations', async () => {
+    const criteria = ['date-filter', 'amount-fidelity', 'summary']
+    const slices = [
+      { id: 'Date', covers: ['date-filter'], blockedBy: [] },
+      { id: 'Amount', covers: ['amount-fidelity'], blockedBy: [] },
+      { id: 'Summary', covers: ['summary'], blockedBy: ['Date', 'Amount'] },
+    ]
+    const date = {
+      ...weekly,
+      criterion: 'date-filter',
+      source: 'Invoice selection dates',
+      rule: 'Select invoices in the requested period',
+      expected: 'An invoice outside the period is excluded',
+    }
+    const amount = {
+      ...weekly,
+      criterion: 'amount-fidelity',
+      source: 'Invoice line amounts in cents',
+      rule: 'Preserve each selected amount',
+      expected: 'A line of 125 cents remains 125 cents',
+    }
+    const conditional = { ...weekly, unresolved: ['Which measure?'] }
+    const partial = (await inspect({ criteria, slices, jointChecks: [conditional, amount, date] })) as {
+      joint: string[]
+    }
+    expect(partial).toMatchObject({
+      jointBasis: 'proposed',
+      joint: ['date-filter', 'amount-fidelity'],
+      ambiguousJoint: [],
+      missingJoint: ['summary'],
+    })
+
+    const changedCriteria = [...criteria, 'no-send']
+    const changedSlices = [...slices, { id: 'Delivery', covers: ['no-send'], blockedBy: [] }]
+    expect(await inspect({ criteria: changedCriteria, slices: changedSlices, joint: partial.joint })).toMatchObject({
+      initial: ['Date', 'Amount', 'Delivery'],
+      uncovered: [],
+      jointBasis: 'declared',
+      joint: ['date-filter', 'amount-fidelity'],
+      ambiguousJoint: [],
+      missingJoint: ['summary', 'no-send'],
+      untraced: [],
+      cycle: null,
+    })
+
+    const settled = (await inspect({ criteria, slices, jointChecks: [weekly, amount, date] })) as { joint: string[] }
+    expect(settled).toMatchObject({
+      jointBasis: 'proposed',
+      joint: criteria,
+      ambiguousJoint: [],
+      missingJoint: [],
+    })
+    expect(await inspect({ criteria: changedCriteria, slices: changedSlices, joint: settled.joint })).toMatchObject({
+      jointBasis: 'declared',
+      joint: criteria,
+      ambiguousJoint: [],
+      missingJoint: ['no-send'],
+    })
+
+    const noSend = {
+      ...weekly,
+      criterion: 'no-send',
+      source: 'Delivery policy',
+      rule: 'Retain the draft without scheduling or sending',
+      expected: 'The draft remains unsent and unscheduled',
+    }
+    expect(
+      await inspect({
+        criteria: changedCriteria,
+        slices: changedSlices,
+        jointChecks: [noSend, weekly, { ...amount, unresolved: ['Which amount?'] }, date],
+      }),
+    ).toMatchObject({
+      jointBasis: 'proposed',
+      joint: ['date-filter', 'summary', 'no-send'],
+      ambiguousJoint: [],
+      missingJoint: ['amount-fidelity'],
+    })
+    expect(
+      await inspect({ criteria: changedCriteria, slices: changedSlices, jointChecks: [noSend, weekly, amount, date] }),
+    ).toMatchObject({
+      jointBasis: 'proposed',
+      joint: changedCriteria,
+      ambiguousJoint: [],
+      missingJoint: [],
+    })
+  })
+
+  it('distinguishes ambiguous declarations from absent checks without crediting them as covered', async () => {
+    const criteria = ['date-filter', 'amount-fidelity', 'summary', 'no-send']
+    const slices = [
+      { id: 'Date', covers: ['date-filter'], blockedBy: [] },
+      { id: 'Amount', covers: ['amount-fidelity'], blockedBy: [] },
+      { id: 'Summary', covers: ['summary'], blockedBy: ['Date', 'Amount'] },
+    ]
+    expect(
+      await inspect({ criteria, slices, joint: ['summary', 'date-filter'], ambiguousJoint: ['amount-fidelity'] }),
+    ).toMatchObject({
+      initial: ['Date', 'Amount'],
+      uncovered: ['no-send'],
+      jointBasis: 'declared',
+      joint: ['date-filter', 'summary'],
+      ambiguousJoint: ['amount-fidelity'],
+      missingJoint: ['no-send'],
+      untraced: [],
+      cycle: null,
+    })
+    expect(await inspect({ criteria, slices, joint: [], ambiguousJoint: [] })).toMatchObject({
+      joint: [],
+      ambiguousJoint: [],
+      missingJoint: criteria,
+    })
+  })
+
+  it('rejects invalid or conflicting ambiguous declarations', async () => {
+    await expect(inspect({ ...plan, jointChecks: [weekly], ambiguousJoint: ['summary'] })).rejects.toThrow(
+      /ambiguousJoint/,
+    )
+    await expect(inspect({ ...plan, ambiguousJoint: ['summary'] })).rejects.toThrow()
+    await expect(inspect({ ...plan, joint: [], ambiguousJoint: ['archive'] })).rejects.toThrow(/archive/)
+    await expect(inspect({ ...plan, joint: ['summary'], ambiguousJoint: ['summary'] })).rejects.toThrow(/summary/)
   })
 
   it('reports the cycle even with one root and recomputes after repair', async () => {

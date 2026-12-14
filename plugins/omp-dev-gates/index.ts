@@ -28,6 +28,7 @@ export default function devGates(pi: ExtensionAPI) {
     criteria: pi.zod.array(id).min(1),
     slices: pi.zod.array(pi.zod.object({ ...slice, covers: pi.zod.array(id) })),
     joint: pi.zod.array(id).optional(),
+    ambiguousJoint: pi.zod.array(id).optional(),
     jointChecks: pi.zod
       .array(
         pi.zod.object({
@@ -44,7 +45,7 @@ export default function devGates(pi: ExtensionAPI) {
     name: 'inspect_slices',
     label: 'Inspect active epic slices',
     description:
-      'Inspect draft coverage and blockers, not tracker changes. Supply jointChecks for a proposed witness (source, rule, independent expectation, unresolved assumptions), or joint IDs to audit a declaration. Use inspect_delta for existing epics.',
+      'Check an epic plan, not tracker changes. Draft: pass joint (criterion IDs traced from one run, [] if none) and optionally ambiguousJoint (uncertain IDs). Proposal: pass only jointChecks for coverage (source, rule, expectation, unresolved facts). Returned joint IDs describe a plan, not execution.',
     approval: 'read',
     loadMode: 'essential',
     parameters: sliceParameters,

@@ -13,7 +13,7 @@ Name its target and list its agreed acceptance criteria with IDs. Preserve these
 - Give each proposed child a local ID, **one demonstrable result**, scope, responsibilities at the consumer interface, target, proposed tier with its basis, parent criterion IDs and an observable acceptance check (state, method, expected observation). State shared facts once. A slice must be demonstrable without its successors.
 - Apply the project's sizing rubric to each slice. Split XL into smaller end-to-end results and check coverage again. If the rubric is missing, identify that gap; mark estimates provisional. Keep research and decisions outside the delivery set. Include shared mechanics in the first behavior that needs them, not in a setup ticket by default.
 - Show proposed parent links separately from blocking links. For each blocker name the result consumed and why the dependent cannot be implemented or proved without it. Drop ordering preferences. Distinguish external prerequisites from sibling edges. If the tracker was not inspected, say **native graph unknown**: neither existence nor absence follows from the brief. Changes to a sketch affect only the proposal, not existing tickets.
-- Apply the shared epic checks in `SKILL.md` before asking for review.
+- Apply the shared epic checks in `SKILL.md`. Include the portable joint plan in each revision so a fresh session can read it without the previous draft.
 
 ## One review
 

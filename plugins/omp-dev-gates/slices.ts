@@ -16,12 +16,12 @@ type SliceDraft = {
   criteria: string[]
   slices: Slice[]
   joint?: string[]
+  ambiguousJoint?: string[]
   jointChecks?: JointCheck[]
 }
 
-export function inspectSlices({ criteria, slices, joint, jointChecks }: SliceDraft) {
-  const entries = jointChecks ?? joint
-  if (!entries || (jointChecks && joint)) throw new Error('Supply either joint IDs or jointChecks, not both')
+export function inspectSlices(draft: SliceDraft) {
+  const { criteria, slices } = draft
   const criterionIds = new Set<string>()
   for (const criterion of criteria) {
     if (criterionIds.has(criterion)) throw new Error(`Duplicate criterion: ${criterion}`)
@@ -45,28 +45,46 @@ export function inspectSlices({ criteria, slices, joint, jointChecks }: SliceDra
       covered.add(criterion)
     }
   }
-  // Audit a supplied claim as written, but derive proposed coverage from the observations.
-  const jointCoverage = new Map<string, boolean>()
-  for (const check of entries) {
-    const criterion = typeof check === 'string' ? check : check.criterion
-    if (!criterionIds.has(criterion)) throw new Error(`Unknown criterion in joint witness: ${criterion}`)
-    if (typeof check === 'string') {
-      jointCoverage.set(criterion, true)
-    } else {
-      if (jointCoverage.has(criterion)) throw new Error(`Duplicate joint check: ${criterion}`)
-      const { source, rule, expected, unresolved } = check
-      jointCoverage.set(criterion, !!source && !!rule && !!expected && !unresolved.length)
-    }
-  }
 
   return {
     initial,
     uncovered: criteria.filter((criterion) => !covered.has(criterion)),
-    jointBasis: jointChecks ? 'proposed' : 'declared',
-    missingJoint: criteria.filter((criterion) => !jointCoverage.get(criterion)),
+    ...inspectJoint(criterionIds, draft),
     untraced,
     cycle: checkBlockers(slicesById),
   }
+}
+
+// A proposal can become the next draft's declaration. The reverse requires fresh qualification.
+function inspectJoint(criteria: ReadonlySet<string>, { joint, ambiguousJoint, jointChecks }: SliceDraft) {
+  const entries = jointChecks ?? joint
+  if (!entries) throw new Error('Supply jointChecks for a proposal or joint for a draft (joint: [] if none declared)')
+  if (jointChecks && (joint || ambiguousJoint)) {
+    throw new Error('Supply jointChecks alone for a proposal, not with joint or ambiguousJoint')
+  }
+
+  const coverage = { joint: [] as string[], ambiguousJoint: [] as string[], missingJoint: [] as string[] }
+  const status = new Map<string, keyof typeof coverage>()
+  for (const check of entries) {
+    const criterion = typeof check === 'string' ? check : check.criterion
+    if (!criteria.has(criterion)) throw new Error(`Unknown criterion in joint witness: ${criterion}`)
+    if (typeof check === 'string') {
+      status.set(criterion, 'joint')
+    } else {
+      if (status.has(criterion)) throw new Error(`Duplicate joint check: ${criterion}`)
+      const { source, rule, expected, unresolved } = check
+      status.set(criterion, source && rule && expected && !unresolved.length ? 'joint' : 'missingJoint')
+    }
+  }
+  if (ambiguousJoint) {
+    for (const criterion of ambiguousJoint) {
+      if (!criteria.has(criterion)) throw new Error(`Unknown criterion in ambiguousJoint: ${criterion}`)
+      if (status.get(criterion) === 'joint') throw new Error(`Both declared and ambiguous: ${criterion}`)
+      status.set(criterion, 'ambiguousJoint')
+    }
+  }
+  for (const criterion of criteria) coverage[status.get(criterion) ?? 'missingJoint'].push(criterion)
+  return { jointBasis: jointChecks ? 'proposed' : 'declared', ...coverage }
 }
 
 // Keep walking after the first cycle: every reference must resolve, even in a disconnected component.
