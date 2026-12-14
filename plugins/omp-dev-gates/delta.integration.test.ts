@@ -270,6 +270,153 @@ it('delivers only the adjacent comparison with the original report and local lea
   await expect(call('inspect_delta', blank)).rejects.toThrow(/suppliedRecords/)
 })
 
+it('audits the supplied declaration separately from decision-dependent current checks without changing the tracker delta', async () => {
+  const url = `${related(filter).url}#issuecomment-81`
+  const body = 'Build B41: date selection checked; the amount decision remains open.'
+  publish(epic, { children: [filter] })
+  publish(filter, {
+    attached: true,
+    draft: true,
+    comments: [{ url, body, updatedAt: '2026-01-03T03:04:05Z' }],
+  })
+  const criteria = ['dates', 'amounts', 'total']
+  const slices = [
+    { id: 'dates', match: await observe(filter), covers: ['dates'], blockedBy: [], outcome: 'Select April invoices' },
+    { id: 'amounts', covers: ['amounts'], blockedBy: [], outcome: 'Export invoice amounts' },
+    { id: 'total', covers: ['total'], blockedBy: ['dates', 'amounts'], outcome: 'Add a final total row' },
+  ]
+  const jointChecks = [
+    {
+      id: 'date-bounds',
+      criterion: 'dates',
+      source: 'Include both April endpoints',
+      rule: 'Select April invoices',
+      method: 'Read invoice IDs in the export',
+      observes: ['csv'],
+      expected: 'A, B and C',
+      contrast: { rule: 'Exclude April 30', expected: 'A and B' },
+      unresolved: [],
+    },
+    {
+      id: 'amount-rows',
+      criterion: 'amounts',
+      source: 'One row per selected invoice, regardless of net or gross',
+      rule: 'Preserve invoice IDs on amount rows',
+      method: 'Read invoice IDs in the export',
+      observes: ['csv'],
+      expected: 'A, B and C each appear once',
+      contrast: { rule: 'Omit B', expected: 'Only A and C appear' },
+      unresolved: [],
+    },
+    {
+      id: 'total-position',
+      criterion: 'total',
+      source: 'The TOTAL row follows all invoice rows',
+      rule: 'Put TOTAL last',
+      method: 'Read row order in the export',
+      observes: ['csv'],
+      expected: 'TOTAL is the last row',
+      contrast: { rule: 'Put TOTAL first', expected: 'TOTAL is the first row' },
+      unresolved: [],
+    },
+  ]
+  const decision = {
+    id: 'D1',
+    affects: ['amounts', 'total'],
+    detail: 'Net gives 2025 cents; gross gives 2430 cents; which should the export use?',
+  }
+  const input = {
+    epic: await observe(epic),
+    slices,
+    report: {
+      reference: 'R1',
+      criteria,
+      declaration: { slices: slices.map(({ id, covers, blockedBy }) => ({ id, covers, blockedBy })), joint: criteria },
+      scenario: {
+        target: 'April export on B42',
+        inputs: 'A 1200, B 480, C 750 cents gross; total gross 2430 and net 2025 cents',
+        observations: [{ id: 'csv', source: 'The export exposes IDs, amounts and row order' }],
+      },
+      jointChecks,
+      nonmatches: [],
+      decisions: [decision],
+      recordUrls: [url],
+      suppliedRecords: ['External B41 record: total check skipped'],
+    },
+  }
+  const run = (params: unknown) => tools.inspect_delta.execute('decision', params, undefined, undefined, { cwd })
+  const result = await run(input)
+  const details = result.details as { comparison: string }
+  const retained = {
+    changes: [{ kind: 'create', id: 'amounts', parent }, ...summary],
+    gaps: [],
+    withheld: [],
+    declaration: { jointBasis: 'declared', joint: criteria, missingJoint: [] },
+  }
+  expect(details).toMatchObject({
+    ...retained,
+    plan: {
+      jointBasis: 'proposed',
+      checks: { 'date-bounds': 'planned', 'amount-rows': 'planned', 'total-position': 'planned' },
+      joint: ['dates'],
+      missingJoint: ['amounts', 'total'],
+      evidence: { execution: 'unknown', required: ['csv'] },
+    },
+  })
+  expect(result.content[0].text).toBe(details.comparison)
+  expect(details.comparison).toContain(`- **D1 → amounts, total** · ${decision.detail}`)
+  expect(details.comparison).toContain('"joint":["dates","amounts","total"]')
+  expect(details.comparison).toContain('"missingJoint":["amounts","total"]')
+  expect(details.comparison).toContain('draft OPEN · base main · head abc123')
+  expect(details.comparison).toContain(url)
+  expect(details.comparison).toContain(body)
+  expect(details.comparison).toContain(input.report.suppliedRecords[0])
+  expect(details.comparison).toContain('"execution":"unknown"')
+
+  const grossChecks = [
+    ...jointChecks,
+    {
+      ...jointChecks[1],
+      id: 'gross-amounts',
+      source: 'Operator chose gross amounts',
+      rule: 'Export gross cents per invoice',
+      method: 'Compare cents per ID',
+      expected: 'A 1200, B 480, C 750 cents',
+      contrast: { rule: 'Export net cents', expected: 'A 1000, B 400, C 625 cents' },
+    },
+    {
+      ...jointChecks[2],
+      id: 'gross-total',
+      source: 'Operator chose the gross total',
+      rule: 'Sum gross cents in the final row',
+      method: 'Compare the final row with the ledger sum',
+      expected: 'TOTAL 2430 cents',
+      contrast: { rule: 'Sum net cents', expected: 'TOTAL 2025 cents' },
+    },
+  ]
+  const resolved = await run({ ...input, report: { ...input.report, decisions: [], jointChecks: grossChecks } })
+  expect(resolved.content[0].text).toContain('Operator chose gross amounts')
+  expect(resolved.content[0].text).toContain('TOTAL 2430 cents')
+  expect(resolved.content[0].text).not.toContain('**D1 →')
+  expect(resolved.details).toMatchObject({
+    ...retained,
+    plan: {
+      checks: { 'gross-amounts': 'planned', 'gross-total': 'planned', 'total-position': 'planned' },
+      joint: criteria,
+      missingJoint: [],
+      evidence: { execution: 'unknown', required: ['csv'] },
+    },
+  })
+  for (const invalid of [
+    { ...decision, affects: undefined },
+    { ...decision, affects: [] },
+    { ...decision, affects: ['unknown'] },
+  ]) {
+    await expect(run({ ...input, report: { ...input.report, decisions: [invalid] } })).rejects.toThrow()
+  }
+  await expect(run({ ...input, report: { ...input.report, decisions: undefined } })).rejects.toThrow()
+})
+
 it('rechecks a handoff observation and delivers the partial older-build record with the fresh draft and dependency limits', async () => {
   const url = `${related(filter).url}#issuecomment-81`
   const body = 'Acceptance report B41:\n  CSV check: partial; P verified, Q not checked'
