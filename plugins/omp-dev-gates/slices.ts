@@ -5,6 +5,7 @@ type Slice = {
 }
 
 type JointCheck = {
+  id: string
   criterion: string
   source: string | null
   rule: string | null
@@ -114,30 +115,38 @@ function inspectJoint(criteria: ReadonlySet<string>, draft: SliceDraft) {
   const { joint, viaChecks, ambiguousJoint, scenario, jointChecks } = draft
   if (joint && viaChecks) throw new Error('Use joint or viaChecks for a declaration, not both')
   const declared = viaChecks ? declaredCriteria(viaChecks) : joint
-  const entries = jointChecks ?? declared
-  if (!entries) {
-    throw new Error('Supply scenario and jointChecks for a proposal or joint for a draft (joint: [] if none declared)')
-  }
   if ((declared && (jointChecks || scenario)) || (jointChecks && ambiguousJoint)) {
     throw new Error('Use joint or viaChecks with optional ambiguousJoint, or scenario and jointChecks for a proposal')
   }
 
-  const sources = availableObservations(scenario)
   const coverage = { joint: [] as string[], ambiguousJoint: [] as string[], missingJoint: [] as string[] }
   const status = new Map<string, keyof typeof coverage>()
-  const required = jointChecks && new Set<string>()
-  for (const check of entries) {
-    const criterion = typeof check === 'string' ? check : check.criterion
-    if (!criteria.has(criterion)) throw new Error(`Unknown criterion in joint witness: ${criterion}`)
-    if (typeof check === 'string') {
-      status.set(criterion, 'joint')
-    } else {
-      if (status.has(criterion)) throw new Error(`Duplicate joint check: ${criterion}`)
-      // Inaccessible observations still belong to the method, even when it cannot qualify yet.
-      for (const id of check.observes) required?.add(id)
-      const qualified = sources && distinguishes(check, sources)
-      status.set(criterion, qualified ? 'joint' : 'missingJoint')
+  if (jointChecks) {
+    const sources = availableObservations(scenario)
+    const checks: Record<string, 'planned' | 'incomplete'> = Object.create(null)
+    const required = new Set<string>()
+    for (const check of jointChecks) {
+      const { id, criterion } = check
+      if (!criteria.has(criterion)) throw new Error(`Unknown criterion in joint witness: ${criterion}`)
+      if (Object.hasOwn(checks, id)) throw new Error(`Duplicate joint check: ${id}`)
+      for (const observation of check.observes) required.add(observation)
+      const planned = sources && distinguishes(check, sources)
+      checks[id] = planned ? 'planned' : 'incomplete'
+      // A missing check holds the criterion, not its independently testable siblings.
+      if (!planned) status.set(criterion, 'missingJoint')
+      else if (!status.has(criterion)) status.set(criterion, 'joint')
     }
+    for (const criterion of criteria) coverage[status.get(criterion) ?? 'missingJoint'].push(criterion)
+    const evidence = { execution: 'unknown' as const, required: [...required] }
+    return { jointBasis: 'proposed', scenario, checks, ...coverage, evidence }
+  }
+
+  if (!declared) {
+    throw new Error('Supply scenario and jointChecks for a proposal or joint for a draft (joint: [] if none declared)')
+  }
+  for (const criterion of declared) {
+    if (!criteria.has(criterion)) throw new Error(`Unknown criterion in joint witness: ${criterion}`)
+    status.set(criterion, 'joint')
   }
   if (ambiguousJoint) {
     for (const criterion of ambiguousJoint) {
@@ -147,10 +156,7 @@ function inspectJoint(criteria: ReadonlySet<string>, draft: SliceDraft) {
     }
   }
   for (const criterion of criteria) coverage[status.get(criterion) ?? 'missingJoint'].push(criterion)
-  if (!required) return { jointBasis: 'declared', ...coverage }
-  // A proposal identifies the evidence to collect, never whether a check ran.
-  const evidence = { execution: 'unknown' as const, required: [...required] }
-  return { jointBasis: 'proposed', scenario, ...coverage, evidence }
+  return { jointBasis: 'declared', ...coverage }
 }
 
 // Keep walking after the first cycle: every reference must resolve, even in a disconnected component.

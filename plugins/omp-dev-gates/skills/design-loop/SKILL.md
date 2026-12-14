@@ -128,22 +128,30 @@ Call `inspect_slices` for each candidate and revision. Pass every active parent 
 
 **Establish what is visible before choosing methods.** In `scenario.observations` list each observable as `{id, source}`. Cite the brief, interface or inspected fact that guarantees access on the shared run. A promised output is visible by contract. A proposed method, a separate slice test or a requirement about internal behavior does not grant access to logs, code or decisions. For an unconfirmed observation use `source: null`, not a description of where you hope to find it.
 
-Give `jointChecks` one row per criterion, grouping all its checks:
+Give `jointChecks` one row per **independently testable property**. Start from the checks, not the criterion list. If one observation disappeared, could the remaining method still catch a violation? Give that method its own row, even when the draft grouped the properties.
 
+- `id` — stable check ID. Preserve an existing ID for its original check. When splitting a compound check, trace its parts back to it, e.g. K1a and K1b for K1. Several rows can share a criterion.
 - `criterion` — parent ID. `source` — exact clause. `rule` — derive the result from the source inputs and contributing slices.
 - `method` — what to observe and where. `observes` — IDs of **all** observations this method needs, including unconfirmed ones. `expected` — the independent prediction, including per-item values and exclusions. Never derive it from the output under test.
 - `contrast` — a plausible wrong `rule` and its `expected` observation on **the same inputs**, in the same format. Check that the method can tell the two outcomes apart. Different wording is not a difference in behavior.
 - `unresolved` — after choosing the contrast, keep only facts that change the prediction on these inputs or prevent distinguishing the required behavior, including missing access. Use `[]` otherwise. Set unavailable fields to `null`. A fixture is test input, not a tracker claim: it need not also appear in an issue.
 
-Keep the supplied data fixed. If the only credit note is also the only negative amount, type and sign filters produce identical IDs. A CSV cannot tell you why a row was excluded. A method that also reads the decision needs `observes: ["csv", "decision"]`. Without an explicit guarantee of that trace, use `{"id":"decision","source":null}` and keep the classification **incomplete**, even when both reasons can be predicted. Reassess it if the trace becomes available. Checks that need only the CSV, such as counting occurrences per ID, remain independent.
+Example: one selection criterion C1 covers both dates and exclusion by type. The only credit note is the only negative amount. On these fixed inputs:
+
+| Check → criterion | `observes` | Expected vs faulty observation |
+|---|---|---|
+| K1a → C1, inclusive dates | `["csv"]` | IDs A, B, C vs A, B if the last day is excluded |
+| K1b → C1, exclusion reason | `["decision"]` | N excluded by type vs by sign |
+
+With `{"id":"decision","source":null}`, K1a is **planned** and K1b **incomplete**. Establishing access to the trace changes only K1b and thus completes C1. Keep the two rows separate in both cases. A method that truly needs several observations still lists them all.
 
 For grouped results, source **both** membership and the value to report. “Weekly summary using amounts” does not say whether to sum, average or do something else. Even with a known calendar, set `rule: null`, `expected: null` and `unresolved: ["which measure"]` if the calculation is missing. Once both rules are known, use multiple items in one group and items across a boundary. Check the exact groups and their respective results; a single grand total must fail.
 
 **Return the inspected case in full on every revision**, including a tracker-only refresh. Use `jointBasis: proposed`. A fresh reader must be able to reproduce the predictions from this answer alone. Keep the case compact by stating inputs once, not by referring to earlier drafts:
 
 1. **Copy the returned `scenario.inputs` verbatim in a text block**, even in a short comparison with no proposed changes. This is the only copy of the test data the next reader receives. Never substitute “unchanged” or a previous table. Give the returned target and observation sources, separating guaranteed from unconfirmed access.
-2. Copy the returned lists explicitly: **Fully planned — `joint: […]` · Incomplete — `missingJoint: […]`**.
-3. Under the corresponding list give each check ID → criterion ID · method · expected observation · contrasting outcome. Keep multiple checks for the same criterion. For partial checks name the open facts. Recheck if the rows or qualifications change. A prediction is not a reason for a tracker edit.
+2. **Criteria** — copy `joint` and `missingJoint` explicitly. `joint` requires every check of the criterion to be planned. A missing criterion with no check still needs a row.
+3. **Checks** — use `checks` for each check ID → criterion ID · planned or incomplete · method · expected observation · contrasting outcome. Name missing facts only beside the incomplete checks. Keep planned checks visible under an incomplete criterion. Recheck if the rows or qualifications change. A prediction is not a reason for a tracker edit.
 4. **Evidence** — copy `evidence` exactly once, without paraphrase. Add only sourced reports. Neither list of planned checks establishes execution.
 
 **Graph facts, not start advice.** For the proposed graph only, render `initial` once as **No sibling prerequisite: [IDs]**. Put outside prerequisites, decisions and conflicts beside each affected ID, e.g. **No sibling prerequisite: S1 (held for D2), S2**. This list describes edges, not which work can begin. A supplied draft's sequencing claims are not evidence of readiness.

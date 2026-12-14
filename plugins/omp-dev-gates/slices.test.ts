@@ -92,6 +92,7 @@ describe('inspect_slices', () => {
     ],
   }
   const weekly = {
+    id: 'weekly-sum',
     criterion: 'summary',
     source: 'Finance: sum selected cents per UTC week starting Monday',
     rule: 'Add selected amounts by Monday week, including two Sunday sales and one on Monday',
@@ -150,7 +151,7 @@ describe('inspect_slices', () => {
 
   it('rejects unknown, duplicate or mixed joint checks instead of masking a gap', async () => {
     await expect(proposed({ ...weekly, criterion: 'archive' })).rejects.toThrow(/joint.*archive/)
-    await expect(proposed({ ...weekly, rule: null }, weekly)).rejects.toThrow(/Duplicate.*summary/)
+    await expect(proposed({ ...weekly, rule: null }, weekly)).rejects.toThrow(/Duplicate.*weekly-sum/)
     await expect(inspect({ ...plan, joint: ['summary'], jointChecks: [] })).rejects.toThrow(
       /(?=.*joint\b)(?=.*jointChecks)/i,
     )
@@ -192,6 +193,7 @@ describe('inspect_slices', () => {
       },
     }
     const counts = {
+      id: 'count-by-id',
       criterion: 'once',
       source: 'One output row per selected ID',
       rule: 'Emit each selected ID once',
@@ -215,6 +217,59 @@ describe('inspect_slices', () => {
     })
   })
 
+  it('keeps date membership planned while the exclusion reason under the same criterion lacks a source', async () => {
+    const dates = {
+      id: 'bounds',
+      criterion: 'selection',
+      source: 'Include both April endpoints',
+      rule: 'Select all April invoices',
+      method: 'Read IDs in the export',
+      observes: ['csv'],
+      expected: 'A,B,C',
+      contrast: { rule: 'Exclude April 30', expected: 'A,B' },
+      unresolved: [],
+    }
+    const reason = {
+      id: 'reason',
+      criterion: 'selection',
+      source: 'Exclude credit notes by document type',
+      rule: 'Exclude N by type',
+      method: 'Compare the recorded reason for excluding N',
+      observes: ['decision'],
+      expected: 'credit note',
+      contrast: { rule: 'Exclude N by sign', expected: 'negative amount' },
+      unresolved: [],
+    }
+    const selection = (source: string | null, jointChecks: [typeof dates, typeof reason]) =>
+      inspect({
+        criteria: ['selection'],
+        slices: [{ id: 'Export', covers: ['selection'], blockedBy: [] }],
+        scenario: {
+          target: 'April export',
+          inputs: 'Invoices A Apr 1, B Apr 16, C Apr 30; credit note N Apr 8 is the sole negative amount',
+          observations: [
+            { id: 'csv', source: 'The delivered CSV includes invoice IDs' },
+            { id: 'decision', source },
+          ],
+        },
+        jointChecks,
+      })
+
+    const partial = {
+      checks: { bounds: 'planned', reason: 'incomplete' },
+      joint: [],
+      missingJoint: ['selection'],
+    }
+    expect(await selection(null, [dates, reason])).toMatchObject(partial)
+    expect(await selection(null, [reason, dates])).toMatchObject(partial)
+    expect(await selection('The same export exposes its selection trace', [dates, reason])).toMatchObject({
+      checks: { bounds: 'planned', reason: 'planned' },
+      joint: ['selection'],
+      missingJoint: [],
+      evidence: { execution: 'unknown', required: ['csv', 'decision'] },
+    })
+  })
+
   it('requires a distinguishing contrast before crediting a classification proposal', async () => {
     const criteria = ['selection', 'retention']
     const slices = [
@@ -230,6 +285,7 @@ describe('inspect_slices', () => {
       ],
     }
     const selection = {
+      id: 'by-type',
       criterion: 'selection',
       source: 'Select sales by document type',
       rule: 'Select documents whose type is sale',
@@ -240,6 +296,7 @@ describe('inspect_slices', () => {
       unresolved: [],
     }
     const retention = {
+      id: 'unscheduled',
       criterion: 'retention',
       source: 'Delivery policy',
       rule: 'Retain the draft without scheduling or sending',
@@ -336,6 +393,7 @@ describe('inspect_slices', () => {
     ]
     const date = {
       ...weekly,
+      id: 'period',
       criterion: 'date-filter',
       source: 'Invoice selection dates',
       rule: 'Select invoices in the requested period',
@@ -346,6 +404,7 @@ describe('inspect_slices', () => {
     }
     const amount = {
       ...weekly,
+      id: 'cents',
       criterion: 'amount-fidelity',
       source: 'Invoice line amounts in cents',
       rule: 'Preserve each selected amount',
@@ -397,6 +456,7 @@ describe('inspect_slices', () => {
 
     const noSend = {
       ...weekly,
+      id: 'unsent',
       criterion: 'no-send',
       source: 'Delivery policy',
       rule: 'Retain the draft without scheduling or sending',

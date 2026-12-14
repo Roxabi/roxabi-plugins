@@ -45,6 +45,7 @@ export default function devGates(pi: ExtensionAPI) {
     jointChecks: pi.zod
       .array(
         pi.zod.object({
+          id,
           criterion: id,
           source: id.nullable(),
           rule: id.nullable(),
@@ -61,7 +62,7 @@ export default function devGates(pi: ExtensionAPI) {
     name: 'inspect_slices',
     label: 'Inspect active epic slices',
     description:
-      'Audit a draft literally: viaChecks (run of check IDs and rows mapping them to criteria) or joint (criterion IDs, [] if none), optionally ambiguousJoint. Proposal: scenario (target, inputs, observations with source or null if unconfirmed) and jointChecks (observes lists all required observation IDs, method and contrasting predictions). Returns planned coverage and evidence needed. Execution stays unknown without a separate report.',
+      'Audit a draft literally: viaChecks (run of check IDs and rows mapping them to criteria) or joint (criterion IDs, [] if none), optionally ambiguousJoint. Proposal: scenario (target, inputs, observations with source or null) and jointChecks. Give each independent property a unique check id, its criterion, only its own observations, method and contrasting predictions. Separate output checks from checks of reasons. Returns checks by ID, criterion coverage and required evidence, not run history.',
     approval: 'read',
     loadMode: 'essential',
     parameters: sliceParameters,
@@ -87,7 +88,22 @@ export default function devGates(pi: ExtensionAPI) {
     parameters: deltaParameters,
     async execute(_id, params, signal, _update, ctx) {
       const details = await inspectDelta(deltaParameters.parse(params), ctx.cwd, signal)
-      return { content: [{ type: 'text', text: JSON.stringify(details) }], details }
+      // Follow-ups reuse this tool even when the skill was read on an earlier turn.
+      const opening = [
+        `**[reference] · [target] · Proposed changes: ${details.changes.length} · Withheld slices: ${details.withheld.length}**`,
+        '**Plan** [copy checks, joint, missingJoint and uncovered from the proposal as JSON]',
+        '**Evidence for [target]** [copy the proposed evidence JSON]',
+      ].join('\n')
+      return {
+        content: [
+          { type: 'text', text: JSON.stringify(details) },
+          {
+            type: 'text',
+            text: `Start with these fields, without intervening prose:\n${opening}\nList primary reports by source, build and check. A skip applies only to its recorded build. Go straight to changes. The Plan JSON answers what remains open; explain gaps only beside incomplete checks or decisions. A linked PR needs a next proof, not a verdict about past runs.`,
+          },
+        ],
+        details,
+      }
     },
   })
 }

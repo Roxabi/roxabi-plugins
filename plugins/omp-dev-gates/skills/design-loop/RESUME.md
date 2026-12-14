@@ -6,8 +6,9 @@ Compare the brief with the observed epic. **Required outcome ≠ missing issue.*
 
 On every comparison, including a follow-up, take only these inputs from a supplied or previous draft:
 
-- **Plan:** proposed commitments, decisions, slices, edges, fixtures and declared checks. Audit these as written.
-- **Leads:** references to issues, work and original reports. Resolve them against current sources before crediting them.
+- **Declaration:** first find the draft's list of fully covered **criteria**, whether in prose or JSON. It takes precedence over a table of checks. “Complete: C2, C3; C1 needs K1c” means `joint: ["C2","C3"]`, even if K1a is planned. Use `viaChecks` only for a named run without a criterion declaration. Preserve the partial rows for the proposal.
+- **Fixed case:** carry the supplied records, values and boundaries unchanged into every proposal unless the operator changes them. Vary only the predicted faulty output. An extra input would test a different case. If the required reason is hidden, keep that check incomplete until a source makes the reason observable.
+- **Plan and leads:** audit the proposed commitments, decisions, slices, edges and checks as written. Resolve references to issues, work and original reports against current sources before crediting them.
 
 Discard the draft's account of execution in either direction. Reversing an unsupported claim about past runs must leave the comparison unchanged. A decision changes a commitment, not the history of the work.
 
@@ -54,17 +55,15 @@ Even with zero open blockers, a hidden prerequisite can be the amount issue itse
 
 ## Return one read-only delta
 
-Answer **what publication would change**, not what happened in this session. Give a changed comparison a fresh reference. Open with these two lines, then go straight to the changes:
+Use the opening returned by `inspect_delta`, in the operator's language. Give a changed comparison a fresh reference. Copy the requested fields from the latest proposed `inspect_slices` result. List primary records as in `SKILL.md`.
 
-**[proposal reference] · [target] · [tracker changes proposed / withheld / none]**
-**Plan only · Execution is unknown except where a cited report says otherwise.**
+**“What remains open?”** The plan's `incomplete` checks, `missingJoint`, `uncovered` and the decisions below are the answer. There is no separate gap summary. Give the missing fact on its check row. Keep tracker conflicts beside the affected work. Continue with:
 
 - **Change** — the checked operations, with exact endpoints, direction and reason. Empty with gaps means **no change established yet**; an empty verified match means **no tracker changes**.
 - **Draft audit** — table only: **check or slice ID | supplied plan | required correction and source**. On a revision, update affected rows only. For new access, write e.g. **K2 | reason hidden | trace now available → compare reason**. Audit commitments and methods, not run history.
 - **Keep / resume** — apply the reference table and graph format in `SKILL.md`. For a PR give only its link, state, base, full head, match and next proof needed. Keep a disputed draft on hold for the decision even when native blockers are closed. After a decision, distinguish the revised plan from any tracker text that still conflicts with it.
 - **Decisions** — open choices and affected commitments only. A decision can remain open even with an empty `withheld` list.
 - **Withheld** — only the returned `withheld` IDs and `gaps`, not proposed changes. Their tracker status is **unknown**. Name the source that could reveal an existing issue.
-- **Integrated proof** — say what the supplied plan covers and what changes. Use the full inspected case from `SKILL.md`, with `scenario.inputs` in a top-level, unindented text block. Keep it even if every change is withheld. Preserve unchanged check IDs **and their rows**.
-- **Evidence** — copy the proposal's `evidence` JSON unchanged. Add one line per primary record as in `SKILL.md`, and only here. “No result observed” contributes **zero lines**. Never turn it into “nothing ran”.
+- **Integrated proof** — give the full inspected case from `SKILL.md`, with `scenario.inputs` in a top-level, unindented text block. The opening supplies coverage and evidence. Give the check rows here, even if every change is withheld. Preserve unchanged check IDs **and their rows**.
 
 When inputs change, recompute the delta before using an answer. Keep unaffected decisions and evidence. A reply to a superseded proposal settles neither version. Give the graph once in **Keep / resume**, with holds inline. Omit start recommendations throughout. End with the comparison, not a request for approval or a delivery next step. No publication, review, implementation or persistent workflow record.

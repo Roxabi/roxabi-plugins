@@ -57,7 +57,7 @@ To check a comparison directly, copy the `observation` values returned by `inspe
 
 You get one draft for review: an outcome map, proposed issues only for the active epic, their targets and tiers, and a joint acceptance check. Date selection and amount fidelity can each be demonstrated first. Checking one CSV row per selected ID tests the output cardinality; it does not require duplicate upstream records. The summary consumes both. A proposed parent link groups the issues; it does not block them. Scheduling and archiving stay at outcome level.
 
-`inspect_slices` checks the breakdown without reading GitHub. For a proposal, give it the original criteria, slices and one reproducible `scenario`. Each `jointChecks` row compares the promised output with a distinguishing wrong output on those same inputs:
+`inspect_slices` checks the breakdown without reading GitHub. For a proposal, give it the original criteria, slices and one reproducible `scenario`. Each `jointChecks` row needs its own `id` and compares one property with a distinguishing wrong outcome on those same inputs:
 
 ```json
 {
@@ -74,17 +74,17 @@ You get one draft for review: an outcome map, proposed issues only for the activ
   },
   "jointChecks": [
     {
-      "criterion": "dates", "source": "Brief: filter by invoice date", "rule": "Keep in-range invoices",
+      "id": "range", "criterion": "dates", "source": "Brief: filter by invoice date", "rule": "Keep in-range invoices",
       "method": "Read the ID column", "observes": ["csv"], "expected": "A and B only",
       "contrast": { "rule": "Exclude the last day", "expected": "A only" }, "unresolved": []
     },
     {
-      "criterion": "amounts", "source": "Brief: preserve each amount", "rule": "Match by invoice ID",
+      "id": "per-id", "criterion": "amounts", "source": "Brief: preserve each amount", "rule": "Match by invoice ID",
       "method": "Compare each row to the ledger", "observes": ["csv"], "expected": "A: 10, B: 20 cents",
       "contrast": { "rule": "Swap the amounts", "expected": "A: 20, B: 10 cents" }, "unresolved": []
     },
     {
-      "criterion": "summary", "source": "Brief: sum the selected amounts", "rule": "Add the included cents",
+      "id": "total", "criterion": "summary", "source": "Brief: sum the selected amounts", "rule": "Add the included cents",
       "method": "Read the final total", "observes": ["csv"], "expected": "30 cents",
       "contrast": { "rule": "Sum the entire ledger", "expected": "70 cents" }, "unresolved": []
     }
@@ -96,7 +96,9 @@ The initial set is `filter` and `values`. Remove the date coverage from the slic
 
 If the brief only says “summary”, the calculation is unknown. Use `null` for the missing rule, expectation and contrast and list the open question in `unresolved`. The criterion stays in `missingJoint` even if a conditional example gives a number. Missing setup, a missing method or identical predictions also prevent qualification.
 
-A method can only rely on what the shared run makes visible. Each `observes` ID needs an entry in `scenario.observations` with a source that guarantees access. For example, the CSV shows which IDs were selected, not why a row was excluded. If excluding by type and excluding by sign produce the same CSV, distinguishing them needs a decision trace; list both IDs and use `source: null` for the trace until access is established. Only checks that need genuinely unavailable evidence stay incomplete. The tool checks references and literal equality; the planner verifies the sources and whether predictions differ in meaning.
+A method can only rely on what the shared run makes visible. Each `observes` ID needs an entry in `scenario.observations` with a source that guarantees access. For example, the CSV shows which IDs were selected, not why a row was excluded. If excluding by type and by sign produces the same CSV, give the reason its own check with a decision trace. Use `source: null` for the trace until access is established. The tool checks references and literal equality; the planner verifies the sources and whether predictions differ in meaning.
+
+`checks` reports `planned` or `incomplete` for each check ID. If the date range and exclusion reason share a selection criterion, the range is still planned without the trace. The criterion remains in `missingJoint` until both checks are planned.
 
 ### Carry the plan into another session
 
