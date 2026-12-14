@@ -2,50 +2,66 @@ import type { ExtensionAPI } from '@oh-my-pi/pi-coding-agent'
 import { renderComparison } from './comparison.ts'
 import { inspectDelta } from './delta.ts'
 import { inspectIssue } from './github.ts'
+import { planningReports, renderHandoff, renderProposal } from './planning.ts'
 import { inspectSlices } from './slices.ts'
 import { resolveTarget } from './target.ts'
 
-// Only the report form opts into direct delivery, and only for the adjacent final reply.
-// Any intervening message (including a new request or tool result) breaks the association.
-function registerComparisonReply(pi: ExtensionAPI) {
+// Only an explicit report opts in. The session leaf binds delivery to the adjacent
+// completion; no state survives a new request, an error or another tool result.
+function registerReportReply(pi: ExtensionAPI) {
   pi.on('assistant_message', ({ message }, ctx) => {
-    if (message.stopReason !== 'stop') return
+    if (message.stopReason !== 'stop' || message.content.some((part) => part.type === 'toolCall')) return
     const leaf = ctx.sessionManager.getLeafEntry()
     if (leaf?.type !== 'message') return
     const result = leaf.message
-    if (result.role !== 'toolResult' || result.toolName !== 'inspect_delta' || result.isError) return
+    if (result.role !== 'toolResult' || result.isError) return
     const data = result.details
-    if (!data || typeof data !== 'object' || !('comparison' in data) || typeof data.comparison !== 'string') return
-    if (message.content.some((part) => part.type === 'toolCall')) return
-    const comparison = data.comparison
-    const first = message.content.find((part) => part.type === 'text')
-    return {
-      content: message.content.map((part) =>
-        part.type === 'text' ? { ...part, text: part === first ? comparison : '' } : part,
-      ),
-    }
+    if (!data || typeof data !== 'object') return
+    let text: unknown
+    if (result.toolName === 'inspect_delta' && 'comparison' in data) text = data.comparison
+    if (result.toolName === 'inspect_slices' && 'proposal' in data) text = data.proposal
+    if (result.toolName === 'inspect_issue' && 'handoff' in data) text = data.handoff
+    if (typeof text !== 'string' || !text) return
+    return { content: [...message.content.filter((part) => part.type !== 'text'), { type: 'text', text }] }
   })
 }
 
+function deliver(text: string, details: object) {
+  return {
+    content: [
+      { type: 'text' as const, text },
+      {
+        type: 'text' as const,
+        text: 'If observations need correction, refresh and recompute. Otherwise finish with the reference alone. OMP delivers the report above as the final reply.',
+      },
+    ],
+    details,
+  }
+}
+
 export default function devGates(pi: ExtensionAPI) {
-  const parameters = pi.zod.object({ issue: pi.zod.string().trim().min(1) })
+  const { id, suppliedRecords, handoff, proposal } = planningReports(pi.zod)
+  const parameters = pi.zod.object({ issue: id, report: handoff.optional() })
   pi.registerTool({
     name: 'inspect_issue',
     label: 'Inspect GitHub issue',
     description:
-      'Read GitHub issue facts, not execution history or readiness. workEvidence classifies references only: linked, lead or unknown. Unlinked work and unreported runs are outside this lookup. Pass OWNER/REPO#N, a GitHub issue URL or #N in a checkout. For epic changes, pass observation to inspect_delta.',
+      'Read issue facts by OWNER/REPO#N, issue URL or #N in a checkout. workEvidence classifies references, not all work. Omit report for facts. For a design-loop handoff call again with report and the exact observation; the refreshed handoff becomes the next final reply. For epic changes pass observation to inspect_delta instead.',
     approval: 'read',
     loadMode: 'essential',
     parameters,
     async execute(_id, params, signal, _update, ctx) {
-      const { issue } = parameters.parse(params)
+      const { issue, report } = parameters.parse(params)
       const target = await resolveTarget(issue, ctx.cwd, signal)
       const details = await inspectIssue(target, ctx.cwd, signal)
+      if (report) {
+        const text = renderHandoff(details, report)
+        return deliver(text, { ...details, handoff: text })
+      }
       return { content: [{ type: 'text', text: JSON.stringify(details) }], details }
     },
   })
 
-  const id = pi.zod.string().trim().min(1)
   const slice = { id, blockedBy: pi.zod.array(id) }
   const criteria = pi.zod.array(id).min(1)
   const scenario = pi.zod.object({
@@ -67,7 +83,7 @@ export default function devGates(pi: ExtensionAPI) {
     }),
   )
   const draftFields = {
-    slices: pi.zod.array(pi.zod.object({ ...slice, covers: pi.zod.array(id) })),
+    slices: pi.zod.array(pi.zod.object({ ...slice, covers: pi.zod.array(id), outcome: id.optional() })),
     joint: pi.zod.array(id).optional(),
     viaChecks: pi.zod
       .object({
@@ -82,22 +98,31 @@ export default function devGates(pi: ExtensionAPI) {
     ...draftFields,
     scenario: scenario.optional(),
     jointChecks: jointChecks.optional(),
+    report: proposal.optional(),
   })
   pi.registerTool({
     name: 'inspect_slices',
     label: 'Inspect active epic slices',
     description:
-      'Audit a draft literally: viaChecks (run of check IDs and rows mapping them to criteria) or joint (criterion IDs, [] if none), optionally ambiguousJoint. Proposal: scenario (target, inputs, observations with source or null) and jointChecks. Give each independent property a unique check id, its criterion, only its own observations, method and contrasting predictions. Separate output checks from checks of reasons. Returns checks by ID, criterion coverage and required evidence, not run history.',
+      'For a design-loop plan, decision or revision, send scenario, jointChecks and report together for direct delivery as the next final answer. For roadmaps include report.epics and each slice outcome. Separate output checks from reasons. Give each property a unique check ID, its own observations and contrasting predictions. Omit report for data only. To audit a declaration use viaChecks (run and rows) or joint, optionally ambiguousJoint, instead of a proposal.',
     approval: 'read',
     loadMode: 'essential',
     parameters: sliceParameters,
     async execute(_id, params) {
-      const details = inspectSlices(sliceParameters.parse(params))
+      const input = sliceParameters.parse(params)
+      const details = inspectSlices(input)
+      if (input.report) {
+        if (details.jointBasis !== 'proposed' || !input.scenario || !input.jointChecks) {
+          throw new Error('Provide scenario and jointChecks for a proposal report, not a declaration.')
+        }
+        const text = renderProposal(details, input.report, input.slices, input.jointChecks)
+        return deliver(text, { ...details, proposal: text })
+      }
       return { content: [{ type: 'text', text: JSON.stringify(details) }], details }
     },
   })
 
-  registerComparisonReply(pi)
+  registerReportReply(pi)
   const deltaParameters = pi.zod.object({
     epic: id,
     slices: pi.zod
@@ -117,7 +142,7 @@ export default function devGates(pi: ExtensionAPI) {
         nonmatches: pi.zod.array(pi.zod.object({ issue: id, distinctScope: id })),
         decisions: pi.zod.array(id),
         recordUrls: pi.zod.array(id),
-        suppliedRecords: pi.zod.array(pi.zod.string().regex(/\S/)).optional(),
+        suppliedRecords: suppliedRecords.optional(),
       })
       .optional(),
   })
@@ -150,16 +175,7 @@ export default function devGates(pi: ExtensionAPI) {
       if (plan.jointBasis !== 'proposed') throw new Error('A comparison requires a proposed proof.')
       const { delta, verified } = await inspectDelta(input, ctx.cwd, signal, { includeLocal: true })
       const comparison = renderComparison({ ...input, slices, report }, plan, delta, verified, declaration)
-      return {
-        content: [
-          { type: 'text', text: comparison },
-          {
-            type: 'text',
-            text: 'If observations need correction, refresh and recompute. Otherwise finish with the proposal reference alone. OMP delivers the comparison above as the final reply.',
-          },
-        ],
-        details: { ...delta, declaration, plan, comparison },
-      }
+      return deliver(comparison, { ...delta, declaration, plan, comparison })
     },
   })
 }

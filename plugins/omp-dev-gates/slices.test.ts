@@ -1,5 +1,5 @@
 import * as zod from '@oh-my-pi/omptype/zod'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import devGates from './index.ts'
 
 type Tool = {
@@ -7,10 +7,19 @@ type Tool = {
   execute(id: string, params: unknown): Promise<{ details: unknown; content: { text: string }[] }>
 }
 
+type Content = { type: string; text?: string }[]
+type Deliver = (
+  event: { message: { stopReason: string; content: Content } },
+  ctx: { sessionManager: { getLeafEntry: () => unknown } },
+) => { content: { text?: string }[] } | undefined
+
 const tools: Record<string, Tool> = {}
+let deliver: Deliver
 devGates({
   zod,
-  on: vi.fn(),
+  on(name: string, handler: Deliver) {
+    if (name === 'assistant_message') deliver = handler
+  },
   registerTool(tool: Tool) {
     tools[tool.name] = tool
   },
@@ -21,6 +30,225 @@ async function inspect(draft: unknown) {
   expect(JSON.parse(result.content[0].text)).toEqual(result.details)
   return result.details
 }
+
+function purchasePlan() {
+  return {
+    criteria: ['daily-measure'],
+    slices: [{ id: 'S1', covers: ['daily-measure'], blockedBy: [], outcome: 'A staging CSV with a daily measure' }],
+    scenario: {
+      target: 'B42 staging CSV',
+      inputs: 'Purchases P: 12 cents and Q: 20 cents',
+      observations: [{ id: 'csv', source: 'Staging CSV only' }],
+    },
+    jointChecks: [
+      {
+        id: 'daily-value',
+        criterion: 'daily-measure',
+        source: null,
+        rule: null,
+        method: 'Read the daily value in the CSV',
+        observes: ['csv'],
+        expected: null,
+        contrast: { rule: 'Mean', expected: '16 cents' },
+        unresolved: ['Choose sum or mean: sum 32 cents; mean 16 cents'],
+      },
+    ],
+    report: {
+      reference: 'R1',
+      suppliedRecords: [],
+      responsibilities: 'The operator chooses the daily measure',
+      exclusions: 'No access to other outputs',
+      decisions: ['Daily measure remains undecided'],
+    },
+  }
+}
+
+it('delivers the checked single outcome instead of a contradictory completion only for an adjacent report', async () => {
+  const plan = purchasePlan()
+  const result = await tools.inspect_slices.execute('report', {
+    ...plan,
+    report: { ...plan.report, outcome: 'The plan has not been run.', basis: 'Everything passed.' },
+  })
+  const details = result.details as { proposal: string }
+  expect(result.content[0].text).toBe(details.proposal)
+  expect(details.proposal).not.toContain('The plan has not been run.')
+  expect(details.proposal).not.toContain('Everything passed.')
+  expect(details.proposal).toContain('P: 12 cents and Q: 20 cents')
+  expect(details.proposal).toContain('32 cents')
+  expect(details.proposal).toContain('16 cents')
+  expect(details.proposal).toContain('"execution":"unknown"')
+  expect(details.proposal).toContain('"required":["csv"]')
+  const leaf = { role: 'toolResult', toolName: 'inspect_slices', isError: false, details }
+  const reply = (
+    last: unknown,
+    stopReason = 'stop',
+    content: Content = [
+      { type: 'text', text: 'No acceptance report exists, so nothing has been executed or confirmed yet.' },
+      { type: 'text', text: 'All checks are still unexecuted.' },
+    ],
+  ) =>
+    deliver(
+      { message: { stopReason, content } },
+      { sessionManager: { getLeafEntry: () => ({ type: 'message', message: last }) } },
+    )
+  expect(
+    reply(leaf)
+      ?.content.map((part) => part.text)
+      .join(''),
+  ).toBe(details.proposal)
+  await expect(
+    tools.inspect_slices.execute('declaration', {
+      criteria: plan.criteria,
+      slices: plan.slices,
+      joint: ['daily-measure'],
+      report: plan.report,
+    }),
+  ).rejects.toThrow(/proposal/)
+  expect(reply({ role: 'user' })).toBeUndefined()
+  expect(reply({ ...leaf, isError: true })).toBeUndefined()
+  expect(reply({ ...leaf, toolName: 'inspect_issue' })).toBeUndefined()
+  expect(reply({ ...leaf, toolName: 'inspect_delta' })).toBeUndefined()
+  expect(reply(leaf, 'toolUse')).toBeUndefined()
+  expect(reply(leaf, 'stop', [{ type: 'toolCall' }])).toBeUndefined()
+  const plainResult = await tools.inspect_slices.execute('plain', { ...plan, report: undefined })
+  expect(JSON.parse(plainResult.content[0].text)).toEqual(plainResult.details)
+  expect(reply({ ...leaf, details: plainResult.details })).toBeUndefined()
+})
+
+it('retains the criterion and an explicit older-build skip when the daily measure is revised', async () => {
+  const plan = purchasePlan()
+  const record = 'Acceptance report, B41:\n  daily CSV check: skipped'
+  const first = await tools.inspect_slices.execute('first', {
+    ...plan,
+    report: { ...plan.report, suppliedRecords: [record] },
+  })
+  const firstText = first.content[0].text
+  expect(firstText.replace(/^ {4}/gm, '')).toContain(record)
+  expect(firstText).toContain('"execution":"unknown"')
+  expect(firstText).toContain('B42')
+
+  const revised = await tools.inspect_slices.execute('revision', {
+    ...plan,
+    jointChecks: [
+      {
+        ...plan.jointChecks[0],
+        source: 'Operator chose sum',
+        rule: 'Sum purchases by day',
+        expected: '32 cents',
+        unresolved: [],
+      },
+    ],
+    report: {
+      ...plan.report,
+      reference: 'R2',
+      decisions: ['Use the sum for the daily measure'],
+      suppliedRecords: [record],
+    },
+  })
+  const details = revised.details as { proposal: string }
+  expect(revised.content[0].text).toBe(details.proposal)
+  expect(details.proposal).toContain('daily-measure')
+  expect(details.proposal).toContain('Use the sum for the daily measure')
+  expect(details.proposal).toContain('32 cents')
+  expect(details.proposal.replace(/^ {4}/gm, '')).toContain(record)
+  expect(details.proposal).toContain('"execution":"unknown"')
+  expect(details.proposal).toContain('"required":["csv"]')
+})
+
+it('delivers roadmap slices, their blocker rationale and active epic before later work', async () => {
+  const plan = purchasePlan()
+  const result = await tools.inspect_slices.execute('roadmap', {
+    ...plan,
+    criteria: ['input', 'daily-measure'],
+    slices: [
+      {
+        id: 'Input',
+        covers: ['input'],
+        blockedBy: [],
+        outcome: 'M: select P and Q from the CSV; check selection by purchase ID',
+      },
+      {
+        id: 'Daily',
+        covers: ['daily-measure'],
+        blockedBy: ['Input'],
+        outcome: 'M: calculate the daily value after Input supplies the selected purchases',
+      },
+    ],
+    report: {
+      ...plan.report,
+      reference: 'R3',
+      epics: [
+        {
+          id: 'E1',
+          outcome: 'Deliver the staging CSV',
+          prerequisites: 'CSV access',
+          invariants: 'Keep exact cents',
+          exclusions: 'Other outputs',
+          proof: 'Read purchase IDs and values',
+        },
+        {
+          id: 'E2',
+          outcome: 'Extend reporting',
+          prerequisites: 'E1',
+          invariants: 'Keep exact cents',
+          exclusions: 'Not part of E1',
+          proof: 'Inspect the extended report',
+        },
+      ],
+    },
+  })
+  const details = result.details as { proposal: string }
+  const text = result.content[0].text
+  expect(text).toBe(details.proposal)
+  expect(text).toContain('Deliver the staging CSV')
+  expect(text).toContain('Extend reporting')
+  expect(text.indexOf('Deliver the staging CSV')).toBeLessThan(text.indexOf('Extend reporting'))
+  expect(text).toContain('select P and Q')
+  expect(text).toContain('after Input supplies the selected purchases')
+  expect(text).toContain('daily-value')
+  expect(text).toContain('"execution":"unknown"')
+  const delivered = deliver(
+    { message: { stopReason: 'stop', content: [{ type: 'text', text: 'All work is complete.' }] } },
+    {
+      sessionManager: {
+        getLeafEntry: () => ({
+          type: 'message',
+          message: { role: 'toolResult', toolName: 'inspect_slices', isError: false, details },
+        }),
+      },
+    },
+  )
+  expect(delivered?.content[0].text).toBe(text)
+})
+
+it('delivers a decision note without turning conditional predictions into observed results', async () => {
+  const plan = purchasePlan()
+  const result = await tools.inspect_slices.execute('decision', {
+    ...plan,
+    report: {
+      ...plan.report,
+      reference: 'D1',
+      decisions: ['Sum yields 32 cents; mean yields 16 cents; neither has been chosen'],
+    },
+  })
+  const details = result.details as { proposal: string }
+  expect(result.content[0].text).toBe(details.proposal)
+  expect(details.proposal).toContain('neither has been chosen')
+  expect(details.proposal).toContain('"execution":"unknown"')
+  expect(
+    deliver(
+      { message: { stopReason: 'stop', content: [{ type: 'text', text: 'The mean was verified.' }] } },
+      {
+        sessionManager: {
+          getLeafEntry: () => ({
+            type: 'message',
+            message: { role: 'toolResult', toolName: 'inspect_slices', isError: false, details },
+          }),
+        },
+      },
+    )?.content[0].text,
+  ).toBe(details.proposal)
+})
 
 function invoiceDraft() {
   return {
