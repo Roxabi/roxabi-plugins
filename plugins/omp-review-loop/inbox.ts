@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import { askInbox } from './dialog.ts'
 import { snapshots } from './journal.ts'
@@ -15,8 +15,19 @@ function inbox() {
   return items.sort((a, b) => a.at - b.at)
 }
 
+// A PID can be reused and a session can be restored. This identifier is minted on
+// load, never restored from the environment, journal or caller's proposal key.
+export const dispatcherInstance = randomUUID()
+
+export function dispatcherFingerprint(session?: string, instance?: string) {
+  if (!session || !instance) return undefined
+  return createHash('sha256')
+    .update(JSON.stringify([session, instance]))
+    .digest('hex')
+}
+
 export function coordinate(key: ProposalKey, sessionId: string) {
-  const session = sessionId ? createHash('sha256').update(sessionId).digest('hex') : undefined
+  const session = dispatcherFingerprint(sessionId, dispatcherInstance)
   const item = inbox().find(
     (row) =>
       row.authority === 'coordinator' &&

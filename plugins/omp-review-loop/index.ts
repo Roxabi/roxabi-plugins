@@ -1,9 +1,8 @@
-import { createHash } from 'node:crypto'
 import { completeSimple } from '@oh-my-pi/pi-ai'
 import type { ExtensionAPI, ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import { compare } from './compare.ts'
 import { askOperator } from './dialog.ts'
-import { coordinate, showInbox } from './inbox.ts'
+import { coordinate, dispatcherFingerprint, dispatcherInstance, showInbox } from './inbox.ts'
 import { continuations } from './resume.ts'
 import { reviewWorkspace } from './workspace.ts'
 
@@ -98,8 +97,13 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
   if (process.env.OMP_REVIEW_LOOP === '0') return
   const workspace = reviewWorkspace()
   const resume = continuations(pi, workspace.get)
-  const coordinator = Number(process.env.OMP_REVIEW_COORDINATOR)
-  const coordinatorSession = process.env.OMP_REVIEW_COORDINATOR_SESSION
+  process.env.OMP_REVIEW_DISPATCH_INSTANCE = dispatcherInstance
+  const pid = Number(process.env.OMP_REVIEW_COORDINATOR)
+  const coordinator = Number.isSafeInteger(pid) && pid > 0 ? pid : undefined
+  const coordinatorSession =
+    coordinator && coordinator !== process.pid
+      ? dispatcherFingerprint(process.env.OMP_REVIEW_COORDINATOR_SESSION, process.env.OMP_REVIEW_COORDINATOR_INSTANCE)
+      : undefined
   const z = pi.zod
   const review = z.number().int().positive()
   const sha = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
@@ -182,21 +186,8 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
         action.kind === 'begin'
           ? {
               ...action,
-              coordinator:
-                action.budget === 'bounded' &&
-                Number.isSafeInteger(coordinator) &&
-                coordinator > 0 &&
-                coordinator !== process.pid
-                  ? coordinator
-                  : undefined,
-              coordinatorSession:
-                action.budget === 'bounded' &&
-                Number.isSafeInteger(coordinator) &&
-                coordinator > 0 &&
-                coordinator !== process.pid &&
-                coordinatorSession
-                  ? createHash('sha256').update(coordinatorSession).digest('hex')
-                  : undefined,
+              coordinator: action.budget === 'bounded' ? coordinator : undefined,
+              coordinatorSession: action.budget === 'bounded' ? coordinatorSession : undefined,
               integrationParent: parent && loop?.approved(action.pr, parent) ? parent : undefined,
             }
           : action.kind === 'arbitrate'

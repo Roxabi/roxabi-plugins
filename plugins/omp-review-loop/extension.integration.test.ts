@@ -273,8 +273,17 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.deepEqual(list(),[])
       restored.close()
 
-      process.env.OMP_REVIEW_COORDINATOR=String(process.pid+1)
+      const coordinatorScript=
+        "import {coordinate,dispatcherInstance} from "+JSON.stringify(${JSON.stringify(join(plugin, 'inbox.ts'))})+
+        ";import assert from 'node:assert/strict';console.log(dispatcherInstance);for await(const line of console) {"+
+        "const [prior,key]=JSON.parse(line);assert.throws(()=>coordinate(prior,'supervisor-a'),/No matching/);"+
+        "assert.throws(()=>coordinate(key,'different-session'),/No matching/);coordinate(key,'supervisor-a');break}"
+      const coordinator=Bun.spawn([process.execPath,'--no-install','-e',coordinatorScript],{stdin:'pipe',stdout:'pipe',stderr:'pipe'})
+      // Both workers have the same PID and session. Only the second was actually
+      // launched by this instance, so the first still needs the operator.
+      process.env.OMP_REVIEW_COORDINATOR=String(coordinator.pid)
       process.env.OMP_REVIEW_COORDINATOR_SESSION='supervisor-a'
+      process.env.OMP_REVIEW_COORDINATOR_INSTANCE='previous-incarnation'
       const delegated=session(next)
       const startBounded={...startSmall,pr:18,budget:'bounded'}
       const initial=await delegated.call(startBounded)
@@ -290,11 +299,9 @@ it('holds owner and child edits until the pinned review is decided, including af
       await assert.rejects(dispatcher.call({...exact,sha}),/No matching/)
       await assert.rejects(dispatcher.call(exact),/No matching/)
       await assert.rejects(delegated.call(exact),/No matching/)
-      const coordinatorScript=
-        "import {coordinate} from "+JSON.stringify(${JSON.stringify(join(plugin, 'inbox.ts'))})+
-        ";import assert from 'node:assert/strict';for await(const line of console) {const key=JSON.parse(line);assert.throws(()=>coordinate(key,'different-session'),/No matching/);coordinate(key,'supervisor-a');break}"
-      const coordinator=Bun.spawn([process.execPath,'--no-install','-e',coordinatorScript],{stdin:'pipe',stdout:'pipe',stderr:'pipe'})
-      process.env.OMP_REVIEW_COORDINATOR=String(coordinator.pid)
+      const instance=new TextDecoder().decode((await coordinator.stdout.getReader().read()).value).trim()
+      assert.ok(instance)
+      process.env.OMP_REVIEW_COORDINATOR_INSTANCE=instance
       const coordinatorOwner=session(cwd)
       const another={...startBounded,pr:21}
       const original=await coordinatorOwner.call(another)
@@ -305,7 +312,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       const extra=await coordinatorOwner.call({...choose,review:second.review})
       const delegatedKey={...exact,review:extra.review,decisionId:extra.decisionId,tree:cwd}
       assert.ok(list().every(item=>!('coordinatorSession' in item)))
-      coordinator.stdin.write(JSON.stringify(delegatedKey)+'\\n')
+      coordinator.stdin.write(JSON.stringify([exact,delegatedKey])+'\\n')
       await coordinator.stdin.end()
       assert.equal(await coordinator.exited,0,await new Response(coordinator.stderr).text())
       coordinatorOwner.tick()
@@ -319,6 +326,22 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal((await delegated.call({kind:'status'})).operator,'confirm')
       assert.equal(delegated.check('edit'),undefined)
       delegated.close()
+      // Restoring the same session with the same PID must not inherit a prior dispatch.
+      process.env.OMP_REVIEW_COORDINATOR=String(process.pid)
+      process.env.OMP_REVIEW_COORDINATOR_INSTANCE='previous-incarnation'
+      const restoredDispatcher=session(next,'main',[],'supervisor-a')
+      const detached={...startBounded,pr:25}
+      const detachedFirst=await restoredDispatcher.call(detached)
+      await restoredDispatcher.call({...block,review:detachedFirst.review})
+      await restoredDispatcher.call({...choose,review:detachedFirst.review})
+      const detachedNext=await restoredDispatcher.call({...detached,sha:sha2})
+      await restoredDispatcher.call({...block,sha:sha2,review:detachedNext.review})
+      const heldDetached=await restoredDispatcher.call({...choose,review:detachedNext.review})
+      assert.equal(heldDetached.phase,'operator')
+      await assert.rejects(restoredDispatcher.call({...exact,review:detachedNext.review,decisionId:heldDetached.decisionId}),/No matching/)
+      dispatcher.ctx.ui.formDialog=async()=>({data:{action0:'confirm'}})
+      await dispatcher.command('inbox')
+      restoredDispatcher.close()
       const originalOwner=session(next,'main',[],'first-author')
       const replaceOwner=session(next,'main',[],'second-author')
       const originalProposal=await queue(originalOwner,24)
@@ -466,6 +489,16 @@ it('holds owner and child edits until the pinned review is decided, including af
         process.env.OMP_REVIEW_LOOP_DIR=${JSON.stringify(dir)}+'/legacy-'+answer
         const db=openJournal(realpathSync(cwd+'/.git'))
         for(const row of seeded)db.append(db.lastId(),row.tree,row.event)
+        // Same pending receipt, but a completed 0.2 arbitration was already returned
+        // in this branch. Refreshing the session must not trigger another agent turn.
+        const delivered=structuredClone(legacyResult)
+        delivered.message.toolCallId='legacy-answer'
+        delivered.message.details.phase=answer==='keep'?'diagnosis':'correction'
+        delivered.message.details.operator=answer
+        if(answer==='keep'){
+          delete delivered.message.details.decision
+          delete delivered.message.details.decisionId
+        }
         const entries=structuredClone([paddedCall,legacyResult])
         const restore=()=>session(canonicalTree,'main',entries,legacyId)
         const waiting=answer==='confirm'?restore():undefined
@@ -473,6 +506,10 @@ it('holds owner and child edits until the pinned review is decided, including af
         if(waiting)assert.equal(waiting.wakes.length,0)
         db.append(db.lastId(),canonicalTree,{kind:'operator',action:answer,review:legacyStart.id})
         db.close()
+        const seen=session(canonicalTree,'main',structuredClone([paddedCall,legacyResult,delivered]),legacyId)
+        seen.tick()
+        assert.equal(seen.wakes.length,0)
+        seen.close()
         const recipient=waiting??restore()
         recipient.tick()
         recipient.tick()

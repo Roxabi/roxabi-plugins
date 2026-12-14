@@ -26,6 +26,7 @@ function ownsLegacyDecision(
 
   if (!('changesScope' in decision)) return false
   const calls = new Set<string>()
+  let pending = false
   for (const entry of branch) {
     if (entry.type !== 'message') continue
     const message = entry.message
@@ -49,20 +50,24 @@ function ownsLegacyDecision(
         )
           calls.add(part.id)
       }
-    } else if (message.role === 'toolResult' && calls.delete(message.toolCallId)) {
+    } else if (message.role === 'toolResult') {
+      const proposed = calls.delete(message.toolCallId)
       if (message.toolName !== 'review_loop' || message.isError !== false) continue
       const state = message.details as (Partial<ProposalKey> & { phase?: string; decision?: unknown }) | undefined
+      if (state?.review !== key.review || state.sha !== key.sha) continue
+      // An observed answer consumes the wait. In 0.2 a keep result already cleared
+      // its decision ID, so a later diagnosis on this same review also consumes it.
+      if (pending && (state.phase !== 'operator' || state.decisionId !== key.decisionId)) return false
       if (
-        state?.phase === 'operator' &&
-        state.review === key.review &&
+        proposed &&
+        state.phase === 'operator' &&
         state.decisionId === key.decisionId &&
-        state.sha === key.sha &&
         isDeepStrictEqual(state.decision, decision)
       )
-        return true
+        pending = true
     }
   }
-  return false
+  return pending
 }
 
 // A journal can be shared by many sessions. Only the owner that queued this exact decision wakes.
