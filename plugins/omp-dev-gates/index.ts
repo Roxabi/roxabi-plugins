@@ -28,13 +28,30 @@ export default function devGates(pi: ExtensionAPI) {
     criteria: pi.zod.array(id).min(1),
     slices: pi.zod.array(pi.zod.object({ ...slice, covers: pi.zod.array(id) })),
     joint: pi.zod.array(id).optional(),
+    viaChecks: pi.zod
+      .object({
+        run: pi.zod.array(id),
+        rows: pi.zod.array(pi.zod.object({ id, covers: pi.zod.array(id).min(1) })),
+      })
+      .optional(),
+    ambiguousJoint: pi.zod.array(id).optional(),
+    scenario: pi.zod
+      .object({
+        target: id.nullable(),
+        inputs: id.nullable(),
+        observations: pi.zod.array(pi.zod.object({ id, source: id.nullable() })),
+      })
+      .optional(),
     jointChecks: pi.zod
       .array(
         pi.zod.object({
           criterion: id,
           source: id.nullable(),
           rule: id.nullable(),
+          method: id.nullable(),
+          observes: pi.zod.array(id).min(1),
           expected: id.nullable(),
+          contrast: pi.zod.object({ rule: id, expected: id }).nullable(),
           unresolved: pi.zod.array(id),
         }),
       )
@@ -44,7 +61,7 @@ export default function devGates(pi: ExtensionAPI) {
     name: 'inspect_slices',
     label: 'Inspect active epic slices',
     description:
-      'Inspect draft coverage and blockers, not tracker changes. Supply jointChecks for a proposed witness (source, rule, independent expectation, unresolved assumptions), or joint IDs to audit a declaration. Use inspect_delta for existing epics.',
+      'Audit a draft literally: viaChecks (run of check IDs and rows mapping them to criteria) or joint (criterion IDs, [] if none), optionally ambiguousJoint. Proposal: scenario (target, inputs, observations with source or null if unconfirmed) and jointChecks (observes lists all required observation IDs, method and contrasting predictions). Not execution or tracker changes.',
     approval: 'read',
     loadMode: 'essential',
     parameters: sliceParameters,

@@ -1,7 +1,7 @@
 ---
 name: design-loop
 description: "Resume a partial GitHub epic against a brief, inspect an issue for handoff, draft acceptance checks or map outcomes and check a breakdown. Planning only."
-version: "0.6.0"
+version: "0.7.0"
 ---
 
 # Design loop
@@ -77,23 +77,38 @@ Check each promise where it becomes observable: output at the consumer handoff, 
 
 Call `inspect_slices` for each candidate and revision. Pass every active parent criterion ID in `criteria`, even if uncovered. In `slices` give each `{id, covers, blockedBy}` with just the criteria addressed and direct sibling prerequisite IDs (`[]` for none). Membership is not a blocker.
 
-**Supplied draft:** inspect it as given before suggesting repairs. If it declares joint coverage by ID, pass that list in `joint`. `jointBasis: declared` audits the claim only. Never use a declaration to qualify a proposed check.
+**Supplied draft → transcribe before judging.** `jointBasis: declared` answers only “what does the draft claim?” A weak check still counts as declared. Leave challenges to its method and predictions for the separate proposal call.
 
-**Your proposal, including a resumed comparison:** design one case on the integrated target. Before reporting coverage, pass `jointChecks` instead of `joint`, with one row per criterion. Use the same input data throughout. Build the row from the source, not from a guessed test:
+- Explicit criterion list → copy the draft's `joint` as written. Retain any explicitly partial checks separately.
+- Run names checks instead → use `viaChecks`, **not** `joint`. Copy all referenced IDs, expanding ranges, and the original table. For “one run checks A–C” send `{"viaChecks":{"run":["A","B","C"],"rows":[{"id":"A","covers":["dates"]},{"id":"B","covers":["sum"]},{"id":"C","covers":["sum"]}]}}`. Both sum checks survive even if one needs repair.
+- No declaration → `joint: []`. For illegible or conflicting links, pass the readable part and put the uncertain criterion IDs in `ambiguousJoint`. Name the link to verify. Distinguish absence in the draft from a new requirement. Slice membership is not a declaration.
 
-- `criterion` — parent ID. `source` — cite the exact clause fixing the output. `rule` — how the promised result follows from its inputs, including what each contributing slice supplies.
-- `unresolved` — every missing rule, assumption or pending choice needed to predict that result. Use `[]` only when none remains. Put `null` for an unavailable source, rule or independent `expected` result. A conditional example cannot fill the gap.
-- `expected` — the independent observation on these inputs. Include promised per-item values and exclusions. Identify a plausible wrong result it rejects. Never derive expectations from the output under test.
+**Your proposal → build one portable case.** Send `scenario` and `jointChecks` instead of `joint`. `scenario.target` names the integrated surface. `scenario.inputs` gives the reproducible setup: include the actual fixture rows, settings and boundaries or a stable reference a new session can resolve. A local fixture name alone isn't a reference.
+
+**Establish what is visible before choosing methods.** In `scenario.observations` list each observable as `{id, source}`. Cite the brief, interface or inspected fact that guarantees access on the shared run. A promised output is visible by contract. A proposed method, a separate slice test or a requirement about internal behavior does not grant access to logs, code or decisions. For an unconfirmed observation use `source: null`, not a description of where you hope to find it.
+
+Give `jointChecks` one row per criterion, grouping all its checks:
+
+- `criterion` — parent ID. `source` — exact clause. `rule` — derive the result from the source inputs and contributing slices.
+- `method` — what to observe and where. `observes` — IDs of **all** observations this method needs, including unconfirmed ones. `expected` — the independent prediction, including per-item values and exclusions. Never derive it from the output under test.
+- `contrast` — a plausible wrong `rule` and its `expected` observation on **the same inputs**, in the same format. Check that the method can tell the two outcomes apart. Different wording is not a difference in behavior.
+- `unresolved` — what changes the prediction on these inputs or prevents this method from distinguishing the rules, including missing access. Use `[]` when neither applies. Set unavailable fields to `null`. Test the agreed surface, not every hypothetical implementation. A fixture is test input, not a tracker claim: it need not also appear in an issue. Prefer a contrast based on known inputs over one that requires guessing a missing value.
+
+Keep the supplied data fixed. If the only credit note is also the only negative amount, type and sign filters produce identical IDs. A CSV cannot tell you why a row was excluded. A method that also reads the decision needs `observes: ["csv", "decision"]`. Without an explicit guarantee of that trace, use `{"id":"decision","source":null}` and keep the classification **incomplete**, even when both reasons can be predicted. Reassess it if the trace becomes available. Checks that need only the CSV, such as counting occurrences per ID, remain independent.
 
 For grouped results, source **both** membership and the value to report. “Weekly summary using amounts” does not say whether to sum, average or do something else. Even with a known calendar, set `rule: null`, `expected: null` and `unresolved: ["which measure"]` if the calculation is missing. Once both rules are known, use multiple items in one group and items across a boundary. Check the exact groups and their respective results; a single grand total must fail.
 
-Use `jointBasis: proposed` and carry `missingJoint` into the report. If a qualification surfaces while writing, update the row and recheck before reporting. Keep supported partial checks, but don't credit the whole criterion. A proof gap alone does not justify a tracker edit.
+**Return the inspected case in full on every revision**, including a tracker-only refresh. Use `jointBasis: proposed`. A fresh reader must be able to reproduce the predictions from this answer alone. Keep the case compact by stating inputs once, not by referring to earlier drafts:
 
-Report `initial` as independent **within the draft**, qualified by outside prerequisites, unresolved decisions or conflicting work. It is not a live frontier. Explain `uncovered`, `missingJoint`, `untraced`, any invalid reference or a `cycle` (each ID waits for the next). Any such defect makes the draft **incomplete**, even with independent work. Name the smallest repair; keep the diagnosis separate from a corrected version. Recheck after changes. If inspection is unavailable, state what remains unverified. A clean structure cannot establish that the slices or evidence mean what their IDs claim: compare them to the brief.
+1. **Copy the returned `scenario.inputs` verbatim in a text block**, even in a short comparison with no proposed changes. This is the only copy of the test data the next reader receives. Never substitute “unchanged” or a previous table. Give the returned target and observation sources, separating guaranteed from unconfirmed access.
+2. Copy the returned lists explicitly: **Fully planned — `joint: […]` · Incomplete — `missingJoint: […]`**.
+3. Under the corresponding list give each check ID → criterion ID · method · expected observation · contrasting outcome. Keep multiple checks for the same criterion. For partial checks name the open facts. Recheck if the rows or qualifications change. A prediction is neither an observed result nor a reason for a tracker edit.
+
+Report `initial` as independent **within the draft**, qualified by outside prerequisites, unresolved decisions or conflicting work. It is not a live frontier. Explain `uncovered`, `missingJoint`, `ambiguousJoint`, `untraced`, any invalid reference or a `cycle` (each ID waits for the next). Any such gap makes the draft **incomplete**, even with independent work. Name the smallest repair. Recheck after changes. If inspection is unavailable, state what remains unverified. Compare the meaning of the slices and checks with the brief even when the structure is sound.
 
 ## Return one in-session draft
 
-Use the format matching the current state. On follow-up, retain checks explicitly or refer to their earlier rows by name. In every format, account for each baseline obligation with a shared check, a conditional check or an explicit replacement by a current decision. Check that every proposed criterion traces back to a commitment.
+Use the format matching the current state. In every revision, account for each baseline obligation with a shared check, a conditional check or an explicit replacement by a current decision. Check that every proposed criterion traces back to a commitment.
 
 Separate missing facts from decisions. A proposed check is a prediction, even when explaining a recommendation. Mark it unverified unless supplied evidence identifies the result, source, method and covered state.
 
