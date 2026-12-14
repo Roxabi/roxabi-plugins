@@ -5,7 +5,7 @@ import { snapshots } from './journal.ts'
 import { type ProposalKey, pendingReviews } from './loop.ts'
 import { inReviewedTree } from './workspace.ts'
 
-function inbox() {
+export function inbox() {
   const items = []
   for (const { path, entries } of snapshots()) {
     for (const proposal of pendingReviews(entries)) {
@@ -26,32 +26,52 @@ export function dispatcherFingerprint(session?: string, instance?: string) {
     .digest('hex')
 }
 
-export function coordinate(key: ProposalKey, sessionId: string) {
+function assigned(sessionId: string) {
   const session = dispatcherFingerprint(sessionId, dispatcherInstance)
-  const item = inbox().find(
+  return inbox().filter(
     (row) =>
       row.authority === 'coordinator' &&
       row.coordinator === process.pid &&
       session !== undefined &&
-      row.coordinatorSession === session &&
-      row.tree === key.tree &&
-      row.sha === key.sha &&
-      row.review === key.review &&
-      row.decisionId === key.decisionId,
+      row.coordinatorSession === session,
+  )
+}
+
+// Discovery grants nothing. Re-read the assignment and the exact proposal again at decision time.
+export function delegated(sessionId: string) {
+  return assigned(sessionId).map(({ path: _, coordinatorSession: _session, ...item }) => item)
+}
+
+export function coordinate(key: ProposalKey, sessionId: string) {
+  const item = assigned(sessionId).find(
+    (row) =>
+      row.tree === key.tree && row.sha === key.sha && row.review === key.review && row.decisionId === key.decisionId,
   )
   if (!item) throw new Error('No matching technical decision delegated to this session')
   inReviewedTree(item.tree, item.path, (loop) => loop.coordinate(item.review, item.decisionId, process.pid))
   return { coordinated: key, next: 'The review owner resumes the correction. No approval or merge is implied.' }
 }
 
-export async function showInbox(ctx: ExtensionContext) {
-  if (!ctx.hasUI || !ctx.ui.formDialog) throw new Error('Open the inbox in an interactive session')
-  const items = inbox()
-  if (!items.length) {
-    ctx.ui.notify('Aucun arbitrage en attente.', 'info')
+export async function showInbox(ctx: ExtensionContext, pr?: number) {
+  if (!ctx.hasUI || (ctx.mode !== 'tui' && !ctx.ui.formDialog))
+    throw new Error('Open the inbox in an interactive session')
+  const all = inbox()
+  const items = pr === undefined ? all : all.filter((item) => item.pr === pr)
+  if (pr !== undefined && items.length > 1) {
+    ctx.ui.notify(
+      `Plusieurs dépôts ont une PR #${pr} en attente. Ouvrez /review-loop inbox pour identifier le dossier.`,
+      'warning',
+    )
     return
   }
-  const answers = await askInbox(ctx, items)
+  if (!items.length) {
+    ctx.ui.notify(
+      pr === undefined ? 'Aucun arbitrage en attente.' : `Aucun arbitrage en attente pour la PR #${pr}.`,
+      'info',
+    )
+    return
+  }
+  const answers = await askInbox(ctx, items, all, inbox)
   for (const [index, item] of items.entries()) {
     const answer = answers[index]
     if (!answer) continue

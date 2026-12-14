@@ -31,6 +31,21 @@ it('holds owner and child edits until the pinned review is decided, including af
     )
     const sibling = join(dir, 'sibling')
     git('worktree', 'add', '-q', '--detach', sibling, second)
+    const independent = join(dir, 'independent')
+    execFileSync('git', ['init', '-q', independent])
+    const independentGit = (...args: string[]) =>
+      execFileSync('git', args, { cwd: independent, encoding: 'utf8' }).trim()
+    const independentTree = independentGit('mktree')
+    const independentCommit = independentGit(
+      '-c',
+      'user.name=Test',
+      '-c',
+      'user.email=test@example.invalid',
+      'commit-tree',
+      independentTree,
+      '-m',
+      'independent',
+    )
     const plugin = join(dir, 'installed')
     cpSync(fileURLToPath(new URL('.', import.meta.url)), plugin, {
       recursive: true,
@@ -51,6 +66,8 @@ it('holds owner and child edits until the pinned review is decided, including af
       const {default:extension}=await loadLegacyPiModule(${JSON.stringify(join(plugin, 'index.ts'))})
       const cwd=${JSON.stringify(dir)}
       const next=${JSON.stringify(sibling)}
+      const independent=${JSON.stringify(independent)}
+      const independentSha=${JSON.stringify(independentCommit)}
       const sha=${JSON.stringify(first)}
       const sha2=${JSON.stringify(second)}
       const merge=${JSON.stringify(merged)}
@@ -110,9 +127,9 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal(resume.check('read'),undefined)
       assert.equal(resume.spawn('reviewer').block,true)
       const impact={kind:'technical',criterion:'A reload preserves drafts',before:'Draft lost',after:'Draft retained',why:'Give the draft a stable owner'}
-      const brief={goal:'Resume an edit after refresh',risk:'Writers lose unsaved changes',likelihood:'unknown',basis:'No frequency data',cause:'confirmed',evidence:'Reopening the parent drops the draft in a reload test',level:'Draft lifetime',check:'Refresh twice with unsaved edits'}
+      const brief={goal:'Resume an edit after refresh',risk:'Writers lose unsaved changes',severity:'medium',recommendation:'Retain the draft outside the panel',tradeoff:'A draft remains until cleared',likelihood:'unknown',basis:'No frequency data',cause:'confirmed',evidence:'Reopening the parent drops the draft in a reload test',level:'Draft lifetime',check:'Refresh twice with unsaved edits'}
       const decision={invariant:finding.invariant,assumption:'The panel outlives the refresh',choice:'redesign',plan:'Store drafts on the owner',impact,brief}
-      const change={...decision,impact:{...impact,kind:'scope',after:'Store drafts for all editors',why:'Cross-device recovery needs wider storage'}}
+      const change={...decision,brief:{...brief,recommendation:'Store drafts for all editors'},impact:{...impact,kind:'scope',after:'Store drafts for all editors',why:'Cross-device recovery needs wider storage'}}
       const choose={kind:'decision',review:b.review,decision}
       await assert.rejects(resume.call({...choose,decision:{...decision,assumption:' '}}))
       assert.equal(resume.check('edit').block,true)
@@ -127,6 +144,8 @@ it('holds owner and child edits until the pinned review is decided, including af
       await assert.rejects(resume.call({...choose,review:c.review,decision:{...decision,changesScope:true}}))
       await assert.rejects(resume.call({...choose,review:c.review,decision:{...change,brief:{...brief,likelihood:'95%'}}}))
       await assert.rejects(resume.call({...choose,review:c.review,decision:{...change,brief:undefined}}))
+      await assert.rejects(resume.call({...choose,review:c.review,decision:{...change,brief:{...brief,recommendation:'x'.repeat(141)}}}))
+      await assert.rejects(resume.call({...choose,review:c.review,decision:{...change,brief:{...brief,tradeoff:undefined}}}))
       const held=await resume.call({...choose,review:c.review,decision:change})
       assert.equal(held.phase,'operator')
       assert.equal(held.state,'awaiting_operator')
@@ -152,11 +171,17 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal((await restart.call(reopen)).phase,'operator')
       assert.equal(restart.check('edit').block,true)
       restart.ctx.hasUI=true
+      let showedSummary=false
       restart.ctx.ui.formDialog=async html=>{
+        if(!showedSummary){
+          showedSummary=true
+          assert.ok(html.includes(change.brief.recommendation) && !html.includes(brief.evidence))
+          return {data:{action:'details'}}
+        }
         assert.ok(html.includes(change.plan))
         assert.ok(html.includes(brief.evidence) && html.includes(brief.check))
         assert.ok(!html.includes('"bindings"'))
-        return {data:{action:'confirm'}}
+        return {data:{detail0:'confirm'}}
       }
       const accepted=await restart.call(reopen)
       assert.equal(accepted.phase,'correction')
@@ -165,7 +190,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       await assert.rejects(restart.call(reopen))
       restart.tick()
       assert.equal(restart.wakes.length,0)
-      const revise=plan=>({...choose,review:c.review,decision:{...change,plan}})
+      const revise=plan=>({...choose,review:c.review,decision:{...change,plan,brief:{...brief,recommendation:plan}}})
       const parallel=session(next)
       const pending=[]
       parallel.ctx.ui.formDialog=async html=>{
@@ -244,15 +269,28 @@ it('holds owner and child edits until the pinned review is decided, including af
       }
       const left=await queue(dispatcher,16)
       const right=await queue(worker,17)
-      const list=()=>JSON.parse(Bun.spawnSync([process.execPath,'--no-install',${JSON.stringify(join(plugin, 'inbox.ts'))}]).stdout.toString())
+      const list=()=>JSON.parse(Bun.spawnSync([process.execPath,'--no-install',${JSON.stringify(join(plugin, 'inbox.ts'))}],{env:{...process.env}}).stdout.toString())
       assert.deepEqual(list().map(item=>item.pr),[16,17])
       const key={kind:'coordinate',tree:next,sha,review:right.review,decisionId:right.decisionId}
       await assert.rejects(dispatcher.call(key),/No matching technical/)
+      assert.deepEqual((await dispatcher.call({kind:'delegated'})).delegated,[])
+      dispatcher.ctx.ui.formDialog=async()=>assert.fail('never fall back to the full inbox when a PR is missing')
+      await dispatcher.command('inbox 999')
+      assert.match(dispatcher.notices.at(-1).message,/Aucun arbitrage.*999/)
+      await assert.rejects(dispatcher.command('inbox 16 extra'))
       dispatcher.ctx.ui.formDialog=async html=>{
         assert.ok(html.includes('PR #16') && html.includes('PR #17'))
-        assert.ok(html.includes(brief.goal) && html.includes(brief.basis) && html.includes(brief.level))
+        assert.ok(html.includes(brief.goal) && html.includes(brief.tradeoff) && html.includes(brief.level))
         return {data:{action1:'keep'}}
       }
+      const batch=dispatcher.ctx.ui.formDialog
+      dispatcher.ctx.ui.formDialog=async html=>{
+        assert.ok(!html.includes('PR #16') && html.includes('PR #17'))
+        return {data:{action0:'pending'}}
+      }
+      await dispatcher.command('inbox 17')
+      assert.deepEqual(list().map(item=>item.pr),[16,17])
+      dispatcher.ctx.ui.formDialog=batch
       worker.close()
       const restored=session(next,'main',worker.entries)
       await dispatcher.command('inbox')
@@ -274,10 +312,13 @@ it('holds owner and child edits until the pinned review is decided, including af
       restored.close()
 
       const coordinatorScript=
-        "import {coordinate,dispatcherInstance} from "+JSON.stringify(${JSON.stringify(join(plugin, 'inbox.ts'))})+
+        "import {coordinate,delegated,dispatcherInstance} from "+JSON.stringify(${JSON.stringify(join(plugin, 'inbox.ts'))})+
         ";import assert from 'node:assert/strict';console.log(dispatcherInstance);for await(const line of console) {"+
         "const [prior,key]=JSON.parse(line);assert.throws(()=>coordinate(prior,'supervisor-a'),/No matching/);"+
-        "assert.throws(()=>coordinate(key,'different-session'),/No matching/);coordinate(key,'supervisor-a');break}"
+        "assert.deepEqual(delegated('different-session'),[]);const mine=delegated('supervisor-a');"+
+        "assert.deepEqual(mine.map(x=>x.decisionId),[key.decisionId]);assert.ok(!('coordinatorSession' in mine[0])&&!('path' in mine[0]));"+
+        "assert.throws(()=>coordinate(key,'different-session'),/No matching/);coordinate(key,'supervisor-a');"+
+        "assert.deepEqual(delegated('supervisor-a'),[]);break}"
       const coordinator=Bun.spawn([process.execPath,'--no-install','-e',coordinatorScript],{stdin:'pipe',stdout:'pipe',stderr:'pipe'})
       // Both workers have the same PID and session. Only the second was actually
       // launched by this instance, so the first still needs the operator.
@@ -338,6 +379,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       await restoredDispatcher.call({...block,sha:sha2,review:detachedNext.review})
       const heldDetached=await restoredDispatcher.call({...choose,review:detachedNext.review})
       assert.equal(heldDetached.phase,'operator')
+      assert.deepEqual((await restoredDispatcher.call({kind:'delegated'})).delegated,[])
       await assert.rejects(restoredDispatcher.call({...exact,review:detachedNext.review,decisionId:heldDetached.decisionId}),/No matching/)
       dispatcher.ctx.ui.formDialog=async()=>({data:{action0:'confirm'}})
       await dispatcher.command('inbox')
@@ -370,12 +412,13 @@ it('holds owner and child edits until the pinned review is decided, including af
       const blocked=await dispatcher.call({...block,review:afterMerge.review,sha:merge})
       assert.equal(blocked.cause,'integration')
       const pendingMerge=await dispatcher.call({...revised,review:afterMerge.review})
-      dispatcher.ctx.ui.formDialog=async()=>{
+      dispatcher.ctx.ui.formDialog=async html=>{
+        if(!html.includes('Dossier complet'))return {data:{action0:'details'}}
         dispatcher.ctx.ui.confirm=async()=>true
         await dispatcher.command('stop '+pendingMerge.review)
-        return {data:{action0:'confirm'}}
+        return {data:{detail0:'confirm'}}
       }
-      await dispatcher.command('inbox')
+      await dispatcher.command('inbox #19')
       dispatcher.tick()
       assert.equal((await dispatcher.call({kind:'status'})).phase,'stopped')
       assert.equal(dispatcher.notices.at(-1).level,'error')
@@ -385,6 +428,121 @@ it('holds owner and child edits until the pinned review is decided, including af
       dispatcher.close()
 
       delete process.env.OMP_REVIEW_COORDINATOR
+      // Separate repositories, not worktrees sharing a journal, can have the same PR number.
+      for (const mode of ['form','tui']) {
+        for (const surface of ['arbitrate','inbox']) {
+          process.env.OMP_REVIEW_LOOP_DIR=${JSON.stringify(dir)}+'/collision-'+mode+'-'+surface
+          const one=session(cwd)
+          const two=session(independent)
+          const submit=async (owner,pin)=>{
+            const {review}=await owner.call({...startSmall,pr:31,sha:pin})
+            await owner.call({...block,review,sha:pin})
+            return owner.call({...revised,review})
+          }
+          const firstPending=await submit(one,sha)
+          await submit(two,independentSha)
+          const targetIndex=surface==='inbox' ? list().findIndex(item=>item.tree===realpathSync(cwd)) : 0
+          assert.ok(targetIndex>=0)
+          const open=()=>surface==='arbitrate'
+            ? one.call({kind:'arbitrate',review:firstPending.review})
+            : one.command('inbox')
+          if (mode==='tui') {
+            one.ctx.mode='tui'
+            one.ctx.ui.editor=async (title,prompt)=>{
+              assert.ok(!prompt.includes('OUI :'))
+              return prompt+' OUI'
+            }
+          } else {
+            one.ctx.ui.formDialog=async html=>{
+              assert.ok(!html.includes('value="confirm"'))
+              return {data:{action:'confirm',action0:'confirm',action1:'confirm'}}
+            }
+          }
+          await open()
+          assert.equal((await one.call({kind:'status'})).phase,'operator')
+          assert.equal((await two.call({kind:'status'})).phase,'operator')
+          await one.command('inbox 31')
+          assert.match(one.notices.at(-1).message,/Plusieurs.*#31/)
+
+          if (mode==='tui') {
+            let cardIndex=0
+            one.ctx.ui.editor=async (title,prompt)=>{
+              if (prompt.includes('Dossier complet')) {
+                assert.ok(prompt.includes(realpathSync(cwd)))
+                return prompt+' OUI'
+              }
+              return cardIndex++===targetIndex ? prompt+' DOSSIER' : prompt
+            }
+          } else {
+            let page=0
+            one.ctx.ui.formDialog=async html=>{
+              page++
+              if (page===1) return {data:{[surface==='arbitrate'?'action':'action'+targetIndex]:'details'}}
+              assert.ok(html.includes('Dossier complet') && html.includes(realpathSync(cwd)))
+              assert.ok(!html.includes(realpathSync(independent)))
+              return {data:{['detail'+targetIndex]:'confirm'}}
+            }
+          }
+          await open()
+          assert.equal((await one.call({kind:'status'})).phase,'correction')
+          assert.equal((await two.call({kind:'status'})).phase,'operator')
+          one.close()
+          two.close()
+        }
+
+        // A unique new-format card may be answered directly.
+        process.env.OMP_REVIEW_LOOP_DIR=${JSON.stringify(dir)}+'/unique-'+mode
+        const unique=session(cwd)
+        const uniqueReview=await queue(unique,32)
+        if (mode==='tui') {
+          unique.ctx.mode='tui'
+          unique.ctx.ui.editor=async (title,prompt)=>{
+            assert.ok(prompt.includes('OUI :'))
+            return prompt+' OUI'
+          }
+        } else {
+          unique.ctx.ui.formDialog=async html=>{
+            assert.ok(html.includes('value="confirm"'))
+            return {data:{action:'confirm'}}
+          }
+        }
+        assert.equal((await unique.call({kind:'arbitrate',review:uniqueReview.review})).phase,'correction')
+        unique.close()
+
+        // Another repository can queue the same PR while a short card is open.
+        for (const surface of ['arbitrate','inbox']) {
+          process.env.OMP_REVIEW_LOOP_DIR=${JSON.stringify(dir)}+'/late-collision-'+mode+'-'+surface
+          const firstOwner=session(cwd)
+          const lateOwner=session(independent)
+          const firstReview=await queue(firstOwner,33)
+          const addCollision=async()=>{
+            const {review}=await lateOwner.call({...startSmall,pr:33,sha:independentSha})
+            await lateOwner.call({...block,review,sha:independentSha})
+            await lateOwner.call({...revised,review})
+          }
+          if (mode==='tui') {
+            firstOwner.ctx.mode='tui'
+            firstOwner.ctx.ui.editor=async (title,prompt)=>{
+              assert.ok(prompt.includes('OUI :'))
+              await addCollision()
+              return prompt+' OUI'
+            }
+          } else {
+            firstOwner.ctx.ui.formDialog=async html=>{
+              assert.ok(html.includes('value="confirm"'))
+              await addCollision()
+              return {data:{action:'confirm',action0:'confirm'}}
+            }
+          }
+          if (surface==='arbitrate') await firstOwner.call({kind:'arbitrate',review:firstReview.review})
+          else await firstOwner.command('inbox')
+          assert.equal((await firstOwner.call({kind:'status'})).phase,'operator')
+          assert.equal((await lateOwner.call({kind:'status'})).phase,'operator')
+          firstOwner.close()
+          lateOwner.close()
+        }
+      }
+
       process.env.OMP_REVIEW_LOOP_DIR=${JSON.stringify(join(dir, 'withdraw-state'))}
       const author=session(cwd,'main',[],'withdraw-author')
       const withdrawalReview=await author.call({...startSmall,pr:22,stream:'withdrawal'})
@@ -447,6 +605,26 @@ it('holds owner and child edits until the pinned review is decided, including af
       const seeded=journal.read()
       journal.close()
       const legacyKey={kind:'withdraw',tree:canonicalTree,review:legacyStart.id,sha,decisionId:legacyProposal.id}
+      const legacyDirectory=process.env.OMP_REVIEW_LOOP_DIR
+      process.env.OMP_REVIEW_LOOP_DIR=${JSON.stringify(join(dir, 'colliding-inbox'))}
+      for(const path of [canonicalTree,next]){
+        const db=openJournal(path)
+        for(const row of seeded)db.append(db.lastId(),path,row.event)
+        db.close()
+      }
+      const ambiguous=session(canonicalTree)
+      ambiguous.ctx.ui.formDialog=async()=>assert.fail('never guess which PR to open')
+      await ambiguous.command('inbox 23')
+      assert.match(ambiguous.notices.at(-1).message,/Plusieurs.*#23/)
+      ambiguous.ctx.ui.formDialog=async html=>{
+        assert.equal(html.split('PR #23').length,3)
+        assert.ok(!html.includes('value="confirm"'))
+        return {data:{action0:'pending',action1:'pending'}}
+      }
+      await ambiguous.command('inbox')
+      assert.equal(list().length,2)
+      ambiguous.close()
+      process.env.OMP_REVIEW_LOOP_DIR=legacyDirectory
       const callId='legacy-decision-call'
       const legacyCall={type:'message',message:{role:'assistant',content:[{type:'toolCall',id:callId,name:'review_loop',arguments:{action:{kind:'decision',review:legacyStart.id,decision:legacy}}}]}}
       const legacyResult={type:'message',message:{role:'toolResult',toolName:'review_loop',toolCallId:callId,isError:false,details:{phase:'operator',review:legacyStart.id,decisionId:legacyProposal.id,sha,decision:legacy}}}

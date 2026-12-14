@@ -42,6 +42,9 @@ const design: Decision = {
   brief: {
     goal: 'Let customers retry checkout safely',
     risk: 'A customer can pay twice on retry',
+    severity: 'high',
+    recommendation: 'Add a purchase key within the existing checkout mandate',
+    tradeoff: 'Requires a storage constraint; does not resolve past duplicates',
     likelihood: 'unknown',
     basis: 'No retry rates are available',
     cause: 'confirmed',
@@ -480,6 +483,72 @@ describe('review loop', () => {
     ])
   })
 
+  it.each([
+    ['goal', 80],
+    ['risk', 100],
+    ['level', 50],
+    ['recommendation', 140],
+    ['tradeoff', 110],
+    ['before', 120],
+  ] as const)('enforces the %s limit in UTF-16 code units', async (field, max) => {
+    const journal = new MemoryJournal()
+    const loop = new ReviewLoop(journal, 'tree-a')
+    const review = await begin(loop, candidate(1, 'a', 'S'))
+    await block(loop, review, 'a', [first])
+    const decision = (value: string): Decision =>
+      field === 'before'
+        ? { ...design, impact: { ...design.impact, before: value } }
+        : { ...design, brief: { ...design.brief, [field]: value } }
+    const snapshot = journal.read()
+    for (const bad of ['', ' ', 'x'.repeat(max + 1), `${'𐀀'.repeat(max / 2)}x`]) {
+      await expect(loop.run({ kind: 'decision', review, decision: decision(bad) }, realCompare)).rejects.toThrow()
+    }
+    expect(journal.read()).toEqual(snapshot)
+    const valid = decision('𐀀'.repeat(max / 2))
+    expect(await loop.run({ kind: 'decision', review, decision: valid }, realCompare)).toMatchObject({
+      phase: 'correction',
+      decision: valid,
+    })
+  })
+
+  it('requires the new brief fields and a valid severity on new decisions', async () => {
+    const journal = new MemoryJournal()
+    const loop = new ReviewLoop(journal, 'tree-a')
+    const review = await begin(loop, candidate(1, 'a', 'S'))
+    await block(loop, review, 'a', [first])
+    const snapshot = journal.read()
+    for (const brief of [
+      { ...design.brief, severity: undefined },
+      { ...design.brief, severity: 'critical' },
+      { ...design.brief, recommendation: undefined },
+      { ...design.brief, tradeoff: undefined },
+    ]) {
+      await expect(
+        loop.run({ kind: 'decision', review, decision: { ...design, brief } as Decision }, realCompare),
+      ).rejects.toThrow('brief')
+    }
+    expect(journal.read()).toEqual(snapshot)
+  })
+
+  it('replays 0.3 decisions without inventing fields or validating old lengths', async () => {
+    const journal = new MemoryJournal()
+    const loop = new ReviewLoop(journal, 'tree-a')
+    const review = await begin(loop, candidate(1, 'a', 'S'))
+    await block(loop, review, 'a', [first])
+    const { severity: _severity, recommendation: _recommendation, tradeoff: _tradeoff, ...brief } = design.brief
+    const legacy: StoredDecision = {
+      ...design,
+      brief: { ...brief, goal: 'x'.repeat(81) },
+      impact: { ...design.impact, kind: 'scope', before: 'x'.repeat(121) },
+    }
+    await expect(loop.run({ kind: 'decision', review, decision: legacy as Decision }, realCompare)).rejects.toThrow()
+    journal.append(journal.lastId(), 'tree-a', { kind: 'decision', review, decision: legacy })
+    const snapshot = journal.read()
+    expect(new ReviewLoop(journal, 'tree-a').status()).toMatchObject({ phase: 'operator', decision: legacy })
+    expect(pendingReviews(journal.read())).toMatchObject([{ review, authority: 'operator', decision: legacy }])
+    expect(journal.read()).toEqual(snapshot)
+  })
+
   it('replays legacy pending decisions without accepting legacy new inputs', async () => {
     const journal = new MemoryJournal()
     const loop = new ReviewLoop(journal, 'tree-a')
@@ -496,12 +565,14 @@ describe('review loop', () => {
       loop.run({ kind: 'decision', review, decision: legacy as unknown as Decision }, realCompare),
     ).rejects.toThrow('impact')
     journal.append(journal.lastId(), 'tree-a', { kind: 'decision', review, decision: legacy })
+    const snapshot = journal.read()
     expect(new ReviewLoop(journal, 'tree-a').status()).toMatchObject({
       phase: 'operator',
       budget: 'strict',
       decision: legacy,
     })
     expect(pendingReviews(journal.read())).toMatchObject([{ review, authority: 'operator', decision: legacy }])
+    expect(journal.read()).toEqual(snapshot)
   })
 
   it('separates a verified integration failure from a recurrent blocker', async () => {

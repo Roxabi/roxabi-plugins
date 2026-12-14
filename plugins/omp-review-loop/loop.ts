@@ -10,7 +10,7 @@ import type {
   ReviewEvent,
   StoredDecision,
 } from './types.ts'
-import { changesMandate } from './types.ts'
+import { changesMandate, decisionLimits } from './types.ts'
 
 export type Action =
   | ({ kind: 'begin' } & Candidate)
@@ -128,12 +128,12 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
   }
 }
 
-const text = (value: unknown): value is string =>
-  typeof value === 'string' && value.trim().length > 0 && value.length <= 600
+const text = (value: unknown, max = 600): value is string =>
+  typeof value === 'string' && value.trim().length > 0 && value.length <= max
 
 function validateDecision(d: Decision) {
   if (
-    ![d.invariant, d.assumption, d.plan].every(text) ||
+    ![d.invariant, d.assumption, d.plan].every((value) => text(value)) ||
     new Set([d.invariant, d.assumption, d.plan].map((s) => s.trim())).size !== 3
   )
     throw new Error('Give the violated invariant, invalidated design assumption and concrete plan separately')
@@ -141,19 +141,28 @@ function validateDecision(d: Decision) {
   if (
     !d.impact ||
     !['technical', 'integration', 'scope', 'criteria', 'risk'].includes(d.impact.kind) ||
-    ![d.impact.criterion, d.impact.before, d.impact.after, d.impact.why].every(text) ||
+    ![d.impact.criterion, d.impact.after, d.impact.why].every((value) => text(value)) ||
+    !text(d.impact.before, decisionLimits.before) ||
     (d.unblocks !== undefined && !text(d.unblocks)) ||
     'changesScope' in d
   )
-    throw new Error('Provide a complete impact and optional unblocks, each within 600 characters')
+    throw new Error('Provide a complete impact; describe the failure before in at most 120 characters')
   const b = d.brief
   if (
     !b ||
-    ![b.goal, b.risk, b.basis, b.evidence, b.level, b.check].every(text) ||
+    !text(b.goal, decisionLimits.goal) ||
+    !text(b.risk, decisionLimits.risk) ||
+    !text(b.level, decisionLimits.level) ||
+    !text(b.recommendation, decisionLimits.recommendation) ||
+    !text(b.tradeoff, decisionLimits.tradeoff) ||
+    ![b.basis, b.evidence, b.check].every((value) => text(value)) ||
+    !['low', 'medium', 'high', 'unknown'].includes(b.severity) ||
     !['low', 'medium', 'high', 'unknown'].includes(b.likelihood) ||
     !['confirmed', 'suspected', 'unknown'].includes(b.cause)
   )
-    throw new Error('Provide a decision brief with a grounded likelihood and cause, or explicitly mark them unknown')
+    throw new Error(
+      'Provide a concise brief: goal, risk, severity, recommendation, tradeoff, likelihood and cause; mark unknowns explicitly',
+    )
 }
 
 function validateCandidate(c: Candidate, all: Review[]) {
@@ -477,7 +486,7 @@ export class ReviewLoop {
       if (
         !['approve', 'block'].includes(verdict) ||
         (verdict === 'block') !== findings.length > 0 ||
-        findings.some((f) => ![f.invariant, f.mechanism, f.surface].every(text))
+        findings.some((f) => ![f.invariant, f.mechanism, f.surface].every((value) => text(value)))
       )
         throw new Error('Supply complete blocking findings only. Approvals carry none.')
       this.record({ kind: 'verdict', review: r.id, verdict, findings })

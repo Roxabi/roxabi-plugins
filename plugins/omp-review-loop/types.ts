@@ -15,6 +15,15 @@ export type Candidate = {
   coordinatorSession?: string
   integrationParent?: string
 }
+export const decisionLimits = {
+  goal: 80,
+  risk: 100,
+  level: 50,
+  recommendation: 140,
+  tradeoff: 110,
+  before: 120,
+} as const
+
 export type Decision = {
   invariant: string
   assumption: string
@@ -23,6 +32,9 @@ export type Decision = {
   brief: {
     goal: string
     risk: string
+    severity: 'low' | 'medium' | 'high' | 'unknown'
+    recommendation: string
+    tradeoff: string
     likelihood: 'low' | 'medium' | 'high' | 'unknown'
     basis: string
     cause: 'confirmed' | 'suspected' | 'unknown'
@@ -40,7 +52,10 @@ export type Decision = {
   unblocks?: string
 }
 export type StoredDecision =
-  | Decision
+  | (Omit<Decision, 'brief'> & {
+      brief: Omit<Decision['brief'], 'severity' | 'recommendation' | 'tradeoff'> &
+        Partial<Pick<Decision['brief'], 'severity' | 'recommendation' | 'tradeoff'>>
+    })
   | {
       invariant: string
       assumption: string
