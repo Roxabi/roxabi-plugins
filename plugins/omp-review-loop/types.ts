@@ -12,6 +12,7 @@ export type Candidate = {
   from?: number
   budget?: 'strict' | 'bounded'
   coordinator?: number
+  coordinatorSession?: string
   integrationParent?: string
 }
 export type Decision = {

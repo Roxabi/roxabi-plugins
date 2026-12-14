@@ -353,13 +353,43 @@ describe('review loop', () => {
     })
   })
 
+  it('returns the author’s own receipt even if another proposal lands before the response', async () => {
+    const journal = new MemoryJournal()
+    const loop = new ReviewLoop(journal, 'tree-a')
+    const review = await begin(loop, candidate(1, 'a', 'S'))
+    await block(loop, review, 'a', [first])
+    const proposal = { ...design, impact: { ...design.impact, kind: 'scope' as const } }
+    const next = { ...proposal, plan: 'Move the requirement to the purchase ledger' }
+    const append = journal.append.bind(journal)
+    vi.spyOn(journal, 'append').mockImplementationOnce((version, tree, event) => {
+      const receipt = append(version, tree, event)
+      const answer = append(receipt.id, tree, { kind: 'operator', review, action: 'confirm' })
+      append(answer.id, tree, { kind: 'decision', review, decision: next })
+      return receipt
+    })
+    const response = await loop.run({ kind: 'decision', review, decision: proposal }, realCompare)
+    if (response.phase !== 'operator' || response.decisionId === undefined) throw new Error('Expected receipt')
+    expect(response.decision).toEqual(proposal)
+    expect(loop.status()).toMatchObject({ phase: 'operator', decision: next })
+    const key = { tree: 'tree-a', sha: sha('a'), review, decisionId: response.decisionId }
+    expect(() => loop.withdraw(key, () => true)).toThrow('matching')
+  })
+
   it('binds coordinator authorization to the exact pending proposal and PID', async () => {
     const journal = new MemoryJournal()
     const loop = new ReviewLoop(journal, 'tree-a')
-    const firstReview = await begin(loop, { ...candidate(1, 'a', 'S'), budget: 'bounded', coordinator: 123 })
+    const firstReview = await begin(loop, {
+      ...candidate(1, 'a', 'S'),
+      budget: 'bounded',
+      coordinator: 123,
+      coordinatorSession: 'original',
+    })
     await block(loop, firstReview, 'a', [first])
     await loop.run({ kind: 'decision', review: firstReview, decision: design }, realCompare)
     await expect(begin(loop, { ...candidate(1, 'b', 'S'), coordinator: 124 })).rejects.toThrow('coordinator')
+    await expect(
+      begin(loop, { ...candidate(1, 'b', 'S'), coordinator: 123, coordinatorSession: 'other' }),
+    ).rejects.toThrow('coordinator')
     const extra = await begin(loop, candidate(1, 'b', 'S'))
     await block(loop, extra, 'b', [first])
     const proposal = await loop.run({ kind: 'decision', review: extra, decision: design }, realCompare)
@@ -402,7 +432,12 @@ describe('review loop', () => {
   it('keeps a rejected mandate proposal with the operator even for a bounded coordinator', async () => {
     const journal = new MemoryJournal()
     const loop = new ReviewLoop(journal, 'tree-a')
-    const a = await begin(loop, { ...candidate(1, 'a', 'S'), budget: 'bounded', coordinator: 123 })
+    const a = await begin(loop, {
+      ...candidate(1, 'a', 'S'),
+      budget: 'bounded',
+      coordinator: 123,
+      coordinatorSession: 'original',
+    })
     await block(loop, a, 'a', [first])
     await loop.run({ kind: 'decision', review: a, decision: design }, realCompare)
     const b = await begin(loop, { ...candidate(1, 'b', 'S'), coordinator: 123 })

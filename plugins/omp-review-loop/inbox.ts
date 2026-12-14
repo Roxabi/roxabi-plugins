@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import { askInbox } from './dialog.ts'
 import { snapshots } from './journal.ts'
@@ -14,11 +15,14 @@ function inbox() {
   return items.sort((a, b) => a.at - b.at)
 }
 
-export function coordinate(key: ProposalKey) {
+export function coordinate(key: ProposalKey, sessionId: string) {
+  const session = sessionId ? createHash('sha256').update(sessionId).digest('hex') : undefined
   const item = inbox().find(
     (row) =>
       row.authority === 'coordinator' &&
       row.coordinator === process.pid &&
+      session !== undefined &&
+      row.coordinatorSession === session &&
       row.tree === key.tree &&
       row.sha === key.sha &&
       row.review === key.review &&
@@ -63,4 +67,5 @@ export async function showInbox(ctx: ExtensionContext) {
 }
 
 // Read-only bridge for monitors. Only the interactive command records human decisions.
-if (import.meta.main) console.log(JSON.stringify(inbox().map(({ path: _, ...item }) => item)))
+if (import.meta.main)
+  console.log(JSON.stringify(inbox().map(({ path: _, coordinatorSession: _session, ...item }) => item)))

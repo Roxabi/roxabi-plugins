@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { completeSimple } from '@oh-my-pi/pi-ai'
 import type { ExtensionAPI, ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import { compare } from './compare.ts'
@@ -98,6 +99,7 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
   const workspace = reviewWorkspace()
   const resume = continuations(pi, workspace.get)
   const coordinator = Number(process.env.OMP_REVIEW_COORDINATOR)
+  const coordinatorSession = process.env.OMP_REVIEW_COORDINATOR_SESSION
   const z = pi.zod
   const review = z.number().int().positive()
   const sha = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
@@ -170,7 +172,7 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
       if (ctx.agent.kind !== 'main') throw new Error('The review owner consolidates all axes in the main session')
       const { action } = parameters.parse(params)
       if (action.kind === 'coordinate') {
-        const details = coordinate(action)
+        const details = coordinate(action, ctx.sessionManager.getSessionId())
         return { content: [{ type: 'text', text: JSON.stringify(details) }], details }
       }
       const loop = workspace.get(ctx.cwd, action.kind === 'begin')
@@ -186,6 +188,14 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
                 coordinator > 0 &&
                 coordinator !== process.pid
                   ? coordinator
+                  : undefined,
+              coordinatorSession:
+                action.budget === 'bounded' &&
+                Number.isSafeInteger(coordinator) &&
+                coordinator > 0 &&
+                coordinator !== process.pid &&
+                coordinatorSession
+                  ? createHash('sha256').update(coordinatorSession).digest('hex')
                   : undefined,
               integrationParent: parent && loop?.approved(action.pr, parent) ? parent : undefined,
             }

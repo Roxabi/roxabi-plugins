@@ -172,12 +172,19 @@ describe('review decision forms', () => {
     expect(html).not.toMatch(/\b(?:checked|required)\b/)
   })
 
-  it('keeps the essential decision context compact before the choices', async () => {
+  it('puts all context in the native field question without repeating it', async () => {
     const formDialog = vi.fn(async () => ({ data: {} }))
-    await askOperator(context(formDialog), proposal)
+    await askOperator(context(formDialog), {
+      ...proposal,
+      stream: 'review-key',
+      tree: '/work/repo',
+      sha: 'abc123',
+      review: 5,
+      decisionId: 7,
+      at: Date.now(),
+    })
     const html = (formDialog.mock.calls[0] as unknown as [string])[0]
-    const before = html.split('<fieldset>')[0]
-    expect(before.match(/<p>/g)).toHaveLength(7)
+    const before = html.split('<legend>')[1].split('</legend>')[0]
     for (const value of [
       decision.brief.goal,
       decision.impact.before,
@@ -190,10 +197,20 @@ describe('review decision forms', () => {
       decision.impact.why,
       decision.impact.criterion,
       decision.brief.check,
+      decision.invariant,
+      decision.assumption,
+      decision.unblocks,
+      'review-key',
+      '/work/repo',
+      'abc123',
+      'Revue : 5',
+      'Décision : 7',
+      'En attente depuis',
     ])
       expect(before).toContain(value)
-    expect(before).not.toContain(decision.assumption)
-    expect(html.indexOf(decision.assumption)).toBeGreaterThan(html.indexOf('</fieldset>'))
+    expect(before).toContain('<br>')
+    expect(html.match(/Fiabiliser les revues/g)).toHaveLength(1)
+    expect(html.indexOf('value="pending"')).toBeLessThan(html.indexOf('value="confirm"'))
   })
 
   it('explains legacy uncertainty and preserves the actual stream and blocked finding', async () => {
@@ -252,6 +269,26 @@ describe('review decision forms', () => {
       'Autoriser une correction de plus',
     ])
       expect(html).toContain(value)
+  })
+
+  it('treats the neutral first option as unanswered for both forms', async () => {
+    const formDialog = vi.fn(async () => ({ data: { action: 'pending', action0: 'pending', action1: 'confirm' } }))
+    expect(await askOperator(context(formDialog), proposal)).toBeUndefined()
+    expect(await askInbox(context(formDialog), [proposal, proposal])).toEqual([undefined, 'confirm'])
+    const html = (formDialog.mock.calls[1] as unknown as [string])[0]
+    for (const name of ['action0', 'action1']) {
+      const first = html.match(new RegExp(`<input type="radio" name="${name}" value="([^"]+)">`))
+      expect(first?.[1]).toBe('pending')
+    }
+    expect(html).toContain('Laisser en attente')
+    const legends = [...html.matchAll(/<legend>([\s\S]*?)<\/legend>/g)].map((match) => match[1])
+    expect(legends).toHaveLength(2)
+    for (const legend of legends) {
+      expect(legend).toContain('PR #42')
+      expect(legend).toContain(decision.brief.goal)
+      expect(legend).toContain(decision.brief.risk)
+      expect(legend).toContain(decision.assumption)
+    }
   })
 
   it('does not open forms without UI, on abort, or for an empty inbox', async () => {

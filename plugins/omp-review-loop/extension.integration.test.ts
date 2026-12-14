@@ -274,6 +274,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       restored.close()
 
       process.env.OMP_REVIEW_COORDINATOR=String(process.pid+1)
+      process.env.OMP_REVIEW_COORDINATOR_SESSION='supervisor-a'
       const delegated=session(next)
       const startBounded={...startSmall,pr:18,budget:'bounded'}
       const initial=await delegated.call(startBounded)
@@ -291,7 +292,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       await assert.rejects(delegated.call(exact),/No matching/)
       const coordinatorScript=
         "import {coordinate} from "+JSON.stringify(${JSON.stringify(join(plugin, 'inbox.ts'))})+
-        ";for await(const line of console) {coordinate(JSON.parse(line));break}"
+        ";import assert from 'node:assert/strict';for await(const line of console) {const key=JSON.parse(line);assert.throws(()=>coordinate(key,'different-session'),/No matching/);coordinate(key,'supervisor-a');break}"
       const coordinator=Bun.spawn([process.execPath,'--no-install','-e',coordinatorScript],{stdin:'pipe',stdout:'pipe',stderr:'pipe'})
       process.env.OMP_REVIEW_COORDINATOR=String(coordinator.pid)
       const coordinatorOwner=session(cwd)
@@ -303,6 +304,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       await coordinatorOwner.call({...block,sha:sha2,review:second.review})
       const extra=await coordinatorOwner.call({...choose,review:second.review})
       const delegatedKey={...exact,review:extra.review,decisionId:extra.decisionId,tree:cwd}
+      assert.ok(list().every(item=>!('coordinatorSession' in item)))
       coordinator.stdin.write(JSON.stringify(delegatedKey)+'\\n')
       await coordinator.stdin.end()
       assert.equal(await coordinator.exited,0,await new Response(coordinator.stderr).text())
@@ -317,6 +319,26 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal((await delegated.call({kind:'status'})).operator,'confirm')
       assert.equal(delegated.check('edit'),undefined)
       delegated.close()
+      const originalOwner=session(next,'main',[],'first-author')
+      const replaceOwner=session(next,'main',[],'second-author')
+      const originalProposal=await queue(originalOwner,24)
+      originalOwner.close()
+      replaceOwner.ctx.ui.formDialog=async()=>({data:{action:'confirm'}})
+      await replaceOwner.call({kind:'arbitrate',review:originalProposal.review})
+      const newProposal=await replaceOwner.call({...revised,review:originalProposal.review})
+      assert.notEqual(newProposal.decisionId,originalProposal.decisionId)
+      dispatcher.ctx.ui.formDialog=async()=>({data:{action0:'keep'}})
+      await dispatcher.command('inbox')
+      const lateOwner=session(next,'main',originalOwner.entries,'first-author')
+      lateOwner.tick()
+      replaceOwner.tick()
+      assert.equal(lateOwner.wakes.length,0)
+      assert.equal(replaceOwner.wakes.length,1)
+      assert.match(replaceOwner.wakes[0].message.content,/original mandate/)
+      await replaceOwner.call({...choose,review:originalProposal.review})
+      lateOwner.close()
+      replaceOwner.close()
+
       const integrate={...startSmall,pr:19,stream:'integration'}
       const approved=await dispatcher.call(integrate)
       await dispatcher.call({kind:'verdict',review:approved.review,sha,verdict:'approve',findings:[]})
@@ -405,7 +427,9 @@ it('holds owner and child edits until the pinned review is decided, including af
       const callId='legacy-decision-call'
       const legacyCall={type:'message',message:{role:'assistant',content:[{type:'toolCall',id:callId,name:'review_loop',arguments:{action:{kind:'decision',review:legacyStart.id,decision:legacy}}}]}}
       const legacyResult={type:'message',message:{role:'toolResult',toolName:'review_loop',toolCallId:callId,isError:false,details:{phase:'operator',review:legacyStart.id,decisionId:legacyProposal.id,sha,decision:legacy}}}
-      const legacyEntries=[legacyCall,legacyResult]
+      const paddedCall=structuredClone(legacyCall)
+      paddedCall.message.content[0].arguments.action.decision.plan='  '+legacy.plan+'  '
+      const legacyEntries=[paddedCall,legacyResult]
       const legacyId='legacy-original'
       const inherited=session(canonicalTree,'main',structuredClone(legacyEntries),legacyId,{id:legacyId,cwd:canonicalTree,parentSession:'parent'})
       const previous=session(canonicalTree,'main',structuredClone(legacyEntries),legacyId,{id:legacyId,cwd:canonicalTree,previousSessionFiles:['parent.jsonl']})
@@ -436,6 +460,30 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.deepEqual(events.slice(0,seeded.length),seeded)
       assert.deepEqual(events.at(-1).event,{kind:'withdraw',review:legacyStart.id,decisionId:legacyProposal.id})
       assert.equal(events.length,seeded.length+1)
+
+      // A 0.2 author may still be offline when the inbox answers the restored proposal.
+      for(const answer of ['confirm','keep']) {
+        process.env.OMP_REVIEW_LOOP_DIR=${JSON.stringify(dir)}+'/legacy-'+answer
+        const db=openJournal(realpathSync(cwd+'/.git'))
+        for(const row of seeded)db.append(db.lastId(),row.tree,row.event)
+        const entries=structuredClone([paddedCall,legacyResult])
+        const restore=()=>session(canonicalTree,'main',entries,legacyId)
+        const waiting=answer==='confirm'?restore():undefined
+        waiting?.tick()
+        if(waiting)assert.equal(waiting.wakes.length,0)
+        db.append(db.lastId(),canonicalTree,{kind:'operator',action:answer,review:legacyStart.id})
+        db.close()
+        const recipient=waiting??restore()
+        recipient.tick()
+        recipient.tick()
+        assert.equal(recipient.wakes.length,1)
+        assert.match(recipient.wakes[0].message.content,answer==='keep'?/original mandate/:/correction authorized/)
+        recipient.close()
+        const consumed=restore()
+        consumed.tick()
+        assert.equal(consumed.wakes.length,0)
+        consumed.close()
+      }
     `,
       ],
       { encoding: 'utf8', env: { ...process.env, OMP_REVIEW_LOOP_DIR: join(dir, 'state') }, timeout: 20000 },

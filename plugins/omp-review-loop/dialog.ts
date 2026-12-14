@@ -93,10 +93,7 @@ function renderProposal(proposal: Proposal, field: string, now: number): string 
     seen.add(value)
     return `<strong>${label} :</strong> ${escapeHtml(value)}`
   }
-  const line = (...parts: string[]) => {
-    const content = parts.filter(Boolean).join(' · ')
-    return content ? `<p>${content}</p>` : ''
-  }
+  const line = (...parts: string[]) => parts.filter(Boolean).join(' · ')
   const goal = brief?.goal
   if (goal) seen.add(goal)
   const impact = 'impact' in decision ? decision.impact : undefined
@@ -136,22 +133,28 @@ function renderProposal(proposal: Proposal, field: string, now: number): string 
     detail('Hypothèse en défaut', decision.assumption),
     'unblocks' in decision ? detail('Débloque', decision.unblocks) : '',
   )
+  const question = [
+    `${goal ? `${escapeHtml(goal)} · ` : ''}PR #${escapeHtml(pr)}`,
+    `${reason} ${escapeHtml(blocks)} blocage${blocks === 1 ? '' : 's'} ; seuil ${escapeHtml(limit)}.`,
+    problem,
+    risk,
+    diagnosis,
+    correction,
+    criterion,
+    verification,
+    context,
+    `<strong>Repères :</strong> Niveau ${escapeHtml(tier)}${identity ? ` · ${identity}` : ''}`,
+    'Décider sans approuver ni fusionner la PR',
+  ]
+    .filter(Boolean)
+    .join('<br>')
   return `<section>
-<h2>${goal ? `${escapeHtml(goal)} · ` : ''}PR #${escapeHtml(pr)}</h2>
-<p>${reason} ${escapeHtml(blocks)} blocage${blocks === 1 ? '' : 's'} ; seuil ${escapeHtml(limit)}.</p>
-${problem}
-${risk}
-${diagnosis}
-${correction}
-${criterion}
-${verification}
-<fieldset><legend>Décider sans approuver ni fusionner la PR</legend>
+<fieldset><legend>${question}</legend>
+<label><input type="radio" name="${field}" value="pending"> Laisser en attente</label>
 <label><input type="radio" name="${field}" value="confirm"> ${confirm}</label>
 ${keep}
 <label><input type="radio" name="${field}" value="stop"> Arrêter sans approuver</label>
 </fieldset>
-${context}
-<p><strong>Repères :</strong> Niveau ${escapeHtml(tier)}${identity ? ` · ${identity}` : ''}</p>
 </section>`
 }
 

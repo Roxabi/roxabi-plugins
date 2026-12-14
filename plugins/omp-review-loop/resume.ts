@@ -8,7 +8,12 @@ type Wait = { session: string; cwd: string; review: number; decisionId: number; 
 
 // Before the wait marker existed, only a paired decision call + successful result in the
 // original session proves authorship. Seeing the proposal via status or arbitrate does not.
-function ownsLegacyDecision(ctx: ExtensionContext, key: ProposalKey, decision: StoredDecision) {
+function ownsLegacyDecision(
+  ctx: ExtensionContext,
+  key: ProposalKey,
+  decision: StoredDecision,
+  branch = ctx.sessionManager.getBranch(),
+) {
   const header = ctx.sessionManager.getHeader()
   if (
     !header ||
@@ -19,16 +24,30 @@ function ownsLegacyDecision(ctx: ExtensionContext, key: ProposalKey, decision: S
   )
     return false
 
-  const expected = { kind: 'decision', review: key.review, decision }
+  if (!('changesScope' in decision)) return false
   const calls = new Set<string>()
-  for (const entry of ctx.sessionManager.getBranch()) {
+  for (const entry of branch) {
     if (entry.type !== 'message') continue
     const message = entry.message
     if (message.role === 'assistant') {
       for (const part of message.content) {
         if (part.type !== 'toolCall' || !part.id) continue
-        if (part.name === 'review_loop' && isDeepStrictEqual(part.arguments.action, expected)) calls.add(part.id)
-        else calls.delete(part.id)
+        calls.delete(part.id)
+        if (part.name !== 'review_loop') continue
+        const action = part.arguments.action as
+          | { kind?: string; review?: number; decision?: Record<string, unknown> }
+          | undefined
+        if (action?.kind !== 'decision' || action.review !== key.review || !action.decision) continue
+        // Version 0.2 trimmed the string fields during parsing; the transcript keeps raw arguments.
+        const raw = action.decision
+        if (
+          raw.changesScope === decision.changesScope &&
+          raw.choice === decision.choice &&
+          (['invariant', 'assumption', 'plan'] as const).every(
+            (field) => typeof raw[field] === 'string' && raw[field].trim() === decision[field],
+          )
+        )
+          calls.add(part.id)
       }
     } else if (message.role === 'toolResult' && calls.delete(message.toolCallId)) {
       if (message.toolName !== 'review_loop' || message.isError !== false) continue
@@ -72,7 +91,8 @@ export function continuations(pi: ExtensionAPI, get: (cwd: string) => ReviewLoop
       cancel?.()
       pi.appendEntry(marker, null)
       if (!state || state.phase === 'idle' || state.review !== wait.review || state.sha !== wait.sha) return
-      const rejected = state.phase === 'diagnosis' && state.operator === 'keep'
+      const rejected =
+        state.phase === 'diagnosis' && state.operator === 'keep' && state.rejectedDecisionId === wait.decisionId
       if (!rejected && (state.phase !== 'correction' || state.decisionId !== wait.decisionId)) return
       pi.sendMessage(
         {
@@ -90,13 +110,33 @@ export function continuations(pi: ExtensionAPI, get: (cwd: string) => ReviewLoop
     }
   }
 
+  function queue(ctx: ExtensionContext, review: number, decisionId: number, sha: string) {
+    const wait = { session: ctx.sessionManager.getSessionId(), cwd: ctx.cwd, review, decisionId, sha }
+    pi.appendEntry(marker, wait)
+    arm(ctx, wait)
+  }
+
   function restore(ctx: ExtensionContext) {
     cancel?.()
     if (ctx.agent.kind !== 'main') return
-    const entry = ctx.sessionManager.getBranch().findLast((e) => e.type === 'custom' && e.customType === marker)
-    if (entry?.type !== 'custom' || !entry.data) return
-    const wait = entry.data as Wait
-    if (wait.session === ctx.sessionManager.getSessionId() && wait.cwd === ctx.cwd) arm(ctx, wait)
+    const branch = ctx.sessionManager.getBranch()
+    const entry = branch.findLast((e) => e.type === 'custom' && e.customType === marker)
+    if (entry?.type === 'custom') {
+      const wait = entry.data as Wait | null
+      if (wait && wait.session === ctx.sessionManager.getSessionId() && wait.cwd === ctx.cwd) arm(ctx, wait)
+      return
+    }
+    // Old sessions have no marker. Migrate only the verified original receipt, once,
+    // including an inbox answer recorded while its author was offline.
+    if (
+      !branch.some(
+        (e) => e.type === 'message' && e.message.role === 'toolResult' && e.message.toolName === 'review_loop',
+      )
+    )
+      return
+    const legacy = get(ctx.cwd)?.legacyProposal()
+    if (legacy && ownsLegacyDecision(ctx, legacy, legacy.decision, branch))
+      queue(ctx, legacy.review, legacy.decisionId, legacy.sha)
   }
 
   pi.on('session_start', (_, ctx) => restore(ctx))
@@ -115,11 +155,7 @@ export function continuations(pi: ExtensionAPI, get: (cwd: string) => ReviewLoop
         active.decisionId === key.decisionId
       )
     },
-    queue(ctx: ExtensionContext, review: number, decisionId: number, sha: string) {
-      const wait = { session: ctx.sessionManager.getSessionId(), cwd: ctx.cwd, review, decisionId, sha }
-      pi.appendEntry(marker, wait)
-      arm(ctx, wait)
-    },
+    queue,
     clear() {
       if (!cancel) return
       cancel()

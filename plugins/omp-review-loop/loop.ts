@@ -32,7 +32,7 @@ type Review = Candidate & {
   withdrawn?: number
   operator?: Extract<ReviewEvent, { kind: 'operator' }>['action']
   coordinatorConfirmed?: boolean
-  rejected?: boolean
+  rejected?: { id: number; decision: StoredDecision }
   guarded: boolean
   blocks: number
 }
@@ -72,6 +72,7 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       ...candidate,
       budget: first?.budget ?? candidate.budget ?? 'strict',
       coordinator: first ? first.coordinator : candidate.coordinator,
+      coordinatorSession: first ? first.coordinatorSession : candidate.coordinatorSession,
       id,
       tree,
       findings: [],
@@ -112,10 +113,10 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
     case 'operator':
       r.operator = event.action
       if (event.action === 'keep') {
+        if (r.decision && r.decisionId !== undefined) r.rejected = { id: r.decisionId, decision: r.decision }
         r.decision = undefined
         r.decisionId = undefined
         r.decisionAt = undefined
-        r.rejected = true
       }
       break
     case 'coordinator':
@@ -181,7 +182,13 @@ function validateCandidate(c: Candidate, all: Review[]) {
     )
   )
     throw new Error('Cannot change a PR’s workstream or budget')
-  if (previous.some((x) => c.coordinator !== undefined && x.coordinator !== c.coordinator))
+  if (
+    previous.some(
+      (x) =>
+        (c.coordinator !== undefined && x.coordinator !== c.coordinator) ||
+        (c.coordinatorSession !== undefined && x.coordinatorSession !== c.coordinatorSession),
+    )
+  )
     throw new Error('Cannot change a PR’s coordinator')
   if (previous.some((x) => x.sha === c.sha && (x.verdict || !x.operator)))
     throw new Error('Already reviewed: consolidate all axes once per PR and SHA')
@@ -209,6 +216,7 @@ function authority(r: Review): 'operator' | 'coordinator' {
   return r.budget === 'bounded' &&
     r.blocks === limit[r.tier] + 1 &&
     r.coordinator !== undefined &&
+    r.coordinatorSession !== undefined &&
     !r.rejected &&
     r.decision !== undefined &&
     !changesMandate(r.decision)
@@ -232,6 +240,7 @@ export type PendingReview = {
   authority: 'operator' | 'coordinator'
   decision: StoredDecision
   coordinator?: number
+  coordinatorSession?: string
 }
 
 export type ProposalKey = Pick<PendingReview, 'tree' | 'review' | 'sha' | 'decisionId'>
@@ -258,6 +267,7 @@ export function pendingReviews(entries: Entry[]): PendingReview[] {
             authority: authority(r),
             decision: r.decision,
             coordinator: r.coordinator,
+            coordinatorSession: r.coordinatorSession,
           },
         ]
       : [],
@@ -330,8 +340,20 @@ export class ReviewLoop {
     return { review: r.id, phase: phase(r), pr: r.pr, sha: r.sha, decisionId: r.decisionId } as const
   }
 
-  status() {
+  legacyProposal() {
     const r = this.current()
+    if (!r || r.operator === 'stop') return
+    const decision = r.operator === 'keep' ? r.rejected?.decision : r.decision
+    const decisionId = r.operator === 'keep' ? r.rejected?.id : r.decisionId
+    if (!decision || !('changesScope' in decision) || decisionId === undefined) return
+    return { tree: r.tree, sha: r.sha, review: r.id, decisionId, decision }
+  }
+
+  status() {
+    return this.snapshot(this.current())
+  }
+
+  private snapshot(r: Review | undefined) {
     const all = [...this.reviews.values()]
     const bindings = new Map(all.map((x) => [x.pr, { pr: x.pr, stream: x.stream, tier: x.tier }]))
     const base = { stats: stats(all), bindings: [...bindings.values()] }
@@ -374,6 +396,7 @@ export class ReviewLoop {
       decision: r.decision,
       decisionId: r.decisionId,
       withdrawn: r.withdrawn,
+      rejectedDecisionId: r.rejected?.id,
       operator: r.operator,
       priorDecision: previous?.decision,
     } as const
@@ -443,7 +466,8 @@ export class ReviewLoop {
       if ((r.operator === 'keep' || r.withdrawn !== undefined) && change)
         throw new Error('Design a correction within the original mandate')
       this.record(action)
-      return this.status()
+      // Ownership follows this append, never a later proposal from a concurrent writer.
+      return this.snapshot(r)
     }
     const r = this.pending(action.review)
     if (action.kind === 'verdict') {
