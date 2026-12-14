@@ -176,6 +176,121 @@ describe('review loop', () => {
       blocks: 2,
       decision: fresh,
     })
+    const beforeScope = journal.read()
+    await expect(
+      resumed.run(
+        {
+          kind: 'decision',
+          review,
+          decision: { ...design, impact: { ...design.impact, kind: 'scope' } },
+        },
+        realCompare,
+      ),
+    ).rejects.toThrow()
+    expect(resumed.status()).toMatchObject({ phase: 'correction', decision: fresh })
+    expect(pendingReviews(journal.read())).toEqual([])
+    expect(journal.read()).toEqual(beforeScope)
+  })
+
+  it('rejects all failed plans in a replacement PR chain after restart', async () => {
+    const journal = new MemoryJournal()
+    const loop = new ReviewLoop(journal, 'tree-a')
+    const original = await begin(loop, candidate(1, 'a', 'S'))
+    await block(loop, original, 'a', [first])
+    expect(await loop.run({ kind: 'decision', review: original, decision: design }, realCompare)).toMatchObject({
+      phase: 'correction',
+    })
+
+    const replacement = await begin(loop, { ...candidate(2, 'b', 'S'), from: 1 })
+    await block(loop, replacement, 'b', [first])
+    const alternative = { ...design, plan: 'Serialize charges through the purchase ledger' }
+    expect(await loop.run({ kind: 'decision', review: replacement, decision: alternative }, realCompare)).toMatchObject(
+      {
+        phase: 'correction',
+      },
+    )
+
+    const third = await begin(loop, { ...candidate(3, 'c', 'S'), from: 2 })
+    expect(await block(loop, third, 'c', [first])).toMatchObject({
+      phase: 'diagnosis',
+      matches: [{ review: replacement }],
+    })
+    const resumed = new ReviewLoop(journal, 'tree-a')
+    const before = journal.read()
+    for (const plan of [
+      '  PERSIST  A unique purchase KEY before charging  ',
+      '  SERIALIZE charges  through the PURCHASE ledger ',
+    ]) {
+      await expect(
+        resumed.run({ kind: 'decision', review: third, decision: { ...design, plan } }, realCompare),
+      ).rejects.toThrow()
+      expect(resumed.gate()).toMatchObject({ review: third, phase: 'diagnosis' })
+      expect(pendingReviews(journal.read())).toEqual([])
+      expect(journal.read()).toEqual(before)
+    }
+  })
+
+  it('allows the same plan when a parallel blocker was reviewed before that correction was authorized', async () => {
+    const journal = new MemoryJournal()
+    const left = new ReviewLoop(journal, 'tree-a')
+    const right = new ReviewLoop(journal, 'tree-b')
+    const firstReview = await begin(left, candidate(1, 'a', 'S'))
+    const secondReview = await begin(right, candidate(2, 'b', 'S'))
+    await block(left, firstReview, 'a', [first])
+    expect(await block(right, secondReview, 'b', [first])).toMatchObject({
+      phase: 'diagnosis',
+      matches: [{ review: firstReview }],
+    })
+    expect(await left.run({ kind: 'decision', review: firstReview, decision: design }, realCompare)).toMatchObject({
+      phase: 'correction',
+    })
+    expect(await right.run({ kind: 'decision', review: secondReview, decision: design }, realCompare)).toMatchObject({
+      phase: 'correction',
+      decision: design,
+    })
+  })
+
+  it('recognizes the reviewed predecessor through a closer parallel witness, not vice versa', async () => {
+    const journal = new MemoryJournal()
+    const loop = new ReviewLoop(journal, 'tree-a')
+    const sibling = new ReviewLoop(journal, 'tree-b')
+    const original = await begin(loop, candidate(1, 'a', 'S'))
+    const parallel = await begin(sibling, candidate(2, 'b', 'S'))
+    await block(loop, original, 'a', [first])
+    await loop.run({ kind: 'decision', review: original, decision: design }, realCompare)
+    const replacement = await begin(loop, { ...candidate(3, 'c', 'S'), from: 1 })
+    await block(sibling, parallel, 'b', [first])
+    expect(await sibling.run({ kind: 'decision', review: parallel, decision: design }, realCompare)).toMatchObject({
+      phase: 'correction',
+    })
+    expect(await block(loop, replacement, 'c', [first])).toMatchObject({ matches: [{ review: parallel }] })
+    await expect(loop.run({ kind: 'decision', review: replacement, decision: design }, realCompare)).rejects.toThrow(
+      'matched finding',
+    )
+    expect(loop.gate()).toMatchObject({ phase: 'diagnosis' })
+  })
+
+  it('does not carry a failed plan across unrelated findings on an intermediate review', async () => {
+    const journal = new MemoryJournal()
+    const loop = new ReviewLoop(journal, 'tree-a')
+    const original = await begin(loop, candidate(1, 'a', 'S'))
+    await block(loop, original, 'a', [first])
+    await loop.run({ kind: 'decision', review: original, decision: design }, realCompare)
+
+    const replacement = await begin(loop, { ...candidate(2, 'b', 'S'), from: 1 })
+    await block(loop, replacement, 'b', [first, second])
+    const alternative = { ...design, plan: 'Serialize charges through the purchase ledger' }
+    await loop.run({ kind: 'decision', review: replacement, decision: alternative }, realCompare)
+
+    const third = await begin(loop, { ...candidate(3, 'c', 'S'), from: 2 })
+    expect(await block(loop, third, 'c', [second])).toMatchObject({
+      phase: 'diagnosis',
+      matches: [{ review: replacement, previous: 1 }],
+    })
+    expect(await loop.run({ kind: 'decision', review: third, decision: design }, realCompare)).toMatchObject({
+      phase: 'correction',
+      decision: design,
+    })
   })
 
   it('only compares correction plans from matched history, not unrelated blockers', async () => {

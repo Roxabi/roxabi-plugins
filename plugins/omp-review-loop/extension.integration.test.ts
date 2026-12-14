@@ -301,7 +301,11 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal(restored.wakes[0].options.triggerTurn,true)
       assert.match(restored.wakes[0].message.content,/original mandate/)
       assert.equal((await restored.call({kind:'status'})).phase,'diagnosis')
-      assert.equal((await restored.call({...choose,review:right.review})).phase,'correction')
+      // The duration stream already tried the owner-store plan on PR 13.
+      await assert.rejects(restored.call({...choose,review:right.review}),/already failed/)
+      assert.equal(restored.check('edit').block,true)
+      const sessionPlan={...decision,plan:'Keep the draft in the session history entry'}
+      assert.equal((await restored.call({...choose,review:right.review,decision:sessionPlan})).phase,'correction')
       assert.deepEqual(list().map(item=>item.pr),[16])
       dispatcher.ctx.ui.formDialog=async()=>({data:{action0:'confirm'}})
       await dispatcher.command('inbox')
@@ -327,7 +331,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       process.env.OMP_REVIEW_COORDINATOR_SESSION='supervisor-a'
       process.env.OMP_REVIEW_COORDINATOR_INSTANCE='previous-incarnation'
       const delegated=session(next)
-      const startBounded={...startSmall,pr:18,budget:'bounded'}
+      const startBounded={...startSmall,pr:18,budget:'bounded',stream:'stale-coordinator'}
       const initial=await delegated.call(startBounded)
       await delegated.call({...block,review:initial.review})
       await delegated.call({...choose,review:initial.review})
@@ -345,7 +349,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.ok(instance)
       process.env.OMP_REVIEW_COORDINATOR_INSTANCE=instance
       const coordinatorOwner=session(cwd)
-      const another={...startBounded,pr:21}
+      const another={...startBounded,pr:21,stream:'delegated-correction'}
       const original=await coordinatorOwner.call(another)
       await coordinatorOwner.call({...block,review:original.review})
       await coordinatorOwner.call({...choose,review:original.review})
@@ -372,7 +376,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       process.env.OMP_REVIEW_COORDINATOR=String(process.pid)
       process.env.OMP_REVIEW_COORDINATOR_INSTANCE='previous-incarnation'
       const restoredDispatcher=session(next,'main',[],'supervisor-a')
-      const detached={...startBounded,pr:25}
+      const detached={...startBounded,pr:25,stream:'detached-dispatch'}
       const detachedFirst=await restoredDispatcher.call(detached)
       await restoredDispatcher.call({...block,review:detachedFirst.review})
       await restoredDispatcher.call({...choose,review:detachedFirst.review})
@@ -401,7 +405,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal(lateOwner.wakes.length,0)
       assert.equal(replaceOwner.wakes.length,1)
       assert.match(replaceOwner.wakes[0].message.content,/original mandate/)
-      await replaceOwner.call({...choose,review:originalProposal.review})
+      await replaceOwner.call({...choose,review:originalProposal.review,decision:sessionPlan})
       lateOwner.close()
       replaceOwner.close()
 

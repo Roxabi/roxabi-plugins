@@ -36,7 +36,7 @@ type Review = Candidate & {
   rejected?: { id: number; decision: StoredDecision }
   guarded: boolean
   blocks: number
-  correctionPlans: string[]
+  attempt?: { review: number; plan: string }
 }
 
 const limit = { S: 1, M: 2, L: 3 }
@@ -69,18 +69,28 @@ function held(r: Review) {
 function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
   if (event.kind === 'begin') {
     const { kind: _, ...candidate } = event
-    const first = [...reviews.values()].find((r) => r.pr === candidate.pr)
+    let latest: Review | undefined
+    let predecessor: Review | undefined
+    for (const prior of reviews.values()) {
+      if (prior.pr === candidate.pr) latest = prior
+      else if (prior.pr === candidate.from) predecessor = prior
+    }
+    // Freeze the plan under review before parallel checkouts can authorize or replace it.
+    const source = latest ?? predecessor
     reviews.set(id, {
       ...candidate,
-      budget: first?.budget ?? candidate.budget ?? 'strict',
-      coordinator: first ? first.coordinator : candidate.coordinator,
-      coordinatorSession: first ? first.coordinatorSession : candidate.coordinatorSession,
+      budget: latest?.budget ?? candidate.budget ?? 'strict',
+      coordinator: latest ? latest.coordinator : candidate.coordinator,
+      coordinatorSession: latest ? latest.coordinatorSession : candidate.coordinatorSession,
       id,
       tree,
       findings: [],
       guarded: false,
       blocks: 0,
-      correctionPlans: [],
+      attempt:
+        source?.decision && phase(source) === 'correction'
+          ? { review: source.id, plan: source.decision.plan }
+          : undefined,
     })
     return
   }
@@ -131,19 +141,36 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       r.guarded = true
       break
   }
-  if (
-    (event.kind === 'decision' ||
-      (event.kind === 'operator' && event.action === 'confirm') ||
-      event.kind === 'coordinator') &&
-    r.decision &&
-    phase(r) === 'correction'
-  )
-    r.correctionPlans.push(r.decision.plan)
 }
 
 const text = (value: unknown, max = 600): value is string =>
   typeof value === 'string' && value.trim().length > 0 && value.length <= max
 const normalized = (value: string) => value.trim().replace(/\s+/g, ' ').toLowerCase()
+
+function repeatsFailedPlan(reviews: Map<number, Review>, review: Review, plan: string) {
+  if (!review.matches?.length) return false
+  const proposed = normalized(plan)
+  // Each finding has one witness. Follow that finding, not every blocker on the same review.
+  return review.matches.some((match) => {
+    let candidate = review
+    let witness: Match | undefined = match
+    // A parallel PR can be the nearest witness without being the source of the attempted plan.
+    let sources: Set<number> | undefined
+    while (witness) {
+      const prior = reviews.get(witness.review)
+      if (!prior) break
+      if (candidate.attempt && normalized(candidate.attempt.plan) === proposed) {
+        sources ??= new Set()
+        sources.add(candidate.attempt.review)
+      }
+      if (sources?.has(prior.id)) return true
+      const index: number = witness.previous
+      candidate = prior
+      witness = prior.matches?.find((m) => m.current === index)
+    }
+    return false
+  })
+}
 
 function validateDecision(d: Decision, requiresDesignReview: boolean) {
   const assessment = d.designReview
@@ -508,14 +535,7 @@ export class ReviewLoop {
         throw new Error('No design decision for this active review')
       if ((r.operator === 'keep' || r.withdrawn !== undefined) && change)
         throw new Error('Design a correction within the original mandate')
-      if (
-        currentPhase === 'diagnosis' &&
-        r.matches?.some((match) =>
-          this.reviews
-            .get(match.review)
-            ?.correctionPlans.some((plan) => normalized(plan) === normalized(action.decision.plan)),
-        )
-      )
+      if (repeatsFailedPlan(this.reviews, r, action.decision.plan))
         throw new Error(
           'This correction plan already failed for a matched finding; propose a materially different plan',
         )
