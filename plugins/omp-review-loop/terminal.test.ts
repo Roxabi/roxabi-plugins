@@ -4,6 +4,7 @@ import { nativeRendering, nativeSupports } from '@oh-my-pi/pi-tui/host'
 import { isUiNode, type UiNode } from '@oh-my-pi/pi-tui/node'
 import { signal } from '@oh-my-pi/pi-tui/reactive'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { Row } from './dialog.ts'
 import { chooseInTerminal } from './terminal.ts'
 
 const options = [
@@ -26,7 +27,7 @@ const bindings: Record<string, string> = {
   'tui.select.pageDown': 'pageDown',
 }
 
-function mount(native: boolean, rows: (string | [string, string])[], view: 'card' | 'dossier' = 'card') {
+function mount(native: boolean, rows: Row[], view: 'card' | 'dossier' = 'card') {
   const nativeMode = signal(native)
   vi.mocked(nativeRendering).mockImplementation(nativeMode)
   vi.mocked(nativeSupports).mockReturnValue(true)
@@ -47,7 +48,8 @@ function mount(native: boolean, rows: (string | [string, string])[], view: 'card
       return result.promise
     },
   } as unknown as ExtensionContext['ui']
-  const choice = chooseInTerminal(ui, 'Décision de revue', rows, options, view)
+  const choices = view === 'card' ? options : [...options.slice(0, -1), ['back', 'Retour au résumé'] as const]
+  const choice = chooseInTerminal(ui, 'Décision de revue', rows, choices, view)
   const key = (raw: string, extra: Partial<KeyEvent> = {}) =>
     node.handlers.onKey?.({ raw, kind: 'press', ...extra } as KeyEvent)
   const paint = () => {
@@ -96,14 +98,43 @@ describe('terminal review form', () => {
     await expect(dialog.choice).resolves.toBeUndefined()
   })
 
-  it('keeps the native evidence dossier scrollable with the decision controls pinned', async () => {
-    const dialog = mount(true, ['Preuve détaillée'], 'dossier')
-    expect(dialog.node.props()).toMatchObject({ page: { dock: 1 } })
-    const [body, , dock] = dialog.node.children()
-    expect(body.children()[0].props()).toMatchObject({ spans: [{ t: 'Preuve détaillée' }] })
-    expect(dock.children().some((child) => child.props().role === 'omp.actions')).toBe(true)
-    dialog.key('escape')
-    await expect(dialog.choice).resolves.toBeUndefined()
+  it('scrolls long evidence without moving the actions off the modal and returns without voting', async () => {
+    const dialog = mount(true, [{ heading: 'Diagnostic technique' }, ...Array(70).fill('Preuve détaillée')], 'dossier')
+    expect(dialog.node.props()).toMatchObject({ modal: true, anchor: 'center', size: 'lg', head: 'Décision de revue' })
+    expect(dialog.node.props()).not.toHaveProperty('page')
+    const [panel, viewport] = dialog.node.children()
+    const [list, dock] = panel.children()
+    expect(list.kind).toBe('list')
+    const [body] = list.children()
+    expect(
+      body
+        .children()
+        .find((node) => node.kind === 'text')
+        ?.props(),
+    ).toMatchObject({
+      spans: [{ t: 'Diagnostic technique' }],
+    })
+    if (viewport.kind !== 'canvas') throw new Error('Expected viewport canvas')
+    const nativeViewport = viewport as UiNode<'canvas'>
+    nativeViewport.props().paint(dialog.size.columns)
+    dialog.key('pageDown')
+    expect(body.scroll()).toMatchObject({ by: 'page-down' })
+    dialog.key('left')
+    const actions = dock.children().find((child) => child.props().role === 'omp.actions')
+    expect(actions?.children().at(-1)?.props()).toMatchObject({ text: '› Retour au résumé' })
+    dialog.key('enter')
+    await expect(dialog.choice).resolves.toBe('back')
+  })
+
+  it('keeps the evidence and return action available on an ANSI terminal', async () => {
+    const dialog = mount(false, [{ heading: 'Traçabilité' }, ['Revue :', '8']], 'dossier')
+    const text = dialog.paint().join(' ')
+    expect(text).toContain('Traçabilité')
+    expect(text).toContain('Revue : 8')
+    dialog.key('left')
+    expect(dialog.paint().join(' ')).toContain('› Retour au résumé')
+    dialog.key('enter')
+    await expect(dialog.choice).resolves.toBe('back')
   })
 
   it('keeps the question and its clickable actions together in a centered modal with ANSI fallback', async () => {
@@ -112,8 +143,8 @@ describe('terminal review form', () => {
     expect(dialog.node.props()).not.toHaveProperty('page')
     expect(dialog.node.props()).not.toMatchObject({ size: 'full' })
     const [panel, viewport] = dialog.node.children()
-    const [content] = panel.children()
-    const field = content?.children()[0]
+    const [scroller] = panel.children()
+    const field = scroller.children()[0].children()[0]
     expect((field?.props() as { spans?: unknown } | undefined)?.spans).toEqual([
       { t: 'Risque :', s: 'strong' },
       { t: ' Un texte suffisamment long pour rester une seule ligne native logique.' },

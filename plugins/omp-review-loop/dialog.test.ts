@@ -1,6 +1,6 @@
 import type { ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import { describe, expect, it, vi } from 'vitest'
-import { type Proposal, askInbox as presentInbox, askOperator as presentOperator } from './dialog.ts'
+import { type Proposal, askInbox as presentInbox, askOperator as presentOperator, type Row } from './dialog.ts'
 import type { Decision, StoredDecision } from './types.ts'
 
 const decision: Decision = {
@@ -91,11 +91,17 @@ vi.mock('./terminal.ts', () => ({ chooseInTerminal: pick }))
 
 describe('terminal review decisions', () => {
   function terminal(...choices: (string | undefined | (() => string))[]) {
-    const pages: { text: string; actions: string[] }[] = []
+    const pages: { text: string; actions: string[]; rows: Row[]; labels: string[] }[] = []
     const ctx = { ...context(), mode: 'tui' as const }
     ctx.ui.notify = vi.fn()
-    pick.mockImplementation((_, title: string, rows: string[][], options: [string, string][]) => {
-      pages.push({ text: [title, ...rows.flat()].join(' '), actions: options.map(([key]) => key) })
+    pick.mockImplementation((_, title: string, rows: Row[], options: [string, string][]) => {
+      const text = rows.flatMap((row) => (typeof row === 'string' ? [row] : 'heading' in row ? [row.heading] : row))
+      pages.push({
+        text: [title, ...text].join(' '),
+        actions: options.map(([key]) => key),
+        rows,
+        labels: options.map(([, label]) => label),
+      })
       const choice = choices.shift()
       return typeof choice === 'function' ? choice() : choice
     })
@@ -146,6 +152,66 @@ describe('terminal review decisions', () => {
     expect(await askOperator(terminal('details', value).ctx, proposal)).toBeUndefined()
   })
 
+  it('returns twice without deciding and keeps the dossier sections and explicit options', async () => {
+    const { ctx, pages } = terminal('details', 'back', 'details', 'back', 'stop')
+    expect(await askOperator(ctx, proposal)).toEqual({ action: 'stop' })
+    expect(pages).toHaveLength(5)
+    expect(pages.map((page) => page.actions.at(-1))).toEqual(['details', 'back', 'details', 'back', 'details'])
+    expect(pages[1].labels.at(-1)).toBe('Retour au résumé')
+    expect(pages.every((page) => page.actions[0] === 'pending')).toBe(true)
+    expect(pages[1].rows.filter((row) => typeof row === 'object' && 'heading' in row)).toEqual([
+      { heading: 'Décision' },
+      { heading: 'Risques' },
+      { heading: 'Diagnostic technique' },
+      { heading: 'Traçabilité' },
+    ])
+    for (const value of [
+      proposal.tree,
+      decision.plan,
+      decision.brief.evidence,
+      decision.impact.why,
+      decision.brief.check,
+    ])
+      expect(pages[1].text).toContain(value)
+  })
+
+  it('rechecks a collision on return and requires the dossier before deciding', async () => {
+    let queue = [proposal]
+    const { ctx, pages } = terminal(
+      'details',
+      () => {
+        queue = [proposal, { ...proposal, tree: '/another/repo' }]
+        return 'back'
+      },
+      'confirm',
+    )
+    expect(await presentOperator(ctx, proposal, () => queue)).toBeUndefined()
+    expect(pages[2].actions).toEqual(['pending', 'details'])
+    expect(pages[2].text).toContain('Numéro de PR partagé')
+
+    const second = terminal('details', 'back', 'details', 'confirm')
+    let reads = 0
+    expect(await presentOperator(second.ctx, proposal, () => (++reads === 1 ? [proposal] : queue))).toEqual({
+      action: 'confirm',
+    })
+    expect(second.pages[2].actions).toEqual(['pending', 'details'])
+  })
+
+  it('still requires the full dossier after returning to a legacy summary', async () => {
+    const item = { ...proposal, decision: legacy }
+    const { ctx, pages } = terminal('details', 'back', 'confirm')
+    expect(await askOperator(ctx, item)).toBeUndefined()
+    expect(pages[2].actions).toEqual(['pending', 'details'])
+    expect(pages[1].text).toContain(legacy.plan)
+  })
+
+  it('keeps earlier explicit choices when Escape follows a return', async () => {
+    const items = [proposal, change]
+    const { ctx, pages } = terminal('confirm', 'details', 'back', undefined)
+    expect(await askInbox(ctx, items)).toEqual([{ action: 'confirm' }, undefined])
+    expect(pages).toHaveLength(4)
+  })
+
   it('opens a separate feedback form only on an explicit request to revise', async () => {
     const { ctx } = terminal('details', 'revise')
     ctx.ui.formDialog = async (html) => {
@@ -184,6 +250,17 @@ describe('terminal review decisions', () => {
 })
 
 describe('review decision forms', () => {
+  it('shows escaped dossier headings without terminal navigation', async () => {
+    const item = { ...proposal, tree: '/work/<repo>' }
+    const { ctx, forms } = dialogs({ data: { action: 'details' } }, { data: { detail0: 'pending' } })
+    expect(await askOperator(ctx, item)).toBeUndefined()
+    const html = forms[1]
+    for (const heading of ['Décision', 'Risques', 'Diagnostic technique', 'Traçabilité'])
+      expect(html).toContain(`<strong>${heading}</strong>`)
+    expect(html).toContain('/work/&lt;repo&gt;')
+    expect(html).not.toContain('value="back"')
+  })
+
   it('synthesizes an older brief from complete recorded fields without changing the proposal', async () => {
     const { severity: _, recommendation: _r, tradeoff: _t, ...brief } = decision.brief
     const goal = `Retrouver ${'la dernière sauvegarde de '.repeat(5)}son travail.`
