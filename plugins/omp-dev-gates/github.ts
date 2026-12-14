@@ -176,6 +176,9 @@ export async function inspectIssue(target: Target, cwd: string, signal?: AbortSi
   const branches = readPage('linkedBranches', issue.linkedBranches)
   const linkedBranches = branches?.nodes.map(({ ref }) => ref) ?? null
   if (linkedBranches?.some((ref) => !ref)) limits.push('linkedBranches: unavailable ref')
+  // Positive references survive partial reads. Even complete pages cannot rule out unlinked work.
+  const hasLink = linkedPRs?.length || linkedBranches?.some(Boolean)
+  const hasLead = mentionedPRs.length || target.localBranchHints?.length
   const comments = readPage('comments', issue.comments)?.nodes ?? null
   const { url, title, body, updatedAt, state } = issue
   // Bind the semantic match to the native read, including partial edges and PR heads.
@@ -202,6 +205,7 @@ export async function inspectIssue(target: Target, cwd: string, signal?: AbortSi
     dependentsComplete: outgoing.complete,
     blockerCounts: summary ? { open: summary.blockedBy, total: summary.totalBlockedBy } : null,
     dependencies,
+    workEvidence: hasLink ? 'linked' : hasLead ? 'lead' : 'unknown',
     linkedPRs,
     mentionedPRs: timeline ? mentionedPRs : null,
     mentionedIssues: timeline ? mentionedIssues : null,
