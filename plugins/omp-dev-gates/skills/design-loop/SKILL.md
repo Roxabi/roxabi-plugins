@@ -1,7 +1,7 @@
 ---
 name: design-loop
 description: "Resume a partial GitHub epic against a brief, inspect an issue for handoff, draft acceptance checks or map outcomes and check a breakdown. Planning only."
-version: "0.8.0"
+version: "0.9.0"
 ---
 
 # Design loop
@@ -11,6 +11,17 @@ Work read-only in the operator's language. A design answer changes only the in-s
 **Existing epic + brief, comparing tracker work or revisiting a partial epic:** read [Resume an epic](RESUME.md). On every comparison, including follow-ups and answers, use `inspect_delta` for the change list. Return its checked delta, not a handoff, new roadmap or approval request.
 
 For a new multi-outcome brief, an epic breakdown or a revision of a draft alone, read [Roadmap and slices](ROADMAP.md) first. Use the decision and proof rules below, then return **one roadmap proposal** instead of the single-outcome acceptance plan. Naming a future feature only to defer or exclude it does not request a roadmap.
+
+## Answer format — every route and revision
+
+Return only the fields of the selected format in the operator's language. Start directly with its first field. Omit preambles and activity recaps. **Expected checks** describe what would pass. Use the build, inputs or event under test as the target, never a test status.
+
+**Evidence has two independent sources.**
+
+- **Plan:** copy the proposed `inspect_slices` result's `evidence` object verbatim as JSON. It identifies the observations to obtain, including those still inaccessible. For a handoff or single outcome without that tool, give **Execution: unknown · Obtain [artifact] for [target]** for checks without a report.
+- **Reports:** include only primary records. One line per record: **[source] · [build and checks covered] · [method and observed result or explicit skip]**. Omit this list entirely if empty. A report for an earlier build stays on its own line.
+
+Every assertion that a check ran, passed, failed or was skipped requires a record on that same line. A blank source, “no result observed” and an unsourced draft supply no record. Keep execution out of headings, check labels, summaries and planning gaps. `execution: unknown` never means “not run”.
 
 ## Scope every issue conclusion — handoffs and epic comparisons
 
@@ -26,13 +37,6 @@ For a new multi-outcome brief, an epic breakdown or a revision of a draft alone,
 
 Keep read limits with the affected facts. Cite independent evidence on its own merits.
 
-**Report proof, not execution history.** For each required result use exactly one of these forms in the operator's language. Keep it in one place, out of the headline and next step.
-
-- **Verified for [revision or target]:** cite the source, method, observed result and only the covered criteria.
-- **Unverified for [revision or target].** Name the proof to obtain. Credit any earlier or partial result separately, on its own state.
-
-“No acceptance result yet” → **Unverified for this issue. Obtain the acceptance report.** Whether anyone ran the check is unknown. A claim like “hasn't been run” requires a source explicitly reporting non-execution. Apply this to code, tests and PR heads alike. Distinguish your own read-only actions from other people's work.
-
 ## Existing issue → inspect and stop at the handoff
 
 When the issue is the starting point, call `inspect_issue` with its reference. On resumption or a restored read, inspect again. If the tool is missing, the target conflicts with the request or the issue cannot be verified, report that gap; ask for `OWNER/REPO#N` only if the target is ambiguous. Never substitute a similar title.
@@ -47,7 +51,8 @@ Return just this handoff. The first line is the entire summary; fill both slots 
 
 - **Basis:** issue and update, state, size, parent, child count, native blockers and states, deciding fact or gap. A child can itself be a parent. Totals include closed blockers. Prose links are not edges.
 - **References:** use the three rows above. Preserve the draft or integrated revision. For a lead, stop at verifying its owner and scope. A diff shows changes against a base, not behavior already in that base or work elsewhere.
-- **Acceptance:** cite the obligation, exclusions and expected check. Use the proof forms above. Credit results only on the state they cover.
+- **Expected checks:** name the target and exclusions once. Per obligation give only **[ID] [property]: [method] → [expected observation]**.
+- **Evidence:** use the plan line above for the current head. Add any reports with their own sources.
 - **Authority:** separate the explicit mandate from applicable project restrictions. Read limits are not policy. Readiness, assignment and a PR grant nothing. Even with a mandate, stop at inspection.
 
 **“What remains?” means gaps in evidence at this handoff.** Answer within the fields above: which decision, association or result still needs verification? Leave the implementation backlog undetermined. Neither a missing result nor a change absent from a diff establishes missing code. Leave a closed issue closed when seeking evidence.
@@ -99,6 +104,16 @@ For each obligation, identify **which items** the source covers and **which prop
 
 Check each promise where it becomes observable: output at the consumer handoff, a lifecycle constraint at its specified event. Describe downstream behavior only as established by the sources. The consumer's own behavior is in scope only if required. For per-item promises compare each item with its own reference. Include one counterexample a weaker check would miss, such as offsetting errors hidden by an unchanged total. Exercise exclusions with a known excluded item.
 
+**Separate independently observable properties.** For each output check, hold the supplied inputs fixed and vary the output. Choose a plausible violation of that property that the method detects. If predictions tie, replace the example, including one inherited from a draft. Keep a gap only if the missing fact changes the expected observation on these inputs or hides a required distinction.
+
+| Promise | Expected vs faulty result | Scope |
+|---|---|---|
+| One row per selected ID | Count rows per ID: `A:1 B:1 C:1` vs `A:2 B:1 C:1` | Emitting A twice is observable even with unique inputs. Input deduplication is a different question. |
+| Include both ends of a range of UTC dates | Both boundary IDs present vs last ID missing | Given UTC dates, testing timestamp conversion would be a different obligation. |
+| Use a required reason for exclusion | Compare the actual decision with the required one | If two reasons yield the same output, the reason needs separate evidence. Keep the output checks. |
+
+A stronger test for a different input or an internal mechanism is not a prerequisite for this plan. Keep it out of missing facts, decisions and `unresolved`.
+
 ## Shared epic checks — new plans and resumed comparisons only
 
 Call `inspect_slices` for each candidate and revision. Pass every active parent criterion ID in `criteria`, even if uncovered. In `slices` give each `{id, covers, blockedBy}` with just the criteria addressed and direct sibling prerequisite IDs (`[]` for none). Membership is not a blocker.
@@ -118,7 +133,7 @@ Give `jointChecks` one row per criterion, grouping all its checks:
 - `criterion` — parent ID. `source` — exact clause. `rule` — derive the result from the source inputs and contributing slices.
 - `method` — what to observe and where. `observes` — IDs of **all** observations this method needs, including unconfirmed ones. `expected` — the independent prediction, including per-item values and exclusions. Never derive it from the output under test.
 - `contrast` — a plausible wrong `rule` and its `expected` observation on **the same inputs**, in the same format. Check that the method can tell the two outcomes apart. Different wording is not a difference in behavior.
-- `unresolved` — what changes the prediction on these inputs or prevents this method from distinguishing the rules, including missing access. Use `[]` when neither applies. Set unavailable fields to `null`. Test the agreed surface, not every hypothetical implementation. A fixture is test input, not a tracker claim: it need not also appear in an issue. Prefer a contrast based on known inputs over one that requires guessing a missing value.
+- `unresolved` — after choosing the contrast, keep only facts that change the prediction on these inputs or prevent distinguishing the required behavior, including missing access. Use `[]` otherwise. Set unavailable fields to `null`. A fixture is test input, not a tracker claim: it need not also appear in an issue.
 
 Keep the supplied data fixed. If the only credit note is also the only negative amount, type and sign filters produce identical IDs. A CSV cannot tell you why a row was excluded. A method that also reads the decision needs `observes: ["csv", "decision"]`. Without an explicit guarantee of that trace, use `{"id":"decision","source":null}` and keep the classification **incomplete**, even when both reasons can be predicted. Reassess it if the trace becomes available. Checks that need only the CSV, such as counting occurrences per ID, remain independent.
 
@@ -128,7 +143,8 @@ For grouped results, source **both** membership and the value to report. “Week
 
 1. **Copy the returned `scenario.inputs` verbatim in a text block**, even in a short comparison with no proposed changes. This is the only copy of the test data the next reader receives. Never substitute “unchanged” or a previous table. Give the returned target and observation sources, separating guaranteed from unconfirmed access.
 2. Copy the returned lists explicitly: **Fully planned — `joint: […]` · Incomplete — `missingJoint: […]`**.
-3. Under the corresponding list give each check ID → criterion ID · method · expected observation · contrasting outcome. Keep multiple checks for the same criterion. For partial checks name the open facts. Recheck if the rows or qualifications change. A prediction is neither an observed result nor a reason for a tracker edit.
+3. Under the corresponding list give each check ID → criterion ID · method · expected observation · contrasting outcome. Keep multiple checks for the same criterion. For partial checks name the open facts. Recheck if the rows or qualifications change. A prediction is not a reason for a tracker edit.
+4. **Evidence** — copy `evidence` exactly once, without paraphrase. Add only sourced reports. Neither list of planned checks establishes execution.
 
 **Graph facts, not start advice.** For the proposed graph only, render `initial` once as **No sibling prerequisite: [IDs]**. Put outside prerequisites, decisions and conflicts beside each affected ID, e.g. **No sibling prerequisite: S1 (held for D2), S2**. This list describes edges, not which work can begin. A supplied draft's sequencing claims are not evidence of readiness.
 
@@ -138,24 +154,24 @@ Explain `uncovered`, `missingJoint`, `ambiguousJoint`, `untraced`, any invalid r
 
 Use the format matching the current state. In every revision, account for each baseline obligation with a shared check, a conditional check or an explicit replacement by a current decision. Check that every proposed criterion traces back to a commitment.
 
-Separate missing facts from decisions. A proposed check is a prediction, even when explaining a recommendation. Mark it unverified unless supplied evidence identifies the result, source, method and covered state.
+Separate missing facts from decisions. Give evidence once, after the proposed checks.
 
 ### Open or deferred choice → decision note
 
-Use these two blocks instead of an acceptance table:
+Before the evidence, use these two blocks instead of an acceptance plan:
 
 - **Needs a decision** — one item per choice, with its reference. Contrast today's commitment with the alternative, including consequences and conditional checks for each. Leave deferred choices marked as such. A decision is not a deliverable.
-- **Usable now** — name the outcome, target, sources, consumer and unaffected responsibilities. Give every shared check as a short bullet: state and reference → method → expected observation. Exclude the conditional checks above.
+- **Usable now** — name the outcome, target, sources, consumer and unaffected responsibilities. Give every shared check as a short bullet: inputs and reference → method → expected observation. Exclude the conditional checks above.
 
 For each independent open choice, ask: **[reference] Keep the current promise, adopt the proposed change, or defer?** Name the actual options and recommend one with a reason. The operator can choose a new design before its implementation exists. If a fact is missing, say what would establish it; only the operator can defer a decision. A choice of method alone needs no question. Stop at the note.
 
 ### Settled outcome → acceptance plan
 
 **Draft —** outcome for the consumer, target and explicit exclusions.
-**Basis —** authoritative sources and what is actually known today.
+**Basis —** sources of the commitments.
 **Proposed responsibilities —** affected modules, their roles and what crosses the consumer interface.
 
-| Criterion / invariant | State and reference | Method | Expected observation |
+| Criterion / invariant | Target and reference | Method | Expected observation |
 |---|---|---|---|
 
-Use one sentence per line and one short row per obligation. State shared inputs once. Put examples inside their checks. Name any remaining factual gaps and the status of the evidence. Stop at the plan.
+Use one sentence per line and one short row per obligation. State shared inputs once. Put examples inside their checks. Name any remaining factual gaps. End with evidence.

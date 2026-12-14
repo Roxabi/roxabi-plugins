@@ -178,6 +178,43 @@ describe('inspect_slices', () => {
     expect(await proposed(weekly)).toMatchObject({ joint: ['summary'], missingJoint: [] })
   })
 
+  it('qualifies output counts on unique inputs without treating a complete plan as a run', async () => {
+    const draft = {
+      criteria: ['once'],
+      slices: [{ id: 'Export', covers: ['once'], blockedBy: [] }],
+      scenario: {
+        target: 'Export delivered to accounting',
+        inputs: 'Selected IDs A, B and C, one source record each',
+        observations: [
+          { id: 'rows', source: 'The delivered CSV includes the ID on each row' },
+          { id: 'trace', source: null },
+        ],
+      },
+    }
+    const counts = {
+      criterion: 'once',
+      source: 'One output row per selected ID',
+      rule: 'Emit each selected ID once',
+      method: 'Count rows by ID in the delivered file',
+      observes: ['rows'],
+      expected: 'A:1 B:1 C:1',
+      unresolved: [],
+    }
+    const compare = (rule: string, expected: string) =>
+      inspect({ ...draft, jointChecks: [{ ...counts, contrast: { rule, expected } }] })
+
+    expect(await compare('Emit every source record', counts.expected)).toMatchObject({
+      joint: [],
+      missingJoint: ['once'],
+      evidence: { execution: 'unknown', required: ['rows'] },
+    })
+    expect(await compare('Emit the first row twice', 'A:2 B:1 C:1')).toMatchObject({
+      joint: ['once'],
+      missingJoint: [],
+      evidence: { execution: 'unknown', required: ['rows'] },
+    })
+  })
+
   it('requires a distinguishing contrast before crediting a classification proposal', async () => {
     const criteria = ['selection', 'retention']
     const slices = [
@@ -238,7 +275,13 @@ describe('inspect_slices', () => {
         expected: 'A selected because its amount is positive',
       },
     }
-    const traceGap = { jointBasis: 'proposed', joint: ['retention'], ambiguousJoint: [], missingJoint: ['selection'] }
+    const traceGap = {
+      jointBasis: 'proposed',
+      joint: ['retention'],
+      ambiguousJoint: [],
+      missingJoint: ['selection'],
+      evidence: { execution: 'unknown', required: ['selected-ids', 'predicate-trace', 'delivery-state'] },
+    }
     expect(
       await inspect({ criteria, slices, scenario: originalScenario, jointChecks: [traceCheck, retention] }),
     ).toMatchObject(traceGap)
@@ -262,7 +305,7 @@ describe('inspect_slices', () => {
     }
     expect(
       await inspect({ criteria, slices, scenario: traceAvailable, jointChecks: [traceCheck, retention] }),
-    ).toMatchObject({ jointBasis: 'proposed', joint: criteria, ambiguousJoint: [], missingJoint: [] })
+    ).toMatchObject({ ...traceGap, joint: criteria, missingJoint: [] })
 
     const distinguishingScenario = {
       ...originalScenario,
@@ -320,6 +363,7 @@ describe('inspect_slices', () => {
       joint: ['date-filter', 'amount-fidelity'],
       ambiguousJoint: [],
       missingJoint: ['summary'],
+      evidence: { execution: 'unknown', required: ['weekly-totals', 'line-amounts', 'selected-ids'] },
     })
 
     const changedCriteria = [...criteria, 'no-send']

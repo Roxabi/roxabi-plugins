@@ -55,9 +55,9 @@ To check a comparison directly, copy the `observation` values returned by `inspe
 /skill:design-loop Plan invoice export, scheduled sending and archiving for Finance. Detail export first. The CSV must filter by invoice date and preserve each amount. The summary must sum the selected amounts. Target: staging.
 ```
 
-You get one draft for review: an outcome map, proposed issues only for the active epic, their targets and tiers, and a joint acceptance check. Date selection and amount fidelity can each be demonstrated first. The summary consumes both. A proposed parent link groups the issues; it does not block them. Scheduling and archiving stay at outcome level.
+You get one draft for review: an outcome map, proposed issues only for the active epic, their targets and tiers, and a joint acceptance check. Date selection and amount fidelity can each be demonstrated first. Checking one CSV row per selected ID tests the output cardinality; it does not require duplicate upstream records. The summary consumes both. A proposed parent link groups the issues; it does not block them. Scheduling and archiving stay at outcome level.
 
-`inspect_slices` checks the breakdown without reading GitHub. For a proposal, give it the original criteria, slices and one reproducible `scenario`. Each `jointChecks` row compares two predictions on those same inputs:
+`inspect_slices` checks the breakdown without reading GitHub. For a proposal, give it the original criteria, slices and one reproducible `scenario`. Each `jointChecks` row compares the promised output with a distinguishing wrong output on those same inputs:
 
 ```json
 {
@@ -96,7 +96,7 @@ The initial set is `filter` and `values`. Remove the date coverage from the slic
 
 If the brief only says “summary”, the calculation is unknown. Use `null` for the missing rule, expectation and contrast and list the open question in `unresolved`. The criterion stays in `missingJoint` even if a conditional example gives a number. Missing setup, a missing method or identical predictions also prevent qualification.
 
-A method can only rely on what the shared run makes visible. Each `observes` ID needs an entry in `scenario.observations` with a source that guarantees access. For example, the CSV shows which IDs were selected, not why a row was excluded. If a check also needs a decision trace, list both IDs and use `source: null` for the trace until access is established. Only checks that need it stay incomplete. The tool checks references and literal equality; the planner verifies the sources and whether predictions differ in meaning.
+A method can only rely on what the shared run makes visible. Each `observes` ID needs an entry in `scenario.observations` with a source that guarantees access. For example, the CSV shows which IDs were selected, not why a row was excluded. If excluding by type and excluding by sign produce the same CSV, distinguishing them needs a decision trace; list both IDs and use `source: null` for the trace until access is established. Only checks that need genuinely unavailable evidence stay incomplete. The tool checks references and literal equality; the planner verifies the sources and whether predictions differ in meaning.
 
 ### Carry the plan into another session
 
@@ -109,7 +109,9 @@ To audit what the draft claims, replace `scenario` and `jointChecks` with one of
 
 In either case put criterion IDs with unclear links in `ambiguousJoint` instead of claiming or replacing those checks. `missingJoint` lists the remaining IDs without coverage.
 
-`jointBasis: declared` reports what the draft claims. A revised plan qualifies the checks again with `jointChecks` against the current requirements. Neither mode establishes execution, writes to GitHub or grants a delivery mandate.
+`jointBasis: declared` reports what the draft claims. A revised plan qualifies the checks again with `jointChecks` against the current requirements. Repair a weak contrast in the proposal without rewriting the audit.
+
+For `jointBasis: proposed`, `evidence.required` lists each observation ID used by the checks once, including any that still lack a source. `evidence.execution` stays `unknown` even when every check is fully planned. Only a separate report establishes what happened, for the checks and revision it covers. Neither mode writes to GitHub or grants a delivery mandate.
 
 ## Frame a settled request
 

@@ -61,7 +61,7 @@ export default function devGates(pi: ExtensionAPI) {
     name: 'inspect_slices',
     label: 'Inspect active epic slices',
     description:
-      'Audit a draft literally: viaChecks (run of check IDs and rows mapping them to criteria) or joint (criterion IDs, [] if none), optionally ambiguousJoint. Proposal: scenario (target, inputs, observations with source or null if unconfirmed) and jointChecks (observes lists all required observation IDs, method and contrasting predictions). Not execution or tracker changes.',
+      'Audit a draft literally: viaChecks (run of check IDs and rows mapping them to criteria) or joint (criterion IDs, [] if none), optionally ambiguousJoint. Proposal: scenario (target, inputs, observations with source or null if unconfirmed) and jointChecks (observes lists all required observation IDs, method and contrasting predictions). Returns planned coverage and evidence needed. Execution stays unknown without a separate report.',
     approval: 'read',
     loadMode: 'essential',
     parameters: sliceParameters,
