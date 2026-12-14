@@ -80,8 +80,13 @@ another heavy launch.
 on completion. It includes a command label (not arguments), repository, wrapper PID,
 `kind`, `ended_at` (Unix seconds), `wait_ms`, `run_ms` and `exit_code` (negative
 for signals). Cancelled waiters have zero run time. Execution ends when the
-foreground command exits, even if a descendant retains the lock. The journal
-lasts for the runtime directory's lifetime; an uncatchable kill leaves no record.
+foreground command exits, even if a descendant retains the lock. An uncatchable
+kill leaves no record.
+
+Before a new line would take the journal over 5 MB (5,000,000 bytes), the
+wrapper moves it to `omp-heavy.jsonl.1`, replacing the previous archive.
+The new line starts a fresh journal. Both files live in the runtime directory;
+no timer or separate cleanup command is needed.
 
 ### Local authoring (link)
 

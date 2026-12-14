@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.21.34 (unreleased)
+
+- `omp-heavy` rotates the local timing journal at 5 MB and keeps the previous file as `omp-heavy.jsonl.1`.
+
 ## 0.21.33 (unreleased)
 
 - `omp-heavy` admits heavy commands in order using available memory and CPU and memory pressure, not per-command thresholds. Targeted tests and light checks skip the queue. `omp-heavy status` shows the queue and admission reason; the local timing log separates waiting from execution.

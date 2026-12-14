@@ -19,6 +19,7 @@ QUEUE_NAME = 'omp-heavy.queue'
 PENDING_NAME = 'omp-heavy.registering'
 TICKET_PREFIX = 'omp-heavy.ticket.'
 LOG_NAME = 'omp-heavy.jsonl'
+LOG_MAX_BYTES = 5_000_000
 POLL_SECONDS = 0.5
 RAMP_SECONDS = 10
 # Additional command: minimum CPUs, minimum available GiB, maximum CPU PSI (exclusive).
@@ -229,17 +230,34 @@ def show_job(state, job, now, key, reason=''):
     print(f"{state} pid={job.get('pid', '?')} {elapsed} {job.get('repo', '?')} | {job.get('command', '?')} {reason}".rstrip())
 
 
+def append_timing(runtime, line):
+    path = runtime / LOG_NAME
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+    # The journal changes inode on rotation. Lock a stable file before opening it.
+    guard = open_lock(runtime / (LOG_NAME + '.lock'))
+    try:
+        fcntl.flock(guard, fcntl.LOCK_EX)
+        fd = open_lock(path, flags)
+        try:
+            if os.fstat(fd).st_size + len(line) > LOG_MAX_BYTES:
+                path.rename(runtime / (LOG_NAME + '.1'))
+                previous = fd
+                fd = open_lock(path, flags)
+                os.close(previous)
+            os.write(fd, line)
+        finally:
+            os.close(fd)
+    finally:
+        os.close(guard)
+
+
 def record(runtime, job, code, finished):
     started = job.get('started', finished)
     event = {key: job[key] for key in ('pid', 'repo', 'command', 'kind')}
     event.update(ended_at=time.time(), wait_ms=round((started - job['queued']) * 1000),
                  run_ms=round((finished - started) * 1000), exit_code=code)
     try:
-        fd = open_lock(runtime / LOG_NAME, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
-        try:
-            os.write(fd, encode(event))
-        finally:
-            os.close(fd)
+        append_timing(runtime, encode(event))
     except OSError as error:
         # A logging failure must never turn a successful push into a retry.
         print(f'omp-heavy: cannot log timings: {error}', file=sys.stderr)
