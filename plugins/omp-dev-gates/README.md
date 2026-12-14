@@ -110,7 +110,7 @@ A method can only rely on what the shared run makes visible. Each `observes` ID 
 
 `checks` reports `planned` or `incomplete` for each check ID. If the date range and exclusion reason share a selection criterion, the range is still planned without the trace. The criterion remains in `missingJoint` until both checks are planned.
 
-For a complete draft or revision, `design-loop` adds a `report` to the proposed case. It supplies a short reference, responsibilities, exclusions and decisions. For a roadmap it also supplies the epic map and each slice's outcome. The same form works for a single outcome or an open decision without a roadmap. Only a proposed case can produce this report; an audit of an earlier draft cannot. For proposals and handoffs, put separately supplied records in `suppliedRecords` or use `[]` if there are none. Neither report accepts a second summary of what ran.
+For a complete draft or revision, `design-loop` adds a `report` to the proposed case. It supplies a short reference, responsibilities, exclusions and decisions. Each slice carries its intended `outcome`, even a single `S1` with an open decision. A roadmap also includes the epic map. Only a proposed case can produce this report; an audit of an earlier draft cannot. For proposals and handoffs, put separately supplied records in `suppliedRecords` or use `[]` if there are none. Neither report accepts a second summary of what ran.
 
 ### Carry the plan into another session
 

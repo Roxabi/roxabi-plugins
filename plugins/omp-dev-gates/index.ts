@@ -104,7 +104,7 @@ export default function devGates(pi: ExtensionAPI) {
     name: 'inspect_slices',
     label: 'Inspect active epic slices',
     description:
-      'For a design-loop plan, decision or revision, send scenario, jointChecks and report together for direct delivery as the next final answer. For roadmaps include report.epics and each slice outcome. Separate output checks from reasons. Give each property a unique check ID, its own observations and contrasting predictions. Omit report for data only. To audit a declaration use viaChecks (run and rows) or joint, optionally ambiguousJoint, instead of a proposal.',
+      'For a design-loop plan, decision or revision, send scenario, jointChecks and report together for direct delivery as the next final answer. Include an outcome on every slice, even a single S1. For roadmaps add report.epics. Separate output checks from reasons. Give each property a unique check ID, its own observations and contrasting predictions. Omit report for data only. To audit a declaration use viaChecks (run and rows) or joint, optionally ambiguousJoint, instead of a proposal.',
     approval: 'read',
     loadMode: 'essential',
     parameters: sliceParameters,

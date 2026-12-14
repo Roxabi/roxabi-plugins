@@ -91,11 +91,16 @@ it('delivers the checked single outcome instead of a contradictory completion on
       { message: { stopReason, content } },
       { sessionManager: { getLeafEntry: () => ({ type: 'message', message: last }) } },
     )
-  expect(
-    reply(leaf)
-      ?.content.map((part) => part.text)
-      .join(''),
-  ).toBe(details.proposal)
+  const delivered = reply(leaf)
+    ?.content.map((part) => part.text)
+    .join('')
+  expect(delivered).toBe(details.proposal)
+  expect(delivered).toContain('S1')
+  expect(delivered).toContain('A staging CSV with a daily measure')
+  await expect(tools.inspect_slices.execute('empty', { ...plan, slices: [] })).rejects.toThrow(/slice/)
+  await expect(
+    tools.inspect_slices.execute('missing', { ...plan, slices: [{ ...plan.slices[0], outcome: undefined }] }),
+  ).rejects.toThrow(/outcome.*S1/)
   await expect(
     tools.inspect_slices.execute('declaration', {
       criteria: plan.criteria,
@@ -129,6 +134,7 @@ it('retains the criterion and an explicit older-build skip when the daily measur
 
   const revised = await tools.inspect_slices.execute('revision', {
     ...plan,
+    slices: [{ ...plan.slices[0], outcome: 'A staging CSV with the daily sum on its last row' }],
     jointChecks: [
       {
         ...plan.jointChecks[0],
@@ -148,6 +154,9 @@ it('retains the criterion and an explicit older-build skip when the daily measur
   const details = revised.details as { proposal: string }
   expect(revised.content[0].text).toBe(details.proposal)
   expect(details.proposal).toContain('daily-measure')
+  expect(details.proposal).toContain('S1')
+  expect(details.proposal).toContain('A staging CSV with the daily sum on its last row')
+  expect(details.proposal).not.toContain('A staging CSV with a daily measure')
   expect(details.proposal).toContain('Use the sum for the daily measure')
   expect(details.proposal).toContain('32 cents')
   expect(details.proposal.replace(/^ {4}/gm, '')).toContain(record)
@@ -233,6 +242,7 @@ it('delivers a decision note without turning conditional predictions into observ
   })
   const details = result.details as { proposal: string }
   expect(result.content[0].text).toBe(details.proposal)
+  expect(details.proposal).toContain('A staging CSV with a daily measure')
   expect(details.proposal).toContain('neither has been chosen')
   expect(details.proposal).toContain('"execution":"unknown"')
   expect(

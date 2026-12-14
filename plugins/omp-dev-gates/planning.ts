@@ -38,7 +38,7 @@ function decisions(lines: string[], choices: string[]) {
   for (const choice of choices) lines.push(`- ${choice}`)
 }
 
-function roadmap(lines: string[], epics: NonNullable<PlanReport['epics']>, slices: Slice[], plan: Proposal) {
+function roadmap(lines: string[], epics: NonNullable<PlanReport['epics']>, plan: Proposal) {
   const active = epics[0]
   for (const epic of epics) {
     lines.push(
@@ -52,17 +52,18 @@ function roadmap(lines: string[], epics: NonNullable<PlanReport['epics']>, slice
     `### Proposed children of ${active.id}`,
     `No sibling prerequisite: ${plan.initial.join(', ') || 'none'}`,
   )
-  for (const slice of slices) {
-    if (!slice.outcome) throw new Error(`Provide an outcome for roadmap slice ${slice.id}.`)
-    const blocked = slice.blockedBy.length ? ` · blocked by ${slice.blockedBy.join(', ')}` : ''
-    lines.push(`- **${slice.id}**${blocked} · ${slice.covers.join(', ')} · ${slice.outcome}`)
-  }
-  lines.push('Native graph unknown. These are proposed links only.')
 }
 
 export function renderProposal(plan: Proposal, report: PlanReport, slices: Slice[], rows: JointChecks) {
+  if (!slices.length) throw new Error('Provide at least one slice with its proposed outcome.')
   const lines = [`## Draft ${report.reference}`, '']
-  if (report.epics) roadmap(lines, report.epics, slices, plan)
+  if (report.epics) roadmap(lines, report.epics, plan)
+  for (const slice of slices) {
+    if (!slice.outcome) throw new Error(`Provide an outcome for slice ${slice.id}.`)
+    const blocked = slice.blockedBy.length ? ` · blocked by ${slice.blockedBy.join(', ')}` : ''
+    lines.push(`- **${slice.id}**${blocked} · ${slice.covers.join(', ')} · ${slice.outcome}`)
+  }
+  if (report.epics) lines.push('Native graph unknown. These are proposed links only.')
   lines.push(`**Proposed responsibilities:** ${report.responsibilities}`, `**Exclusions:** ${report.exclusions}`)
   decisions(lines, report.decisions)
   for (const risk of report.risks ?? []) lines.push(`- Risk: ${risk}`)
