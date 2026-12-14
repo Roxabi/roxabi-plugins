@@ -468,7 +468,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       relay.close()
       // Separate repositories, not worktrees sharing a journal, can have the same PR number.
       for (const mode of ['form','tui']) {
-        for (const surface of ['arbitrate','inbox']) {
+        for (const surface of ['arbitrate','inbox','present']) {
           process.env.OMP_REVIEW_LOOP_DIR=${JSON.stringify(dir)}+'/collision-'+mode+'-'+surface
           const one=session(cwd)
           const two=session(independent)
@@ -477,13 +477,16 @@ it('holds owner and child edits until the pinned review is decided, including af
             await owner.call({...block,review,sha:pin})
             return owner.call({...revised,review})
           }
-          const firstPending=await submit(one,sha)
           await submit(two,independentSha)
+          const firstPending=await submit(one,sha)
           const targetIndex=surface==='inbox' ? list().findIndex(item=>item.tree===realpathSync(cwd)) : 0
           assert.ok(targetIndex>=0)
-          const open=()=>surface==='arbitrate'
-            ? one.call({kind:'arbitrate',review:firstPending.review})
-            : one.command('inbox')
+          const exactRequest={kind:'present',tree:realpathSync(cwd),pr:31,sha,review:firstPending.review,decisionId:firstPending.decisionId}
+          const open=()=>{
+            if(surface==='present') return one.call(exactRequest)
+            if(surface==='arbitrate') return one.call({kind:'arbitrate',review:firstPending.review})
+            return one.command('inbox')
+          }
           if (mode==='tui') {
             one.ctx.mode='tui'
             one.ctx.ui.formDialog=async()=>assert.fail('not a feedback request')
@@ -494,6 +497,7 @@ it('holds owner and child edits until the pinned review is decided, including af
               return {data:{action:'confirm',action0:'confirm',action1:'confirm'}}
             }
           }
+          if(surface==='present') await assert.rejects(one.call({...exactRequest,sha:independentSha}),/no longer pending/)
           await open()
           assert.equal((await one.call({kind:'status'})).phase,'operator')
           assert.equal((await two.call({kind:'status'})).phase,'operator')
@@ -501,7 +505,7 @@ it('holds owner and child edits until the pinned review is decided, including af
           assert.match(one.notices.at(-1).message,/Plusieurs.*#31/)
 
           if (mode==='tui') {
-            const clicks=surface==='arbitrate' ? ['details','confirm'] :
+            const clicks=surface!=='inbox' ? ['details','confirm'] :
               targetIndex===0 ? ['details','confirm','pending'] : ['pending','details','confirm']
             one.ctx.ui.custom=async()=>clicks.shift()
           } else {
