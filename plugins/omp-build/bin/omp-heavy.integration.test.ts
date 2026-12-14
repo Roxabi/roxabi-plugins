@@ -1,6 +1,8 @@
-import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import {
+  accessSync,
+  chmodSync,
   closeSync,
   constants,
   mkdirSync,
@@ -16,93 +18,19 @@ import {
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { expect, it } from 'vitest'
+import {
+  cancel,
+  holdSlot,
+  oneSlot,
+  type Running,
+  settle,
+  start,
+  twoSlots,
+  waiting,
+  wrapper,
+} from './omp-heavy-test-fixture'
 
-const wrapper = resolve(import.meta.dirname, 'omp-heavy')
-const waiting = 'omp-heavy: waiting for a validation slot\n'
 const invalidRuntime = 'omp-heavy: XDG_RUNTIME_DIR must be an absolute existing directory owned by the current user\n'
-const invalidThreshold =
-  'omp-heavy: OMP_HEAVY_SECOND_SLOT_MIN_AVAILABLE_GIB must be a non-negative number of GiB or inf\n'
-// The second slot opens whatever the memory level (0) or never (inf).
-const twoSlots = { OMP_HEAVY_SECOND_SLOT_MIN_AVAILABLE_GIB: '0' }
-const oneSlot = { OMP_HEAVY_SECOND_SLOT_MIN_AVAILABLE_GIB: 'inf' }
-// Prints the name of the inherited slot file, then holds it until stdin delivers data.
-const holdSlot = (code: number) =>
-  "const slot = require('node:fs').readlinkSync('/proc/self/fd/' + process.env.OMP_HEAVY_LOCK_FD).split('/').pop(); " +
-  `process.stdout.write('ready ' + slot + '\\n'); process.stdin.once('data', () => process.exit(${code}))`
-
-type Running = {
-  child: ChildProcessWithoutNullStreams
-  stdout: string
-  stderr: string
-  closed: Promise<{ code: number | null; signal: NodeJS.Signals | null }>
-  waitFor: (stream: 'stdout' | 'stderr', text: string) => Promise<void>
-}
-
-function start(cwd: string, runtime: string, args: string[], env: Record<string, string>, command = wrapper): Running {
-  const child = spawn(command, args, {
-    cwd,
-    env: { ...process.env, XDG_RUNTIME_DIR: runtime, OMP_HEAVY_TEST_VALUE: 'inherited value', ...env },
-    detached: true,
-    stdio: 'pipe',
-  })
-  const completion = Promise.withResolvers<{ code: number | null; signal: NodeJS.Signals | null }>()
-  child.once('error', completion.reject)
-  child.once('close', (code, signal) => completion.resolve({ code, signal }))
-  const running: Running = {
-    child,
-    stdout: '',
-    stderr: '',
-    closed: completion.promise,
-    waitFor: (stream, text) => {
-      if (running[stream].includes(text)) return Promise.resolve()
-      const result = Promise.withResolvers<void>()
-      const source = child[stream]
-      // Real-process watchdog: fake timers cannot bound a child that fails to signal.
-      const timer = setTimeout(() => finish(new Error(`Timed out waiting for ${text}`)), 5000)
-      const onData = () => {
-        if (running[stream].includes(text)) finish()
-      }
-      const onClose = () => finish(new Error(`Process closed before ${text}: ${running.stderr}`))
-      function finish(error?: Error) {
-        clearTimeout(timer)
-        source.off('data', onData)
-        child.off('close', onClose)
-        if (error) result.reject(error)
-        else result.resolve()
-      }
-      source.on('data', onData)
-      child.once('close', onClose)
-      return result.promise
-    },
-  }
-  child.stdout.on('data', (chunk) => {
-    running.stdout += chunk.toString()
-  })
-  child.stderr.on('data', (chunk) => {
-    running.stderr += chunk.toString()
-  })
-  return running
-}
-
-async function cancel({ child, closed }: Running) {
-  if (child.pid === undefined) throw new Error('waiting command has no process ID')
-  process.kill(child.pid, 'SIGTERM')
-  return (await closed).signal
-}
-
-async function settle(children: Running[], root: string) {
-  for (const { child } of children) {
-    if (child.exitCode === null && child.signalCode === null && child.pid) {
-      try {
-        process.kill(-child.pid, 'SIGKILL')
-      } catch {
-        /* already exited */
-      }
-    }
-  }
-  await Promise.allSettled(children.map(({ closed }) => closed))
-  rmSync(root, { recursive: true, force: true })
-}
 
 it.skipIf(process.platform !== 'linux')(
   'runs a second command beside the first and queues a cancellable third until a slot frees',
@@ -298,36 +226,34 @@ it.skipIf(process.platform !== 'linux')(
 )
 
 it.skipIf(process.platform !== 'linux')(
-  'opens the second slot only while MemAvailable reaches a finite threshold in GiB',
+  'keeps the inherited lock through Git and its external command',
   async () => {
-    const meminfo = /^MemAvailable:\s+(\d+) kB$/m.exec(readFileSync('/proc/meminfo', 'utf8'))
-    if (!meminfo) throw new Error('/proc/meminfo has no MemAvailable line')
-    const availableGiB = Number(meminfo[1]) / 1024 ** 2
-    const root = mkdtempSync(join(tmpdir(), 'omp-heavy-threshold-'))
+    const root = mkdtempSync(join(tmpdir(), 'omp-heavy-git-'))
+    const bin = join(root, 'bin')
+    mkdirSync(bin)
+    const gitCommand = join(bin, 'git-hold')
+    writeFileSync(
+      gitCommand,
+      '#!/bin/sh\nreadlink "/proc/self/fd/$OMP_HEAVY_LOCK_FD"\nprintf "git-ready\\n"\nread -r line\n',
+    )
+    chmodSync(gitCommand, 0o755)
     const children: Running[] = []
     try {
-      const holder = start(root, root, [process.execPath, '-e', holdSlot(23)], oneSlot)
+      const holder = start(root, root, ['git', 'hold'], {
+        ...oneSlot,
+        env: { PATH: `${bin}:${process.env.PATH}` },
+      })
       children.push(holder)
-      await holder.waitFor('stdout', 'ready omp-heavy.lock\n')
-
-      const above = start(root, root, [process.execPath, '-e', "process.stdout.write('unexpected start\\n')"], {
-        OMP_HEAVY_SECOND_SLOT_MIN_AVAILABLE_GIB: String(availableGiB * 2),
-      })
-      children.push(above)
-      await above.waitFor('stderr', waiting)
-      expect(await cancel(above)).toBe('SIGTERM')
-      expect(above.stdout).toBe('')
-
-      const below = start(root, root, [process.execPath, '-e', holdSlot(29)], {
-        OMP_HEAVY_SECOND_SLOT_MIN_AVAILABLE_GIB: String(availableGiB / 2),
-      })
-      children.push(below)
-      await below.waitFor('stdout', 'ready omp-heavy.lock.1\n')
-      expect(below.stderr).toBe('')
-      below.child.stdin.end('release\n')
+      await holder.waitFor('stdout', 'git-ready\n')
+      expect(holder.stdout).toContain(join(root, 'omp-heavy.lock'))
+      const waiter = start(root, root, [process.execPath, '-e', "process.stdout.write('started\\n')"], oneSlot)
+      children.push(waiter)
+      await waiter.waitFor('stderr', waiting)
+      expect(waiter.stdout).toBe('')
       holder.child.stdin.end('release\n')
-      expect((await below.closed).code).toBe(29)
-      expect((await holder.closed).code).toBe(23)
+      expect((await holder.closed).code).toBe(0)
+      expect((await waiter.closed).code).toBe(0)
+      expect(waiter.stdout).toBe('started\n')
     } finally {
       await settle(children, root)
     }
@@ -387,7 +313,7 @@ it.skipIf(process.platform !== 'linux')(
 )
 
 it.skipIf(process.platform !== 'linux')(
-  'refuses missing commands, invalid runtime directories and invalid thresholds without starting the command',
+  'refuses missing commands and invalid runtime directories without starting the command',
   () => {
     const root = mkdtempSync(join(tmpdir(), 'omp-heavy-invalid-'))
     try {
@@ -408,13 +334,6 @@ it.skipIf(process.platform !== 'linux')(
       })
       expect(noCommand.status).toBe(2)
       expect(noCommand.stderr).toBe('omp-heavy: usage: omp-heavy <command> [args...]\n')
-      for (const threshold of ['-1', 'nan', 'twelve']) {
-        const env = { ...process.env, XDG_RUNTIME_DIR: root, OMP_HEAVY_SECOND_SLOT_MIN_AVAILABLE_GIB: threshold }
-        const result = spawnSync(wrapper, command, { env, encoding: 'utf8', timeout: 5000 })
-        expect(result.status).toBe(2)
-        expect(result.stderr).toBe(invalidThreshold)
-        expect(result.stdout).toBe('')
-      }
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
@@ -424,6 +343,7 @@ it.skipIf(process.platform !== 'linux')(
 it.skipIf(process.platform !== 'linux')('exports the inherited lock descriptor and refuses a symlink lock', () => {
   const root = mkdtempSync(join(tmpdir(), 'omp-heavy-fd-'))
   try {
+    accessSync(wrapper, constants.X_OK)
     const env = { ...process.env, XDG_RUNTIME_DIR: root }
     const script = [
       'import fcntl, os',

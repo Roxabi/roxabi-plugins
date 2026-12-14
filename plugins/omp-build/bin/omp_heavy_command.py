@@ -1,0 +1,151 @@
+"""Classify a validation, supervise the foreground command and preserve its exit status."""
+
+import errno
+import json
+import os
+import re
+import signal
+import sys
+import time
+from pathlib import Path
+
+CANCEL_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
+
+
+def describe(args):
+    """Return a safe display label and whether the entire invocation is known to be light."""
+    exe = os.path.basename(args[0])
+    label = exe
+    tail = args[1:]
+    if exe == 'git' and 'push' in tail:
+        return 'git push', False
+    if exe == 'bun' and os.environ.get('OMP_BUILD_HEAVY_PUSH') == '1':
+        return 'feature push', False
+    if exe in ('bash', 'sh') and tail in (['scripts/product/validate.sh'], ['./scripts/product/validate.sh']):
+        return 'product validation', True
+    if not tail and args[0] in ('scripts/product/validate.sh', './scripts/product/validate.sh'):
+        return 'product validation', True
+    if exe in ('bun', 'npm', 'pnpm', 'yarn', 'bunx', 'npx'):
+        if tail[:1] in (['run'], ['exec']):
+            tail = tail[1:]
+        if tail in (['lint'], ['typecheck']):
+            return f'{exe} {tail[0]}', True
+        if tail[:1] in (['test'], ['vitest'], ['jest']):
+            label = f'{exe} {tail[0]}'
+            exe, tail = tail[0], tail[1:]
+        else:
+            for task in ('validate:full', 'production-read:replay', 'test:coverage', 'test:e2e', 'coverage'):
+                if tail[:1] == [task]:
+                    return f'{exe} {task}', False
+            return exe, False
+    if exe in ('test', 'vitest', 'jest', 'pytest'):
+        if tail[:1] == ['run']:
+            tail = tail[1:]
+        if tail[:1] == ['--']:
+            tail = tail[1:]
+        # Unrecognised options, globs, directories and full suites stay in the queue.
+        targeted = bool(tail) and all(
+            not item.startswith('-') and not any(c in item for c in '*?[]{}')
+            and re.search(r'(?:\.(?:test|spec)\.[cm]?[jt]sx?|(?:^|/)test_[^/]+\.py|_test\.py)$', item)
+            for item in tail
+        )
+        return label, targeted
+    return exe, False
+
+
+def repository():
+    cwd = Path.cwd()
+    for directory in (cwd, *cwd.parents):
+        marker = directory / '.git'
+        if marker.is_dir():
+            return directory.name
+        if marker.is_file():
+            # A linked worktree's directory usually names the branch, not the repository.
+            with marker.open(errors='replace') as source:
+                gitdir = Path(source.readline(4096).strip().removeprefix('gitdir: '))
+            if gitdir.parent.name == 'worktrees' and gitdir.parent.parent.name == '.git':
+                return f'{gitdir.parent.parent.parent.name}:{directory.name}'
+            return directory.name
+    return cwd.name or '/'
+
+
+def display_label(text):
+    return ''.join(c if c.isprintable() else '?' for c in text[:128])
+
+
+def launch(args, slot, job, mask):
+    # Execute in the process advertised by status. execvp preserves the caller's
+    # inheritable descriptors as well as the slot passed through to Git hooks.
+    try:
+        for sig in CANCEL_SIGNALS:
+            signal.signal(sig, signal.SIG_DFL)
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+        if slot is not None:
+            os.set_inheritable(slot, True)
+            os.environ['OMP_HEAVY_LOCK_FD'] = str(slot)
+            job['pid'] = os.getpid()
+            job['started'] = time.monotonic()
+            os.pwrite(slot, json.dumps(job).encode(), 0)
+        os.execvp(args[0], args)
+    except OSError as error:
+        print(f'omp-heavy: {error}', file=sys.stderr, flush=True)
+        os._exit(127 if error.errno == errno.ENOENT else 126)
+
+
+def run(args, slot, job):
+    def forward(signum, frame):
+        if child:
+            try:
+                os.kill(child, signum)
+            except ProcessLookupError:
+                pass  # The foreground process has already exited.
+
+    # A cancellation during fork must reach the command, not the waiter's handler.
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, CANCEL_SIGNALS)
+    child = os.fork()
+    if child == 0:
+        launch(args, slot, job, mask)
+    for sig in CANCEL_SIGNALS:
+        signal.signal(sig, forward)
+    signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+    _, status = os.waitpid(child, 0)
+    child = 0
+    return os.waitstatus_to_exitcode(status)
+
+
+class Cancelled(Exception):
+    pass
+
+
+def cancel(signum, frame):
+    raise Cancelled(signum)
+
+
+def execute(args, runtime, acquire, record):
+    os.environ.pop('OMP_HEAVY_SECOND_SLOT_MIN_AVAILABLE_GIB', None)
+    label, light = describe(args)
+    job = dict(pid=os.getpid(), repo=display_label(repository()), command=display_label(label),
+               kind='light' if light else 'heavy', queued=time.monotonic())
+    slot = None
+    try:
+        if light:
+            job['started'] = job['queued']
+        else:
+            for sig in CANCEL_SIGNALS:
+                signal.signal(sig, cancel)
+            slot = acquire(runtime, job)
+        code = run(args, slot, job)
+    except Cancelled as error:
+        code = -error.args[0]
+    finished = time.monotonic()
+    if slot is not None:
+        # A surviving descendant may still hold this slot. Never advertise the
+        # finished command's PID as a cancellation target.
+        os.ftruncate(slot, 0)
+        os.close(slot)
+    record(runtime, job, code, finished)
+    if code < 0:
+        if -code not in (signal.SIGKILL, signal.SIGSTOP):
+            signal.signal(-code, signal.SIG_DFL)
+        os.kill(os.getpid(), -code)
+    return code

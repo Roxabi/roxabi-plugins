@@ -32,7 +32,7 @@ GitHub drafts require semantic confidentiality review; existing-tool scanning is
 
 `issue-triage` is in both host catalogs. `omp-build`, `omp-dev-gates` and `omp-review-loop` appear only in the [OMP catalog](.omp-plugin/marketplace.json).
 
-OMP workstations can opt in to [shared local validation slots](plugins/omp-build/README.md#local-validation-slots-linux) for `/feature` pushes and manual commands.
+OMP workstations can opt in to [adaptive local validation slots](plugins/omp-build/README.md#local-validation-slots-linux) for `/feature` pushes and manual commands. Run `omp-heavy status` to see what is running or waiting and why.
 
 Covered delivery discovery searches relevant mandate branches across all PR states; canonical bindings remain the association authority. New-policy bindings require the mandate's branch and base to match the PR. The first uncovered legacy succession retains two exhaustive observations; incomplete historical coverage refuses rather than silently scanning or assuming absence. See the [discovery contract](plugins/omp-build/README.md#storage-and-recovery).
 

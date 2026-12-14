@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.21.33 (unreleased)
+
+- `omp-heavy` admits heavy commands in order using available memory and CPU and memory pressure, not per-command thresholds. Targeted tests and light checks skip the queue. `omp-heavy status` shows the queue and admission reason; the local timing log separates waiting from execution.
+
 ## 0.21.32 (unreleased)
 
 - `omp-heavy` offers two local validation slots. A second command runs beside the first only while at least 12 GiB of memory is available (`OMP_HEAVY_SECOND_SLOT_MIN_AVAILABLE_GIB`, `inf` for a single slot); waiting commands start in the order they began waiting (#1095).
