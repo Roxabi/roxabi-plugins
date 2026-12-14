@@ -34,6 +34,18 @@ function checkCandidates(source: Observation, classified: Set<string>, gaps: Set
   check('mentions', source.mentionsComplete, source.mentionedIssues)
 }
 
+// Either side can prove membership. Absence needs both sides, since the
+// unlisted issue could already belong to this epic or to a different one.
+function membership(root: Observation, issue: Observation, listed: boolean) {
+  if (!issue.parentKnown) return listed ? 'member' : 'unverified'
+  if (issue.parent) {
+    if (issue.parent.url.toLowerCase() !== root.issue.url.toLowerCase()) return 'conflicting'
+    return listed || !root.childrenComplete ? 'member' : 'conflicting'
+  }
+  if (listed) return 'conflicting'
+  return root.childrenComplete ? 'attach' : 'unverified'
+}
+
 export async function inspectDelta(plan: Comparison, cwd: string, signal?: AbortSignal) {
   const { epic, slices, other = [], unresolved = [] } = plan
   const byId = new Map<string, Slice>()
@@ -68,8 +80,8 @@ export async function inspectDelta(plan: Comparison, cwd: string, signal?: Abort
 
   const changes: Change[] = []
   const root = verified.get(epic)
-  // Existing dependency endpoints need identity, not proof of a missing parent
-  // link. Only a positive membership conflict invalidates the proposed grouping.
+  // Only siblings in the resulting plan can be linked. A null endpoint is
+  // created by this plan, so it has no existing dependencies to compare.
   const endpoints = new Map<string, Observation | null>()
   if (root) {
     const parent = root.issue.url
@@ -79,19 +91,13 @@ export async function inspectDelta(plan: Comparison, cwd: string, signal?: Abort
       const issue = verified.get(match)
       if (!issue) continue
       const url = issue.issue.url
-      const listed = children.has(url.toLowerCase())
-      const belongs = issue.parent?.url?.toLowerCase() === parent.toLowerCase()
-      const membershipKnown = listed || root.childrenComplete
-      if (issue.parentKnown && ((membershipKnown && listed !== belongs) || (issue.parent && !belongs))) {
-        gaps.add(`${url}: conflicting parent link to ${parent}`)
+      const relation = membership(root, issue, children.has(url.toLowerCase()))
+      if (relation === 'unverified' || relation === 'conflicting') {
+        gaps.add(`${url}: ${relation} parent link to ${parent}`)
         continue
       }
+      if (relation === 'attach') changes.push({ kind: 'attach', id, parent })
       endpoints.set(id, issue)
-      if (!issue.parentKnown || !membershipKnown) {
-        gaps.add(`${url}: unverified parent link to ${parent}`)
-      } else if (!listed) {
-        changes.push({ kind: 'attach', id, parent })
-      }
     }
   }
 

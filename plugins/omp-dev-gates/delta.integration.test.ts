@@ -47,10 +47,10 @@ const parent = related(epic).url
 type Relations = {
   body?: string
   children?: number[]
-  attached?: boolean
+  attached?: boolean | 'elsewhere'
   incoming?: number[]
   outgoing?: number[]
-  hidden?: 'incoming' | 'outgoing' | 'children'
+  hidden?: 'incoming' | 'outgoing' | 'children' | 'parent'
 }
 function publish(n: number, { body, children = [], attached, incoming = [], outgoing = [], hidden }: Relations = {}) {
   const { repository } = inspectionFixture().data
@@ -67,7 +67,7 @@ function publish(n: number, { body, children = [], attached, incoming = [], outg
     ...related(n),
     number: n,
     body: body ?? `Result ${n}`,
-    parent: attached ? related(epic) : null,
+    parent: attached ? related(attached === 'elsewhere' ? 47 : epic) : null,
     subIssues,
     subIssuesSummary: { total: subIssues.totalCount },
     blockedBy,
@@ -79,7 +79,12 @@ function publish(n: number, { body, children = [], attached, incoming = [], outg
       totalBlocking: blocking.totalCount,
     },
   }
-  writeFileSync(join(cwd, `number=${n}.json`), JSON.stringify({ data: { repository: { ...repository, issue } } }))
+  const errors =
+    hidden === 'parent' ? [{ message: 'Cannot read parent', path: ['repository', 'issue', 'parent'] }] : undefined
+  writeFileSync(
+    join(cwd, `number=${n}.json`),
+    JSON.stringify({ data: { repository: { ...repository, issue } }, errors }),
+  )
 }
 
 type Tool = {
@@ -216,6 +221,62 @@ it('repairs a proven dependency even when a partial child page omits one matched
   expect(await compare(root, dates, await observe(prior), undefined, sum)).toMatchObject({
     changes: [],
     gaps: expect.arrayContaining([expect.stringContaining('incomplete dependents')]),
+  })
+})
+
+it('never links an unlisted issue until it can join the epic', async () => {
+  publish(epic, { children: [filter, total] })
+  publish(filter, { attached: true, outgoing: [total] })
+  publish(total, { attached: true, incoming: [filter] })
+  const root = await observe(epic)
+  const dates = await observe(filter)
+  const sum = await observe(total)
+  const proposal = async () => compare(root, dates, await observe(prior), undefined, sum)
+
+  publish(prior, { hidden: 'parent' })
+  expect(await proposal()).toEqual({
+    changes: [],
+    gaps: [expect.stringContaining(`${related(prior).url}: unverified parent link`)],
+    withheld: [],
+  })
+  for (const attached of ['elsewhere', true] as const) {
+    // Another epic, or the claimed parent contradicting its complete list.
+    publish(prior, { attached })
+    expect(await proposal()).toEqual({
+      changes: [],
+      gaps: [expect.stringContaining(`${related(prior).url}: conflicting parent link`)],
+      withheld: [],
+    })
+  }
+  publish(prior)
+  expect(await proposal()).toEqual({
+    changes: [
+      { kind: 'attach', id: 'amounts', parent },
+      { kind: 'block', id: 'total', blockedBy: 'amounts' },
+    ],
+    withheld: [],
+    gaps: [],
+  })
+})
+
+it('accepts positive membership from the epic unless the child contradicts it', async () => {
+  publish(epic, { children: [filter, prior, total] })
+  publish(filter, { attached: true, outgoing: [total] })
+  publish(total, { attached: true, incoming: [filter] })
+  const root = await observe(epic)
+  const dates = await observe(filter)
+  const sum = await observe(total)
+  publish(prior, { hidden: 'parent' })
+  expect(await compare(root, dates, await observe(prior), undefined, sum)).toEqual({
+    changes: [{ kind: 'block', id: 'total', blockedBy: 'amounts' }],
+    withheld: [],
+    gaps: [],
+  })
+  publish(prior)
+  expect(await compare(root, dates, await observe(prior), undefined, sum)).toEqual({
+    changes: [],
+    withheld: [],
+    gaps: [expect.stringContaining(`${related(prior).url}: conflicting parent link`)],
   })
 })
 
