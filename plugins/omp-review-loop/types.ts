@@ -74,7 +74,7 @@ export function changesMandate(d: StoredDecision): boolean {
 export type ReviewEvent =
   | ({ kind: 'begin' } & Candidate)
   | { kind: 'verdict'; review: number; verdict: 'approve' | 'block'; findings: Finding[] }
-  | { kind: 'compared'; review: number; matches: Match[] }
+  | { kind: 'compared'; review: number; matches: Match[]; additionalWitnesses?: Match[] }
   | { kind: 'decision'; review: number; decision: StoredDecision }
   | { kind: 'withdraw'; review: number; decisionId: number }
   | { kind: 'operator'; review: number; action: 'confirm' | 'keep' | 'stop'; feedback?: string }

@@ -293,6 +293,61 @@ describe('review loop', () => {
     })
   })
 
+  it('rejects a failed predecessor plan when the displayed witness is an unrelated parallel review', async () => {
+    const journal = new MemoryJournal()
+    const source = new ReviewLoop(journal, 'tree-a')
+    const sibling = new ReviewLoop(journal, 'tree-b')
+    const original = await begin(source, candidate(1, 'a', 'S'))
+    const parallel = await begin(sibling, candidate(2, 'b', 'S'))
+    await block(sibling, parallel, 'b', [first])
+    expect(await block(source, original, 'a', [first])).toMatchObject({
+      phase: 'diagnosis',
+      matches: [{ review: parallel }],
+    })
+    expect(await source.run({ kind: 'decision', review: original, decision: design }, realCompare)).toMatchObject({
+      phase: 'correction',
+    })
+
+    const replacement = await begin(source, { ...candidate(3, 'c', 'S'), from: 1 })
+    expect(await block(source, replacement, 'c', [first])).toMatchObject({
+      phase: 'diagnosis',
+      matches: [{ review: parallel }],
+    })
+    const resumed = new ReviewLoop(journal, 'tree-a')
+    const before = journal.read()
+    await expect(
+      resumed.run({ kind: 'decision', review: replacement, decision: design }, realCompare),
+    ).rejects.toThrow()
+    expect(resumed.gate()).toMatchObject({ review: replacement, phase: 'diagnosis' })
+    expect(journal.read()).toEqual(before)
+  })
+
+  it('allows the predecessor plan on an unchanged SHA despite a sibling witness', async () => {
+    const journal = new MemoryJournal()
+    const source = new ReviewLoop(journal, 'tree-a')
+    const sibling = new ReviewLoop(journal, 'tree-b')
+    const original = await begin(source, candidate(1, 'a', 'S'))
+    await block(source, original, 'a', [first])
+    expect(await source.run({ kind: 'decision', review: original, decision: design }, realCompare)).toMatchObject({
+      phase: 'correction',
+    })
+
+    const parallel = await begin(sibling, candidate(2, 'b', 'S'))
+    expect(await block(sibling, parallel, 'b', [first])).toMatchObject({
+      phase: 'diagnosis',
+      matches: [{ review: original }],
+    })
+    const split = await begin(source, { ...candidate(3, 'a', 'S'), from: 1 })
+    expect(await block(source, split, 'a', [first])).toMatchObject({
+      phase: 'diagnosis',
+      matches: [{ review: parallel }],
+    })
+    expect(await source.run({ kind: 'decision', review: split, decision: design }, realCompare)).toMatchObject({
+      phase: 'correction',
+      decision: design,
+    })
+  })
+
   it('only compares correction plans from matched history, not unrelated blockers', async () => {
     const journal = new MemoryJournal()
     const loop = new ReviewLoop(journal, 'tree-a')
