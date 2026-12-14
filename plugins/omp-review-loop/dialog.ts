@@ -72,10 +72,9 @@ function card(p: Proposal, collision: boolean) {
   const brief = 'brief' in d ? d.brief : undefined
   const checkout = p.tree?.split('/').at(-1)
   const owner = !changesMandate(d) && p.authority === 'coordinator' ? 'Orchestrateur habilité' : 'Opérateur'
-  const lines: Row[] = [
-    `${identity(p)} · ${owner}${checkout ? ` · ${checkout}` : ''}`,
-    ['Objectif :', brief?.goal ?? d.invariant],
-  ]
+  const lines: Row[] = [`${identity(p)} · ${owner}${checkout ? ` · ${checkout}` : ''}`]
+  if (collision && p.tree) lines.push(['Répertoire :', p.tree])
+  lines.push(['Objectif :', brief?.goal ?? d.invariant])
   if (hasCard(d)) {
     lines.push(['Recommandation :', d.brief.recommendation], ['Contrepartie :', d.brief.tradeoff])
   } else {
@@ -94,18 +93,25 @@ function card(p: Proposal, collision: boolean) {
     `Gravité : ${grades[brief?.severity ?? 'unknown']} · Probabilité : ${grades[brief?.likelihood ?? 'unknown']} · Cause : ${causes[brief?.cause ?? 'unknown']}`,
   )
   if (brief) lines.push(['Niveau :', brief.level])
+  if ('designReview' in d && d.designReview)
+    lines.push(['Probabilité d’un défaut de conception :', grades[d.designReview.likelihood]])
   if (!hasCard(d)) lines.push('Demande antérieure : ouvrez le dossier pour examiner le plan original et décider.')
   if (collision) lines.push('Numéro de PR partagé : vérifiez le dossier et le dépôt.')
-  lines.push(`${reason(p)} · ${p.blocks} blocages, seuil ${p.limit} · Sans fusion`)
+  lines.push(`${reason(p)} · ${blockCount(p)} · Sans fusion`)
   return lines
+}
+
+function blockCount(p: Proposal) {
+  return `${p.blocks} blocage${p.blocks === 1 ? '' : 's'}, seuil ${p.limit}`
 }
 
 function dossier(p: Proposal, now: number) {
   const d = p.decision
-  const rows: Row[] = [`${identity(p)} · Dossier complet`, `${reason(p)} · ${p.blocks} blocages, seuil ${p.limit}`]
+  const rows: Row[] = [`${identity(p)} · Dossier complet`, `${reason(p)} · ${blockCount(p)}`]
   const add = (label: string, value?: string) => {
     if (value) rows.push([`${label} :`, value])
   }
+  add('Répertoire', p.tree)
   if ('brief' in d) {
     const b = d.brief
     add('Objectif', b.goal)
@@ -117,7 +123,11 @@ function dossier(p: Proposal, now: number) {
     add('Contrepartie', b.tradeoff)
     add('Probabilité', `${grades[b.likelihood]} · ${b.basis}`)
     add('Cause', `${causes[b.cause]} · ${b.evidence}`)
-    add('Niveau', b.level)
+    if (d.designReview) {
+      add('Limite de l’approche précédente', d.designReview.failedApproach)
+      add('Probabilité d’un défaut de conception', `${grades[d.designReview.likelihood]} · ${d.designReview.basis}`)
+    }
+    add('Niveau de correction', b.level)
     add('Mandat', impacts[d.impact.kind])
     add('Critère', d.impact.criterion)
     add('Justification et risque résiduel', d.impact.why)
@@ -136,7 +146,6 @@ function dossier(p: Proposal, now: number) {
   add('Hypothèse en défaut', d.assumption)
   add('Niveau de revue', p.tier)
   add('Flux', p.stream)
-  add('Arbre', p.tree)
   add('SHA', p.sha)
   if (p.review !== undefined) add('Revue', String(p.review))
   if (p.at !== undefined) add('En attente depuis', `${Math.max(0, Math.floor((now - p.at) / 60_000))} min`)
@@ -144,17 +153,20 @@ function dossier(p: Proposal, now: number) {
   return rows
 }
 
-type Option = [Action | 'pending' | 'details' | 'revise', string]
+type Option = [key: Action | 'pending' | 'details' | 'revise', label: string, compact?: string]
 
 function options(p: Proposal, canDecide: boolean, details: boolean) {
   const choices: Option[] = [['pending', 'Laisser en attente']]
   if (canDecide) {
     const change = changesMandate(p.decision)
     choices.push(['confirm', change ? 'Accepter ce changement de mandat' : 'Autoriser une correction de plus'])
-    if (change) choices.push(['keep', 'Garder les exigences initiales et revoir le plan'])
-    choices.push(['revise', 'Demander une révision avec un commentaire'], ['stop', 'Arrêter sans approuver'])
+    if (change) choices.push(['keep', 'Garder les exigences initiales et revoir le plan', 'Garder le mandat initial'])
+    choices.push(
+      ['revise', 'Demander une révision avec un commentaire', 'Demander une révision…'],
+      ['stop', 'Arrêter sans approuver'],
+    )
   }
-  if (details) choices.push(['details', 'Voir le dossier complet et décider'])
+  if (details) choices.push(['details', 'Voir le dossier complet et décider', 'Dossier complet'])
   return choices
 }
 
@@ -204,6 +216,7 @@ async function terminal(ui: ExtensionContext['ui'], p: Proposal, collision: bool
       plain(String(title)),
       rows.map((row): Row => (typeof row === 'string' ? plain(row) : [row[0], plain(row[1])])),
       choices,
+      full ? 'dossier' : 'card',
       signal,
     )
     if (signal?.aborted || key === undefined) return 'cancel'

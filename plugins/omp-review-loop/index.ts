@@ -11,7 +11,7 @@ const reviewers = ['reviewer', 'security-reviewer', 'R-adversarial', 'R-security
 const inspection = ['read', 'find', 'grep', 'glob', 'web_search', 'wait', 'todo', 'ask']
 const tool = 'review_loop'
 const policy =
-  'Own PR reviews: review_loop status then begin BEFORE dispatch in the reviewed checkout. Use bounded only with an explicit manual budget. Keep the stream across splits and replacements; one verdict per SHA. Diagnose recurrence, propose an in-mandate correction first. Declare scope, criteria and risk changes before edits. On a delegation signal check delegated before coordinate. Do not duplicate inbox decisions. See skill://review-loop.'
+  'Own PR reviews: review_loop status then begin BEFORE dispatch. For new manual PRs use bounded when both the explicit mandate and repository permit it; otherwise strict. Keep the stream across splits and replacements; one verdict per SHA. On recurrence or tier limit, assess design flaws and correct at the responsible layer within mandate. Declare scope, criteria and risk changes before edits. Check delegated before coordinate. Do not duplicate inbox decisions. See skill://review-loop.'
 
 const comparisonTool = {
   name: 'report_matches',
@@ -73,7 +73,7 @@ const next = {
   reviewing: 'Read only. Collect all axes on this SHA; submit one verdict. Use read git:// or pr:// for diffs.',
   comparing: 'Comparison incomplete. Use retry with this review ID. Corrections remain paused.',
   diagnosis:
-    'Submit a concise decision: customer goal, risk and severity, concrete recommendation and allowed change, tradeoff and limit; include evidence, cause, expected outcome and check. Mark unknowns explicitly. After keep or withdrawal, stay within mandate.',
+    'Stop local patches. On recurrence or tier limit include decision.designReview: failedApproach, likelihood of a design flaw and basis for that assessment. Contrast local error with structural cause. Name the broken assumption, responsible layer, corrective plan and regression check. Prefer an in-mandate decision without asking the operator. After keep or withdrawal stay within mandate.',
   operator:
     'Queued. Hold this checkout. To abandon your own unanswered mandate change, withdraw with tree, review, sha and decisionId, then redesign within mandate. Otherwise report and end the turn. No polling or second question. Use arbitrate only on explicit request.',
   stopped: 'Operator stopped this review. No approval or permission to resume is implied.',
@@ -87,7 +87,7 @@ const phaseLabel = {
   idle: 'Aucune revue dans ce répertoire',
   reviewing: 'Revue en cours',
   comparing: 'Comparaison en attente',
-  diagnosis: 'Diagnostic par l’orchestrateur',
+  diagnosis: 'Diagnostic de conception en cours',
   operator: 'Arbitrage en attente',
   stopped: 'Revue arrêtée sans approbation',
   approved: 'Revue favorable, sans autorisation de fusion',
@@ -109,6 +109,7 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
   const review = z.number().int().positive()
   const sha = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
   const text = z.string().trim().min(1).max(600)
+  const grade = z.enum(['low', 'medium', 'high', 'unknown'])
   const parameters = z.object({
     action: z.union([
       z.object({ kind: z.literal('status') }),
@@ -145,13 +146,21 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
             assumption: text,
             choice: z.enum(['redesign', 'remove', 'split']),
             plan: text,
+            designReview: z
+              .object({
+                likelihood: grade,
+                basis: text,
+                failedApproach: text,
+              })
+              .strict()
+              .optional(),
             brief: z.object({
               goal: z.string().max(decisionLimits.goal).trim().min(1),
               risk: z.string().max(decisionLimits.risk).trim().min(1),
-              severity: z.enum(['low', 'medium', 'high', 'unknown']),
+              severity: grade,
               recommendation: z.string().max(decisionLimits.recommendation).trim().min(1),
               tradeoff: z.string().max(decisionLimits.tradeoff).trim().min(1),
-              likelihood: z.enum(['low', 'medium', 'high', 'unknown']),
+              likelihood: grade,
               basis: text,
               cause: z.enum(['confirmed', 'suspected', 'unknown']),
               evidence: text,
@@ -179,7 +188,7 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
     loadMode: 'essential',
     parameters,
     description:
-      'Begin before PR review. Freeze budget (strict by default; bounded only if authorized). One verdict per SHA, blockers only. Keep stream across PRs; from = predecessor. On recurrence, tier limit or mandate change submit a concise business decision with recommendation, allowed change, tradeoff and impact. On explicit request, present opens an existing PR decision for the human from any interactive session. Only the author may withdraw a pending exception. Only the designated orchestrator may coordinate an extra technical correction. No code, secrets or raw reports.',
+      'Begin before PR review. Freeze budget (bounded for explicitly authorized manual reviews where permitted; otherwise strict). One verdict per SHA, blockers only. Keep stream across PRs; from = predecessor. Recurrence or tier limit requires decision.designReview (failed approach, design flaw likelihood and evidence). Submit decision before any mandate change. On explicit request, present opens an existing PR decision for the human. Only the author may withdraw a pending exception. Only the designated orchestrator may coordinate an extra technical correction. No code, secrets or raw reports.',
     async execute(_id, params, signal, _update, ctx) {
       if (ctx.agent.kind !== 'main') throw new Error('The review owner consolidates all axes in the main session')
       const { action } = parameters.parse(params)

@@ -130,7 +130,9 @@ describe('terminal review decisions', () => {
     expect(await askInbox(ctx, items)).toEqual([{ action: 'confirm' }, { action: 'stop' }, { action: 'keep' }])
     expect(pages[0].text).toContain(old.decision.plan)
     for (const [i, p] of items.entries()) {
-      expect(pages[i * 2].actions).toEqual(['pending', 'details'])
+      const preview = pages[i * 2]
+      expect(preview.actions).toEqual(['pending', 'details'])
+      if (p.pr === 42) expect(preview.text).toContain(p.tree)
       const current = pages[i * 2 + 1]
       expect(current.actions).toContain('confirm')
       for (const value of [p.decision.plan, p.decision.invariant, p.tree, p.sha, 'Décision 7'])
@@ -273,6 +275,25 @@ describe('review decision forms', () => {
     expect(html.match(/type="radio" name="action" value="([^"]+)"/)?.[1]).toBe('pending')
   })
 
+  it('distinguishes design likelihood from user exposure and reserves the reasoning for the dossier', async () => {
+    const designReview = {
+      likelihood: 'high' as const,
+      basis: 'Chaque onglet possède une copie concurrente du même texte.',
+      failedApproach: 'Retarder la sauvegarde ne désigne pas de propriétaire.',
+    }
+    const { ctx, forms } = dialogs({ data: { action: 'details' } }, { data: { detail0: 'pending' } })
+    const item = { ...proposal, decision: { ...decision, designReview } }
+    expect(await askOperator(ctx, item)).toBeUndefined()
+    const card = question(forms[0])
+    expect(card).toContain('Probabilité : moyenne')
+    expect(card).toContain('Probabilité d’un défaut de conception')
+    expect(card).toContain('élevée')
+    for (const value of [designReview.basis, designReview.failedApproach]) {
+      expect(card).not.toContain(value)
+      expect(question(forms[1])).toContain(value)
+    }
+  })
+
   it('shows the complete dossier on request, including all evidence, references and the exact change', async () => {
     const { ctx, forms } = dialogs({ data: { action: 'details' } }, { data: { detail0: 'keep' } })
     expect(await askOperator(ctx, change)).toEqual({ action: 'keep' })
@@ -378,6 +399,8 @@ describe('review decision forms', () => {
       undefined,
       { action: 'stop' },
     ])
+    expect(duplicate.forms[0]).toContain('/work/repo')
+    expect(duplicate.forms[0]).toContain('/another/repo')
     expect(duplicate.forms[1]).toContain('/another/repo')
     expect(duplicate.forms[1]).not.toContain('/work/repo')
   })
