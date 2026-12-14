@@ -19,7 +19,8 @@ SLOT_NAMES = ('omp-heavy.lock', 'omp-heavy.lock.1', 'omp-heavy.lock.2')
 QUEUE_NAME = 'omp-heavy.queue'
 PENDING_NAME = 'omp-heavy.registering'
 TICKET_PREFIX = 'omp-heavy.ticket.'
-LOG_NAME = 'omp-heavy.jsonl'
+# Pre-rotation processes still append to omp-heavy.jsonl without taking our lock.
+LOG_NAME = 'omp-heavy.timings.jsonl'
 LOG_MAX_BYTES = 5_000_000
 POLL_SECONDS = 0.5
 RAMP_SECONDS = 10
@@ -58,13 +59,13 @@ def pressure(resource):
         return None
 
 
-def resources():
+def resources(pid=0):
     try:
         with open('/proc/meminfo') as source:
             available = next((int(line.split()[1]) / 1024**2 for line in source if line.startswith('MemAvailable:')), None)
     except OSError:
         available = None
-    return available, pressure('cpu'), pressure('memory'), os.sched_getaffinity(0)
+    return available, pressure('cpu'), pressure('memory'), os.sched_getaffinity(pid)
 
 
 def bind_cpus(cpus):
@@ -196,12 +197,19 @@ def live_jobs(runtime, names):
 def status(runtime):
     active = live_jobs(runtime, SLOT_NAMES)
     waiting = live_jobs(runtime, sorted(ticket_names(runtime)))
-    sample = resources()
-    ram, cpu, memory, allowed = sample
     now = time.monotonic()
-    reason, cpus = allocation(active, sample, now, RAMP_SECONDS)
-    if not reason:
-        reason = f'ready cpus={len(cpus)}'
+    try:
+        # A waiter can have a narrower or changing affinity than the observer.
+        sample = resources(waiting[0]['pid']) if waiting else resources()
+    except (KeyError, ProcessLookupError, PermissionError):
+        # The head can exit between reading its ticket and sampling its affinity.
+        sample = resources()
+        reason = 'CPU: first waiter affinity unavailable'
+    else:
+        reason, cpus = allocation(active, sample, now, RAMP_SECONDS)
+        if not reason:
+            reason = f'ready cpus={len(cpus)}'
+    ram, cpu, memory, allowed = sample
 
     def value(number):
         return '?' if number is None else f'{number:.1f}'

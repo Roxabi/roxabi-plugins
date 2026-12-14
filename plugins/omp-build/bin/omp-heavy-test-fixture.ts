@@ -5,7 +5,12 @@ import { resolve } from 'node:path'
 export const wrapper = resolve(import.meta.dirname, 'omp-heavy')
 export const waiting = 'omp-heavy: waiting for a validation slot\n'
 export type Resources = [number, number, number, number]
-export type TestConfig = { resources?: Resources; ramp?: boolean; env?: Record<string, string> }
+export type TestConfig = {
+  resources?: Resources
+  ramp?: boolean
+  env?: Record<string, string>
+  peer?: { pid: number; cores: number }
+}
 export const twoSlots: TestConfig = { resources: [12, 0, 0, 8] }
 export const oneSlot: TestConfig = { resources: [1, 0, 0, 1] }
 export const threeSlots: TestConfig = { resources: [20, 0, 0, 16] }
@@ -24,6 +29,7 @@ export type Running = {
 
 export function start(cwd: string, runtime: string, args: string[], config: TestConfig, command = wrapper): Running {
   const [ram, cpu, memory, cores] = config.resources ?? [20, 0, 0, 16]
+  const mask = config.peer ? `set(range(${config.peer.cores})) if pid == ${config.peer.pid} else allowed` : 'allowed'
   const script = [
     'import runpy, sys',
     'wrapper = sys.argv[1]',
@@ -31,7 +37,7 @@ export function start(cwd: string, runtime: string, args: string[], config: Test
     // Simulate the sampled machine's CPU IDs even on small CI runners.
     // The affinity integration suite exercises the real kernel binding.
     `allowed = set(range(${cores}))`,
-    `main.__globals__['resources'] = lambda: (${ram}, ${cpu}, ${memory}, allowed)`,
+    `main.__globals__['resources'] = lambda pid=0: (${ram}, ${cpu}, ${memory}, ${mask})`,
     "main.__globals__['bind_cpus'] = lambda cpus: sorted(allowed.intersection(cpus))",
     ...(config.ramp ? [] : ["main.__globals__['RAMP_SECONDS'] = 0"]),
     'sys.argv = [wrapper, *sys.argv[2:]]',

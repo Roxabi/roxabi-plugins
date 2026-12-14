@@ -70,7 +70,7 @@ it.skipIf(process.platform !== 'linux')(
       children.push(light)
       expect((await light.closed).code).toBe(0)
 
-      const records = readFileSync(join(root, 'omp-heavy.jsonl'), 'utf8')
+      const records = readFileSync(join(root, 'omp-heavy.timings.jsonl'), 'utf8')
         .trim()
         .split('\n')
         .map((line) => JSON.parse(line))
@@ -108,10 +108,15 @@ it.skipIf(process.platform !== 'linux')(
       const waiter = start(root, root, [process.execPath, '-e', holdSlot(0)], { resources: restricted })
       children.push(waiter)
       await waiter.waitFor('stderr', waiting)
-      const status = start(root, root, ['status'], { resources: restricted })
+      if (!waiter.child.pid) throw new Error('missing waiter PID')
+      const status = start(root, root, ['status'], {
+        resources: healthy,
+        peer: { pid: waiter.child.pid, cores: restricted[3] },
+      })
       children.push(status)
       expect((await status.closed).code).toBe(0)
       expect(status.stdout).toContain('next: CPU: all allowed CPUs assigned')
+      expect(status.stdout).toMatch(/^WAIT #1 .*CPU: all allowed CPUs assigned$/m)
       expect(waiter.stdout).toBe('')
       holder.child.stdin.end('release')
       expect((await holder.closed).code).toBe(0)

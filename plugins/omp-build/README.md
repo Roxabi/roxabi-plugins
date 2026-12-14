@@ -88,12 +88,13 @@ next admission. A waiter whose allowed CPUs are all assigned waits its turn.
 `omp-heavy status` shows the current readings, running commands and waiters in
 order, with repository, PID, elapsed time and the reason for the next admission.
 `RUN` shows the foreground command PID and assigned CPU count; `WAIT` shows
-the waiting wrapper PID. `next: ready cpus=N` previews the next grant for the
-caller's CPU set. Status does not join the queue. A lock without timing or CPU
+the waiting wrapper PID. The CPU count and `next:` decision use the first
+waiter's current CPU set, or the caller's if nobody is waiting. `ready cpus=N`
+previews the grant. Status does not join the queue. A lock without timing or CPU
 metadata (an older wrapper or a surviving hook) drains before another heavy
 launch; an unknown CPU count appears as `?`.
 
-`$XDG_RUNTIME_DIR/omp-heavy.jsonl` receives one private JSON line per invocation
+`$XDG_RUNTIME_DIR/omp-heavy.timings.jsonl` receives one private JSON line per invocation
 on completion. It includes a command label (not arguments), repository, wrapper PID,
 `kind`, `ended_at` (Unix seconds), `wait_ms`, `run_ms` and `exit_code` (negative
 for signals). Admitted heavy jobs also record `cpu_count`. Cancelled waiters
@@ -101,9 +102,14 @@ have zero run time. Execution ends when the foreground command exits, even if
 a descendant retains the lock. An uncatchable kill leaves no record.
 
 Before a new line would take the journal over 5 MB (5,000,000 bytes), the
-wrapper moves it to `omp-heavy.jsonl.1`, replacing the previous archive.
+wrapper moves it to `omp-heavy.timings.jsonl.1`, replacing the previous archive.
 The new line starts a fresh journal. Both files live in the runtime directory;
 no timer or separate cleanup command is needed.
+
+On upgrade, point readers at `omp-heavy.timings.jsonl`. Older commands can
+still finish writing to `omp-heavy.jsonl` without the rotation lock. The new
+wrapper leaves that file and its archive untouched; the size limit applies
+only to the new journal and its archive.
 
 ### Local authoring (link)
 

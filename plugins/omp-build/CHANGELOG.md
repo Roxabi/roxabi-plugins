@@ -6,7 +6,7 @@
 
 ## 0.21.34 (unreleased)
 
-- `omp-heavy` rotates the local timing journal at 5 MB and keeps the previous file as `omp-heavy.jsonl.1`.
+- `omp-heavy` rotates the local timing journal at 5 MB and keeps one archive. Read `omp-heavy.timings.jsonl` and `omp-heavy.timings.jsonl.1` after upgrading; older commands can finish writing to `omp-heavy.jsonl` separately.
 
 ## 0.21.33 (unreleased)
 

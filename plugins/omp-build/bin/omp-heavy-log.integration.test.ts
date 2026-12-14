@@ -16,7 +16,7 @@ import { expect, it } from 'vitest'
 import { holdSlot, type Running, settle, start, threeSlots } from './omp-heavy-test-fixture'
 
 const limit = 5_000_000
-const journal = (root: string) => join(root, 'omp-heavy.jsonl')
+const journal = (root: string) => join(root, 'omp-heavy.timings.jsonl')
 const archive = (root: string) => `${journal(root)}.1`
 
 // A sparse file exercises the real byte threshold without writing a 5 MB fixture.
@@ -97,6 +97,31 @@ it.skipIf(process.platform !== 'linux')(
         expect(statSync(archive(root)).mode & 0o777).toBe(0o600)
       }
     } finally {
+      await settle(children, root)
+    }
+  },
+)
+
+it.skipIf(process.platform !== 'linux')(
+  'isolates rotation from a legacy writer that finishes after upgrade',
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), 'omp-heavy-log-upgrade-'))
+    const children: Running[] = []
+    const legacy = join(root, 'omp-heavy.jsonl')
+    const writer = openSync(legacy, 'a', 0o600)
+    try {
+      writeSync(writer, '{"old":1}\n')
+      seed(journal(root), limit, 'full journal')
+      const child = start(root, root, [process.execPath, '-e', 'process.exit(0)'], {})
+      children.push(child)
+      expect((await child.closed).code).toBe(0)
+      writeSync(writer, '{"old":2}\n')
+      expect(events(legacy)).toEqual([{ old: 1 }, { old: 2 }])
+      expect(statSync(archive(root)).size).toBe(limit)
+      expect(prefix(archive(root), 'full journal'.length)).toBe('full journal')
+      expect(events(journal(root))).toMatchObject([{ pid: child.child.pid, exit_code: 0 }])
+    } finally {
+      closeSync(writer)
       await settle(children, root)
     }
   },
