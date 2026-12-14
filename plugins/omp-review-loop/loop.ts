@@ -19,9 +19,6 @@ export type Action =
   | { kind: 'decision'; review: number; decision: Decision }
   | { kind: 'status' }
 
-// One node per matched finding, not per review. Sibling reviews may report in either order.
-type Evidence = { related: Evidence[]; failedPlan?: string }
-
 type Review = Candidate & {
   id: number
   tree: string
@@ -40,7 +37,7 @@ type Review = Candidate & {
   guarded: boolean
   blocks: number
   attempt?: { review: number; plan: string }
-  evidence?: Evidence[]
+  failedFindings?: number[]
 }
 
 const limit = { S: 1, M: 2, L: 3 }
@@ -70,6 +67,16 @@ function held(r: Review) {
   return ['reviewing', 'comparing', 'diagnosis', 'operator'].includes(phase(r))
 }
 
+// Only a direct witness against the frozen source proves failure on this changed head.
+function markFailures(review: Review, matches: Match[]) {
+  if (!review.attempt) return
+  for (const match of matches) {
+    if (match.review !== review.attempt.review) continue
+    review.failedFindings ??= []
+    review.failedFindings.push(match.current)
+  }
+}
+
 function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
   if (event.kind === 'begin') {
     const { kind: _, ...candidate } = event
@@ -93,7 +100,7 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       blocks: 0,
       attempt:
         source?.decision && source.sha !== candidate.sha && phase(source) === 'correction'
-          ? { review: source.id, plan: source.decision.plan }
+          ? { review: source.id, plan: normalized(source.decision.plan) }
           : undefined,
     })
     return
@@ -110,10 +117,8 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       break
     case 'compared':
       r.matches = event.matches
-      for (const match of event.matches) linkEvidence(reviews, r, match)
-      if (event.additionalWitnesses) {
-        for (const match of event.additionalWitnesses) linkEvidence(reviews, r, match)
-      }
+      markFailures(r, event.matches)
+      if (event.additionalWitnesses) markFailures(r, event.additionalWitnesses)
       break
     case 'decision':
       r.decision = event.decision
@@ -155,33 +160,27 @@ const text = (value: unknown, max = 600): value is string =>
   typeof value === 'string' && value.trim().length > 0 && value.length <= max
 const normalized = (value: string) => value.trim().replace(/\s+/g, ' ').toLowerCase()
 
-function evidenceFor(review: Review, index: number): Evidence {
-  review.evidence ??= []
-  review.evidence[index] ??= { related: [] }
-  return review.evidence[index]
-}
-
-function linkEvidence(reviews: Map<number, Review>, review: Review, match: Match) {
-  const prior = reviews.get(match.review)
-  if (!prior) throw new Error('Review journal contains an unbound comparison')
-  const current = evidenceFor(review, match.current)
-  const previous = evidenceFor(prior, match.previous)
-  current.related.push(previous)
-  previous.related.push(current)
-  // Only a direct comparison with the frozen source proves that this attempt failed.
-  if (review.attempt?.review === prior.id) current.failedPlan = normalized(review.attempt.plan)
-}
-
-function repeatsFailedPlan(review: Review, plan: string) {
+// Similarity is not transitive. Compare the proposal only to the actual findings
+// that survived this plan, never to neighbours of their display witnesses.
+async function repeatsFailedPlan(reviews: Map<number, Review>, review: Review, plan: string, compare: Compare) {
   if (!review.matches?.length) return false
   const proposed = normalized(plan)
-  const pending = new Set<Evidence>()
-  for (const match of review.matches) pending.add(evidenceFor(review, match.current))
-  for (const node of pending) {
-    if (node.failedPlan === proposed) return true
-    for (const related of node.related) pending.add(related)
+  const failures: Prior[] = []
+  for (const prior of reviews.values()) {
+    if (prior.stream !== review.stream || !prior.failedFindings || prior.attempt?.plan !== proposed) continue
+    const failed = prior.failedFindings
+    if (prior === review || review.matches.some((m) => m.review === prior.id && failed.includes(m.previous)))
+      return true
+    failures.push({
+      review: prior.id,
+      pr: prior.pr,
+      sha: prior.sha,
+      findings: failed.map((index) => prior.findings[index]),
+    })
   }
-  return false
+  if (!failures.length) return false
+  const current = review.matches.map((m) => review.findings[m.current])
+  return (await compare(current, failures)).length > 0
 }
 
 // The single witness chosen for display can hide the plan source. Check only those
@@ -562,7 +561,10 @@ export class ReviewLoop {
         throw new Error('No design decision for this active review')
       if ((r.operator === 'keep' || r.withdrawn !== undefined) && change)
         throw new Error('Design a correction within the original mandate')
-      if (repeatsFailedPlan(r, action.decision.plan))
+      const version = this.version
+      const repeated = await repeatsFailedPlan(this.reviews, r, action.decision.plan, compare)
+      if (version !== this.version) throw new Error('Review state changed during comparison; check status and retry')
+      if (repeated)
         throw new Error(
           'This correction plan already failed for a matched finding; propose a materially different plan',
         )
