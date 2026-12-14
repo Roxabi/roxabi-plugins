@@ -32,10 +32,11 @@ Keep this package's existing **legacy** layout: no `plugin.json` at the package 
 
 ### Local validation slots (Linux)
 
-On Linux with Python 3, install the wrapper from the `roxabi-plugins` checkout
-and opt in to two shared slots across OMP sessions and worktrees:
+On Linux with Python 3.9 or newer, install the wrapper from the `roxabi-plugins`
+checkout and opt in to one shared queue across OMP sessions and worktrees:
 
 ```bash
+install -D -m 644 plugins/omp-build/bin/omp_heavy_command.py "$HOME/.local/bin/omp_heavy_command.py"
 install -D -m 755 plugins/omp-build/bin/omp-heavy "$HOME/.local/bin/omp-heavy"
 mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/omp"
 touch "${XDG_CONFIG_HOME:-$HOME/.config}/omp/omp-heavy.enabled"
@@ -46,18 +47,38 @@ before the `push` command reads the live mandate or checks the tip. It refuses t
 push if the wrapper cannot run. Other `/feature` commands are unchanged. Remove
 the marker to turn off this integration.
 
-For manual pushes and directly launched full validation, prefix the command with
-`omp-heavy`, for example `omp-heavy git push`. Use it for finite foreground
-commands. The slot stays held by processes that inherit the lock, including the
-Git process launched by a `/feature` push. A hook already running under the
-wrapper does not acquire it again.
+Run `omp-heavy git push` for manual pushes. Also prefix full suites, coverage,
+full E2E, `validate:full` and full replays. Use finite foreground commands.
+A surviving Git hook that inherits the lock keeps its slot. Do not wrap it again.
 
-A command that would run alone starts at once. A second command starts beside it
-only while `MemAvailable` is at least 12 GiB; set
-`OMP_HEAVY_SECOND_SLOT_MIN_AVAILABLE_GIB` to change that threshold, or to `inf`
-to keep a single slot. Other commands print
-`omp-heavy: waiting for a validation slot` once and start in the order they began
-waiting.
+Run targeted tests, lint, typecheck and lightweight product checks directly.
+If wrapped, explicit test/spec files (without runner options), standalone package
+`lint` and `typecheck`, and `scripts/product/validate.sh` (direct or via `bash`
+or `sh`, without arguments) bypass the queue. Unknown commands stay queued.
+
+Let the wrapper schedule work; do not reserve slots between agents. It ignores
+`OMP_HEAVY_SECOND_SLOT_MIN_AVAILABLE_GIB`. The first heavy command always runs.
+Further commands start in FIFO order, at least ten seconds after the most recent
+still-running launch. Each needs memory pressure below 1% and the following:
+
+| Concurrent commands | Logical CPUs | Available RAM | CPU pressure |
+|---|---:|---:|---:|
+| 2 | ≥8 | ≥12 GiB | <20% |
+| 3 | ≥16 | ≥20 GiB | <10% |
+
+Pressure is Linux PSI `some avg10`. Missing readings limit the queue to one.
+The wrapper never stops running jobs to reduce concurrency.
+
+`omp-heavy status` shows the current readings, running commands and waiters in
+order, with repository, PID, elapsed time and the reason for the next admission.
+It does not join the queue. An older process without metadata appears as `?`.
+
+`$XDG_RUNTIME_DIR/omp-heavy.jsonl` receives one private JSON line per invocation
+on completion. It includes a command label (not arguments), repository, PID,
+`kind`, `ended_at` (Unix seconds), `wait_ms`, `run_ms` and `exit_code` (negative
+for signals). Cancelled waiters have zero run time. Execution ends when the
+foreground command exits, even if a descendant retains the lock. The journal
+lasts for the runtime directory's lifetime; an uncatchable kill leaves no record.
 
 ### Local authoring (link)
 

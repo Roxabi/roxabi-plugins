@@ -2,31 +2,35 @@
 
 import errno
 import fcntl
-import math
+import json
 import os
 import stat
 import sys
 import time
+from pathlib import Path
+from runpy import run_path
 
-# The first slot keeps the single-slot lock path: commands still waiting under an
-# older install stay bounded by it during an upgrade.
-SLOT_NAMES = ('omp-heavy.lock', 'omp-heavy.lock.1')
-# Held only while a command registers, so ticket names sort in registration order.
+# Load just this companion without adding the whole bin directory to sys.path.
+execute = run_path(str(Path(__file__).resolve().with_name('omp_heavy_command.py')))['execute']
+
+# Preserve both original locks and ticket ordering across a live upgrade.
+SLOT_NAMES = ('omp-heavy.lock', 'omp-heavy.lock.1', 'omp-heavy.lock.2')
 QUEUE_NAME = 'omp-heavy.queue'
-# A ticket is locked under this name, then renamed to its ticket name: readers never
-# see an unlocked ticket of a live command.
 PENDING_NAME = 'omp-heavy.registering'
-# A ticket name sorts in registration order; its owner holds its lock while waiting.
 TICKET_PREFIX = 'omp-heavy.ticket.'
-SECOND_SLOT_ENV = 'OMP_HEAVY_SECOND_SLOT_MIN_AVAILABLE_GIB'
-SECOND_SLOT_DEFAULT_GIB = 12
+LOG_NAME = 'omp-heavy.jsonl'
 POLL_SECONDS = 0.5
+RAMP_SECONDS = 10
+# Additional command: minimum CPUs, minimum available GiB, maximum CPU PSI (exclusive).
+LIMITS = ((8, 12, 20), (16, 20, 10))
 
 
-def open_lock(path, flags=os.O_WRONLY | os.O_CREAT | os.O_APPEND):
+def open_lock(path, flags=os.O_RDWR | os.O_CREAT):
     fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
-    if not stat.S_ISREG(os.fstat(fd).st_mode):
-        raise OSError(errno.EINVAL, 'lock is not a regular file', path)
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink > 1:
+        os.close(fd)
+        raise OSError(errno.EINVAL, 'expected a private regular file', path)
     return fd
 
 
@@ -40,142 +44,227 @@ def try_lock(fd, mode=fcntl.LOCK_EX):
     return True
 
 
-def is_free(fd):
-    if not try_lock(fd):
-        return False
-    fcntl.flock(fd, fcntl.LOCK_UN)
-    return True
-
-
 def announce_wait():
     print('omp-heavy: waiting for a validation slot', file=sys.stderr, flush=True)
 
 
-def available_kib():
-    with open('/proc/meminfo') as meminfo:
-        for line in meminfo:
-            if line.startswith('MemAvailable:'):
-                return int(line.split()[1])
-    raise OSError(errno.ENODATA, 'MemAvailable is missing', '/proc/meminfo')
+def pressure(resource):
+    try:
+        with open('/proc/pressure/' + resource) as source:
+            for line in source:
+                if line.startswith('some avg10='):
+                    return float(line.split()[1].split('=')[1])
+    except (OSError, ValueError):
+        return None
 
 
-def take_ticket(runtime, queue):
-    """Register the command: its ticket appears under its final name already locked.
+def resources():
+    try:
+        with open('/proc/meminfo') as source:
+            available = next((int(line.split()[1]) / 1024**2 for line in source if line.startswith('MemAvailable:')), None)
+    except OSError:
+        available = None
+    return available, pressure('cpu'), pressure('memory'), len(os.sched_getaffinity(0))
 
-    Returns the ticket, its name and whether the command announced a wait. Only a
-    command that registered earlier can hold the queue lock, so this is the only
-    blocking call: every other lock is only tried.
-    """
-    pending = os.path.join(runtime, PENDING_NAME)
+
+def blocked(active, sample, now):
+    """The head waiter and status use the same decision. Always let one job progress."""
+    if not active:
+        return ''
+    if len(active) >= len(SLOT_NAMES):
+        return 'limit: all slots busy'
+    cores, ram, cpu = LIMITS[len(active) - 1]
+    available, cpu_pressure, memory_pressure, cpus = sample
+    if cpus < cores:
+        return f'CPU limit: need {cores} logical CPUs'
+    if available is None or available < ram:
+        return f'RAM: need {ram} GiB available'
+    if memory_pressure is None or memory_pressure >= 1:
+        return 'RAM: need memory pressure below 1%'
+    if cpu_pressure is None or cpu_pressure >= cpu:
+        return f'CPU: need pressure below {cpu}%'
+    # Let the previous launch register in the 10-second pressure window before admitting another.
+    remaining = max(job.get('started', 0) for job in active) + RAMP_SECONDS - now
+    return f'ramp: {remaining:.1f}s' if remaining > 0 else ''
+
+
+def encode(data):
+    return (json.dumps(data, separators=(',', ':')) + '\n').encode()
+
+
+def metadata(fd):
+    # Locks, not the metadata, are authoritative. Old clients leave an empty file.
+    try:
+        return json.loads(os.pread(fd, 8192, 0))
+    except (ValueError, UnicodeError):
+        return {}
+
+
+def take_ticket(runtime, queue, job):
+    """Publish an already locked ticket. Only registration takes a blocking lock."""
+    pending = runtime / PENDING_NAME
     announced = not try_lock(queue)
     if announced:
         announce_wait()
         fcntl.flock(queue, fcntl.LOCK_EX)
     try:
-        # A pending ticket found here belongs to a command that died while registering.
-        try:
-            os.unlink(pending)
-        except FileNotFoundError:
-            pass
+        pending.unlink(missing_ok=True)
         ticket = open_lock(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
         fcntl.flock(ticket, fcntl.LOCK_EX)
+        os.write(ticket, encode(job))
         name = f'{TICKET_PREFIX}{time.monotonic_ns():020d}.{os.getpid()}'
-        os.rename(pending, os.path.join(runtime, name))
+        pending.rename(runtime / name)
     finally:
         fcntl.flock(queue, fcntl.LOCK_UN)
     return ticket, name, announced
 
 
+def ticket_names(runtime):
+    return (name for name in os.listdir(runtime) if name.startswith(TICKET_PREFIX))
+
+
 def first_in_line(runtime, ticket_name):
-    """True when no earlier ticket is still held. Removes tickets of commands that stopped waiting."""
-    for name in sorted(os.listdir(runtime)):
-        if not name.startswith(TICKET_PREFIX):
-            continue
+    for name in ticket_names(runtime):
         if name >= ticket_name:
-            return True
-        path = os.path.join(runtime, name)
+            continue
+        path = runtime / name
         try:
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            fd = open_lock(path, os.O_RDONLY)
         except FileNotFoundError:
             continue
         try:
-            # Only a live owner holds a ticket exclusively. A shared lock lets every
-            # waiter remove an abandoned ticket, even while a stopped one holds it.
+            # Shared probes can reap an abandoned ticket even if another reaper stalls.
             if not try_lock(fd, fcntl.LOCK_SH):
                 return False
-            try:
-                os.unlink(path)
-            except FileNotFoundError:
-                pass
+            path.unlink(missing_ok=True)
         finally:
             os.close(fd)
     return True
 
 
-def admit(slots, second_slot_min_kib):
-    """Lock and return a free slot, or None while the command must keep waiting."""
-    for slot in slots:
-        if not try_lock(slot):
-            continue
-        alone = all(is_free(other) for other in slots if other != slot)
-        if alone or available_kib() >= second_slot_min_kib:
-            return slot
-        fcntl.flock(slot, fcntl.LOCK_UN)
+def admit(slots, job):
+    # Only the FIFO head can contend for slots. Keep one free descriptor locked
+    # while counting the others, including inherited locks whose owner has exited.
+    free = None
+    active = []
+    for fd in slots:
+        if not try_lock(fd):
+            active.append(metadata(fd))
+        elif free is None:
+            free = fd
+        else:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    if free is None:
         return None
-    return None
+    if active and blocked(active, resources(), time.monotonic()):
+        fcntl.flock(free, fcntl.LOCK_UN)
+        return None
+    job['started'] = time.monotonic()
+    os.ftruncate(free, 0)
+    os.pwrite(free, encode(job), 0)
+    return free
+
+
+def acquire(runtime, job):
+    queue = open_lock(runtime / QUEUE_NAME)
+    slots = [open_lock(runtime / name) for name in SLOT_NAMES]
+    ticket, name, waiting = take_ticket(runtime, queue, job)
+    os.close(queue)
+    while True:
+        if first_in_line(runtime, name):
+            slot = admit(slots, job)
+            if slot is not None:
+                break
+        if not waiting:
+            announce_wait()
+            waiting = True
+        time.sleep(POLL_SECONDS)
+    (runtime / name).unlink()
+    os.close(ticket)
+    for fd in slots:
+        if fd != slot:
+            os.close(fd)
+    return slot
+
+
+def live_jobs(runtime, names):
+    """Status only observes held locks, never creating slots or reaping tickets."""
+    jobs = []
+    for name in names:
+        try:
+            fd = open_lock(runtime / name, os.O_RDONLY)
+        except FileNotFoundError:
+            continue
+        try:
+            if not try_lock(fd, fcntl.LOCK_SH):
+                jobs.append(metadata(fd))
+        finally:
+            os.close(fd)
+    return jobs
+
+
+def status(runtime):
+    active = live_jobs(runtime, SLOT_NAMES)
+    waiting = live_jobs(runtime, sorted(ticket_names(runtime)))
+    sample = resources()
+    ram, cpu, memory, cores = sample
+    now = time.monotonic()
+    reason = blocked(active, sample, now) or 'ready'
+
+    def value(number):
+        return '?' if number is None else f'{number:.1f}'
+
+    print(f'RAM {value(ram)} GiB available | CPU {cores} logical | pressure 10s: CPU {value(cpu)}% RAM {value(memory)}%')
+    print(f'{len(active)} running, {len(waiting)} waiting | next: {reason}')
+    for job in active:
+        show_job('RUN', job, now, 'started')
+    for position, job in enumerate(waiting, 1):
+        show_job(f'WAIT #{position}', job, now, 'queued', reason if position == 1 else 'FIFO')
+
+
+def show_job(state, job, now, key, reason=''):
+    elapsed = f'{max(0, now - job[key]):.1f}s' if key in job else '?'
+    print(f"{state} pid={job.get('pid', '?')} {elapsed} {job.get('repo', '?')} | {job.get('command', '?')} {reason}".rstrip())
+
+
+def record(runtime, job, code, finished):
+    started = job.get('started', finished)
+    event = {key: job[key] for key in ('pid', 'repo', 'command', 'kind')}
+    event.update(ended_at=time.time(), wait_ms=round((started - job['queued']) * 1000),
+                 run_ms=round((finished - started) * 1000), exit_code=code)
+    try:
+        fd = open_lock(runtime / LOG_NAME, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+        try:
+            os.write(fd, encode(event))
+        finally:
+            os.close(fd)
+    except OSError as error:
+        # A logging failure must never turn a successful push into a retry.
+        print(f'omp-heavy: cannot log timings: {error}', file=sys.stderr)
 
 
 def main():
-    if len(sys.argv) < 2:
+    args = sys.argv[1:]
+    if not args:
         print('omp-heavy: usage: omp-heavy <command> [args...]', file=sys.stderr)
         return 2
-
-    runtime = os.environ.get('XDG_RUNTIME_DIR', '')
+    runtime = Path(os.environ.get('XDG_RUNTIME_DIR', ''))
     try:
-        runtime_stat = os.stat(runtime)
-        valid_runtime = os.path.isabs(runtime) and stat.S_ISDIR(runtime_stat.st_mode) and runtime_stat.st_uid == os.geteuid()
+        valid = runtime.is_absolute() and runtime.is_dir() and runtime.stat().st_uid == os.geteuid()
     except OSError:
-        valid_runtime = False
-    if not valid_runtime:
+        valid = False
+    if not valid:
         print('omp-heavy: XDG_RUNTIME_DIR must be an absolute existing directory owned by the current user', file=sys.stderr)
         return 2
 
-    threshold = os.environ.get(SECOND_SLOT_ENV, '')
     try:
-        second_slot_min_gib = float(threshold) if threshold else SECOND_SLOT_DEFAULT_GIB
-    except ValueError:
-        second_slot_min_gib = math.nan
-    if not second_slot_min_gib >= 0:
-        print(f'omp-heavy: {SECOND_SLOT_ENV} must be a non-negative number of GiB or inf', file=sys.stderr)
-        return 2
-
-    try:
-        queue = open_lock(os.path.join(runtime, QUEUE_NAME))
-        slots = [open_lock(os.path.join(runtime, name)) for name in SLOT_NAMES]
-        ticket, ticket_name, waiting = take_ticket(runtime, queue)
-        while True:
-            slot = admit(slots, second_slot_min_gib * 1024 * 1024) if first_in_line(runtime, ticket_name) else None
-            if slot is not None:
-                break
-            if not waiting:
-                announce_wait()
-                waiting = True
-            time.sleep(POLL_SECONDS)
-        os.unlink(os.path.join(runtime, ticket_name))
-        for fd in (queue, ticket, *slots):
-            if fd != slot:
-                os.close(fd)
-        os.set_inheritable(slot, True)
-        os.environ['OMP_HEAVY_LOCK_FD'] = str(slot)
+        if args == ['status']:
+            status(runtime)
+            return 0
+        return execute(args, runtime, acquire, record)
     except OSError as error:
         print(f'omp-heavy: {error}', file=sys.stderr)
         return 1
-
-    try:
-        os.execvp(sys.argv[1], sys.argv[1:])
-    except OSError as error:
-        print(f'omp-heavy: {error}', file=sys.stderr)
-        return 127 if error.errno == errno.ENOENT else 126
 
 
 if __name__ == '__main__':
