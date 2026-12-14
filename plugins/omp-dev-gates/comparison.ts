@@ -13,7 +13,8 @@ type ComparisonInput = {
     reference: string
     nonmatches: { issue: string; distinctScope: string }[]
     decisions: string[]
-    records: { source: string; build: string; checks: string; observation: string }[]
+    recordUrls: string[]
+    suppliedRecords?: string[]
     jointChecks: NonNullable<Parameters<typeof inspectSlices>[0]['jointChecks']>
   }
 }
@@ -55,7 +56,25 @@ function references(lines: string[], source: Observation) {
   for (const limit of source.limits) lines.push(`  - Read limit: ${limit}`)
 }
 
-function proof(lines: string[], { report }: ComparisonInput, plan: Proposal) {
+// Only a refreshed observation can supply tracker text. A stale selection is not evidence.
+function recordBody(url: string, verified: ReadonlyMap<string, Observation>) {
+  for (const { issue, comments } of verified.values()) {
+    if (issue.url === url) return issue.body
+    const comment = comments?.find((item) => item.url === url)
+    if (comment) return comment.body
+  }
+}
+
+function quote(lines: string[], source: string, body: string) {
+  lines.push('', source, '', `    ${body.replaceAll('\n', '\n    ')}`)
+}
+
+function proof(
+  lines: string[],
+  { report }: ComparisonInput,
+  plan: Proposal,
+  verified: ReadonlyMap<string, Observation>,
+) {
   const { scenario, checks, joint, missingJoint, uncovered } = plan
   lines.push(
     '',
@@ -86,9 +105,12 @@ function proof(lines: string[], { report }: ComparisonInput, plan: Proposal) {
     if (unresolved.length) lines.push(`  - Missing: ${unresolved.join('; ')}`)
   }
   lines.push('', '### Evidence', '```json', JSON.stringify(plan.evidence), '```')
-  for (const record of report.records) {
-    lines.push(`- ${record.source} · ${record.build} · ${record.checks} · ${record.observation}`)
+  for (const url of new Set(report.recordUrls)) {
+    const body = recordBody(url, verified)
+    if (body) quote(lines, url, body)
+    else lines.push('', `Record unavailable: ${url}`)
   }
+  for (const record of report.suppliedRecords ?? []) quote(lines, 'Supplied separately (not tracker-verified):', record)
 }
 
 export function renderComparison(
@@ -127,6 +149,6 @@ export function renderComparison(
   if (plan.untraced.length) lines.push(`Untraced: ${plan.untraced.join(', ')}`)
   lines.push('', '### Inspected references', 'Other work is unknown. Check for unlinked work before starting.')
   for (const source of verified.values()) references(lines, source)
-  proof(lines, input, plan)
+  proof(lines, input, plan, verified)
   return lines.join('\n')
 }

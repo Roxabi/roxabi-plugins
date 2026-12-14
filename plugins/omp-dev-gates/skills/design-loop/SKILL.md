@@ -19,9 +19,9 @@ Return only the fields of the selected format in the operator's language. Start 
 **Evidence has two independent sources.**
 
 - **Plan:** copy the proposed `inspect_slices` result's `evidence` object verbatim as JSON. It identifies the observations to obtain, including those still inaccessible. For a handoff or single outcome without that tool, give **Execution: unknown · Obtain [artifact] for [target]** for checks without a report.
-- **Reports:** include only primary records. One line per record: **[source] · [build and checks covered] · [method and observed result or explicit skip]**. Omit this list entirely if empty. A report for an earlier build stays on its own line.
+- **Reports:** cite each primary record in its own words, with its source and original build. Do not assign new check IDs to earlier results or skips. For comparisons select the source URLs per `RESUME.md`; the tool quotes the records. Omit the list if empty.
 
-Every assertion that a check ran, passed, failed or was skipped requires a record on that same line. A blank source, “no result observed” and an unsourced draft supply no record. Keep execution out of headings, check labels, summaries and planning gaps. `execution: unknown` never means “not run”.
+Every assertion that a check ran, passed, failed or was skipped requires its own record. A blank source, “no result observed” and an unsourced draft supply no record. Keep execution out of headings, check labels, summaries and planning gaps. `execution: unknown` never means “not run”.
 
 ## Scope every issue conclusion — handoffs and epic comparisons
 

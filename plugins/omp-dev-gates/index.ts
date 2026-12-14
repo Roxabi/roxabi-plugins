@@ -116,7 +116,8 @@ export default function devGates(pi: ExtensionAPI) {
         jointChecks,
         nonmatches: pi.zod.array(pi.zod.object({ issue: id, distinctScope: id })),
         decisions: pi.zod.array(id),
-        records: pi.zod.array(pi.zod.object({ source: id, build: id, checks: id, observation: id })),
+        recordUrls: pi.zod.array(id),
+        suppliedRecords: pi.zod.array(id).optional(),
       })
       .optional(),
   })
@@ -124,7 +125,7 @@ export default function devGates(pi: ExtensionAPI) {
     name: 'inspect_delta',
     label: 'Check proposed epic changes',
     description:
-      'Recheck inspect_issue observations for epic, slice.match and other nonmatches. Omit match for new work. Only unresolved tracker candidates can hold creations, not local names. Omit report for data only. For the final design-loop reply include report plus covers and outcome per slice: OMP delivers the rendered comparison as the immediately following final answer. It audits the supplied declaration before qualifying the proposal.',
+      'Recheck inspect_issue observations for epic, slice.match and other nonmatches. Omit match for new work. Only unresolved tracker candidates can hold creations, not local names. Omit report for data only. For direct delivery as the next final answer, include report and each slice’s covers and outcome. Select exact inspect_issue comment or issue URLs in recordUrls for verbatim run evidence. Only separately provided primary records go in suppliedRecords.',
     approval: 'read',
     loadMode: 'essential',
     parameters: deltaParameters,
@@ -147,7 +148,7 @@ export default function devGates(pi: ExtensionAPI) {
         slices,
       })
       if (plan.jointBasis !== 'proposed') throw new Error('A comparison requires a proposed proof.')
-      const { delta, verified } = await inspectDelta(input, ctx.cwd, signal)
+      const { delta, verified } = await inspectDelta(input, ctx.cwd, signal, { includeLocal: true })
       const comparison = renderComparison({ ...input, slices, report }, plan, delta, verified, declaration)
       return {
         content: [

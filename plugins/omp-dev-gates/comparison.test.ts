@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { renderComparison } from './comparison.ts'
 import { inspectSlices } from './slices.ts'
 
-function comparison(records: { source: string; build: string; checks: string; observation: string }[] = []) {
+function comparison(suppliedRecords: string[] = [], recordUrls: string[] = []) {
   const scenario = {
     target: 'April export on build cedar-2',
     inputs: 'A Apr 1: 1200 cents\nB Apr 16: 480 cents\nC Apr 30: 750 cents\nTotal: 2430 cents',
@@ -45,7 +45,8 @@ function comparison(records: { source: string; build: string; checks: string; ob
       reference: 'comparison cedar',
       nonmatches: [{ issue: 'Acme/Books#44', distinctScope: 'Writer interface only' }],
       decisions: ['D2: include or exclude the last day?'],
-      records,
+      recordUrls,
+      suppliedRecords,
       jointChecks,
     },
   }
@@ -75,16 +76,20 @@ describe('renderComparison', () => {
   })
 
   it('keeps a sourced skip on its named build while execution on the new target remains unknown', () => {
-    const record = {
-      source: 'Run report maple',
-      build: 'build cedar-1',
-      checks: 'reason-check',
-      observation: 'Selection trace check explicitly skipped',
-    }
+    const record = 'Run report maple, build cedar-1: selection trace check explicitly skipped.'
     const { text } = comparison([record])
-    expect(text.split('\n').some((line) => Object.values(record).every((value) => line.includes(value)))).toBe(true)
+    expect(text).toContain(record)
+    expect(text).toContain('not tracker-verified')
     expect(text).toContain('April export on build cedar-2')
     expect(text.match(/"execution"\s*:\s*"unknown"/g)).toHaveLength(1)
+  })
+
+  it('does not credit a selected comment when its issue could not be refreshed', () => {
+    const url = 'https://github.com/Acme/Books/issues/42#issuecomment-81'
+    const { text } = comparison([], [url])
+    expect(text).toContain(`Record unavailable: ${url}`)
+    expect(text).toContain('"execution":"unknown"')
+    expect(text).toContain('Selection trace is unavailable')
   })
 
   it('does not turn a missing report into a claim that checks did not run', () => {

@@ -1,6 +1,6 @@
 import { IssueReadError, inspectIssue } from './github.ts'
 import { checkBlockers } from './slices.ts'
-import { parseReference } from './target.ts'
+import { parseReference, resolveTarget } from './target.ts'
 
 type Observation = Awaited<ReturnType<typeof inspectIssue>>
 type Slice = { id: string; match?: string; blockedBy: string[] }
@@ -10,11 +10,14 @@ type Change =
   | { kind: 'block'; id: string; blockedBy: string }
 
 // The caller classifies scope, not the completeness of the read. Keep no session cache.
-async function refresh(token: string, cwd: string, signal?: AbortSignal) {
+async function refresh(token: string, cwd: string, includeLocal: boolean, signal?: AbortSignal) {
   const [ref, digest] = token.split('@')
   const { repo, number, resolvedBy } = parseReference(ref)
   if (!repo || !digest) throw new Error('Use the observation returned by inspect_issue, not an issue number.')
-  const current = await inspectIssue({ repo, number, resolvedBy, localBranchHints: null }, cwd, signal)
+  const target = includeLocal
+    ? await resolveTarget(ref, cwd, signal)
+    : { repo, number, resolvedBy, localBranchHints: null }
+  const current = await inspectIssue(target, cwd, signal)
   if (current.observation !== token) throw new IssueReadError(`${ref} changed. Inspect it again and rematch its scope.`)
   return current
 }
@@ -46,7 +49,7 @@ function membership(root: Observation, issue: Observation, listed: boolean) {
   return root.childrenComplete ? 'attach' : 'unverified'
 }
 
-export async function inspectDelta(plan: Comparison, cwd: string, signal?: AbortSignal) {
+export async function inspectDelta(plan: Comparison, cwd: string, signal?: AbortSignal, { includeLocal = false } = {}) {
   const { epic, slices, other = [], unresolved = [] } = plan
   const byId = new Map<string, Slice>()
   const observations = [epic, ...other]
@@ -63,7 +66,7 @@ export async function inspectDelta(plan: Comparison, cwd: string, signal?: Abort
   const classified = new Set<string>()
   for (const token of observations) {
     try {
-      const current = await refresh(token, cwd, signal)
+      const current = await refresh(token, cwd, includeLocal, signal)
       const key = current.issue.url.toLowerCase()
       if (classified.has(key)) throw new Error(`Classify ${current.issue.url} only once`)
       classified.add(key)

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
@@ -46,13 +47,17 @@ const parent = related(epic).url
 
 type Relations = {
   body?: string
+  comments?: { url: string; body: string; updatedAt: string }[]
   children?: number[]
   attached?: boolean | 'elsewhere'
   incoming?: number[]
   outgoing?: number[]
   hidden?: 'incoming' | 'outgoing' | 'children' | 'parent'
 }
-function publish(n: number, { body, children = [], attached, incoming = [], outgoing = [], hidden }: Relations = {}) {
+function publish(
+  n: number,
+  { body, comments = [], children = [], attached, incoming = [], outgoing = [], hidden }: Relations = {},
+) {
   const { repository } = inspectionFixture().data
   const page = (edges: number[], direction: string) => {
     const result = connection(edges.map(related))
@@ -67,6 +72,7 @@ function publish(n: number, { body, children = [], attached, incoming = [], outg
     ...related(n),
     number: n,
     body: body ?? `Result ${n}`,
+    comments: connection(comments),
     parent: attached ? related(attached === 'elsewhere' ? 47 : epic) : null,
     subIssues,
     subIssuesSummary: { total: subIssues.totalCount },
@@ -140,9 +146,34 @@ const summary = [
 ]
 const held = { changes: [], withheld: ['amounts', 'total'], gaps: expect.arrayContaining([expect.any(String)]) }
 
-it('delivers only the adjacent comparison and keeps a recorded skip on its original build', async () => {
+it('delivers only the adjacent comparison with the original report and local leads, not new tracker links', async () => {
+  const git = (...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim()
+  git('init', '-q', '-b', '42-catalog')
+  git(
+    '-c',
+    'user.name=Test',
+    '-c',
+    'user.email=test@example.com',
+    '-c',
+    'commit.gpgsign=false',
+    'commit',
+    '--allow-empty',
+    '-qm',
+    'initial',
+  )
+  git('remote', 'add', 'origin', 'https://github.com/Acme/Books.git')
+  const oid = git('rev-parse', 'HEAD')
+  const url = `${related(filter).url}#issuecomment-81`
+  const body = 'Log B41: credit notes excluded. Date endpoints and multiplicities not checked.'
+  const updatedAt = '2026-01-03T03:04:05Z'
   publish(epic, { children: [filter] })
-  publish(filter, { attached: true })
+  publish(filter, {
+    attached: true,
+    comments: [
+      { url: `${related(filter).url}#issuecomment-80`, body: 'Unrelated prior discussion', updatedAt },
+      { url, body, updatedAt },
+    ],
+  })
   const input = {
     epic: await observe(epic),
     slices: [{ id: 'dates', match: await observe(filter), covers: ['range'], blockedBy: [], outcome: 'April IDs' }],
@@ -152,13 +183,24 @@ it('delivers only the adjacent comparison and keeps a recorded skip on its origi
       declaration: { slices: [{ id: 'dates', covers: ['range'], blockedBy: [] }], joint: [] },
       nonmatches: [],
       decisions: [],
-      records: [{ source: 'Log B41', build: 'B41', checks: 'dates', observation: 'Explicitly skipped' }],
+      recordUrls: [url],
       scenario: {
         target: 'B42',
-        inputs: 'A Apr 1, C Apr 30',
+        inputs: 'X Mar 31, A Apr 1, C Apr 30, Y May 1',
         observations: [{ id: 'csv', source: 'Export contract' }],
       },
       jointChecks: [
+        {
+          id: 'outside',
+          criterion: 'range',
+          source: 'April only',
+          rule: 'Exclude dates outside April',
+          method: 'Read IDs',
+          observes: ['csv'],
+          expected: 'X and Y absent',
+          contrast: { rule: 'No filter', expected: 'X and Y present' },
+          unresolved: [],
+        },
         {
           id: 'end',
           criterion: 'range',
@@ -187,8 +229,12 @@ it('delivers only the adjacent comparison and keeps a recorded skip on its origi
   expect(delivered).toContain(input.report.scenario.inputs)
   expect(delivered).toContain('B42')
   expect(delivered).toContain('"execution":"unknown"')
-  expect(delivered).toMatch(/Log B41.*dates.*Explicitly skipped/)
-  expect(delivered).not.toMatch(/B42.*skipped/)
+  expect(delivered?.split('### Evidence').at(-1)?.trimEnd().endsWith(`${url}\n\n    ${body}`)).toBe(true)
+  expect(delivered).not.toContain('Unrelated prior discussion')
+  expect(delivered).toContain(`Name match only: 42-catalog · ${oid}`)
+  expect(delivered).not.toContain('Linked branch: 42-catalog')
+  expect(delivered).not.toContain('Local names not checked')
+  expect(details).toMatchObject({ changes: [], gaps: [], withheld: [] })
   expect(reply('Nobody has run these checks.')).toEqual(delivered)
   expect(reply('R3', { role: 'user' })).toBeUndefined()
   expect(reply('R3', { ...result, isError: true })).toBeUndefined()

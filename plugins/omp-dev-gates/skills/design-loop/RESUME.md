@@ -60,9 +60,10 @@ Call `inspect_delta` with the following fields. It qualifies the proposal and ch
 | `criteria`, `scenario`, `jointChecks` | Entire integrated case from `SKILL.md`, even if every creation is withheld. Use the same slice IDs as above. |
 | `nonmatches` | For each `other`, give `{issue, distinctScope}`: issue reference and the commitment that differs from the intended outcome. Use `[]` if none. |
 | `decisions` | Open material choices only, each with affected IDs, options, recommendation and question. `[]` if settled. |
-| `records` | One `{source, build, checks, observation}` per primary record, including the report ID, revision, exact scope, method and outcome or explicit skip. Preserve older builds. Use `[]` without a record. |
+| `recordUrls` | Exact `comments[].url` or `issue.url` for each primary run record in the inspected issues. Preserve older builds. The tool quotes the refreshed source. Use `[]` if none. |
+| `suppliedRecords` | Only for a primary record supplied separately by the operator. Quote it verbatim, including attribution. Omit otherwise. |
 
-Keep **all** run history in `records`. What remains to plan is answered by incomplete check rows, missing criteria and open decisions. Proof still needed at a PR head is not a finding that nobody ran it.
+Keep **all** run history in these sources. Never translate an earlier result or skip into the proposed check IDs, even if the labels look similar. What remains to plan is answered by incomplete check rows, missing criteria and open decisions. Proof still needed at a PR head is not a finding that nobody ran it.
 
 ## Deliver the checked comparison
 
