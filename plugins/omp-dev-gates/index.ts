@@ -1,4 +1,5 @@
 import type { ExtensionAPI } from '@oh-my-pi/pi-coding-agent'
+import { inspectDelta } from './delta.ts'
 import { inspectIssue } from './github.ts'
 import { inspectSlices } from './slices.ts'
 import { resolveTarget } from './target.ts'
@@ -9,7 +10,7 @@ export default function devGates(pi: ExtensionAPI) {
     name: 'inspect_issue',
     label: 'Inspect GitHub issue',
     description:
-      'Read one GitHub issue, native children, blockers and dependents, linked work, cross-references and read limits. Inspect related URLs separately for scope and evidence. Pass OWNER/REPO#N, a GitHub issue URL or #N in a checkout. Facts only.',
+      'Read one GitHub issue, native children, blockers and dependents, linked work, references and limits. Pass OWNER/REPO#N, a GitHub issue URL or #N in a checkout. For epic changes, pass the returned observation to inspect_delta.',
     approval: 'read',
     loadMode: 'essential',
     parameters,
@@ -22,15 +23,10 @@ export default function devGates(pi: ExtensionAPI) {
   })
 
   const id = pi.zod.string().trim().min(1)
+  const slice = { id, blockedBy: pi.zod.array(id) }
   const sliceParameters = pi.zod.object({
     criteria: pi.zod.array(id).min(1),
-    slices: pi.zod.array(
-      pi.zod.object({
-        id,
-        covers: pi.zod.array(id),
-        blockedBy: pi.zod.array(id),
-      }),
-    ),
+    slices: pi.zod.array(pi.zod.object({ ...slice, covers: pi.zod.array(id) })),
     joint: pi.zod.array(id).optional(),
     jointChecks: pi.zod
       .array(
@@ -48,12 +44,32 @@ export default function devGates(pi: ExtensionAPI) {
     name: 'inspect_slices',
     label: 'Inspect active epic slices',
     description:
-      'Inspect active-epic coverage and blockers. Supply exactly one: jointChecks for a proposed witness (source, rule, independent expectation, unresolved assumptions), or joint IDs to audit an existing declaration. Not proof of execution or approval.',
+      'Inspect draft coverage and blockers, not tracker changes. Supply jointChecks for a proposed witness (source, rule, independent expectation, unresolved assumptions), or joint IDs to audit a declaration. Use inspect_delta for existing epics.',
     approval: 'read',
     loadMode: 'essential',
     parameters: sliceParameters,
     async execute(_id, params) {
       const details = inspectSlices(sliceParameters.parse(params))
+      return { content: [{ type: 'text', text: JSON.stringify(details) }], details }
+    },
+  })
+
+  const deltaParameters = pi.zod.object({
+    epic: id,
+    slices: pi.zod.array(pi.zod.object({ ...slice, match: id.optional() })).min(1),
+    other: pi.zod.array(id).optional(),
+    unresolved: pi.zod.array(id).optional(),
+  })
+  pi.registerTool({
+    name: 'inspect_delta',
+    label: 'Check proposed epic changes',
+    description:
+      'Before proposing tracker changes, recheck native evidence. Use exact inspect_issue observation strings for epic, each matched slice.match and other (verified nonmatches). Omit match for a missing result. blockedBy uses slice IDs. Report only returned changes; gaps are not proposed writes.',
+    approval: 'read',
+    loadMode: 'essential',
+    parameters: deltaParameters,
+    async execute(_id, params, signal, _update, ctx) {
+      const details = await inspectDelta(deltaParameters.parse(params), ctx.cwd, signal)
       return { content: [{ type: 'text', text: JSON.stringify(details) }], details }
     },
   })

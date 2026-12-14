@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import type { Target } from './target.ts'
 
 // Native closing links include drafts and historical PRs. Timeline mentions are weaker evidence.
@@ -66,6 +67,8 @@ type Response = {
   errors?: { path?: (string | number)[]; message: string }[]
 }
 
+export class IssueReadError extends Error {}
+
 async function readIssue({ repo, number }: Target, cwd: string, signal?: AbortSignal): Promise<Response> {
   const [owner, name] = repo.split('/')
   const args = ['api', 'graphql', '--hostname', 'github.com', '-f', `query=${query}`]
@@ -79,7 +82,9 @@ async function readIssue({ repo, number }: Target, cwd: string, signal?: AbortSi
   // gh exits nonzero even when GraphQL returned useful data alongside field errors.
   const result: Response | null = output ? JSON.parse(output) : null
   if (!result || (failed && !result.errors?.length)) {
-    throw new Error(`Could not read ${repo}#${number} on github.com. Check gh, access and the issue reference.`)
+    throw new IssueReadError(
+      `Could not read ${repo}#${number} on github.com. Check gh, access and the issue reference.`,
+    )
   }
   return result
 }
@@ -94,7 +99,7 @@ export async function inspectIssue(target: Target, cwd: string, signal?: AbortSi
     issue?.number !== target.number ||
     issue.url?.toLowerCase() !== expected.toLowerCase()
   ) {
-    throw new Error(`Could not verify issue ${expected}. Check the repository, issue number and read access.`)
+    throw new IssueReadError(`Could not verify issue ${expected}. Check the repository, issue number and read access.`)
   }
 
   const limits = errors.map(({ path, message }) => `${path?.join('.') ?? 'GitHub'}: ${message}`)
@@ -173,9 +178,16 @@ export async function inspectIssue(target: Target, cwd: string, signal?: AbortSi
   if (linkedBranches?.some((ref) => !ref)) limits.push('linkedBranches: unavailable ref')
   const comments = readPage('comments', issue.comments)?.nodes ?? null
   const { url, title, body, updatedAt, state } = issue
+  // Bind the semantic match to the native read, including partial edges and PR heads.
+  // A parent's updatedAt alone does not capture those changes.
+  const digest = createHash('sha256')
+    .update(JSON.stringify([issue, errors]))
+    .digest('hex')
+    .slice(0, 16)
   return {
     ...target,
     repo: repository.nameWithOwner,
+    observation: `${repository.nameWithOwner}#${issue.number}@${digest}`,
     issue: { url, title, body, updatedAt, state },
     labels,
     size,
@@ -193,6 +205,7 @@ export async function inspectIssue(target: Target, cwd: string, signal?: AbortSi
     linkedPRs,
     mentionedPRs: timeline ? mentionedPRs : null,
     mentionedIssues: timeline ? mentionedIssues : null,
+    mentionsComplete: timeline?.complete === true && timeline.nodes.every(({ source }) => !!source),
     linkedBranches,
     comments,
     limits,
