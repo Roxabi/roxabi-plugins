@@ -46,11 +46,11 @@ Return just this handoff. The first line is the entire summary; fill both slots 
 **Handoff: [ready / not ready / unproved] · Implementation: [observed revision and scope / extent unknown]**
 
 - **Basis:** issue and update, state, size, parent, child count, native blockers and states, deciding fact or gap. A child can itself be a parent. Totals include closed blockers. Prose links are not edges.
-- **Work to establish:** use the three reference rows above. Preserve the draft or integrated revision. If implementation extent is unknown, identify how to locate existing work and compare it with the spec to determine what remains to build.
-- **Proof to establish:** cite the obligation, exclusions and expected check. Use the proof forms above. Credit results only on the state they cover.
+- **References:** use the three rows above. Preserve the draft or integrated revision. For a lead, stop at verifying its owner and scope. A diff shows changes against a base, not behavior already in that base or work elsewhere.
+- **Acceptance:** cite the obligation, exclusions and expected check. Use the proof forms above. Credit results only on the state they cover.
 - **Authority:** separate the explicit mandate from applicable project restrictions. Read limits are not policy. Readiness, assignment and a PR grant nothing. Even with a mandate, stop at inspection.
 
-“What remains?” is answered by **both** work and proof, not a separate to-do list. A missing report tells you nothing about how much implementation remains. Leave a closed issue closed when seeking evidence.
+**“What remains?” means gaps in evidence at this handoff.** Answer within the fields above: which decision, association or result still needs verification? Leave the implementation backlog undetermined. Neither a missing result nor a change absent from a diff establishes missing code. Leave a closed issue closed when seeking evidence.
 
 ## Separate facts, methods and decisions
 
