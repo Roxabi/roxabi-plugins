@@ -19,7 +19,7 @@ Map each intended result to the issue URLs and specific clauses that establish i
 | Matching commitment | Keep the issue, criteria and existing links. Cite applicable evidence with its method, result and covered state. Resume a matching linked draft at its exact PR, base and head, not a new branch or issue. |
 | Several plausible matches, partial scope or unreadable source | Name the candidates and the fact that would distinguish them. Withhold affected creations and links, not unrelated observations. A missing fact is not a design choice. |
 | No match yet | Keep the outcome in the intended graph without assigning a tracker identity. Even an independent result can be hidden behind another slice's unreadable prerequisite. |
-| Same work, different commitment | Keep the existing baseline. Use the decision rules for just the conflicting term and its downstream checks. Cite both sources, recommend an option and ask only about that change. Do not turn the alternative into a second issue. |
+| Same work, different commitment | Keep the issue and draft, **hold the disputed work**. Cite both sources and show which checks depend on the choice. Recommend an option and ask only about that change. Preserve unrelated work. |
 
 ## Derive changes from the current reads
 
@@ -35,11 +35,11 @@ Even with zero open blockers, a hidden prerequisite can be the amount issue itse
 
 ## Return one read-only delta
 
-Lead with a fresh proposal reference for a changed comparison, the target and the disposition. Keep it short:
+Lead with a fresh proposal reference for a changed comparison, the target and the disposition. In the supplied-draft audit report discrepancies only. Put the sibling graph once in **Keep / resume**, with holds inline. Omit start recommendations throughout the comparison, including the headline and audit.
 
-- **Keep / resume** — cite the matching issues, links, valid evidence and ongoing work.
+- **Keep / resume** — apply the reference table and graph format in `SKILL.md`. Keep a disputed draft on hold for the decision even when native blockers are closed. After a decision, distinguish the revised plan from any tracker text that still conflicts with it.
 - **Change** — the checked operations, with exact endpoints, direction and reason. Empty with gaps means **no change established yet**; an empty verified match means **no tracker changes**.
-- **Blocked / undecided** — list each `withheld` result here, not under **Change**. Its tracker status is **unknown**: name the source that could reveal an existing issue. Do not say there is no issue. Ask the operator only about a change of commitment.
-- **Integrated proof** — say what the supplied run covers and what changes. Use the full inspected case from `SKILL.md`, including the literal `scenario.inputs` block. Keep it even if every change is withheld. Preserve unchanged check IDs **and their rows**. Cite actual results separately with their covered state. A matching tracker is not delivery evidence.
+- **Blocked / undecided** — distinguish open decisions from `withheld` results. A decision can remain open even with an empty `withheld` list. List withheld results here, not under **Change**: their tracker status is **unknown**. Name the source that could reveal an existing issue.
+- **Integrated proof** — say what the supplied run covers and what changes. Use the full inspected case from `SKILL.md`, including the literal `scenario.inputs` block. Keep it even if every change is withheld. Preserve unchanged check IDs **and their rows**. Give verified or unverified results separately using the proof forms in `SKILL.md`, not a history of runs.
 
 When inputs change, recompute the delta before using an answer. Keep unaffected decisions and evidence. A reply to a superseded proposal settles neither version. End with the comparison, not a request for approval or a delivery next step. No publication, review, implementation or persistent workflow record.

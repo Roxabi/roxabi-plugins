@@ -10,7 +10,7 @@ export default function devGates(pi: ExtensionAPI) {
     name: 'inspect_issue',
     label: 'Inspect GitHub issue',
     description:
-      'Read one GitHub issue, native children, blockers and dependents, linked work, references and limits. Pass OWNER/REPO#N, a GitHub issue URL or #N in a checkout. For epic changes, pass the returned observation to inspect_delta.',
+      'Read GitHub issue facts, not execution history or readiness. workEvidence classifies references only: linked, lead or unknown. Unlinked work and unreported runs are outside this lookup. Pass OWNER/REPO#N, a GitHub issue URL or #N in a checkout. For epic changes, pass observation to inspect_delta.',
     approval: 'read',
     loadMode: 'essential',
     parameters,

@@ -27,7 +27,9 @@ Issue inspection needs `gh` authenticated for GitHub.com and read access to the 
 
 The result includes the issue URL, body, update time, comments and read limits. It covers the first 100 entries per relation and 20 comments visible to the caller. A partial page or field error retains visible facts and reports the gap. A missing blocker read cannot establish clear dependencies. Restore access and inspect again; no label, local phase or cached verdict needs resetting.
 
-`design-loop` uses those observations and the governing sources to explain whether to reuse the spec, investigate a gap or resume work. A ready leaf needs no second interview. It still needs a separate delivery mandate. A linked merge identifies integration, not deployment.
+`workEvidence` summarizes the strongest visible reference: `linked` for a native PR or branch, `lead` for a mentioned PR or matching local branch name, otherwise `unknown`. A local lookup can be unavailable (`localBranchHints: null`) or find no numbered name (`[]`). Neither rules out work on a branch like `wip/export`. Check for unlinked work before starting. A missing acceptance result does not tell you whether anyone ran the check.
+
+A ready leaf needs no second interview, even if its work history is unknown. It still needs a separate delivery mandate. A linked merge identifies integration, not deployment.
 
 ## Resume an existing epic
 
@@ -40,6 +42,8 @@ Start in a fresh session with the epic reference and the current brief. Include 
 The result is one proposed change list. For example, keep the filter, resume the amount issue's linked draft, and add just the missing prerequisite to the summary. `dependencies: blocked` alone cannot say which links are missing: `blockersComplete` reports whether the full incoming list was verified. `childrenComplete` and `parentKnown` qualify membership the same way. An incomplete read or ambiguous match leaves a gap, not a reason to create a duplicate.
 
 Ask again after a tracker change. When the observed plan matches, the proposal contains no writes, even if some work is still blocked or the joint check hasn't run. The comparison covers the inspected epic and identified candidates, not an exhaustive repository search.
+
+A closed prerequisite clears that dependency only. If the epic includes the final day and the filter draft excludes it, keep the draft but hold the filter and its dependent total for a decision. The independent amount check still stands.
 
 `inspect_delta` checks proposed tracker changes separately from `inspect_slices`. For example, a filter can have **zero open prerequisites** but one invisible closed prerequisite. The filter's linked draft survives. The plan still needs a check for amounts, but a new amount issue and links to it are withheld: the invisible prerequisite could already cover that work. After access returns, the proposal either reuses that issue or adds the missing slice. A verified repair between known issues can still appear during a partial read.
 

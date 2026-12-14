@@ -43,7 +43,8 @@ exit "$(cat "$INSPECTION_STATUS")"
         '-e',
         `
       import assert from 'node:assert/strict'
-      import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
+      import { execFileSync } from 'node:child_process'
+      import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
       import * as zod from '@oh-my-pi/omptype/zod'
       import { installLegacyPiSpecifierShim, loadLegacyPiModule } from '@oh-my-pi/pi-coding-agent/extensibility/plugins/legacy-pi-compat'
       import { connection, inspectionFixture } from ${JSON.stringify(fixture)}
@@ -68,6 +69,7 @@ exit "$(cat "$INSPECTION_STATUS")"
       assert.equal(first.repo.toLowerCase(), 'acme/books')
       assert.equal(first.number, 42)
       assert.equal(first.localBranchHints, null)
+      assert.equal(first.workEvidence, 'unknown')
       assert.deepEqual(first.issue, {
         url: clean.data.repository.issue.url,
         title: clean.data.repository.issue.title,
@@ -92,6 +94,25 @@ exit "$(cat "$INSPECTION_STATUS")"
       assert.deepEqual(first.linkedBranches, [])
       assert.deepEqual(first.comments, [])
       assert.deepEqual(first.limits, [])
+
+      // The unnumbered branch and its numbered alias point to the same work.
+      const matchingCheckout = ${JSON.stringify(join(dir, 'matching-checkout'))}
+      mkdirSync(matchingCheckout)
+      const git = (...args) => execFileSync('git', ['-C', matchingCheckout, ...args], { encoding: 'utf8' }).trim()
+      git('-c', 'init.defaultBranch=main', 'init', '-q')
+      git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', 'commit', '--allow-empty', '-qm', 'initial')
+      git('remote', 'add', 'origin', 'https://github.com/Acme/Books.git')
+      git('checkout', '-qb', 'feature/catalog')
+      const oid = git('rev-parse', 'HEAD')
+      ctx.cwd = matchingCheckout
+      const unnumbered = await call(clean)
+      assert.deepEqual(unnumbered.localBranchHints, [])
+      assert.equal(unnumbered.workEvidence, 'unknown')
+      git('branch', '42-catalog')
+      const numbered = await call(clean)
+      assert.deepEqual(numbered.localBranchHints, [{ name: '42-catalog', oid }])
+      assert.equal(numbered.workEvidence, 'lead')
+      ctx.cwd = ${JSON.stringify(cwd)}
 
       const blocker = { url: 'https://github.com/Acme/Books/issues/9', title: 'Prerequisite', state: 'OPEN' }
       const blocked = inspectionFixture()
@@ -291,6 +312,7 @@ exit "$(cat "$INSPECTION_STATUS")"
       const draftResult = await call(draft)
       assert.deepEqual(draftResult.linkedPRs, [pr])
       assert.deepEqual(draftResult.mentionedPRs, [])
+      assert.equal(draftResult.workEvidence, 'linked')
       const merged = inspectionFixture()
       const mergedPR = { ...pr, state: 'MERGED', isDraft: false, mergedAt: '2026-02-01T00:00:00Z', mergeCommit: { oid: 'b'.repeat(40) } }
       merged.data.repository.issue.state = 'CLOSED'
@@ -298,12 +320,73 @@ exit "$(cat "$INSPECTION_STATUS")"
       const m = await call(merged)
       assert.equal(m.issue.state, 'CLOSED')
       assert.deepEqual(m.linkedPRs, [mergedPR])
+      assert.equal(m.workEvidence, 'linked')
 
       const mentioned = inspectionFixture()
       mentioned.data.repository.issue.timelineItems = connection([{ source: { __typename: 'PullRequest', ...pr } }])
       const a = await call(mentioned)
       assert.deepEqual(a.linkedPRs, [])
       assert.deepEqual(a.mentionedPRs.map(p => [p.url, p.headRefOid]), [[pr.url, pr.headRefOid]])
+      assert.equal(a.workEvidence, 'lead')
+
+      const branch = { name: 'feature/catalog', repository: { nameWithOwner: 'Acme/Books' }, target: { oid: 'c'.repeat(40) } }
+      const nativeBranch = inspectionFixture()
+      nativeBranch.data.repository.issue.linkedBranches = connection([{ ref: branch }])
+      nativeBranch.data.repository.issue.timelineItems = connection([{ source: { __typename: 'PullRequest', ...pr } }])
+      ctx.cwd = matchingCheckout
+      const linkedBranchResult = await call(nativeBranch)
+      assert.deepEqual(linkedBranchResult.localBranchHints, [{ name: '42-catalog', oid }])
+      assert.deepEqual(linkedBranchResult.linkedBranches, [branch])
+      assert.equal(linkedBranchResult.workEvidence, 'linked')
+      const linkedDraftResult = await call(draft)
+      assert.deepEqual(linkedDraftResult.localBranchHints, [{ name: '42-catalog', oid }])
+      assert.equal(linkedDraftResult.workEvidence, 'linked')
+      ctx.cwd = ${JSON.stringify(cwd)}
+
+      const hiddenWork = inspectionFixture()
+      hiddenWork.data.repository.issue.closedByPullRequestsReferences = null
+      hiddenWork.data.repository.issue.linkedBranches = null
+      hiddenWork.data.repository.issue.timelineItems = null
+      hiddenWork.errors = ['closedByPullRequestsReferences', 'linkedBranches', 'timelineItems'].map(field => ({
+        message: 'Cannot read work', path: ['repository', 'issue', field],
+      }))
+      const hiddenWorkResult = await call(hiddenWork, 1)
+      assert.equal(hiddenWorkResult.linkedPRs, null)
+      assert.equal(hiddenWorkResult.linkedBranches, null)
+      assert.equal(hiddenWorkResult.mentionedPRs, null)
+      assert.equal(hiddenWorkResult.workEvidence, 'unknown')
+      for (const field of ['closedByPullRequestsReferences', 'linkedBranches', 'timelineItems']) {
+        assert.ok(hiddenWorkResult.limits.some(limit => limit.includes(field)))
+      }
+
+      const partialWork = inspectionFixture()
+      partialWork.data.repository.issue.closedByPullRequestsReferences = { nodes: [pr], totalCount: 2, pageInfo: { hasNextPage: true } }
+      partialWork.data.repository.issue.linkedBranches = { nodes: [], totalCount: 1, pageInfo: { hasNextPage: true } }
+      partialWork.data.repository.issue.timelineItems = { nodes: [], totalCount: 1, pageInfo: { hasNextPage: true } }
+      const partialWorkResult = await call(partialWork)
+      assert.deepEqual(partialWorkResult.linkedPRs, [pr])
+      assert.deepEqual(partialWorkResult.linkedBranches, [])
+      assert.deepEqual(partialWorkResult.mentionedPRs, [])
+      assert.equal(partialWorkResult.workEvidence, 'linked')
+      for (const field of ['closedByPullRequestsReferences', 'linkedBranches', 'timelineItems']) {
+        assert.ok(partialWorkResult.limits.some(limit => limit.includes(field) && /incomplete/i.test(limit)))
+      }
+      partialWork.data.repository.issue.closedByPullRequestsReferences.nodes = []
+      const emptyPartialWork = await call(partialWork)
+      assert.equal(emptyPartialWork.workEvidence, 'unknown')
+      assert.ok(emptyPartialWork.limits.some(limit => /closedByPullRequestsReferences.*incomplete/i.test(limit)))
+      partialWork.data.repository.issue.timelineItems.nodes = [{ source: { __typename: 'PullRequest', ...pr } }]
+      const partialMention = await call(partialWork)
+      assert.equal(partialMention.workEvidence, 'lead')
+      assert.deepEqual(partialMention.mentionedPRs.map(p => p.url), [pr.url])
+      assert.ok(partialMention.limits.some(limit => /timelineItems.*incomplete/i.test(limit)))
+
+      const unavailableRef = inspectionFixture()
+      unavailableRef.data.repository.issue.linkedBranches = connection([{ ref: null }])
+      const unavailableRefResult = await call(unavailableRef)
+      assert.deepEqual(unavailableRefResult.linkedBranches, [null])
+      assert.equal(unavailableRefResult.workEvidence, 'unknown')
+      assert.ok(unavailableRefResult.limits.some(limit => /linkedBranches.*unavailable/i.test(limit)))
 
       const truncated = inspectionFixture()
       truncated.data.repository.issue.blockedBy = { nodes: [], totalCount: 1, pageInfo: { hasNextPage: true } }
