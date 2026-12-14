@@ -3,9 +3,23 @@ import type { KeyEvent } from '@oh-my-pi/pi-tui'
 import { jsx } from '@oh-my-pi/pi-tui/element'
 import { nativeRendering, nativeSupports } from '@oh-my-pi/pi-tui/host'
 import { onCleanup, signal as revisionSignal, structural } from '@oh-my-pi/pi-tui/reactive'
+import type { Row } from './dialog.ts'
 
 type Scroll = { by: 'line-up' | 'line-down' | 'page-up' | 'page-down'; n: number }
 type Choice = readonly [key: string, label: string, compact?: string]
+
+function spans(row: Row) {
+  if (typeof row === 'string') return [{ t: row }]
+  if ('heading' in row) return [{ t: row.heading, s: 'strong accent' }]
+  return [{ t: row[0], s: 'strong' }, { t: ` ${row[1]}` }]
+}
+
+// Tern list lines are taller than terminal rows. Budget half the rows (below
+// OMP's narrow-pane expansion threshold), reserving more for wrapped buttons.
+function bodyLines({ columns, rows }: { columns: number; rows: number }) {
+  const reserve = columns < 52 ? 11 : columns < 75 ? 9 : 7
+  return Math.max(1, Math.floor(rows / 2) - reserve)
+}
 
 // Conservative cell widths avoid depending on a separate native width shim.
 function cellWidth(text: string): number {
@@ -56,7 +70,7 @@ function layout(
   offset: number,
 ) {
   const width = Math.max(1, columns)
-  const actions: string[] = []
+  let actions: string[] = []
   options.forEach(([, label], index) => {
     const parts = wrap(`${index === selected ? '›' : ' '} ${label}`, width)
     parts.forEach((part, partIndex) => {
@@ -68,7 +82,13 @@ function layout(
   })
   const heading = wrap(title, width)
   const hints = wrap('Tab / ← → : choisir · Entrée : valider · ↑ ↓ / Pg : défiler · Échap : fermer', width)
-  const bodyHeight = height - heading.length - hints.length - actions.length
+  const available = height - heading.length - hints.length
+  // In a short split, cycle through one full label at a time rather than
+  // letting the action list take the last scrollable line of evidence.
+  if (actions.length >= available) {
+    actions = wrap(`‹ ${selected + 1}/${options.length} › ${options[selected][1]}`, width)
+  }
+  const bodyHeight = available - actions.length
   if (columns < 20 || height < 5 || bodyHeight < 1) {
     return {
       lines: wrap('Fenêtre trop petite · Échap : fermer', width).slice(0, Math.max(0, height)),
@@ -94,7 +114,7 @@ function layout(
 export async function chooseInTerminal(
   ui: ExtensionContext['ui'],
   title: string,
-  rows: readonly (string | [string, string])[],
+  rows: readonly Row[],
   options: readonly Choice[],
   view: 'card' | 'dossier',
   signal?: AbortSignal,
@@ -179,9 +199,11 @@ export async function chooseInTerminal(
             paintedHeight = height
             if (bodyWidth !== columns) {
               bodyWidth = columns
-              body = rows.flatMap((row) =>
-                wrap(typeof row === 'string' ? row : `${row[0]} ${row[1]}`, Math.max(1, columns)),
-              )
+              const width = Math.max(1, columns)
+              body = rows.flatMap((row) => {
+                if (typeof row === 'string') return wrap(row, width)
+                return wrap('heading' in row ? `── ${row.heading} ──` : `${row[0]} ${row[1]}`, width)
+              })
             }
             const result = layout(columns, height, title, body, options, selected, offset)
             offset = result.offset
@@ -197,33 +219,27 @@ export async function chooseInTerminal(
           'col',
           {
             role: 'omp.operator.review.body',
-            gap: card ? 'xs' : 'sm',
+            gap: 'xs',
             scroll: () => {
               revision()
               return scroll
             },
-            children: rows.map((row, index) =>
-              jsx(
-                'text',
-                {
-                  spans: typeof row === 'string' ? [{ t: row }] : [{ t: row[0], s: 'strong' }, { t: ` ${row[1]}` }],
-                  wrap: 'word',
-                },
-                String(index),
-              ),
-            ),
+            children: rows.map((row, index) => [
+              typeof row !== 'string' && 'heading' in row && jsx('spacer', { size: 'sm' }, `gap-${index}`),
+              jsx('text', { spans: spans(row), wrap: 'word' }, String(index)),
+            ]),
           },
           'body',
         )
         const buttons = options.map(([key, label, compact], index) => {
-          const caption = card && compact ? compact : label
+          const caption = compact ?? label
           const props = {
             role: 'omp.btn',
             title: caption === label ? undefined : label,
-            // A short pane scrolls the sheet. Reveal only after navigation, never past the initial question.
+            // Reveal only after navigation, never past the initial question.
             reveal: () => {
               revision()
-              return card && selectionRevision && selected === index
+              return selectionRevision && selected === index
                 ? { at: 'nearest' as const, n: selectionRevision }
                 : undefined
             },
@@ -243,13 +259,17 @@ export async function chooseInTerminal(
         const dock = jsx(
           'col',
           {
-            role: card ? undefined : 'omp.editor.ask.confirmation',
             gap: 'sm',
+            shrink: 0,
             children: [
-              card ? null : jsx('text', { text: title, tone: 'accent', wrap: 'word' }, 'title'),
               jsx(
                 'text',
-                { text: 'Tab : choisir · Entrée : valider · Échap : laisser en attente', wrap: 'word' },
+                {
+                  text: card
+                    ? 'Tab : choisir · Entrée : valider · Échap : laisser en attente'
+                    : '↑ ↓ : défiler · Tab : choisir · Entrée : valider · Échap : laisser en attente',
+                  wrap: 'word',
+                },
                 'hints',
               ),
               jsx('row', { role: 'omp.actions', gap: 'sm', align: 'center', wrap: true, children: buttons }, 'actions'),
@@ -283,27 +303,17 @@ export async function chooseInTerminal(
             `viewport-${generation}`,
           )
         })
-        // Only the evidence dossier needs a page with pinned actions. Keep the question
-        // and its allowed replies on the same local surface, including on mirrored terminals.
-        if (card) {
-          const panel = jsx('col', { gap: 'md', children: [content, dock] }, 'card')
-          return jsx('overlay', {
-            anchor: 'center',
-            size: 'md',
-            modal: true,
-            head: title,
-            onKey,
-            onPaste,
-            children: () => (nativeRendering() ? [panel, viewport()] : [ansi]),
-          })
-        }
+        // Only the evidence scrolls; the modal owns its title and actions.
+        const scroller = jsx('list', { max: () => ({ lines: bodyLines(tui.size()) }), children: [content] }, 'evidence')
+        const panel = jsx('col', { gap: 'md', children: [scroller, dock] }, view)
         return jsx('overlay', {
-          size: 'full',
-          role: 'omp.sheet.bare',
-          page: { role: 'omp.operator.review', dock: 1 },
+          anchor: 'center',
+          size: card ? 'md' : 'lg',
+          modal: true,
+          head: title,
           onKey,
           onPaste,
-          children: () => (nativeRendering() ? [content, viewport(), dock] : [ansi]),
+          children: () => (nativeRendering() ? [panel, viewport()] : [ansi]),
         })
       },
       { overlay: true, fullscreen: true, signal },

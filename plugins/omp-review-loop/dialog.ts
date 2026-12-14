@@ -61,7 +61,7 @@ function identity(p: Proposal) {
   return `PR #${p.pr}${p.decisionId === undefined ? '' : ` · Décision ${p.decisionId}`}`
 }
 
-type Row = string | [label: string, value: string]
+export type Row = string | [label: string, value: string] | { heading: string }
 
 function hasCard(d: StoredDecision): d is Decision {
   return 'brief' in d && !!d.brief.recommendation && !!d.brief.tradeoff && !!d.brief.severity
@@ -112,38 +112,47 @@ function dossier(p: Proposal, now: number) {
     if (value) rows.push([`${label} :`, value])
   }
   add('Répertoire', p.tree)
+  rows.push({ heading: 'Décision' })
   if ('brief' in d) {
-    const b = d.brief
-    add('Objectif', b.goal)
+    add('Objectif', d.brief.goal)
     add('Problème', d.impact.before)
     add('Attendu', d.impact.after)
-    add('Risque', b.risk)
-    add('Gravité', grades[b.severity ?? 'unknown'])
-    add('Recommandation', b.recommendation)
-    add('Contrepartie', b.tradeoff)
-    add('Probabilité', `${grades[b.likelihood]} · ${b.basis}`)
+    add('Recommandation', d.brief.recommendation)
+    add('Contrepartie', d.brief.tradeoff)
+    add('Mandat', impacts[d.impact.kind])
+    add('Débloque', d.unblocks)
+  }
+  add(choices[d.choice], d.plan)
+  rows.push({ heading: 'Risques' })
+  if ('brief' in d) {
+    add('Risque', d.brief.risk)
+    add('Gravité', grades[d.brief.severity ?? 'unknown'])
+    add('Probabilité', `${grades[d.brief.likelihood]} · ${d.brief.basis}`)
+    add('Justification et risque résiduel', d.impact.why)
+  } else {
+    rows.push('Risque non renseigné · Probabilité et cause inconnues')
+  }
+  rows.push({ heading: 'Diagnostic technique' })
+  if ('brief' in d) {
+    const b = d.brief
     add('Cause', `${causes[b.cause]} · ${b.evidence}`)
     if (d.designReview) {
       add('Limite de l’approche précédente', d.designReview.failedApproach)
       add('Probabilité d’un défaut de conception', `${grades[d.designReview.likelihood]} · ${d.designReview.basis}`)
     }
     add('Niveau de correction', b.level)
-    add('Mandat', impacts[d.impact.kind])
     add('Critère', d.impact.criterion)
-    add('Justification et risque résiduel', d.impact.why)
     add('Vérification', b.check)
-    add('Débloque', d.unblocks)
   } else {
-    rows.push('Risque non renseigné · Probabilité et cause inconnues')
     for (const finding of p.findings ?? []) {
       add('Opération', finding.surface)
       add('Mécanisme', finding.mechanism)
       add('Critère du blocage', finding.invariant)
     }
   }
-  add(choices[d.choice], d.plan)
   add('Exigence', d.invariant)
   add('Hypothèse en défaut', d.assumption)
+  rows.push({ heading: 'Traçabilité' })
   add('Niveau de revue', p.tier)
   add('Flux', p.stream)
   add('SHA', p.sha)
@@ -153,7 +162,7 @@ function dossier(p: Proposal, now: number) {
   return rows
 }
 
-type Option = [key: Action | 'pending' | 'details' | 'revise', label: string, compact?: string]
+type Option = [key: Action | 'pending' | 'details' | 'revise' | 'back', label: string, compact?: string]
 
 function options(p: Proposal, canDecide: boolean, details: boolean) {
   const choices: Option[] = [['pending', 'Laisser en attente']]
@@ -197,7 +206,10 @@ async function answer(
 
 function section(rows: Row[], name: string, choices: Option[]) {
   const question = rows.map((row, i) => {
-    if (typeof row !== 'string') return `<strong>${escapeHtml(row[0])}</strong> ${escapeHtml(row[1])}`
+    if (typeof row !== 'string') {
+      if ('heading' in row) return `<strong>${escapeHtml(row.heading)}</strong>`
+      return `<strong>${escapeHtml(row[0])}</strong> ${escapeHtml(row[1])}`
+    }
     return i < 2 || i === rows.length - 1 ? `<strong>${escapeHtml(row)}</strong>` : escapeHtml(row)
   })
   const radios = choices.map(
@@ -206,22 +218,42 @@ function section(rows: Row[], name: string, choices: Option[]) {
   return `<fieldset><p>${question.join('<br>')}</p>\n${radios.join('\n')}</fieldset>`
 }
 
-async function terminal(ui: ExtensionContext['ui'], p: Proposal, collision: boolean, signal?: AbortSignal) {
+async function terminal(
+  ui: ExtensionContext['ui'],
+  p: Proposal,
+  collision: boolean,
+  readPending: ReadPending,
+  signal?: AbortSignal,
+) {
   const { chooseInTerminal } = await import('./terminal.ts')
-  for (const full of [false, true]) {
+  let full = false
+  while (true) {
     const [title, ...rows] = full ? dossier(p, Date.now()) : card(p, collision)
     const choices = options(p, full || (hasCard(p.decision) && !collision), !full)
+    if (full) choices.push(['back', 'Retour au résumé'])
     const key = await chooseInTerminal(
       ui,
       plain(String(title)),
-      rows.map((row): Row => (typeof row === 'string' ? plain(row) : [row[0], plain(row[1])])),
+      rows.map((row): Row => {
+        if (typeof row === 'string') return plain(row)
+        if ('heading' in row) return { heading: plain(row.heading) }
+        return [plain(row[0]), plain(row[1])]
+      }),
       choices,
       full ? 'dossier' : 'card',
       signal,
     )
     if (signal?.aborted || key === undefined) return 'cancel'
     if (!choices.some(([choice]) => choice === key)) return
-    if (key === 'details') continue
+    if (key === 'details') {
+      full = true
+      continue
+    }
+    if (key === 'back') {
+      collision = !uniqueRequests(readPending())(p)
+      full = false
+      continue
+    }
     return { reply: await answer(ui, key, p, signal), full }
   }
 }
@@ -273,7 +305,7 @@ async function ask(
     if (ctx.mode === 'tui') {
       for (const [i, p] of proposals.entries()) {
         const direct = unique(p) && (i === 0 || uniqueRequests(readPending())(p))
-        const selected = await terminal(ctx.ui, p, !direct, signal)
+        const selected = await terminal(ctx.ui, p, !direct, readPending, signal)
         if (signal?.aborted) return answers.fill(undefined)
         if (selected === 'cancel') break
         answers[i] = selected?.reply

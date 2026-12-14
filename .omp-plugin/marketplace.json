@@ -23,7 +23,7 @@
     },
     {
       "name": "omp-review-loop",
-      "version": "0.4.0",
+      "version": "0.4.1",
       "description": "Diagnose recurring blockers and design flaws before another correction. Compact Tern decisions with on-demand evidence. No GitHub writes.",
       "source": "./plugins/omp-review-loop",
       "category": "development"
