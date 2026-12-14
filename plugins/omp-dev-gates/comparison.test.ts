@@ -43,7 +43,7 @@ function comparison(suppliedRecords: string[] = [], recordUrls: string[] = []) {
       detail: 'Include the last day or exclude it? The choice changes whether C appears.',
     },
   ]
-  const plan = inspectSlices({ criteria: ['selection'], slices, scenario, jointChecks }, decisions)
+  const plan = inspectSlices({ criteria: ['selection'], slices, scenario, jointChecks, decisions })
   if (plan.jointBasis !== 'proposed') throw new Error('Expected a proposed plan')
   const input = {
     epic: 'fictional/ledger#42@missing',

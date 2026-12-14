@@ -98,19 +98,20 @@ export default function devGates(pi: ExtensionAPI) {
     ...draftFields,
     scenario: scenario.optional(),
     jointChecks: jointChecks.optional(),
+    decisions: decisions.optional(),
     report: proposal.optional(),
   })
   pi.registerTool({
     name: 'inspect_slices',
     label: 'Inspect active epic slices',
     description:
-      'For a design-loop plan, decision or revision, send scenario, jointChecks and report together for direct delivery as the next final answer. In report.decisions link each open or deferred choice to every affected criterion, [] when settled. Include an outcome on every slice, even a single S1. For roadmaps add report.epics. Separate output checks from reasons. Give each property its own check ID, observations and contrasting predictions. Omit report for data only. Audit a declaration with viaChecks or joint, optionally ambiguousJoint, instead of a proposal.',
+      'For every proposed plan or revision send scenario, jointChecks and top-level decisions, even for data only. Link each open or deferred choice to every affected criterion; use [] when settled. Separate output checks from reasons. Give each property its own check ID, observations and contrasting predictions. For direct delivery as the next final answer add report and an outcome on every slice, even a single S1. For roadmaps add report.epics. Audit a declaration with viaChecks or joint, optionally ambiguousJoint, instead of a proposal.',
     approval: 'read',
     loadMode: 'essential',
     parameters: sliceParameters,
     async execute(_id, params) {
       const input = sliceParameters.parse(params)
-      const details = inspectSlices(input, input.report?.decisions)
+      const details = inspectSlices(input)
       if (input.report) {
         if (details.jointBasis !== 'proposed' || !input.scenario || !input.jointChecks) {
           throw new Error('Provide scenario and jointChecks for a proposal report, not a declaration.')
@@ -166,10 +167,13 @@ export default function devGates(pi: ExtensionAPI) {
         throw new Error('Provide covers and outcome on every comparison slice.')
       }
       const declaration = report.declaration && inspectSlices({ criteria: report.criteria, ...report.declaration })
-      const plan = inspectSlices(
-        { criteria: report.criteria, scenario: report.scenario, jointChecks: report.jointChecks, slices },
-        report.decisions,
-      )
+      const plan = inspectSlices({
+        criteria: report.criteria,
+        scenario: report.scenario,
+        jointChecks: report.jointChecks,
+        decisions: report.decisions,
+        slices,
+      })
       if (plan.jointBasis !== 'proposed') throw new Error('A comparison requires a proposed proof.')
       const { delta, verified } = await inspectDelta(input, ctx.cwd, signal, { includeLocal: true })
       const comparison = renderComparison({ ...input, slices, report }, plan, delta, verified, declaration)

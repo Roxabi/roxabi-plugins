@@ -71,7 +71,7 @@ export function evidence(lines: string[], plan: Proposal['evidence'], records: R
 }
 
 export function pendingDecisions(lines: string[], plan: Proposal) {
-  if (!plan.decisions?.length) return
+  if (!plan.decisions.length) return
   lines.push('', '### Decisions')
   for (const { id, affects, detail } of plan.decisions) {
     lines.push(`- **${id} → ${affects.join(', ')}** · ${detail}`)

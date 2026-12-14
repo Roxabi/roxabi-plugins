@@ -39,9 +39,10 @@ type SliceDraft = {
     observations: { id: string; source: string | null }[]
   }
   jointChecks?: JointCheck[]
+  decisions?: PendingDecision[]
 }
 
-export function inspectSlices(draft: SliceDraft, decisions?: PendingDecision[]) {
+export function inspectSlices(draft: SliceDraft) {
   const { criteria, slices } = draft
   const criterionIds = new Set<string>()
   for (const criterion of criteria) {
@@ -70,7 +71,7 @@ export function inspectSlices(draft: SliceDraft, decisions?: PendingDecision[]) 
   return {
     initial,
     uncovered: criteria.filter((criterion) => !covered.has(criterion)),
-    ...inspectJoint(criterionIds, draft, decisions),
+    ...inspectJoint(criterionIds, draft),
     untraced,
     cycle: checkBlockers(slicesById),
   }
@@ -117,17 +118,20 @@ function* declaredCriteria({ run, rows }: DeclaredRun) {
 }
 
 // A proposal can become the next draft's declaration. The reverse requires fresh qualification.
-function inspectJoint(criteria: ReadonlySet<string>, draft: SliceDraft, decisions?: PendingDecision[]) {
-  const { joint, viaChecks, ambiguousJoint, scenario, jointChecks } = draft
+function inspectJoint(criteria: ReadonlySet<string>, draft: SliceDraft) {
+  const { joint, viaChecks, ambiguousJoint, scenario, jointChecks, decisions } = draft
   if (joint && viaChecks) throw new Error('Use joint or viaChecks for a declaration, not both')
   const declared = viaChecks ? declaredCriteria(viaChecks) : joint
-  if ((declared && (jointChecks || scenario)) || (jointChecks && ambiguousJoint)) {
-    throw new Error('Use joint or viaChecks with optional ambiguousJoint, or scenario and jointChecks for a proposal')
+  if ((declared && (jointChecks || scenario || decisions)) || (jointChecks && ambiguousJoint)) {
+    throw new Error(
+      'Use joint or viaChecks with optional ambiguousJoint, or scenario, jointChecks and decisions for a proposal',
+    )
   }
 
   const coverage = { joint: [] as string[], ambiguousJoint: [] as string[], missingJoint: [] as string[] }
   const status = new Map<string, keyof typeof coverage>()
   if (jointChecks) {
+    if (!decisions) throw new Error('Provide decisions alongside jointChecks, using [] when all choices are settled.')
     const sources = availableObservations(scenario)
     const checks: Record<string, 'planned' | 'incomplete'> = Object.create(null)
     const required = new Set<string>()
@@ -143,7 +147,7 @@ function inspectJoint(criteria: ReadonlySet<string>, draft: SliceDraft, decision
       else if (!status.has(criterion)) status.set(criterion, 'joint')
     }
     // A common check can be planned while the exact expectation still depends on a choice.
-    if (decisions?.length) {
+    if (decisions.length) {
       const ids = new Set<string>()
       for (const { id, affects } of decisions) {
         if (ids.has(id)) throw new Error(`Duplicate decision ID: ${id}`)
@@ -160,7 +164,9 @@ function inspectJoint(criteria: ReadonlySet<string>, draft: SliceDraft, decision
   }
 
   if (!declared) {
-    throw new Error('Supply scenario and jointChecks for a proposal or joint for a draft (joint: [] if none declared)')
+    throw new Error(
+      'Supply scenario, jointChecks and decisions for a proposal or joint for a draft (joint: [] if none declared)',
+    )
   }
   for (const criterion of declared) {
     if (!criteria.has(criterion)) throw new Error(`Unknown criterion in joint witness: ${criterion}`)

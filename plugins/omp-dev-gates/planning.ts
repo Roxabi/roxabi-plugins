@@ -17,7 +17,6 @@ export function planningReports(z: ExtensionAPI['zod']) {
   const epic = z.object({ id, outcome: id, prerequisites: id, invariants: id, exclusions: id, proof: id })
   const proposal = z.object({
     exclusions: id,
-    decisions,
     suppliedRecords,
     reference: id.regex(/^\S+$/),
     responsibilities: id,

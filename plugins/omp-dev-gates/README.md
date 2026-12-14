@@ -67,7 +67,7 @@ To check a comparison directly, copy the `observation` values returned by `inspe
 
 You get one draft for review: an outcome map, proposed issues only for the active epic, their targets and tiers, and a joint acceptance check. Date selection and amount fidelity can each be demonstrated first. Checking one CSV row per selected ID tests the output cardinality; it does not require duplicate upstream records. The summary consumes both. A proposed parent link groups the issues; it does not block them. Scheduling and archiving stay at outcome level.
 
-`inspect_slices` checks the breakdown without reading GitHub. For a proposal, give it the original criteria, slices and one reproducible `scenario`. Each `jointChecks` row needs its own `id` and compares one property with a distinguishing wrong outcome on those same inputs:
+`inspect_slices` checks the breakdown without reading GitHub. For a proposal, give it the original criteria, slices, one reproducible `scenario`, `jointChecks` and top-level `decisions`, even for a data-only inspection. Each `jointChecks` row needs its own `id` and compares one property with a distinguishing wrong outcome on those same inputs:
 
 ```json
 {
@@ -82,6 +82,7 @@ You get one draft for review: an outcome map, proposed issues only for the activ
     "inputs": "April invoices. Ledger (date, cents): A Apr 1 10, B Apr 30 20, C May 1 40.",
     "observations": [{ "id": "csv", "source": "Export contract: CSV with invoice IDs, amounts and a final total" }]
   },
+  "decisions": [],
   "jointChecks": [
     {
       "id": "range", "criterion": "dates", "source": "Brief: filter by invoice date", "rule": "Keep in-range invoices",
@@ -110,22 +111,22 @@ A method can only rely on what the shared run makes visible. Each `observes` ID 
 
 `checks` reports `planned` or `incomplete` for each check ID. If the date range and exclusion reason share a selection criterion, the range is still planned without the trace. The criterion remains in `missingJoint` until both checks are planned.
 
-For a proposal, `report.decisions` is required: use `{ "id": "D1", "affects": ["amounts", "summary"], "detail": "Net or gross? Gross changes each amount and the total; choose or defer." }` for an open net/gross choice. IDs and the affected active-criterion list must be nonempty. Both criteria remain in `missingJoint`, even if the independent final TOTAL row position check is planned; date checks stay usable. Deferral keeps them missing. After choosing gross, remove D1, update the exact per-ID and total checks, and retain unrelated checks. A criterion returns to `joint` only when no other decision affects it and all its checks are planned; an unavailable observation still leaves a gap. Use `[]` when all decisions are resolved. Review prompts are generated for complete proposals, not entered as decisions.
+For a proposal, top-level `decisions` is required: use `{ "id": "D1", "affects": ["amounts", "summary"], "detail": "Net or gross? Gross changes each amount and the total; choose or defer." }` for an open net/gross choice. Decision IDs must be unique and nonempty; `affects` must be a nonempty list of active criterion IDs. Both criteria remain in `missingJoint`, even if the independent final TOTAL row position check is planned; date checks stay usable. Deferral keeps them missing. After choosing gross, remove D1, update the exact per-ID and total checks, and retain unrelated checks. A criterion returns to `joint` only when no other decision affects it and all its checks are planned; an unavailable observation still leaves a gap. Use `[]` when all decisions are resolved. Review prompts are generated for complete proposals, not entered as decisions.
 
-For a complete draft or revision, `design-loop` adds a `report` to the proposed case. It supplies a short reference, responsibilities, exclusions and decisions. Each slice carries its intended `outcome`, even a single `S1` with an open decision. A roadmap also includes the epic map. Only a proposed case can produce this report; an audit of an earlier draft cannot. For proposals and handoffs, put separately supplied records in `suppliedRecords` or use `[]` if there are none. Neither report accepts a second summary of what ran.
+For a complete draft or revision, `design-loop` adds a `report` to the proposed case. It supplies a short reference, responsibilities and exclusions; decisions stay at the top level. Each slice carries its intended `outcome`, even a single `S1` with an open decision. A roadmap also includes the epic map. Omitting `report` changes rendering, not decision qualification: the proposal result still returns `decisions`. Only a proposed case can produce this report; an audit of an earlier draft cannot. For proposals and handoffs, put separately supplied records in `suppliedRecords` or use `[]` if there are none. Neither report accepts a second summary of what ran.
 
 ### Carry the plan into another session
 
 Paste the draft as written. `inspect_slices` returns the proposed `scenario` alongside its coverage, even when incomplete. Each revision carries the same input block, target, observation sources and check rows, including after a tracker refresh. The example above gives `joint: ["dates", "amounts", "summary"]`. Two checks for `summary` (the value and the position of the final row) can travel together under one criterion ID.
 
-To audit what the draft claims, replace `scenario` and `jointChecks` with one of these inputs:
+To audit what the draft claims, use a separate declaration-only inspection without `scenario`, `jointChecks` or `decisions`, with one of these inputs:
 
 - `joint`: the draft's explicit list of criterion IDs, or `[]` for no declaration.
 - `viaChecks`: when the run names check IDs, supply `run` (those IDs) and `rows` (the check table, each row with `id` and `covers` criterion IDs). The tool follows the references even if the method needs work. An unknown check ID or duplicate row needs repair.
 
 In either case put criterion IDs with unclear links in `ambiguousJoint` instead of claiming or replacing those checks. `missingJoint` lists the remaining IDs without coverage.
 
-`jointBasis: declared` reports what the draft claims. A revised plan qualifies the checks again with `jointChecks` and its open or deferred decisions against the current requirements. Repair a weak contrast in the proposal without rewriting the audit.
+`jointBasis: declared` reports what the draft claims. A revised plan qualifies the checks again with `jointChecks` and its top-level `decisions` against the current requirements. For an `inspect_delta` comparison, both belong in `report` instead; the declaration remains separate. Repair a weak contrast in the proposal without rewriting the audit.
 
 For `jointBasis: proposed`, `evidence.required` lists each observation ID used by the checks once, including any that still lack a source. `evidence.execution` stays `unknown` even when every check is fully planned. Only a separate report establishes what happened, for the checks and revision it covers. Neither mode writes to GitHub or grants a delivery mandate.
 
