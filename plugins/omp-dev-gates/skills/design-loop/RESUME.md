@@ -37,7 +37,7 @@ Lead with a fresh proposal reference for a changed comparison, the target and th
 
 - **Keep / resume** — cite the matching issues, links, valid evidence and ongoing work.
 - **Change** — the checked operations, with exact endpoints, direction and reason. Empty with gaps means **no change established yet**; an empty verified match means **no tracker changes**.
-- **Blocked / undecided** — name what still waits and why. For a missing fact identify the source to inspect; ask the operator only about an actual change of commitment.
+- **Blocked / undecided** — list each `withheld` result here, not under **Change**. Its tracker status is **unknown**: name the source that could reveal an existing issue. Do not say there is no issue. Ask the operator only about a change of commitment.
 - **Integrated proof** — give the joint observation on the intended target and its verification status. A matching tracker is not delivery evidence.
 
 When inputs change, recompute the delta before using an answer. Keep unaffected decisions and evidence. A reply to a superseded proposal settles neither version. End with the comparison, not a request for approval or a delivery next step. No publication, review, implementation or persistent workflow record.
