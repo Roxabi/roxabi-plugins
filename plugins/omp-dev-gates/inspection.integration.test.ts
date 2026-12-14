@@ -51,7 +51,8 @@ exit "$(cat "$INSPECTION_STATUS")"
       installLegacyPiSpecifierShim()
       const { default: extension } = await loadLegacyPiModule(${JSON.stringify(plugin)})
       const tools = {}
-      extension({ zod, registerTool: tool => { tools[tool.name] = tool } })
+      const handlers = new Map()
+      extension({ zod, on: (event, handler) => handlers.set(event, handler), registerTool: tool => { tools[tool.name] = tool } })
       const ctx = { cwd: ${JSON.stringify(cwd)} }
       const response = ${JSON.stringify(response)}
       const status = ${JSON.stringify(status)}

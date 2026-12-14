@@ -8,7 +8,7 @@ version: "0.9.0"
 
 Work read-only in the operator's language. A design answer changes only the in-session draft. Neither the answer nor the draft authorizes edits, execution of proposed checks, publication or delivery. Stop before any of those actions.
 
-**Existing epic + brief, comparing tracker work or revisiting a partial epic:** read [Resume an epic](RESUME.md). On every comparison, including follow-ups and answers, use `inspect_delta` for the change list. Return its checked delta, not a handoff, new roadmap or approval request.
+**Existing epic + brief, comparing tracker work or revisiting a partial epic:** read [Resume an epic](RESUME.md). On every comparison, including follow-ups and answers, finish with `inspect_delta` with `report`. OMP delivers its rendered comparison as the immediately following final answer. Do not write a second one.
 
 For a new multi-outcome brief, an epic breakdown or a revision of a draft alone, read [Roadmap and slices](ROADMAP.md) first. Use the decision and proof rules below, then return **one roadmap proposal** instead of the single-outcome acceptance plan. Naming a future feature only to defer or exclude it does not request a roadmap.
 
@@ -66,7 +66,7 @@ Compare what holds today with **each change under consideration now**:
 | What is unresolved? | Who resolves it? |
 |---|---|
 | A fact about the current contract | Look it up. If sources conflict or are incomplete, name the gap and affected criterion. A preference cannot establish a fact. |
-| A way to meet an unchanged commitment | Choose it yourself. Internal simplifications and hypothetical test inputs, including extra counterexamples, need no approval. |
+| A way to meet an unchanged commitment | Choose it yourself. When the case is supplied, choose a contrasting **output** on those inputs. An extra test case is a separate experiment, not evidence for the supplied case. |
 | A change to an agreed outcome, criterion, module responsibility, consumed interface, dependency, data commitment or accepted risk | Ask the operator. An existing rule tells you what would change, **not** whether to change it. Even a tentative alternative to that rule needs a decision now if it affects the active outcome. |
 | A choice confined to a later outcome | Set it aside. |
 
@@ -116,9 +116,9 @@ A stronger test for a different input or an internal mechanism is not a prerequi
 
 ## Shared epic checks — new plans and resumed comparisons only
 
-Call `inspect_slices` for each candidate and revision. Pass every active parent criterion ID in `criteria`, even if uncovered. In `slices` give each `{id, covers, blockedBy}` with just the criteria addressed and direct sibling prerequisite IDs (`[]` for none). Membership is not a blocker.
+Use `inspect_slices` for roadmaps. On resumption, use `inspect_delta.report` instead: it runs the same inspection on `declaration` and then separately on the proposal. Pass every active parent criterion ID in `criteria`, even if uncovered. In `slices` give each `{id, covers, blockedBy}` with just the criteria addressed and direct sibling prerequisite IDs (`[]` for none). Membership is not a blocker.
 
-**Supplied draft → transcribe before judging.** `jointBasis: declared` answers only “what does the draft claim?” A weak check still counts as declared. Leave challenges to its method and predictions for the separate proposal call.
+**Supplied draft → transcribe before judging.** `jointBasis: declared` answers only “what does the draft claim?” A weak check still counts as declared. Leave challenges to its method and predictions for the separate proposal.
 
 - Explicit criterion list → copy the draft's `joint` as written. Retain any explicitly partial checks separately.
 - Run names checks instead → use `viaChecks`, **not** `joint`. Copy all referenced IDs, expanding ranges, and the original table. For “one run checks A–C” send `{"viaChecks":{"run":["A","B","C"],"rows":[{"id":"A","covers":["dates"]},{"id":"B","covers":["sum"]},{"id":"C","covers":["sum"]}]}}`. Both sum checks survive even if one needs repair.
@@ -147,7 +147,7 @@ With `{"id":"decision","source":null}`, K1a is **planned** and K1b **incomplete*
 
 For grouped results, source **both** membership and the value to report. “Weekly summary using amounts” does not say whether to sum, average or do something else. Even with a known calendar, set `rule: null`, `expected: null` and `unresolved: ["which measure"]` if the calculation is missing. Once both rules are known, use multiple items in one group and items across a boundary. Check the exact groups and their respective results; a single grand total must fail.
 
-**Return the inspected case in full on every revision**, including a tracker-only refresh. Use `jointBasis: proposed`. A fresh reader must be able to reproduce the predictions from this answer alone. Keep the case compact by stating inputs once, not by referring to earlier drafts:
+**Return the inspected case in full on every revision**, including a tracker-only refresh. A fresh reader must be able to reproduce the predictions from this answer alone. The comparison tool renders these fields on resumption. For a roadmap use `jointBasis: proposed` and state inputs once, not by referring to earlier drafts:
 
 1. **Copy the returned `scenario.inputs` verbatim in a text block**, even in a short comparison with no proposed changes. This is the only copy of the test data the next reader receives. Never substitute “unchanged” or a previous table. Give the returned target and observation sources, separating guaranteed from unconfirmed access.
 2. **Criteria** — copy `joint` and `missingJoint` explicitly. `joint` requires every check of the criterion to be planned. A missing criterion with no check still needs a row.

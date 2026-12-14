@@ -138,7 +138,7 @@ function inspectJoint(criteria: ReadonlySet<string>, draft: SliceDraft) {
     }
     for (const criterion of criteria) coverage[status.get(criterion) ?? 'missingJoint'].push(criterion)
     const evidence = { execution: 'unknown' as const, required: [...required] }
-    return { jointBasis: 'proposed', scenario, checks, ...coverage, evidence }
+    return { jointBasis: 'proposed' as const, scenario, checks, ...coverage, evidence }
   }
 
   if (!declared) {
@@ -156,7 +156,7 @@ function inspectJoint(criteria: ReadonlySet<string>, draft: SliceDraft) {
     }
   }
   for (const criterion of criteria) coverage[status.get(criterion) ?? 'missingJoint'].push(criterion)
-  return { jointBasis: 'declared', ...coverage }
+  return { jointBasis: 'declared' as const, ...coverage }
 }
 
 // Keep walking after the first cycle: every reference must resolve, even in a disconnected component.

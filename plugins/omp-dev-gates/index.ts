@@ -1,8 +1,31 @@
 import type { ExtensionAPI } from '@oh-my-pi/pi-coding-agent'
+import { renderComparison } from './comparison.ts'
 import { inspectDelta } from './delta.ts'
 import { inspectIssue } from './github.ts'
 import { inspectSlices } from './slices.ts'
 import { resolveTarget } from './target.ts'
+
+// Only the report form opts into direct delivery, and only for the adjacent final reply.
+// Any intervening message (including a new request or tool result) breaks the association.
+function registerComparisonReply(pi: ExtensionAPI) {
+  pi.on('assistant_message', ({ message }, ctx) => {
+    if (message.stopReason !== 'stop') return
+    const leaf = ctx.sessionManager.getLeafEntry()
+    if (leaf?.type !== 'message') return
+    const result = leaf.message
+    if (result.role !== 'toolResult' || result.toolName !== 'inspect_delta' || result.isError) return
+    const data = result.details
+    if (!data || typeof data !== 'object' || !('comparison' in data) || typeof data.comparison !== 'string') return
+    if (message.content.some((part) => part.type === 'toolCall')) return
+    const comparison = data.comparison
+    const first = message.content.find((part) => part.type === 'text')
+    return {
+      content: message.content.map((part) =>
+        part.type === 'text' ? { ...part, text: part === first ? comparison : '' } : part,
+      ),
+    }
+  })
+}
 
 export default function devGates(pi: ExtensionAPI) {
   const parameters = pi.zod.object({ issue: pi.zod.string().trim().min(1) })
@@ -24,8 +47,26 @@ export default function devGates(pi: ExtensionAPI) {
 
   const id = pi.zod.string().trim().min(1)
   const slice = { id, blockedBy: pi.zod.array(id) }
-  const sliceParameters = pi.zod.object({
-    criteria: pi.zod.array(id).min(1),
+  const criteria = pi.zod.array(id).min(1)
+  const scenario = pi.zod.object({
+    target: id.nullable(),
+    inputs: id.nullable(),
+    observations: pi.zod.array(pi.zod.object({ id, source: id.nullable() })),
+  })
+  const jointChecks = pi.zod.array(
+    pi.zod.object({
+      id,
+      criterion: id,
+      source: id.nullable(),
+      rule: id.nullable(),
+      method: id.nullable(),
+      observes: pi.zod.array(id).min(1),
+      expected: id.nullable(),
+      contrast: pi.zod.object({ rule: id, expected: id }).nullable(),
+      unresolved: pi.zod.array(id),
+    }),
+  )
+  const draftFields = {
     slices: pi.zod.array(pi.zod.object({ ...slice, covers: pi.zod.array(id) })),
     joint: pi.zod.array(id).optional(),
     viaChecks: pi.zod
@@ -35,28 +76,12 @@ export default function devGates(pi: ExtensionAPI) {
       })
       .optional(),
     ambiguousJoint: pi.zod.array(id).optional(),
-    scenario: pi.zod
-      .object({
-        target: id.nullable(),
-        inputs: id.nullable(),
-        observations: pi.zod.array(pi.zod.object({ id, source: id.nullable() })),
-      })
-      .optional(),
-    jointChecks: pi.zod
-      .array(
-        pi.zod.object({
-          id,
-          criterion: id,
-          source: id.nullable(),
-          rule: id.nullable(),
-          method: id.nullable(),
-          observes: pi.zod.array(id).min(1),
-          expected: id.nullable(),
-          contrast: pi.zod.object({ rule: id, expected: id }).nullable(),
-          unresolved: pi.zod.array(id),
-        }),
-      )
-      .optional(),
+  }
+  const sliceParameters = pi.zod.object({
+    criteria,
+    ...draftFields,
+    scenario: scenario.optional(),
+    jointChecks: jointChecks.optional(),
   })
   pi.registerTool({
     name: 'inspect_slices',
@@ -72,37 +97,67 @@ export default function devGates(pi: ExtensionAPI) {
     },
   })
 
+  registerComparisonReply(pi)
   const deltaParameters = pi.zod.object({
     epic: id,
-    slices: pi.zod.array(pi.zod.object({ ...slice, match: id.optional() })).min(1),
+    slices: pi.zod
+      .array(
+        pi.zod.object({ ...slice, match: id.optional(), covers: pi.zod.array(id).optional(), outcome: id.optional() }),
+      )
+      .min(1),
     other: pi.zod.array(id).optional(),
     unresolved: pi.zod.array(id).optional(),
+    report: pi.zod
+      .object({
+        reference: id,
+        criteria,
+        declaration: pi.zod.object(draftFields).nullable(),
+        scenario,
+        jointChecks,
+        nonmatches: pi.zod.array(pi.zod.object({ issue: id, distinctScope: id })),
+        decisions: pi.zod.array(id),
+        records: pi.zod.array(pi.zod.object({ source: id, build: id, checks: id, observation: id })),
+      })
+      .optional(),
   })
   pi.registerTool({
     name: 'inspect_delta',
     label: 'Check proposed epic changes',
     description:
-      'Before proposing tracker changes, recheck native evidence. Use exact inspect_issue observation strings for epic, each matched slice.match and other (verified nonmatches). Omit match for a missing result. blockedBy uses slice IDs. Report only returned changes; gaps are not proposed writes.',
+      'Recheck inspect_issue observations for epic, slice.match and other nonmatches. Omit match for new work. Only unresolved tracker candidates can hold creations, not local names. Omit report for data only. For the final design-loop reply include report plus covers and outcome per slice: OMP delivers the rendered comparison as the immediately following final answer. It audits the supplied declaration before qualifying the proposal.',
     approval: 'read',
     loadMode: 'essential',
     parameters: deltaParameters,
     async execute(_id, params, signal, _update, ctx) {
-      const details = await inspectDelta(deltaParameters.parse(params), ctx.cwd, signal)
-      // Follow-ups reuse this tool even when the skill was read on an earlier turn.
-      const opening = [
-        `**[reference] · [target] · Proposed changes: ${details.changes.length} · Withheld slices: ${details.withheld.length}**`,
-        '**Plan** [copy checks, joint, missingJoint and uncovered from the proposal as JSON]',
-        '**Evidence for [target]** [copy the proposed evidence JSON]',
-      ].join('\n')
+      const input = deltaParameters.parse(params)
+      const { report, slices } = input
+      if (!report) {
+        const { delta } = await inspectDelta(input, ctx.cwd, signal)
+        return { content: [{ type: 'text', text: JSON.stringify(delta) }], details: delta }
+      }
+
+      if (!slices.every((s): s is typeof s & { covers: string[]; outcome: string } => !!s.covers && !!s.outcome)) {
+        throw new Error('Provide covers and outcome on every comparison slice.')
+      }
+      const declaration = report.declaration && inspectSlices({ criteria: report.criteria, ...report.declaration })
+      const plan = inspectSlices({
+        criteria: report.criteria,
+        scenario: report.scenario,
+        jointChecks: report.jointChecks,
+        slices,
+      })
+      if (plan.jointBasis !== 'proposed') throw new Error('A comparison requires a proposed proof.')
+      const { delta, verified } = await inspectDelta(input, ctx.cwd, signal)
+      const comparison = renderComparison({ ...input, slices, report }, plan, delta, verified, declaration)
       return {
         content: [
-          { type: 'text', text: JSON.stringify(details) },
+          { type: 'text', text: comparison },
           {
             type: 'text',
-            text: `Start with these fields, without intervening prose:\n${opening}\nList primary reports by source, build and check. A skip applies only to its recorded build. Go straight to changes. The Plan JSON answers what remains open; explain gaps only beside incomplete checks or decisions. A linked PR needs a next proof, not a verdict about past runs.`,
+            text: 'If observations need correction, refresh and recompute. Otherwise finish with the proposal reference alone. OMP delivers the comparison above as the final reply.',
           },
         ],
-        details,
+        details: { ...delta, declaration, plan, comparison },
       }
     },
   })

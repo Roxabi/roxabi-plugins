@@ -97,11 +97,20 @@ type Tool = {
     ctx: { cwd: string },
   ): Promise<{
     content: { text: string }[]
+    details: unknown
   }>
 }
+type Deliver = (
+  event: { message: { stopReason: string; content: { type: string; text: string }[] } },
+  ctx: { sessionManager: { getLeafEntry: () => unknown } },
+) => { content: { text: string }[] } | undefined
+let deliver: Deliver
 const tools: Record<string, Tool> = {}
 devGates({
   zod,
+  on(name: string, handler: Deliver) {
+    if (name === 'assistant_message') deliver = handler
+  },
   registerTool(tool: Tool) {
     tools[tool.name] = tool
   },
@@ -130,6 +139,62 @@ const summary = [
   { kind: 'block', id: 'total', blockedBy: 'amounts' },
 ]
 const held = { changes: [], withheld: ['amounts', 'total'], gaps: expect.arrayContaining([expect.any(String)]) }
+
+it('delivers only the adjacent comparison and keeps a recorded skip on its original build', async () => {
+  publish(epic, { children: [filter] })
+  publish(filter, { attached: true })
+  const input = {
+    epic: await observe(epic),
+    slices: [{ id: 'dates', match: await observe(filter), covers: ['range'], blockedBy: [], outcome: 'April IDs' }],
+    report: {
+      reference: 'R3',
+      criteria: ['range'],
+      declaration: { slices: [{ id: 'dates', covers: ['range'], blockedBy: [] }], joint: [] },
+      nonmatches: [],
+      decisions: [],
+      records: [{ source: 'Log B41', build: 'B41', checks: 'dates', observation: 'Explicitly skipped' }],
+      scenario: {
+        target: 'B42',
+        inputs: 'A Apr 1, C Apr 30',
+        observations: [{ id: 'csv', source: 'Export contract' }],
+      },
+      jointChecks: [
+        {
+          id: 'end',
+          criterion: 'range',
+          source: 'Inclusive dates',
+          rule: 'Keep Apr 30',
+          method: 'Read IDs',
+          observes: ['csv'],
+          expected: 'A,C',
+          contrast: { rule: 'Drop the last day', expected: 'A' },
+          unresolved: [],
+        },
+      ],
+    },
+  }
+  const { details } = await tools.inspect_delta.execute('test', input, undefined, undefined, { cwd })
+  const result = { role: 'toolResult', toolName: 'inspect_delta', isError: false, details }
+  const reply = (text: string, last: unknown = result) =>
+    deliver(
+      { message: { stopReason: 'stop', content: [{ type: 'text', text }] } },
+      { sessionManager: { getLeafEntry: () => ({ type: 'message', message: last }) } },
+    )?.content[0].text
+  const delivered = reply('R3')
+  expect(delivered).toContain(related(filter).url)
+  expect(delivered).toContain('"missingJoint":["range"]')
+  expect(delivered).toContain('"joint":["range"]')
+  expect(delivered).toContain(input.report.scenario.inputs)
+  expect(delivered).toContain('B42')
+  expect(delivered).toContain('"execution":"unknown"')
+  expect(delivered).toMatch(/Log B41.*dates.*Explicitly skipped/)
+  expect(delivered).not.toMatch(/B42.*skipped/)
+  expect(reply('Nobody has run these checks.')).toEqual(delivered)
+  expect(reply('R3', { role: 'user' })).toBeUndefined()
+  expect(reply('R3', { ...result, isError: true })).toBeUndefined()
+  expect(reply('R3', { ...result, toolName: 'inspect_issue' })).toBeUndefined()
+  expect(reply('R3', { ...result, details: { changes: [], gaps: [], withheld: [] } })).toBeUndefined()
+})
 
 it('distinguishes hidden work from a missing result and rechecks even when timestamps stay the same', async () => {
   publish(epic, { children: [filter] })

@@ -131,5 +131,5 @@ export async function inspectDelta(plan: Comparison, cwd: string, signal?: Abort
       changes.push({ kind: 'block', id, blockedBy: prerequisite })
     }
   }
-  return { changes, withheld, gaps: [...gaps] }
+  return { delta: { changes, withheld, gaps: [...gaps] }, verified }
 }

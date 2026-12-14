@@ -1,5 +1,5 @@
 import * as zod from '@oh-my-pi/omptype/zod'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import devGates from './index.ts'
 
 type Tool = {
@@ -10,6 +10,7 @@ type Tool = {
 const tools: Record<string, Tool> = {}
 devGates({
   zod,
+  on: vi.fn(),
   registerTool(tool: Tool) {
     tools[tool.name] = tool
   },
