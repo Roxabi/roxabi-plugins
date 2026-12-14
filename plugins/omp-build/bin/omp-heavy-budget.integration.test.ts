@@ -2,7 +2,7 @@ import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
-import { holdSlot, type Resources, type Running, settle, start, waiting } from './omp-heavy-test-fixture'
+import { holdSlot, type Resources, type Running, settle, start, waiting, wrapper } from './omp-heavy-test-fixture'
 
 const healthy: Resources = [20, 0, 0, 24]
 
@@ -131,6 +131,60 @@ it.skipIf(process.platform !== 'linux')(
     }
   },
   15_000,
+)
+
+it.skipIf(process.platform !== 'linux').each(['binding', 'already binding', 'cancelled', 'replaced'])(
+  'withholds a stale CPU preview when the FIFO head is %s during status',
+  async (transition) => {
+    const root = mkdtempSync(join(tmpdir(), 'omp-heavy-status-transition-'))
+    const children: Running[] = []
+    // Hold actual tickets and slot locks. Trigger the transition exactly at the
+    // affinity lookup, without depending on process scheduling or sleep delays.
+    const script = `
+import fcntl, json, os, runpy, sys
+from pathlib import Path
+state = runpy.run_path(sys.argv[1])
+runtime = Path(os.environ['XDG_RUNTIME_DIR'])
+transition = sys.argv[2]
+
+def hold(path, job):
+    fd = os.open(path, os.O_CREAT | os.O_WRONLY, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    if job:
+        os.write(fd, json.dumps(job).encode())
+
+slot, second, _ = state['SLOT_NAMES']
+hold(runtime / slot, {'started': 0, 'cpus': list(range(8))})
+ticket = runtime / (state['TICKET_PREFIX'] + '1')
+hold(ticket, {'pid': os.getpid(), 'queued': 1})
+if transition == 'already binding':
+    hold(runtime / second, {})
+
+def sample(pid=0):
+    if transition == 'binding':
+        hold(runtime / second, {})
+    elif transition == 'cancelled':
+        ticket.unlink()
+    elif transition == 'replaced':
+        ticket.rename(runtime / (state['TICKET_PREFIX'] + '2'))
+    return 24, 0, 0, set(range(8, 13))
+
+status = state['status']
+status.__globals__['resources'] = sample
+status(runtime)
+`
+    try {
+      const status = start(root, root, ['-I', '-c', script, wrapper, transition], {}, 'python3')
+      children.push(status)
+      expect((await status.closed).code, status.stderr).toBe(0)
+      expect(status.stdout).toContain('CPU ? logical')
+      expect(status.stdout).toContain('next: preview unavailable:')
+      expect(status.stdout).toMatch(/^WAIT #1 .*preview unavailable:/m)
+      expect(status.stdout).not.toContain('CPU limit: need 8 logical CPUs')
+    } finally {
+      await settle(children, root)
+    }
+  },
 )
 
 it.skipIf(process.platform !== 'linux')(

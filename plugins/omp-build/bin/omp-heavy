@@ -180,7 +180,7 @@ def acquire(runtime, job):
 
 def live_jobs(runtime, names):
     """Status only observes held locks, never creating slots or reaping tickets."""
-    jobs = []
+    jobs = {}
     for name in names:
         try:
             fd = open_lock(runtime / name, os.O_RDONLY)
@@ -188,38 +188,46 @@ def live_jobs(runtime, names):
             continue
         try:
             if not try_lock(fd, fcntl.LOCK_SH):
-                jobs.append(metadata(fd))
+                jobs[name] = metadata(fd)
         finally:
             os.close(fd)
     return jobs
 
 
 def status(runtime):
-    active = live_jobs(runtime, SLOT_NAMES)
-    waiting = live_jobs(runtime, sorted(ticket_names(runtime)))
+    def snapshot():
+        # Keep names: a replacement ticket can reuse a PID and its metadata.
+        return live_jobs(runtime, SLOT_NAMES), live_jobs(runtime, sorted(ticket_names(runtime)))
+
+    active, waiting = snapshot()
     now = time.monotonic()
+    cores = '?'
     try:
-        # A waiter can have a narrower or changing affinity than the observer.
-        sample = resources(waiting[0]['pid']) if waiting else resources()
+        sample = resources(next(iter(waiting.values()))['pid']) if waiting else resources()
     except (KeyError, ProcessLookupError, PermissionError):
-        # The head can exit between reading its ticket and sampling its affinity.
         sample = resources()
         reason = 'CPU: first waiter affinity unavailable'
     else:
-        reason, cpus = allocation(active, sample, now, RAMP_SECONDS)
-        if not reason:
-            reason = f'ready cpus={len(cpus)}'
-    ram, cpu, memory, allowed = sample
+        # Admission clears its slot before binding and removes the ticket only
+        # afterwards. A still-locked ticket alone cannot validate a sampled mask.
+        if (active, waiting) != snapshot() or (waiting and not all(active.values())):
+            reason = 'preview unavailable: queue changed or slot not published'
+        else:
+            cores = len(sample[3])
+            reason, cpus = allocation(active.values(), sample, now, RAMP_SECONDS)
+            if not reason:
+                reason = f'ready cpus={len(cpus)}'
+    ram, cpu, memory, _ = sample
 
     def value(number):
         return '?' if number is None else f'{number:.1f}'
 
-    print(f'RAM {value(ram)} GiB available | CPU {len(allowed)} logical | pressure 10s: CPU {value(cpu)}% RAM {value(memory)}%')
+    print(f'RAM {value(ram)} GiB available | CPU {cores} logical | pressure 10s: CPU {value(cpu)}% RAM {value(memory)}%')
     print(f'{len(active)} running, {len(waiting)} waiting | next: {reason}')
-    for job in active:
+    for job in active.values():
         count = len(job['cpus']) if job.get('cpus') else '?'
         show_job('RUN', job, now, 'started', f'cpus={count}')
-    for position, job in enumerate(waiting, 1):
+    for position, job in enumerate(waiting.values(), 1):
         show_job(f'WAIT #{position}', job, now, 'queued', reason if position == 1 else 'FIFO')
 
 
