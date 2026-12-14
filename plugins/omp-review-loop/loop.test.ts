@@ -188,6 +188,67 @@ describe('explicit review delegation', () => {
     expect(new ReviewLoop(journal, 'tree-a').status().phase).toBe('stopped')
   })
 
+  async function handOffCorrection() {
+    const journal = new MemoryJournal()
+    const a = new ReviewLoop(journal, 'tree-a')
+    const { review, decisionId } = await exhausted(a)
+    a.setDelegation(1, review, undefined, { pid: 42, session: 'old-session' })
+    a.coordinate(review, decisionId, 42, 'old-session', 'confirm', 'Proceed')
+    const b = new ReviewLoop(journal, 'tree-b')
+    const newer = await begin(b, candidate(1, 'c', 'S'))
+    const grant = delegationTargets(journal.read())[0].delegationId
+    const proposeRisk = async () => {
+      const risk = await a.run(
+        {
+          kind: 'decision',
+          review,
+          decision: { ...design, plan: 'Expose purchase details', impact: { ...design.impact, kind: 'risk' } },
+        },
+        realCompare,
+      )
+      if (risk.phase !== 'operator' || risk.decisionId === undefined) throw new Error('Expected risk proposal')
+      return risk.decisionId
+    }
+    return { journal, a, b, review, newer, grant, proposeRisk }
+  }
+
+  it('applies revocation to a later proposal from an older worktree, including on replay', async () => {
+    const { journal, a, b, review, newer, grant, proposeRisk } = await handOffCorrection()
+    b.setDelegation(1, newer, grant)
+    const id = await proposeRisk()
+    const unassigned = {
+      review,
+      authority: 'operator',
+      reviewRiskOnly: false,
+      coordinator: undefined,
+      delegationId: undefined,
+    }
+    expect(pendingReviews(journal.read())).toMatchObject([{ ...unassigned, coordinatorSession: undefined }])
+    expect(() => a.coordinate(review, id, 42, 'old-session', 'revise', 'Revise')).toThrow()
+    expect(new ReviewLoop(journal, 'tree-a').status()).toMatchObject({ ...unassigned, phase: 'operator' })
+  })
+
+  it('propagates reassignment to an older active proposal but not to a replacement PR', async () => {
+    const { journal, a, b, review, newer, grant, proposeRisk } = await handOffCorrection()
+    const id = await proposeRisk()
+    b.setDelegation(1, newer, grant, { pid: 43, session: 'new-session' })
+    const revisedGrant = delegationTargets(journal.read())[0].delegationId
+    expect(pendingReviews(journal.read())).toMatchObject([
+      { review, reviewRiskOnly: true, authority: 'operator', coordinator: 43, coordinatorSession: 'new-session' },
+    ])
+    expect(() => a.coordinate(review, id, 42, 'old-session', 'revise', 'Revise')).toThrow()
+    const c = new ReviewLoop(journal, 'tree-c')
+    const replacement = await begin(c, { ...candidate(2, 'd', 'S'), from: 1 })
+    expect(c.status()).toMatchObject({ review: replacement, coordinator: undefined, delegationId: undefined })
+    expect(a.coordinate(review, id, 43, 'new-session', 'revise', 'Keep the original mandate').phase).toBe('diagnosis')
+    expect(new ReviewLoop(journal, 'tree-a').status()).toMatchObject({
+      review,
+      phase: 'diagnosis',
+      coordinator: 43,
+      delegationId: revisedGrant,
+    })
+  })
+
   it('does not retroactively revoke a bounded automatic correction when delegation changes', async () => {
     const journal = new MemoryJournal()
     const loop = new ReviewLoop(journal, 'tree-a')

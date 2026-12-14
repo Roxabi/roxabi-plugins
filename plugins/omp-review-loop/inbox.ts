@@ -138,8 +138,7 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
     const { pr, tree, path, review, sha, delegationId, delegate } = targetFor(request)
     const granting = request.kind === 'delegate'
     if (granting) {
-      const row = inbox().find((item) => item.path === path && item.review === review)
-      if (row && owns(ctx, row, row.decision))
+      if (inbox().some((item) => item.path === path && item.pr === pr && owns(ctx, item, item.decision)))
         throw new Error('Delegate from the orchestrator, not the proposing session')
     } else if (!delegate) throw new Error('No explicit delegation to revoke for this PR')
     const title = granting ? `Déléguer la PR #${pr} à cette session ?` : `Révoquer la délégation de la PR #${pr} ?`

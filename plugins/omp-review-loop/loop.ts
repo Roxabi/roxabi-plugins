@@ -35,7 +35,7 @@ type Review = Candidate & {
   coordinatorConfirmed?: boolean
   coordinatorAction?: 'confirm' | 'revise' | 'stop'
   coordinatorFeedback?: string
-  delegation?: { id: number; target?: { pid: number; session: string } }
+  binding: { delegation?: { id: number; target?: { pid: number; session: string } } }
   rejectedPlans?: string[]
   rejected?: { id: number; decision: StoredDecision }
   guarded: boolean
@@ -112,7 +112,7 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       budget: latest?.budget ?? candidate.budget ?? 'strict',
       coordinator: latest ? latest.coordinator : candidate.coordinator,
       coordinatorSession: latest ? latest.coordinatorSession : candidate.coordinatorSession,
-      delegation: latest?.delegation,
+      binding: latest?.binding ?? {},
       id,
       tree,
       findings: [],
@@ -169,16 +169,16 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       if (
         latest !== r ||
         event.pr !== r.pr ||
-        event.expectedDelegationId !== r.delegation?.id ||
+        event.expectedDelegationId !== r.binding.delegation?.id ||
         (event.target !== undefined &&
           (!Number.isSafeInteger(event.target.pid) || event.target.pid < 1 || !text(event.target.session))) ||
-        (event.target === undefined && !r.delegation?.target) ||
+        (event.target === undefined && !r.binding.delegation?.target) ||
         (event.target !== undefined &&
-          r.delegation?.target?.pid === event.target.pid &&
-          r.delegation.target.session === event.target.session)
+          r.binding.delegation?.target?.pid === event.target.pid &&
+          r.binding.delegation.target.session === event.target.session)
       )
         throw new Error('Review journal contains an invalid delegation')
-      r.delegation = { id, target: event.target }
+      r.binding.delegation = { id, target: event.target }
       break
     }
     case 'coordinator': {
@@ -187,9 +187,9 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
           phase(r) !== 'operator' ||
           !canCoordinate(r, event.action) ||
           r.decisionId !== event.decisionId ||
-          r.delegation?.id !== event.delegationId ||
-          r.delegation.target?.pid !== event.coordinator ||
-          r.delegation.target.session !== event.session ||
+          r.binding.delegation?.id !== event.delegationId ||
+          r.binding.delegation.target?.pid !== event.coordinator ||
+          r.binding.delegation.target.session !== event.session ||
           !text(event.feedback)
         )
           throw new Error('Review journal contains an invalid coordinator decision')
@@ -198,7 +198,8 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
         if (event.action === 'revise') rejectPlan(r)
         r.coordinatorConfirmed = event.action === 'confirm'
       } else {
-        if (r.delegation !== undefined) throw new Error('Review journal contains an unbound coordinator decision')
+        if (r.binding.delegation !== undefined)
+          throw new Error('Review journal contains an unbound coordinator decision')
         r.coordinatorConfirmed = true
       }
       break
@@ -355,8 +356,8 @@ function previousBlockers(r: Review, all: Review[]): Prior[] {
 }
 
 function authority(r: Review): 'operator' | 'coordinator' {
-  if (r.delegation !== undefined)
-    return r.delegation.target && r.decision && !changesMandate(r.decision) ? 'coordinator' : 'operator'
+  if (r.binding.delegation !== undefined)
+    return r.binding.delegation.target && r.decision && !changesMandate(r.decision) ? 'coordinator' : 'operator'
   return r.budget === 'bounded' &&
     r.blocks === limit[r.tier] + 1 &&
     r.coordinator !== undefined &&
@@ -371,7 +372,7 @@ function authority(r: Review): 'operator' | 'coordinator' {
 // A delegate can send an unsupported risk claim back for a different, in-mandate
 // plan. This never grants authority to accept exposure or start editing.
 function reviewRiskOnly(r: Review) {
-  return !!r.delegation?.target && !!r.decision && 'impact' in r.decision && r.decision.impact.kind === 'risk'
+  return !!r.binding.delegation?.target && !!r.decision && 'impact' in r.decision && r.decision.impact.kind === 'risk'
 }
 
 function canCoordinate(r: Review, action: string | undefined) {
@@ -424,9 +425,9 @@ export function pendingReviews(entries: Entry[]): PendingReview[] {
             authority: authority(r),
             reviewRiskOnly: reviewRiskOnly(r),
             decision: r.decision,
-            coordinator: r.delegation ? r.delegation.target?.pid : r.coordinator,
-            coordinatorSession: r.delegation ? r.delegation.target?.session : r.coordinatorSession,
-            delegationId: r.delegation?.target ? r.delegation.id : undefined,
+            coordinator: r.binding.delegation ? r.binding.delegation.target?.pid : r.coordinator,
+            coordinatorSession: r.binding.delegation ? r.binding.delegation.target?.session : r.coordinatorSession,
+            delegationId: r.binding.delegation?.target ? r.binding.delegation.id : undefined,
           },
         ]
       : [],
@@ -443,8 +444,8 @@ export function delegationTargets(entries: Entry[]) {
     tree: r.tree,
     sha: r.sha,
     review: r.id,
-    delegationId: r.delegation?.id,
-    delegate: r.delegation?.target?.pid,
+    delegationId: r.binding.delegation?.id,
+    delegate: r.binding.delegation?.target?.pid,
   }))
 }
 
@@ -546,8 +547,8 @@ export class ReviewLoop {
       sha: r.sha,
       tier: r.tier,
       budget: r.budget ?? 'strict',
-      coordinator: r.delegation ? r.delegation.target?.pid : r.coordinator,
-      delegationId: r.delegation?.target ? r.delegation.id : undefined,
+      coordinator: r.binding.delegation ? r.binding.delegation.target?.pid : r.coordinator,
+      delegationId: r.binding.delegation?.target ? r.binding.delegation.id : undefined,
       coordinatorConfirmed: r.coordinatorConfirmed,
       coordinatorAction: r.coordinatorAction,
       coordinatorFeedback: r.coordinatorFeedback,
@@ -621,14 +622,14 @@ export class ReviewLoop {
   ) {
     this.current()
     const r = [...this.reviews.values()].findLast((item) => item.pr === pr)
-    if (!r || r.id !== review || r.tree !== this.tree || r.delegation?.id !== expectedDelegationId)
+    if (!r || r.id !== review || r.tree !== this.tree || r.binding.delegation?.id !== expectedDelegationId)
       throw new Error('Delegation target changed; check the latest PR review')
     if (
       (target !== undefined && (!Number.isSafeInteger(target.pid) || target.pid < 1 || !text(target.session))) ||
-      (target === undefined && !r.delegation?.target) ||
+      (target === undefined && !r.binding.delegation?.target) ||
       (target !== undefined &&
-        r.delegation?.target?.pid === target.pid &&
-        r.delegation.target.session === target.session)
+        r.binding.delegation?.target?.pid === target.pid &&
+        r.binding.delegation.target.session === target.session)
     )
       throw new Error('Invalid or already applied delegation')
     this.record({ kind: 'delegation', review, pr, expectedDelegationId, target })
@@ -645,8 +646,8 @@ export class ReviewLoop {
     const r = this.pending(review)
     if (phase(r) !== 'operator' || !canCoordinate(r, action) || r.decisionId !== decisionId)
       throw new Error('No matching coordinator proposal is pending')
-    if (r.delegation?.target) {
-      const { pid, session } = r.delegation.target
+    if (r.binding.delegation?.target) {
+      const { pid, session } = r.binding.delegation.target
       if (pid !== coordinator || session !== sessionFingerprint || !text(feedback))
         throw new Error('No matching coordinator proposal is pending')
       this.record({
@@ -654,7 +655,7 @@ export class ReviewLoop {
         review,
         decisionId,
         coordinator,
-        delegationId: r.delegation.id,
+        delegationId: r.binding.delegation.id,
         session,
         action,
         feedback: feedback.trim(),

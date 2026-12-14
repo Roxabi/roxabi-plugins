@@ -772,6 +772,33 @@ it('holds owner and child edits until the pinned review is decided, including af
       riskCoordinator.close()
       wrongRiskSession.close()
 
+      // Worktree A can still raise a risk while worktree B reviews a new head.
+      // Neither a revoked delegate nor the author in A may arbitrate it.
+      process.env.OMP_REVIEW_LOOP_DIR=${JSON.stringify(join(dir, 'cross-tree-revocation'))}
+      const earlierOwner=session(cwd,'main',[],'original-worker')
+      const successor=session(next,'main',[],'successor-worker')
+      const delegate=session(independent,'main',[],'cross-tree-orchestrator')
+      delegate.ctx.ui.confirm=async()=>true
+      const crossTree={...start,pr:73,stream:'cross-tree'}
+      const originalReview=await earlierOwner.call(crossTree)
+      const correcting=await earlierOwner.call({...block,review:originalReview.review})
+      assert.equal(correcting.phase,'correction')
+      await delegate.call({kind:'delegate',pr:73})
+      await successor.call({...crossTree,sha:sha2})
+      const revoked=await delegate.call({kind:'revoke',pr:73})
+      assert.equal(revoked.tree,realpathSync(next))
+      const lateRisk=await earlierOwner.call({...choose,review:originalReview.review,decision:riskChange})
+      assert.equal(lateRisk.phase,'operator')
+      assert.deepEqual((await delegate.call({kind:'delegated'})).delegated,[])
+      await assert.rejects(delegate.call({...riskKey,review:originalReview.review,decisionId:lateRisk.decisionId,
+        action:'revise',feedback:riskFeedback}),/No matching technical decision/)
+      earlierOwner.ctx.ui.confirm=async()=>true
+      await assert.rejects(earlierOwner.call({kind:'delegate',pr:73}),/not the proposing session/)
+      assert.equal(earlierOwner.check('edit').block,true)
+      earlierOwner.close()
+      successor.close()
+      delegate.close()
+
       process.env.OMP_REVIEW_LOOP_DIR=${JSON.stringify(join(dir, 'withdraw-state'))}
       const author=session(cwd,'main',[],'withdraw-author')
       const withdrawalReview=await author.call({...startSmall,pr:22,stream:'withdrawal'})
