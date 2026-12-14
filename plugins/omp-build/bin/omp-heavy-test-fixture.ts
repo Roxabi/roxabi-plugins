@@ -23,12 +23,16 @@ export type Running = {
 }
 
 export function start(cwd: string, runtime: string, args: string[], config: TestConfig, command = wrapper): Running {
-  const resources = config.resources ?? [20, 0, 0, 16]
+  const [ram, cpu, memory, cores] = config.resources ?? [20, 0, 0, 16]
   const script = [
     'import runpy, sys',
     'wrapper = sys.argv[1]',
     "main = runpy.run_path(wrapper)['main']",
-    `main.__globals__['resources'] = lambda: (${resources.join(', ')})`,
+    // Simulate the sampled machine's CPU IDs even on small CI runners.
+    // The affinity integration suite exercises the real kernel binding.
+    `allowed = set(range(${cores}))`,
+    `main.__globals__['resources'] = lambda: (${ram}, ${cpu}, ${memory}, allowed)`,
+    "main.__globals__['bind_cpus'] = lambda cpus: sorted(allowed.intersection(cpus))",
     ...(config.ramp ? [] : ["main.__globals__['RAMP_SECONDS'] = 0"]),
     'sys.argv = [wrapper, *sys.argv[2:]]',
     'sys.exit(main())',

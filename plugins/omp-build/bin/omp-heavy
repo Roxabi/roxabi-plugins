@@ -11,7 +11,8 @@ from pathlib import Path
 from runpy import run_path
 
 # Load just this companion without adding the whole bin directory to sys.path.
-execute = run_path(str(Path(__file__).resolve().with_name('omp_heavy_command.py')))['execute']
+command = run_path(str(Path(__file__).resolve().with_name('omp_heavy_command.py')))
+allocation = command['allocation']
 
 # Preserve both original locks and ticket ordering across a live upgrade.
 SLOT_NAMES = ('omp-heavy.lock', 'omp-heavy.lock.1', 'omp-heavy.lock.2')
@@ -22,8 +23,6 @@ LOG_NAME = 'omp-heavy.jsonl'
 LOG_MAX_BYTES = 5_000_000
 POLL_SECONDS = 0.5
 RAMP_SECONDS = 10
-# Additional command: minimum CPUs, minimum available GiB, maximum CPU PSI (exclusive).
-LIMITS = ((8, 12, 20), (16, 20, 10))
 
 
 def open_lock(path, flags=os.O_RDWR | os.O_CREAT):
@@ -65,30 +64,13 @@ def resources():
             available = next((int(line.split()[1]) / 1024**2 for line in source if line.startswith('MemAvailable:')), None)
     except OSError:
         available = None
-    return available, pressure('cpu'), pressure('memory'), len(os.sched_getaffinity(0))
+    return available, pressure('cpu'), pressure('memory'), os.sched_getaffinity(0)
 
 
-def blocked(active, sample, now):
-    """The head waiter and status use the same decision. Always let one job progress."""
-    if not active:
-        return ''
-    if len(active) >= len(SLOT_NAMES):
-        return 'limit: all slots busy'
-    if any('started' not in job for job in active):
-        return 'ramp: waiting for an untimed slot to drain'
-    cores, ram, cpu = LIMITS[len(active) - 1]
-    available, cpu_pressure, memory_pressure, cpus = sample
-    if cpus < cores:
-        return f'CPU limit: need {cores} logical CPUs'
-    if available is None or available < ram:
-        return f'RAM: need {ram} GiB available'
-    if memory_pressure is None or memory_pressure >= 1:
-        return 'RAM: need memory pressure below 1%'
-    if cpu_pressure is None or cpu_pressure >= cpu:
-        return f'CPU: need pressure below {cpu}%'
-    # Let the previous launch register in the 10-second pressure window before admitting another.
-    remaining = max(job['started'] for job in active) + RAMP_SECONDS - now
-    return f'ramp: {remaining:.1f}s' if remaining > 0 else ''
+def bind_cpus(cpus):
+    # Only this single-use supervisor and its future children inherit the mask.
+    os.sched_setaffinity(0, cpus)
+    return sorted(os.sched_getaffinity(0))
 
 
 def encode(data):
@@ -159,11 +141,16 @@ def admit(slots, job):
             fcntl.flock(fd, fcntl.LOCK_UN)
     if free is None:
         return None
-    if active and blocked(active, resources(), time.monotonic()):
+    reason, cpus = allocation(active, resources(), time.monotonic(), RAMP_SECONDS)
+    if reason:
         fcntl.flock(free, fcntl.LOCK_UN)
         return None
-    # Until the foreground process publishes its PID, this is an untimed slot.
+    # The FIFO ticket stays locked until binding succeeds. Subsequent waiters
+    # see an untimed slot until the child publishes the granted CPUs and PID.
     os.ftruncate(free, 0)
+    job['cpus'] = bind_cpus(cpus)
+    # Vitest's environment override wins over both CPU discovery and project limits.
+    os.environ.pop('VITEST_MAX_WORKERS', None)
     job['started'] = time.monotonic()
     return free
 
@@ -210,17 +197,20 @@ def status(runtime):
     active = live_jobs(runtime, SLOT_NAMES)
     waiting = live_jobs(runtime, sorted(ticket_names(runtime)))
     sample = resources()
-    ram, cpu, memory, cores = sample
+    ram, cpu, memory, allowed = sample
     now = time.monotonic()
-    reason = blocked(active, sample, now) or 'ready'
+    reason, cpus = allocation(active, sample, now, RAMP_SECONDS)
+    if not reason:
+        reason = f'ready cpus={len(cpus)}'
 
     def value(number):
         return '?' if number is None else f'{number:.1f}'
 
-    print(f'RAM {value(ram)} GiB available | CPU {cores} logical | pressure 10s: CPU {value(cpu)}% RAM {value(memory)}%')
+    print(f'RAM {value(ram)} GiB available | CPU {len(allowed)} logical | pressure 10s: CPU {value(cpu)}% RAM {value(memory)}%')
     print(f'{len(active)} running, {len(waiting)} waiting | next: {reason}')
     for job in active:
-        show_job('RUN', job, now, 'started')
+        count = len(job['cpus']) if job.get('cpus') else '?'
+        show_job('RUN', job, now, 'started', f'cpus={count}')
     for position, job in enumerate(waiting, 1):
         show_job(f'WAIT #{position}', job, now, 'queued', reason if position == 1 else 'FIFO')
 
@@ -254,6 +244,8 @@ def append_timing(runtime, line):
 def record(runtime, job, code, finished):
     started = job.get('started', finished)
     event = {key: job[key] for key in ('pid', 'repo', 'command', 'kind')}
+    if 'cpus' in job:
+        event['cpu_count'] = len(job['cpus'])
     event.update(ended_at=time.time(), wait_ms=round((started - job['queued']) * 1000),
                  run_ms=round((finished - started) * 1000), exit_code=code)
     try:
@@ -281,7 +273,7 @@ def main():
         if args == ['status']:
             status(runtime)
             return 0
-        return execute(args, runtime, acquire, record)
+        return command['execute'](args, runtime, acquire, record)
     except OSError as error:
         print(f'omp-heavy: {error}', file=sys.stderr)
         return 1

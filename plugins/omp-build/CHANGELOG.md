@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.21.35 (unreleased)
+
+- `omp-heavy` assigns each heavy validation a CPU budget at launch and drops the inherited `VITEST_MAX_WORKERS` override for that validation. `omp-heavy status` shows the allocation, and the timing journal records it as `cpu_count`.
+
 ## 0.21.34 (unreleased)
 
 - `omp-heavy` rotates the local timing journal at 5 MB and keeps the previous file as `omp-heavy.jsonl.1`.

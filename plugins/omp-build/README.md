@@ -67,21 +67,38 @@ still-running launch. Each needs memory pressure below 1% and the following:
 | 3 | ≥16 | ≥20 GiB | <10% |
 
 Pressure is Linux PSI `some avg10`. Missing readings limit the queue to one.
-The wrapper never stops running jobs to reduce concurrency.
+
+At launch, each heavy command gets a fixed subset of the caller's allowed
+logical CPUs, excluding IDs held by other validations. Git, hooks, builds and
+test runners inherit this Linux affinity. It limits CPU access, not Node heap
+size or the number of processes a tool can create. For admitted commands the
+wrapper removes the inherited `VITEST_MAX_WORKERS` override so Vitest can use
+the CPUs it sees and respect explicit project settings. Light commands keep
+the caller's affinity and worker settings.
+
+Below eight CPUs, a single validation can use them all. Otherwise the ceiling
+per launch is half the caller's CPUs, rounded up. If the first launch lacks the
+RAM or pressure headroom for a second, it gets half its usual budget (rounded
+down, at least one CPU). From 16 CPUs, the second launch takes at most two
+thirds of the remaining CPUs, rounded down with a minimum of one. On an idle
+24-CPU machine, three successive admissions therefore get 12, 8 and 4 CPUs.
+The wrapper never resizes running jobs. Freed CPUs become available at the
+next admission. A waiter whose allowed CPUs are all assigned waits its turn.
 
 `omp-heavy status` shows the current readings, running commands and waiters in
 order, with repository, PID, elapsed time and the reason for the next admission.
-`RUN` shows the foreground command PID; `WAIT` shows the waiting wrapper PID.
-Status does not join the queue. A lock without timing metadata (for example
-from an older wrapper or a surviving hook) appears as `?` and drains before
-another heavy launch.
+`RUN` shows the foreground command PID and assigned CPU count; `WAIT` shows
+the waiting wrapper PID. `next: ready cpus=N` previews the next grant for the
+caller's CPU set. Status does not join the queue. A lock without timing or CPU
+metadata (an older wrapper or a surviving hook) drains before another heavy
+launch; an unknown CPU count appears as `?`.
 
 `$XDG_RUNTIME_DIR/omp-heavy.jsonl` receives one private JSON line per invocation
 on completion. It includes a command label (not arguments), repository, wrapper PID,
 `kind`, `ended_at` (Unix seconds), `wait_ms`, `run_ms` and `exit_code` (negative
-for signals). Cancelled waiters have zero run time. Execution ends when the
-foreground command exits, even if a descendant retains the lock. An uncatchable
-kill leaves no record.
+for signals). Admitted heavy jobs also record `cpu_count`. Cancelled waiters
+have zero run time. Execution ends when the foreground command exits, even if
+a descendant retains the lock. An uncatchable kill leaves no record.
 
 Before a new line would take the journal over 5 MB (5,000,000 bytes), the
 wrapper moves it to `omp-heavy.jsonl.1`, replacing the previous archive.
