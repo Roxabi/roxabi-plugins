@@ -284,7 +284,11 @@ describe('review decision forms', () => {
         findings: [{ surface: '<surface>', mechanism: '<mechanism>', invariant: '<finding>' }],
       }),
     ).toBe('stop')
-    for (const form of forms) expect(form.replaceAll('\n', '')).not.toMatch(/\p{Cc}|<script>|<surface>|<mechanism>/u)
+    for (const form of forms) {
+      const rendered = form.replaceAll('\n', '')
+      expect(rendered).not.toMatch(/\p{Cc}/u)
+      for (const literal of ['<script>', '<surface>', '<mechanism>']) expect(rendered).not.toContain(literal)
+    }
     for (const value of [
       '&lt;M&gt;',
       '&lt;tree&gt;',
