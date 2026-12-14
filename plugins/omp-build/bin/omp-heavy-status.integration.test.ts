@@ -126,6 +126,53 @@ it.skipIf(process.platform !== 'linux')(
   15_000,
 )
 
+it.skipIf(process.platform !== 'linux').each(['subvolume', 'missing mount', 'missing mount ID', 'denied mount table'])(
+  'never reports a held slot as free when the device cannot be verified: %s',
+  async (scenario) => {
+    const root = mkdtempSync(join(tmpdir(), 'omp-heavy-mount-'))
+    const children: Running[] = []
+    try {
+      const holder = start(root, root, [process.execPath, '-e', holdSlot(0)], twoSlots)
+      children.push(holder)
+      await holder.waitFor('stdout', 'ready omp-heavy.lock\n')
+      // Model the same inode on a different superblock. Another mount has the
+      // file's device number, so matching any mount instead of its ID is wrong.
+      const script = [
+        ...statusSetup,
+        'import io',
+        `scenario = ${JSON.stringify(scenario)}`,
+        `slot = os.stat(${JSON.stringify(join(root, 'omp-heavy.lock'))})`,
+        'major, minor = os.major(slot.st_dev), os.minor(slot.st_dev)',
+        'original_open = builtins.open',
+        'def open_file(path, *args, **kwargs):',
+        "    if path == '/proc/locks':",
+        "        return io.StringIO(f'1: FLOCK ADVISORY WRITE 42 {major:02x}:{minor + 1:02x}:{slot.st_ino} 0 EOF\\n')",
+        "    if path == '/proc/self/mountinfo':",
+        "        if scenario == 'denied mount table':",
+        "            raise PermissionError('synthetic denial')",
+        "        rows = f'7 1 {major}:{minor} / /other rw - tmpfs tmpfs rw\\n'",
+        "        if scenario != 'missing mount':",
+        "            rows += f'8 1 {major}:{minor + 1} / /runtime rw - btrfs /dev/disk rw\\n'",
+        '        return io.BytesIO(rows.encode())',
+        "    if str(path).startswith('/proc/self/fdinfo/'):",
+        "        return io.BytesIO(b'pos:\\t0\\n' if scenario == 'missing mount ID' else b'mnt_id:\\t8\\n')",
+        '    return original_open(path, *args, **kwargs)',
+        'builtins.open = open_file',
+        'sys.exit(main())',
+      ].join('\n')
+      const status = start(root, root, ['-I', '-c', script, wrapper], {}, 'python3')
+      children.push(status)
+      expect((await status.closed).code).toBe(1)
+      expect(status.stderr).toContain('omp-heavy: status unavailable:')
+      expect(status.stdout).toBe('')
+      holder.child.stdin.end('release')
+      expect((await holder.closed).code).toBe(0)
+    } finally {
+      await settle(children, root)
+    }
+  },
+)
+
 it.skipIf(process.platform !== 'linux')('fails closed when kernel lock observation is denied', async () => {
   const root = mkdtempSync(join(tmpdir(), 'omp-heavy-denied-status-'))
   const children: Running[] = []

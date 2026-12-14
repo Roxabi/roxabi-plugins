@@ -26,11 +26,25 @@ def lock_snapshot():
             if fields[1] == 'FLOCK' and fields[3] == 'WRITE':
                 held.add(fields[5])
 
+    # /proc/locks uses the superblock device. A subvolume (notably Btrfs)
+    # can report a different device for the same inode through fstat.
+    devices = {}
+    with open('/proc/self/mountinfo', 'rb') as mounts:
+        for line in mounts:
+            fields = line.split(None, 3)
+            if len(fields) < 3:
+                raise OSError(errno.EIO, 'invalid /proc/self/mountinfo record')
+            devices[fields[0]] = fields[2]
+
     def locked(fd):
-        # Linux prints the device numbers in hex and the inode in decimal.
-        # The original owner PID can be gone while a descendant retains the fd.
         info = os.fstat(fd)
-        return f'{os.major(info.st_dev):02x}:{os.minor(info.st_dev):02x}:{info.st_ino}' in held
+        major, minor = os.major(info.st_dev), os.minor(info.st_dev)
+        with open(f'/proc/self/fdinfo/{fd}', 'rb') as source:
+            mount = next((line.split(b':', 1)[1].strip() for line in source if line.startswith(b'mnt_id:')), None)
+        if devices.get(mount) != b'%d:%d' % (major, minor):
+            raise OSError(errno.ENOTSUP, 'cannot verify lock device against its mount')
+        # The original owner PID can be gone while a descendant retains the fd.
+        return f'{major:02x}:{minor:02x}:{info.st_ino}' in held
 
     return locked
 

@@ -98,8 +98,11 @@ an unknown CPU count appears as `?`.
 
 `status` reads `/proc/locks` without taking any queue, ticket or slot locks.
 Run it on the Linux host, not inside a container with a filtered view of
-locks. If the kernel table cannot be read, `status` exits with an error
-instead of reporting an idle queue. Admission still uses the locks directly.
+locks. `status` checks the device of each open file against its mount using
+`/proc/self/fdinfo` and `/proc/self/mountinfo`. If these readings are unavailable
+or the device numbers differ (as on some Btrfs subvolumes), it exits with
+`status unavailable` instead of reporting an idle queue. Admission still
+uses the locks directly.
 
 `$XDG_RUNTIME_DIR/omp-heavy.timings.jsonl` receives one private JSON line per invocation
 on completion. It includes a command label (not arguments), repository, wrapper PID,
