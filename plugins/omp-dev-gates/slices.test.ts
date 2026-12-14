@@ -1,5 +1,5 @@
 import * as zod from '@oh-my-pi/omptype/zod'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import devGates from './index.ts'
 
 type Tool = {
@@ -10,6 +10,7 @@ type Tool = {
 const tools: Record<string, Tool> = {}
 devGates({
   zod,
+  on: vi.fn(),
   registerTool(tool: Tool) {
     tools[tool.name] = tool
   },
@@ -92,6 +93,7 @@ describe('inspect_slices', () => {
     ],
   }
   const weekly = {
+    id: 'weekly-sum',
     criterion: 'summary',
     source: 'Finance: sum selected cents per UTC week starting Monday',
     rule: 'Add selected amounts by Monday week, including two Sunday sales and one on Monday',
@@ -150,7 +152,7 @@ describe('inspect_slices', () => {
 
   it('rejects unknown, duplicate or mixed joint checks instead of masking a gap', async () => {
     await expect(proposed({ ...weekly, criterion: 'archive' })).rejects.toThrow(/joint.*archive/)
-    await expect(proposed({ ...weekly, rule: null }, weekly)).rejects.toThrow(/Duplicate.*summary/)
+    await expect(proposed({ ...weekly, rule: null }, weekly)).rejects.toThrow(/Duplicate.*weekly-sum/)
     await expect(inspect({ ...plan, joint: ['summary'], jointChecks: [] })).rejects.toThrow(
       /(?=.*joint\b)(?=.*jointChecks)/i,
     )
@@ -178,6 +180,97 @@ describe('inspect_slices', () => {
     expect(await proposed(weekly)).toMatchObject({ joint: ['summary'], missingJoint: [] })
   })
 
+  it('qualifies output counts on unique inputs without treating a complete plan as a run', async () => {
+    const draft = {
+      criteria: ['once'],
+      slices: [{ id: 'Export', covers: ['once'], blockedBy: [] }],
+      scenario: {
+        target: 'Export delivered to accounting',
+        inputs: 'Selected IDs A, B and C, one source record each',
+        observations: [
+          { id: 'rows', source: 'The delivered CSV includes the ID on each row' },
+          { id: 'trace', source: null },
+        ],
+      },
+    }
+    const counts = {
+      id: 'count-by-id',
+      criterion: 'once',
+      source: 'One output row per selected ID',
+      rule: 'Emit each selected ID once',
+      method: 'Count rows by ID in the delivered file',
+      observes: ['rows'],
+      expected: 'A:1 B:1 C:1',
+      unresolved: [],
+    }
+    const compare = (rule: string, expected: string) =>
+      inspect({ ...draft, jointChecks: [{ ...counts, contrast: { rule, expected } }] })
+
+    expect(await compare('Emit every source record', counts.expected)).toMatchObject({
+      joint: [],
+      missingJoint: ['once'],
+      evidence: { execution: 'unknown', required: ['rows'] },
+    })
+    expect(await compare('Emit the first row twice', 'A:2 B:1 C:1')).toMatchObject({
+      joint: ['once'],
+      missingJoint: [],
+      evidence: { execution: 'unknown', required: ['rows'] },
+    })
+  })
+
+  it('keeps date membership planned while the exclusion reason under the same criterion lacks a source', async () => {
+    const dates = {
+      id: 'bounds',
+      criterion: 'selection',
+      source: 'Include both April endpoints',
+      rule: 'Select all April invoices',
+      method: 'Read IDs in the export',
+      observes: ['csv'],
+      expected: 'A,B,C',
+      contrast: { rule: 'Exclude April 30', expected: 'A,B' },
+      unresolved: [],
+    }
+    const reason = {
+      id: 'reason',
+      criterion: 'selection',
+      source: 'Exclude credit notes by document type',
+      rule: 'Exclude N by type',
+      method: 'Compare the recorded reason for excluding N',
+      observes: ['decision'],
+      expected: 'credit note',
+      contrast: { rule: 'Exclude N by sign', expected: 'negative amount' },
+      unresolved: [],
+    }
+    const selection = (source: string | null, jointChecks: [typeof dates, typeof reason]) =>
+      inspect({
+        criteria: ['selection'],
+        slices: [{ id: 'Export', covers: ['selection'], blockedBy: [] }],
+        scenario: {
+          target: 'April export',
+          inputs: 'Invoices A Apr 1, B Apr 16, C Apr 30; credit note N Apr 8 is the sole negative amount',
+          observations: [
+            { id: 'csv', source: 'The delivered CSV includes invoice IDs' },
+            { id: 'decision', source },
+          ],
+        },
+        jointChecks,
+      })
+
+    const partial = {
+      checks: { bounds: 'planned', reason: 'incomplete' },
+      joint: [],
+      missingJoint: ['selection'],
+    }
+    expect(await selection(null, [dates, reason])).toMatchObject(partial)
+    expect(await selection(null, [reason, dates])).toMatchObject(partial)
+    expect(await selection('The same export exposes its selection trace', [dates, reason])).toMatchObject({
+      checks: { bounds: 'planned', reason: 'planned' },
+      joint: ['selection'],
+      missingJoint: [],
+      evidence: { execution: 'unknown', required: ['csv', 'decision'] },
+    })
+  })
+
   it('requires a distinguishing contrast before crediting a classification proposal', async () => {
     const criteria = ['selection', 'retention']
     const slices = [
@@ -193,6 +286,7 @@ describe('inspect_slices', () => {
       ],
     }
     const selection = {
+      id: 'by-type',
       criterion: 'selection',
       source: 'Select sales by document type',
       rule: 'Select documents whose type is sale',
@@ -203,6 +297,7 @@ describe('inspect_slices', () => {
       unresolved: [],
     }
     const retention = {
+      id: 'unscheduled',
       criterion: 'retention',
       source: 'Delivery policy',
       rule: 'Retain the draft without scheduling or sending',
@@ -238,7 +333,13 @@ describe('inspect_slices', () => {
         expected: 'A selected because its amount is positive',
       },
     }
-    const traceGap = { jointBasis: 'proposed', joint: ['retention'], ambiguousJoint: [], missingJoint: ['selection'] }
+    const traceGap = {
+      jointBasis: 'proposed',
+      joint: ['retention'],
+      ambiguousJoint: [],
+      missingJoint: ['selection'],
+      evidence: { execution: 'unknown', required: ['selected-ids', 'predicate-trace', 'delivery-state'] },
+    }
     expect(
       await inspect({ criteria, slices, scenario: originalScenario, jointChecks: [traceCheck, retention] }),
     ).toMatchObject(traceGap)
@@ -262,7 +363,7 @@ describe('inspect_slices', () => {
     }
     expect(
       await inspect({ criteria, slices, scenario: traceAvailable, jointChecks: [traceCheck, retention] }),
-    ).toMatchObject({ jointBasis: 'proposed', joint: criteria, ambiguousJoint: [], missingJoint: [] })
+    ).toMatchObject({ ...traceGap, joint: criteria, missingJoint: [] })
 
     const distinguishingScenario = {
       ...originalScenario,
@@ -293,6 +394,7 @@ describe('inspect_slices', () => {
     ]
     const date = {
       ...weekly,
+      id: 'period',
       criterion: 'date-filter',
       source: 'Invoice selection dates',
       rule: 'Select invoices in the requested period',
@@ -303,6 +405,7 @@ describe('inspect_slices', () => {
     }
     const amount = {
       ...weekly,
+      id: 'cents',
       criterion: 'amount-fidelity',
       source: 'Invoice line amounts in cents',
       rule: 'Preserve each selected amount',
@@ -320,6 +423,7 @@ describe('inspect_slices', () => {
       joint: ['date-filter', 'amount-fidelity'],
       ambiguousJoint: [],
       missingJoint: ['summary'],
+      evidence: { execution: 'unknown', required: ['weekly-totals', 'line-amounts', 'selected-ids'] },
     })
 
     const changedCriteria = [...criteria, 'no-send']
@@ -353,6 +457,7 @@ describe('inspect_slices', () => {
 
     const noSend = {
       ...weekly,
+      id: 'unsent',
       criterion: 'no-send',
       source: 'Delivery policy',
       rule: 'Retain the draft without scheduling or sending',

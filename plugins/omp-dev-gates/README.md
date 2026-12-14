@@ -45,7 +45,11 @@ Ask again after a tracker change. When the observed plan matches, the proposal c
 
 A closed prerequisite clears that dependency only. If the epic includes the final day and the filter draft excludes it, keep the draft but hold the filter and its dependent total for a decision. The independent amount check still stands.
 
-`inspect_delta` checks proposed tracker changes separately from `inspect_slices`. For example, a filter can have **zero open prerequisites** but one invisible closed prerequisite. The filter's linked draft survives. The plan still needs a check for amounts, but a new amount issue and links to it are withheld: the invisible prerequisite could already cover that work. After access returns, the proposal either reuses that issue or adds the missing slice. A verified repair between known issues can still appear during a partial read.
+A filter can have **zero open prerequisites** but one invisible closed prerequisite. The filter's linked draft survives. The plan still needs a check for amounts, but a new amount issue and links to it are withheld: the invisible prerequisite could already cover that work. After access returns, the proposal either reuses that issue or adds the missing slice. A verified repair between known issues can still appear during a partial read.
+
+On each comparison `design-loop` sends the supplied declaration, proposed checks and matched work together to `inspect_delta`. It audits the declaration before qualifying the proposal, using the same rules as `inspect_slices`. The agent selects issue or comment URLs for run evidence. The tool quotes the refreshed text without assigning today’s check IDs to past results or skips. Unavailable records and separately supplied reports are marked as such. The tool does not judge the truth of a report. A matching local branch name and commit are leads, not tracker links.
+
+Supplying `report` opts into direct delivery: the rendered comparison replaces the immediately following completed answer, not subsequent messages. Streaming clients may show the short draft reference before the final answer. Omit `report` for a data-only call.
 
 To check a comparison directly, copy the `observation` values returned by `inspect_issue` into `epic`, each existing slice's `match`, and `other` for inspected nonmatches. Each `slices` entry has a local `id` and `blockedBy` list of local IDs. Omit `match` for an unmapped outcome. Put unresolved leads in `unresolved`. The tool rereads the issues and checks the classifications against current membership, references and dependencies. A changed observation needs a new comparison. `changes` lists proposed creations under the epic, attachments and prerequisite links; `withheld` and `gaps` explain what still needs investigating. These are read-only proposals, not a publication mechanism. The operator and agent still judge which issue covers which commitment.
 
@@ -55,9 +59,9 @@ To check a comparison directly, copy the `observation` values returned by `inspe
 /skill:design-loop Plan invoice export, scheduled sending and archiving for Finance. Detail export first. The CSV must filter by invoice date and preserve each amount. The summary must sum the selected amounts. Target: staging.
 ```
 
-You get one draft for review: an outcome map, proposed issues only for the active epic, their targets and tiers, and a joint acceptance check. Date selection and amount fidelity can each be demonstrated first. The summary consumes both. A proposed parent link groups the issues; it does not block them. Scheduling and archiving stay at outcome level.
+You get one draft for review: an outcome map, proposed issues only for the active epic, their targets and tiers, and a joint acceptance check. Date selection and amount fidelity can each be demonstrated first. Checking one CSV row per selected ID tests the output cardinality; it does not require duplicate upstream records. The summary consumes both. A proposed parent link groups the issues; it does not block them. Scheduling and archiving stay at outcome level.
 
-`inspect_slices` checks the breakdown without reading GitHub. For a proposal, give it the original criteria, slices and one reproducible `scenario`. Each `jointChecks` row compares two predictions on those same inputs:
+`inspect_slices` checks the breakdown without reading GitHub. For a proposal, give it the original criteria, slices and one reproducible `scenario`. Each `jointChecks` row needs its own `id` and compares one property with a distinguishing wrong outcome on those same inputs:
 
 ```json
 {
@@ -74,17 +78,17 @@ You get one draft for review: an outcome map, proposed issues only for the activ
   },
   "jointChecks": [
     {
-      "criterion": "dates", "source": "Brief: filter by invoice date", "rule": "Keep in-range invoices",
+      "id": "range", "criterion": "dates", "source": "Brief: filter by invoice date", "rule": "Keep in-range invoices",
       "method": "Read the ID column", "observes": ["csv"], "expected": "A and B only",
       "contrast": { "rule": "Exclude the last day", "expected": "A only" }, "unresolved": []
     },
     {
-      "criterion": "amounts", "source": "Brief: preserve each amount", "rule": "Match by invoice ID",
+      "id": "per-id", "criterion": "amounts", "source": "Brief: preserve each amount", "rule": "Match by invoice ID",
       "method": "Compare each row to the ledger", "observes": ["csv"], "expected": "A: 10, B: 20 cents",
       "contrast": { "rule": "Swap the amounts", "expected": "A: 20, B: 10 cents" }, "unresolved": []
     },
     {
-      "criterion": "summary", "source": "Brief: sum the selected amounts", "rule": "Add the included cents",
+      "id": "total", "criterion": "summary", "source": "Brief: sum the selected amounts", "rule": "Add the included cents",
       "method": "Read the final total", "observes": ["csv"], "expected": "30 cents",
       "contrast": { "rule": "Sum the entire ledger", "expected": "70 cents" }, "unresolved": []
     }
@@ -96,7 +100,9 @@ The initial set is `filter` and `values`. Remove the date coverage from the slic
 
 If the brief only says “summary”, the calculation is unknown. Use `null` for the missing rule, expectation and contrast and list the open question in `unresolved`. The criterion stays in `missingJoint` even if a conditional example gives a number. Missing setup, a missing method or identical predictions also prevent qualification.
 
-A method can only rely on what the shared run makes visible. Each `observes` ID needs an entry in `scenario.observations` with a source that guarantees access. For example, the CSV shows which IDs were selected, not why a row was excluded. If a check also needs a decision trace, list both IDs and use `source: null` for the trace until access is established. Only checks that need it stay incomplete. The tool checks references and literal equality; the planner verifies the sources and whether predictions differ in meaning.
+A method can only rely on what the shared run makes visible. Each `observes` ID needs an entry in `scenario.observations` with a source that guarantees access. For example, the CSV shows which IDs were selected, not why a row was excluded. If excluding by type and by sign produces the same CSV, give the reason its own check with a decision trace. Use `source: null` for the trace until access is established. The tool checks references and literal equality; the planner verifies the sources and whether predictions differ in meaning.
+
+`checks` reports `planned` or `incomplete` for each check ID. If the date range and exclusion reason share a selection criterion, the range is still planned without the trace. The criterion remains in `missingJoint` until both checks are planned.
 
 ### Carry the plan into another session
 
@@ -109,7 +115,9 @@ To audit what the draft claims, replace `scenario` and `jointChecks` with one of
 
 In either case put criterion IDs with unclear links in `ambiguousJoint` instead of claiming or replacing those checks. `missingJoint` lists the remaining IDs without coverage.
 
-`jointBasis: declared` reports what the draft claims. A revised plan qualifies the checks again with `jointChecks` against the current requirements. Neither mode establishes execution, writes to GitHub or grants a delivery mandate.
+`jointBasis: declared` reports what the draft claims. A revised plan qualifies the checks again with `jointChecks` against the current requirements. Repair a weak contrast in the proposal without rewriting the audit.
+
+For `jointBasis: proposed`, `evidence.required` lists each observation ID used by the checks once, including any that still lack a source. `evidence.execution` stays `unknown` even when every check is fully planned. Only a separate report establishes what happened, for the checks and revision it covers. Neither mode writes to GitHub or grants a delivery mandate.
 
 ## Frame a settled request
 
