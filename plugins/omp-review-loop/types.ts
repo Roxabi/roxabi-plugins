@@ -72,7 +72,7 @@ export type ReviewEvent =
   | { kind: 'compared'; review: number; matches: Match[] }
   | { kind: 'decision'; review: number; decision: StoredDecision }
   | { kind: 'withdraw'; review: number; decisionId: number }
-  | { kind: 'operator'; review: number; action: 'confirm' | 'keep' | 'stop' }
+  | { kind: 'operator'; review: number; action: 'confirm' | 'keep' | 'stop'; feedback?: string }
   | { kind: 'coordinator'; review: number; decisionId: number; coordinator: number }
   | { kind: 'guard'; review: number; tool: string }
 

@@ -428,6 +428,44 @@ it('holds owner and child edits until the pinned review is decided, including af
       dispatcher.close()
 
       delete process.env.OMP_REVIEW_COORDINATOR
+      // An interactive relay can present an exact pending request but cannot supply a vote.
+      process.env.OMP_REVIEW_LOOP_DIR=${JSON.stringify(dir)}+'/present'
+      const requesting=session(cwd)
+      const relay=session(independent)
+      const queued=await queue(requesting,30)
+      const present={kind:'present',tree:realpathSync(cwd),pr:30,sha,review:queued.review,decisionId:queued.decisionId}
+      relay.ctx.ui.formDialog=async()=>assert.fail('never show a mismatched request')
+      await assert.rejects(relay.call({...present,action:'confirm'}))
+      await assert.rejects(relay.call({...present,tree:independent}),/no longer pending/)
+      await assert.rejects(relay.call({...present,decisionId:present.decisionId+1}),/no longer pending/)
+      relay.ctx.hasUI=false
+      await assert.rejects(relay.call(present),/interactive/)
+      relay.ctx.hasUI=true
+      relay.ctx.ui.formDialog=async()=>undefined
+      assert.equal((await relay.call(present)).state,'not_recorded')
+      assert.equal((await requesting.call({kind:'status'})).phase,'operator')
+      const comment='Limiter la conservation à cette session.'
+      relay.ctx.ui.formDialog=async html=>{
+        if(html.includes('name="feedback"')) {
+          assert.ok(!html.includes('value="confirm"'))
+          return {data:{feedback:comment}}
+        }
+        assert.ok(html.includes('PR #30') && html.includes('value="revise"'))
+        return {data:{action0:'revise'}}
+      }
+      assert.deepEqual(await relay.call(present),{state:'recorded',recorded:[{pr:30,decisionId:present.decisionId,action:'revise'}]})
+      requesting.tick()
+      assert.equal(requesting.wakes.length,1)
+      assert.ok(!requesting.wakes[0].message.content.includes(comment))
+      const feedbackState=await requesting.call({kind:'status'})
+      assert.equal(feedbackState.phase,'diagnosis')
+      assert.equal(feedbackState.operatorFeedback,comment)
+      assert.equal(feedbackState.rejectedDecisionId,present.decisionId)
+      assert.equal(requesting.check('edit').block,true)
+      await assert.rejects(relay.call(present),/no longer pending/)
+      assert.equal(relay.wakes.length,0)
+      requesting.close()
+      relay.close()
       // Separate repositories, not worktrees sharing a journal, can have the same PR number.
       for (const mode of ['form','tui']) {
         for (const surface of ['arbitrate','inbox']) {
@@ -448,10 +486,8 @@ it('holds owner and child edits until the pinned review is decided, including af
             : one.command('inbox')
           if (mode==='tui') {
             one.ctx.mode='tui'
-            one.ctx.ui.editor=async (title,prompt)=>{
-              assert.ok(!prompt.includes('OUI :'))
-              return prompt+' OUI'
-            }
+            one.ctx.ui.formDialog=async()=>assert.fail('not a feedback request')
+            one.ctx.ui.custom=async()=>'confirm'
           } else {
             one.ctx.ui.formDialog=async html=>{
               assert.ok(!html.includes('value="confirm"'))
@@ -465,14 +501,9 @@ it('holds owner and child edits until the pinned review is decided, including af
           assert.match(one.notices.at(-1).message,/Plusieurs.*#31/)
 
           if (mode==='tui') {
-            let cardIndex=0
-            one.ctx.ui.editor=async (title,prompt)=>{
-              if (prompt.includes('Dossier complet')) {
-                assert.ok(prompt.includes(realpathSync(cwd)))
-                return prompt+' OUI'
-              }
-              return cardIndex++===targetIndex ? prompt+' DOSSIER' : prompt
-            }
+            const clicks=surface==='arbitrate' ? ['details','confirm'] :
+              targetIndex===0 ? ['details','confirm','pending'] : ['pending','details','confirm']
+            one.ctx.ui.custom=async()=>clicks.shift()
           } else {
             let page=0
             one.ctx.ui.formDialog=async html=>{
@@ -496,10 +527,7 @@ it('holds owner and child edits until the pinned review is decided, including af
         const uniqueReview=await queue(unique,32)
         if (mode==='tui') {
           unique.ctx.mode='tui'
-          unique.ctx.ui.editor=async (title,prompt)=>{
-            assert.ok(prompt.includes('OUI :'))
-            return prompt+' OUI'
-          }
+          unique.ctx.ui.custom=async()=>'confirm'
         } else {
           unique.ctx.ui.formDialog=async html=>{
             assert.ok(html.includes('value="confirm"'))
@@ -522,10 +550,10 @@ it('holds owner and child edits until the pinned review is decided, including af
           }
           if (mode==='tui') {
             firstOwner.ctx.mode='tui'
-            firstOwner.ctx.ui.editor=async (title,prompt)=>{
-              assert.ok(prompt.includes('OUI :'))
+            firstOwner.ctx.ui.formDialog=async()=>assert.fail('not a feedback request')
+            firstOwner.ctx.ui.custom=async()=>{
               await addCollision()
-              return prompt+' OUI'
+              return 'confirm'
             }
           } else {
             firstOwner.ctx.ui.formDialog=async html=>{

@@ -1,7 +1,7 @@
 ---
 name: review-loop
 description: "Before dispatching a PR review, receiving external review findings, correcting a reviewed commit or resuming a split or replacement PR in OMP. Capture the consolidated verdict and handle recurring blockers."
-version: "0.3.1"
+version: "0.3.2"
 ---
 
 # Review loop
@@ -18,6 +18,7 @@ The owner drives the entire cycle with `review_loop`, one `action` per call. Nev
    - `brief.cause` (`confirmed`, `suspected`, `unknown`): `evidence` names the mechanism and proof, or the observation that would distinguish hypotheses. Reserve `confirmed` for direct evidence. `level` names the layer that owns the failure; `check` is a falsifiable case with expected result. Distinguish proposed tests from results.
    - `impact`: exact `criterion`, `before` (concrete failure and trigger), `after` (expected user outcome), `why` (why the chosen layer addresses the cause rather than masking it, and residual risk). `kind`: `technical` for the same mandate, `integration` only for a new defect when status reports that cause. Before **any** change, even in `correction`, declare `risk` for added exposure, `criteria` for changed acceptance or `scope` for a changed deliverable. A new implementation alone is not a mandate change.
 5. On `operator`, hold edits. To abandon **your own unanswered exception**, call `withdraw` from the original main session and checkout with `tree`, `review`, `sha` and `decisionId` from `status`. Require `diagnosis` and `withdrawn` matching that ID, then propose an in-mandate correction. Withdrawal neither answers for the operator nor changes the budget. A technical hold or answered proposal cannot be withdrawn. If authorship cannot be verified, leave the hold intact.
-   - Otherwise report the pending ID and end the turn. No polling, duplicate question or command request. The owner wakes on resolution; check `status`. Use `arbitrate` only on explicit request. `keep` requires a new plan within the original mandate. `stopped` authorizes nothing.
+   - Otherwise report the pending ID and end the turn. No polling, duplicate question or command request. The owner wakes on resolution; check `status`. Read `operatorFeedback` when present. It guides a new plan, never grants permission. `keep` requires a new plan within the original mandate. `stopped` authorizes nothing.
+   - Only on explicit request, reopen the existing decision once. In its checkout use `arbitrate`; from an interactive orchestrator or a form-capable OMP relay use `present` with the exact `pr`, `tree`, `sha`, `review` and `decisionId` from the local inbox. The human chooses and can send feedback. Never submit the answer yourself or infer approval from opening the form. A headless relay cannot decide.
    - On a decision signal, the orchestrator calls `{"action":{"kind":"delegated"}}` once. For an assignment returned to this session, check the frozen mandate and use `coordinate` with the exact `tree`, `sha`, `review`, `decisionId` only for an authorized technical extension. Discovery alone grants nothing. Otherwise explain who must decide, why, your recommendation and its cost; point to `/review-loop inbox <PR number>` unless already displayed. Never answer for the operator. Advance independent work.
 6. On `correction`, apply the agreed plan, verify the changed path and start the delta review on the new SHA with the required reviewers. Only `approved` records a favorable verdict; repository delivery rules still apply.

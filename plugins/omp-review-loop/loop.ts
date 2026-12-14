@@ -31,6 +31,7 @@ type Review = Candidate & {
   decisionAt?: number
   withdrawn?: number
   operator?: Extract<ReviewEvent, { kind: 'operator' }>['action']
+  operatorFeedback?: string
   coordinatorConfirmed?: boolean
   rejected?: { id: number; decision: StoredDecision }
   guarded: boolean
@@ -100,6 +101,7 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       r.decisionAt = at
       r.withdrawn = undefined
       r.operator = undefined
+      r.operatorFeedback = undefined
       r.coordinatorConfirmed = false
       break
     case 'withdraw':
@@ -112,6 +114,7 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       break
     case 'operator':
       r.operator = event.action
+      r.operatorFeedback = event.feedback
       if (event.action === 'keep') {
         if (r.decision && r.decisionId !== undefined) r.rejected = { id: r.decisionId, decision: r.decision }
         r.decision = undefined
@@ -407,6 +410,7 @@ export class ReviewLoop {
       withdrawn: r.withdrawn,
       rejectedDecisionId: r.rejected?.id,
       operator: r.operator,
+      operatorFeedback: r.operatorFeedback,
       priorDecision: previous?.decision,
     } as const
   }
@@ -427,13 +431,19 @@ export class ReviewLoop {
     return this.status()
   }
 
-  operator(review: number, action: NonNullable<Review['operator']>, decisionId: number | undefined) {
+  operator(review: number, action: NonNullable<Review['operator']>, decisionId: number | undefined, feedback?: string) {
     const r = this.pending(review)
     if (r.decisionId !== decisionId) throw new Error('The active proposal has changed')
     if (action !== 'stop' && phase(r) !== 'operator') throw new Error('No operator decision is pending')
-    if (action === 'keep' && (!r.decision || !changesMandate(r.decision)))
+    if (feedback !== undefined) {
+      if (typeof feedback !== 'string' || !text(feedback.trim())) throw new Error('Invalid operator feedback')
+      feedback = feedback.trim()
+    }
+    if (action === 'keep' && (!r.decision || (!changesMandate(r.decision) && feedback === undefined)))
       throw new Error('No change of mandate is proposed')
-    this.record({ kind: 'operator', review, action })
+    this.record(
+      feedback === undefined ? { kind: 'operator', review, action } : { kind: 'operator', review, action, feedback },
+    )
     return this.status()
   }
 
