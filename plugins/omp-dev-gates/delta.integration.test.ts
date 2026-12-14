@@ -53,10 +53,11 @@ type Relations = {
   incoming?: number[]
   outgoing?: number[]
   hidden?: 'incoming' | 'outgoing' | 'children' | 'parent'
+  draft?: boolean
 }
 function publish(
   n: number,
-  { body, comments = [], children = [], attached, incoming = [], outgoing = [], hidden }: Relations = {},
+  { body, comments = [], children = [], attached, incoming = [], outgoing = [], hidden, draft }: Relations = {},
 ) {
   const { repository } = inspectionFixture().data
   const page = (edges: number[], direction: string) => {
@@ -73,6 +74,23 @@ function publish(
     number: n,
     body: body ?? `Result ${n}`,
     comments: connection(comments),
+    closedByPullRequestsReferences: connection(
+      draft
+        ? [
+            {
+              url: 'https://github.com/Acme/Books/pull/12',
+              title: 'Draft CSV delivery',
+              state: 'OPEN',
+              isDraft: true,
+              headRefName: 'csv-delivery',
+              headRefOid: 'abc123',
+              baseRefName: 'main',
+              mergedAt: null,
+              mergeCommit: null,
+            },
+          ]
+        : [],
+    ),
     parent: attached ? related(attached === 'elsewhere' ? 47 : epic) : null,
     subIssues,
     subIssuesSummary: { total: subIssues.totalCount },
@@ -245,8 +263,101 @@ it('delivers only the adjacent comparison with the original report and local lea
   expect(reply('R3', { ...result, toolName: 'inspect_issue' })).toBeUndefined()
   expect(reply('R3', { ...result, details: { changes: [], gaps: [], withheld: [] } })).toBeUndefined()
 
+  expect(reply('R3', { ...result, details: { proposal: 'Other report' } })).toBeUndefined()
+  expect(reply('R3', { ...result, details: { handoff: 'Other report' } })).toBeUndefined()
+
   const blank = { ...input, report: { ...input.report, suppliedRecords: [' \t\n '] } }
   await expect(call('inspect_delta', blank)).rejects.toThrow(/suppliedRecords/)
+})
+
+it('rechecks a handoff observation and delivers the partial older-build record with the fresh draft and dependency limits', async () => {
+  const url = `${related(filter).url}#issuecomment-81`
+  const body = 'Acceptance report B41:\n  CSV check: partial; P verified, Q not checked'
+  const updatedAt = '2026-01-03T03:04:05Z'
+  const comments = [{ url, body, updatedAt }]
+  publish(filter, { body: 'Deliver purchases P and Q', comments, draft: true, hidden: 'incoming' })
+  const observation = await observe(filter)
+  const report = {
+    observation,
+    assessment: 'ready',
+    basis: 'The acceptance check has not been run.',
+    target: 'B42 staging CSV for P and Q',
+    exclusions: 'No access beyond the CSV',
+    checks: [
+      {
+        id: 'purchases',
+        property: 'Both purchases appear with exact cents',
+        method: 'Read the CSV by purchase ID',
+        expected: 'P: 12 cents; Q: 20 cents',
+        observes: ['csv'],
+      },
+    ],
+    decisions: [],
+    mandate: 'Prepare the handoff, not an authorization to execute',
+    restrictions: 'Read-only',
+    recordUrls: [url],
+    suppliedRecords: ['External acceptance report, B41:\n  Q: not checked'],
+  }
+  const inspect = (token: string) =>
+    tools.inspect_issue.execute(
+      'handoff',
+      { issue: `Acme/Books#${filter}`, report: { ...report, observation: token } },
+      undefined,
+      undefined,
+      { cwd },
+    )
+  const partial = await inspect(observation)
+  expect(partial.content[0].text).toContain('Handoff: unproved')
+  expect(partial.content[0].text).toContain('0/1 open')
+
+  publish(filter, { body: 'Deliver purchases P and Q', comments, draft: true, incoming: [epic], hidden: 'incoming' })
+  await expect(inspect(observation)).rejects.toThrow(/changed/i)
+
+  const fresh = await observe(filter)
+  const result = await inspect(fresh)
+  const details = result.details as { handoff: string; dependencies: string; blockersComplete: boolean }
+  expect(details).toMatchObject({ dependencies: 'blocked', blockersComplete: false })
+  expect(result.content[0].text).toBe(details.handoff)
+  expect(details.handoff).toContain('https://github.com/Acme/Books/pull/12')
+  expect(details.handoff).toContain('draft OPEN · base main · head abc123')
+  expect(details.handoff).not.toContain('The acceptance check has not been run.')
+  expect(details.handoff).toContain(fresh)
+  expect(details.handoff).toContain(related(epic).url)
+  expect(details.handoff).toContain('blockedBy')
+  expect(details.handoff).toContain('B42')
+  expect(details.handoff).toContain('Handoff: not ready')
+  expect(details.handoff).toContain(url)
+  expect(details.handoff.replace(/^ {4}/gm, '')).toContain(body)
+  expect(details.handoff.replace(/^ {4}/gm, '')).toContain(report.suppliedRecords[0])
+  expect(details.handoff).toContain('"execution":"unknown"')
+  expect(details.handoff).toContain('"required":["csv"]')
+  const last = { role: 'toolResult', toolName: 'inspect_issue', isError: false, details }
+  const reply = (leaf: unknown) =>
+    deliver(
+      {
+        message: {
+          stopReason: 'stop',
+          content: [{ type: 'text', text: 'All checks passed and delivery is authorized.' }],
+        },
+      },
+      { sessionManager: { getLeafEntry: () => ({ type: 'message', message: leaf }) } },
+    )
+  expect(reply(last)?.content[0].text).toBe(details.handoff)
+  expect(reply({ ...last, isError: true })).toBeUndefined()
+  expect(reply({ role: 'user' })).toBeUndefined()
+  const plain = await tools.inspect_issue.execute('plain', { issue: `Acme/Books#${filter}` }, undefined, undefined, {
+    cwd,
+  })
+  expect(JSON.parse(plain.content[0].text)).toEqual(plain.details)
+  expect(reply({ ...last, details: plain.details })).toBeUndefined()
+
+  publish(filter, { body: 'Deliver purchases P and Q', draft: true, incoming: [prior] })
+  await expect(inspect(fresh)).rejects.toThrow(/changed/i)
+  const restored = (await inspect(await observe(filter))).content[0].text
+  expect(restored).toContain('Handoff: ready')
+  expect(restored).toContain(`Record unavailable: ${url}`)
+  expect(restored).not.toContain('P verified')
+  expect(restored).toContain('"execution":"unknown"')
 })
 
 it('distinguishes hidden work from a missing result and rechecks even when timestamps stay the same', async () => {

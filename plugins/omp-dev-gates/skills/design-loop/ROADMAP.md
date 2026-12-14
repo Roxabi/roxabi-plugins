@@ -1,10 +1,10 @@
 # Roadmap and slices
 
-Start with **Draft [reference] · [target]** followed immediately by the outcome map. This is the entire opening, including on revision. Give a changed proposal a fresh reference; keep local IDs stable. Use the brief and governing sources, not a previously generated list, as the baseline.
+Give a changed proposal a fresh reference; keep local IDs stable. Use the brief and governing sources, not a previously generated list, as the baseline. Supply the map and active breakdown to `inspect_slices.report` as specified in `SKILL.md`; its successful report is the final proposal.
 
 ## Map outcomes first
 
-Give each epic one row: **consumer outcome · actual prerequisites and why · invariants · exclusions · what would prove the integrated result**. Mark the active epic. Order of presentation is not a dependency. Trace prerequisites back to their sources and flag circular or unknown ones. Leave later choices open without inventing requirements or detailing later issues unless explicitly requested. If an active commitment is unsettled, keep the map and use the decision note for that choice before finalizing slices.
+For each `report.epics` row supply `id`, consumer `outcome`, actual `prerequisites` and why, `invariants`, `exclusions` and `proof` of the integrated result. Put the active epic first. Order of presentation is not a dependency. Trace prerequisites back to their sources and flag circular or unknown ones. Leave later choices open without inventing requirements or detailing later issues unless explicitly requested. If an active commitment is unsettled, keep the map and put the decision in `report.decisions`.
 
 ## Detail the active epic
 
@@ -17,6 +17,6 @@ Name its target and list its agreed acceptance criteria with IDs. Preserve these
 
 ## One review
 
-After the map give only the active scope and decisions, breakdown, proposed tracker changes and product effects, exclusions, risks, **Expected checks** and **Evidence** from `SKILL.md`. Show each fact once and cite shared checks by ID. Include missing facts only where they affect the plan, with their verification method. For a brief without reports, the entire **Evidence** field is the returned `evidence` JSON.
+Fill the report fields with the active scope, decisions, proposed tracker changes and product effects, exclusions and risks. Cite shared checks by ID and include missing facts only where they affect the plan, with their verification method. The tool renders the checks and evidence; do not duplicate them.
 
-If complete, ask one question: **Keep this exact draft [reference] or revise it?** Reuse approval only for an unchanged plan. Neither a sound graph nor design approval publishes anything or grants implementation rights. Stop at the proposal.
+If complete, include **Keep this exact draft [reference] or revise it?** in `report.decisions`. Reuse approval only for an unchanged plan. Neither a sound graph nor design approval publishes anything or grants implementation rights. Stop at the proposal.

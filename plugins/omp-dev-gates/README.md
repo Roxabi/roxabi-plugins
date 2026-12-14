@@ -11,6 +11,12 @@ omp plugin install omp-dev-gates@roxabi-marketplace
 
 For local development, use `omp plugin link ./plugins/omp-dev-gates` from the checkout instead. Restart OMP, then invoke the skill with the brief or refer to decisions already in the session.
 
+## Read a design report
+
+The agent proposes checks and identifies records. OMP delivers the checked report itself as the next completed answer, not another summary. Streaming clients may show the short draft reference first. A new request, an intervening tool result or a failed inspection breaks that association. Omit `report` on any inspection for data only.
+
+The plan lists the observations to obtain. `execution: unknown` says nothing about whether someone ran a check. A missing report is not a recorded skip. For example, a skip on B41 stays beside its original source; it does not describe B42. The agent selects the sources. The plugin quotes selected records, labels separately supplied text as unverified and does not judge its truth.
+
 ## Inspect an existing issue
 
 ```text
@@ -31,6 +37,8 @@ The result includes the issue URL, body, update time, comments and read limits. 
 
 A ready leaf needs no second interview, even if its work history is unknown. It still needs a separate delivery mandate. A linked merge identifies integration, not deployment.
 
+For a handoff, `design-loop` calls `inspect_issue` again with `report`, including the first read's `observation`, the assessment, expected checks, authority and selected record URLs. The new read must match that observation. If a PR head, comment or dependency changed, reassess against a fresh inspection. A URL absent from that read supplies no result.
+
 ## Resume an existing epic
 
 ```text
@@ -48,8 +56,6 @@ A closed prerequisite clears that dependency only. If the epic includes the fina
 A filter can have **zero open prerequisites** but one invisible closed prerequisite. The filter's linked draft survives. The plan still needs a check for amounts, but a new amount issue and links to it are withheld: the invisible prerequisite could already cover that work. After access returns, the proposal either reuses that issue or adds the missing slice. A verified repair between known issues can still appear during a partial read.
 
 On each comparison `design-loop` sends the supplied declaration, proposed checks and matched work together to `inspect_delta`. It audits the declaration before qualifying the proposal, using the same rules as `inspect_slices`. The agent selects issue or comment URLs for run evidence. The tool quotes the refreshed text without assigning today’s check IDs to past results or skips. Unavailable records and separately supplied reports are marked as such. The tool does not judge the truth of a report. A matching local branch name and commit are leads, not tracker links.
-
-Supplying `report` opts into direct delivery: the rendered comparison replaces the immediately following completed answer, not subsequent messages. Streaming clients may show the short draft reference before the final answer. Omit `report` for a data-only call.
 
 To check a comparison directly, copy the `observation` values returned by `inspect_issue` into `epic`, each existing slice's `match`, and `other` for inspected nonmatches. Each `slices` entry has a local `id` and `blockedBy` list of local IDs. Omit `match` for an unmapped outcome. Put unresolved leads in `unresolved`. The tool rereads the issues and checks the classifications against current membership, references and dependencies. A changed observation needs a new comparison. `changes` lists proposed creations under the epic, attachments and prerequisite links; `withheld` and `gaps` explain what still needs investigating. These are read-only proposals, not a publication mechanism. The operator and agent still judge which issue covers which commitment.
 
@@ -103,6 +109,8 @@ If the brief only says “summary”, the calculation is unknown. Use `null` for
 A method can only rely on what the shared run makes visible. Each `observes` ID needs an entry in `scenario.observations` with a source that guarantees access. For example, the CSV shows which IDs were selected, not why a row was excluded. If excluding by type and by sign produces the same CSV, give the reason its own check with a decision trace. Use `source: null` for the trace until access is established. The tool checks references and literal equality; the planner verifies the sources and whether predictions differ in meaning.
 
 `checks` reports `planned` or `incomplete` for each check ID. If the date range and exclusion reason share a selection criterion, the range is still planned without the trace. The criterion remains in `missingJoint` until both checks are planned.
+
+For a complete draft or revision, `design-loop` adds a `report` to the proposed case. It supplies a short reference, responsibilities, exclusions and decisions. Each slice carries its intended `outcome`, even a single `S1` with an open decision. A roadmap also includes the epic map. Only a proposed case can produce this report; an audit of an earlier draft cannot. For proposals and handoffs, put separately supplied records in `suppliedRecords` or use `[]` if there are none. Neither report accepts a second summary of what ran.
 
 ### Carry the plan into another session
 
