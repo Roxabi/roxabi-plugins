@@ -19,9 +19,11 @@ Open the reviewed Git worktree in OMP. The main agent uses the `review_loop` too
 
 ## Decisions
 
-Each new proposal explains the feature, the current user-visible failure, who is exposed and how likely it is in normal use. Distinguish a demonstrated cause from a hypothesis. Include evidence, the level of intervention, residual risk and a concrete check. A repeatable test does not measure frequency in production. Mark missing evidence as unknown. Earlier journals remain readable without inventing an assessment.
+Open `/review-loop inbox` in any interactive main session, or `/review-loop inbox 42` for one PR. If several repositories have a pending PR with that number, use the full inbox and check the worktree in the dossier. `arbitrate` reopens just the current review at the operator’s request.
 
-Open `/review-loop inbox` in any interactive main session to see outstanding proposals across local clones. Answer only the items you choose; skipped, cancelled, expired or stale answers grant nothing. Each item names the worktree, PR, SHA, wait, proposed behavior and affected tasks. `arbitrate` reopens just the current review at the operator’s request. Approval of a correction is never an approval to merge.
+A card explains the feature, problem, harm, severity and likelihood, cause status, recommendation, tradeoff, and who can decide. A repeatable test is not a frequency estimate. Select **Voir le dossier complet et décider** and submit to inspect the plan, evidence, exact criteria, checks, dependencies and worktree before deciding. Older requests and duplicate PR numbers require this step: an excerpt never authorizes a correction. The details form contains only requested items. Answer only items you choose; leaving one pending, cancelling, timing out or submitting a stale answer grants nothing for that item. Approval of a correction is never an approval to merge.
+
+A dispatcher can use `review_loop` with `{"action":{"kind":"delegated"}}` to list only technical extensions assigned to its current process and session. This is read-only. Check the proposal against the original mandate before calling `coordinate` with its exact key. A restart, prior strict budget, exhausted extension or change of mandate cannot be overridden by the dispatcher. Historical decisions keep their original authority.
 
 Accepting authorizes only the displayed proposal. Keeping the original mandate requires a new in-scope design; after exhaustion it still needs approval. Stopping ends the review without approval. To interrupt a stuck review manually, use `/review-loop stop <id>` in its worktree. A confirmed or rejected proposal wakes the waiting owner, including after a session restore. If the owner no longer runs, resume its session and check status.
 

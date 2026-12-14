@@ -2,15 +2,16 @@ import { completeSimple } from '@oh-my-pi/pi-ai'
 import type { ExtensionAPI, ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import { compare } from './compare.ts'
 import { askOperator } from './dialog.ts'
-import { coordinate, dispatcherFingerprint, dispatcherInstance, showInbox } from './inbox.ts'
+import { coordinate, delegated, dispatcherFingerprint, dispatcherInstance, showInbox } from './inbox.ts'
 import { continuations } from './resume.ts'
+import { decisionLimits } from './types.ts'
 import { reviewWorkspace } from './workspace.ts'
 
 const reviewers = ['reviewer', 'security-reviewer', 'R-adversarial', 'R-security-auditor']
 const inspection = ['read', 'find', 'grep', 'glob', 'web_search', 'wait', 'todo', 'ask']
 const tool = 'review_loop'
 const policy =
-  'Own PR reviews: review_loop status then begin BEFORE dispatch in the reviewed checkout. Use bounded only with an explicit manual budget. Keep the stream across splits and replacements; one verdict per SHA. Diagnose recurrence, propose an in-mandate correction first. Declare scope, criteria and risk changes before edits. The inbox collects pending decisions; do not duplicate them. See skill://review-loop.'
+  'Own PR reviews: review_loop status then begin BEFORE dispatch in the reviewed checkout. Use bounded only with an explicit manual budget. Keep the stream across splits and replacements; one verdict per SHA. Diagnose recurrence, propose an in-mandate correction first. Declare scope, criteria and risk changes before edits. On a delegation signal check delegated before coordinate. Do not duplicate inbox decisions. See skill://review-loop.'
 
 const comparisonTool = {
   name: 'report_matches',
@@ -72,7 +73,7 @@ const next = {
   reviewing: 'Read only. Collect all axes on this SHA; submit one verdict. Use read git:// or pr:// for diffs.',
   comparing: 'Comparison incomplete. Use retry with this review ID. Corrections remain paused.',
   diagnosis:
-    'Submit decision: invariant, faulty assumption, redesign/remove/split, plan, impact (criterion, concrete failure before, outcome after, why here and residual risk), brief (user goal, exposure and likelihood basis, cause evidence, intervention level and test). Mark unknowns explicitly. After keep or withdrawal, stay within mandate.',
+    'Submit a concise decision: customer goal, risk and severity, concrete recommendation and allowed change, tradeoff and limit; include evidence, cause, expected outcome and check. Mark unknowns explicitly. After keep or withdrawal, stay within mandate.',
   operator:
     'Queued. Hold this checkout. To abandon your own unanswered mandate change, withdraw with tree, review, sha and decisionId, then redesign within mandate. Otherwise report and end the turn. No polling or second question. Use arbitrate only on explicit request.',
   stopped: 'Operator stopped this review. No approval or permission to resume is implied.',
@@ -111,6 +112,7 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
   const parameters = z.object({
     action: z.union([
       z.object({ kind: z.literal('status') }),
+      z.object({ kind: z.literal('delegated') }).strict(),
       z.object({
         kind: z.literal('begin'),
         stream: z.string(),
@@ -141,19 +143,22 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
             choice: z.enum(['redesign', 'remove', 'split']),
             plan: text,
             brief: z.object({
-              goal: text,
-              risk: text,
+              goal: z.string().max(decisionLimits.goal).trim().min(1),
+              risk: z.string().max(decisionLimits.risk).trim().min(1),
+              severity: z.enum(['low', 'medium', 'high', 'unknown']),
+              recommendation: z.string().max(decisionLimits.recommendation).trim().min(1),
+              tradeoff: z.string().max(decisionLimits.tradeoff).trim().min(1),
               likelihood: z.enum(['low', 'medium', 'high', 'unknown']),
               basis: text,
               cause: z.enum(['confirmed', 'suspected', 'unknown']),
               evidence: text,
-              level: text,
+              level: z.string().max(decisionLimits.level).trim().min(1),
               check: text,
             }),
             impact: z.object({
               kind: z.enum(['technical', 'integration', 'scope', 'criteria', 'risk']),
               criterion: text,
-              before: text,
+              before: z.string().max(decisionLimits.before).trim().min(1),
               after: text,
               why: text,
             }),
@@ -171,12 +176,13 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
     loadMode: 'essential',
     parameters,
     description:
-      'Begin before PR review. Freeze budget (strict by default; bounded only if authorized). One verdict per SHA, blockers only. Keep stream across PRs; from = predecessor. On recurrence, tier limit or mandate change submit decision with structured impact. Only the author may withdraw a pending exception. Only the designated orchestrator may coordinate an extra technical correction. No code, secrets or raw reports.',
+      'Begin before PR review. Freeze budget (strict by default; bounded only if authorized). One verdict per SHA, blockers only. Keep stream across PRs; from = predecessor. On recurrence, tier limit or mandate change submit a concise business decision with recommendation, allowed change, tradeoff and impact. Only the author may withdraw a pending exception. Only the designated orchestrator may coordinate an extra technical correction. No code, secrets or raw reports.',
     async execute(_id, params, signal, _update, ctx) {
       if (ctx.agent.kind !== 'main') throw new Error('The review owner consolidates all axes in the main session')
       const { action } = parameters.parse(params)
-      if (action.kind === 'coordinate') {
-        const details = coordinate(action, ctx.sessionManager.getSessionId())
+      if (action.kind === 'coordinate' || action.kind === 'delegated') {
+        const session = ctx.sessionManager.getSessionId()
+        const details = action.kind === 'coordinate' ? coordinate(action, session) : { delegated: delegated(session) }
         return { content: [{ type: 'text', text: JSON.stringify(details) }], details }
       }
       const loop = workspace.get(ctx.cwd, action.kind === 'begin')
@@ -215,7 +221,7 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
             const recipient = status.authority === 'coordinator' ? 'Orchestrateur' : 'Opérateur'
             const goal = 'brief' in decision ? decision.brief.goal : status.stream
             ctx.ui.notify(
-              `${recipient} · PR #${status.pr} · ${goal.replace(/\p{Cc}/gu, ' ')} · décision ${decisionId} · /review-loop inbox`,
+              `${recipient} · PR #${status.pr} · ${goal.replace(/\p{Cc}/gu, ' ')} · décision ${decisionId} · /review-loop inbox ${status.pr}`,
               'info',
             )
           }
@@ -274,10 +280,11 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
   })
 
   pi.registerCommand('review-loop', {
-    description: 'Review decisions: /review-loop inbox, status or stop <review ID>',
+    description: 'Review decisions: /review-loop inbox [PR number], status or stop <review ID>',
     async handler(args, ctx) {
       if (ctx.agent.kind !== 'main') throw new Error('Operator command only')
-      if (args.trim() === 'inbox') return showInbox(ctx)
+      const inbox = /^inbox(?:\s+#?([1-9]\d*))?$/.exec(args.trim())
+      if (inbox) return showInbox(ctx, inbox[1] ? Number(inbox[1]) : undefined)
       const loop = workspace.get(ctx.cwd)
       const status = loop?.status()
       if (!args.trim() || args.trim() === 'status') {
@@ -298,7 +305,7 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
         status.review !== Number(match[1]) ||
         !loop.gate()
       )
-        throw new Error('Use /review-loop status and the pending review ID in the owning checkout')
+        throw new Error('Use /review-loop inbox [PR number], status or stop <review ID> in the owning checkout')
       const title = `Arrêter la revue de la PR #${status.pr} ?`
       if (!(await ctx.ui.confirm(title, 'Aucune correction ni fusion ne sera approuvée.'))) return
       const result = loop.operator(status.review, 'stop', status.decisionId)

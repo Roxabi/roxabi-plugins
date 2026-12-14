@@ -23,8 +23,8 @@
     },
     {
       "name": "omp-review-loop",
-      "version": "0.3.0",
-      "description": "Bounded review corrections, delegated technical decisions and a local operator inbox across worktrees. No GitHub writes.",
+      "version": "0.3.1",
+      "description": "Short decision cards with on-demand evidence, bounded technical corrections and a local operator inbox. No GitHub writes.",
       "source": "./plugins/omp-review-loop",
       "category": "development"
     },
