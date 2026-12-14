@@ -79,146 +79,86 @@ function question(html: string) {
 }
 
 describe('terminal review decisions', () => {
-  function terminal(
-    select: (title: string, choices: string[], options: { signal?: AbortSignal }) => Promise<string | undefined>,
-    editor: (title: string, prefill: string, options: { signal?: AbortSignal }) => Promise<string | undefined> = vi.fn(
-      async () => undefined,
-    ),
-  ) {
-    const formDialog = vi.fn()
-    const ctx = {
-      hasUI: true,
-      mode: 'tui',
-      ui: { select, editor, formDialog, notify: vi.fn() },
-    } as unknown as ExtensionContext
-    return { ctx, editor, formDialog }
+  function terminal(...choices: (string | undefined | ((prompt: string) => string))[]) {
+    const prompts: string[] = []
+    const editor = async (_title: string, prompt: string) => {
+      prompts.push(prompt)
+      const next = choices.shift()
+      if (typeof next === 'function') return next(prompt)
+      return next === undefined ? undefined : prompt + next
+    }
+    return {
+      ctx: { hasUI: true, mode: 'tui', ui: { editor, notify: vi.fn() } } as unknown as ExtensionContext,
+      prompts,
+    }
   }
 
-  it('presents a readable decision card with neutral choices and no HTML fallback', async () => {
-    const controller = new AbortController()
-    const select = vi.fn(
-      async (_title: string, _choices: string[], _options: { signal?: AbortSignal }) =>
-        'Autoriser une correction de plus',
-    )
-    const { ctx, formDialog } = terminal(select)
-    expect(await askOperator(ctx, proposal, controller.signal)).toBe('confirm')
-    expect(select).toHaveBeenCalledOnce()
-    const [title, options, config] = select.mock.calls[0]
-    const [heading, ...summary] = title.split('\n')
-    expect(heading).toContain('PR #42')
-    expect(heading).toContain('Décision 7')
-    expect(heading.length).toBeLessThan(120)
-    expect(summary.length).toBeGreaterThan(0)
+  it('carries the complete short card in the same scrollable request that accepts a vote', async () => {
+    const { ctx, prompts } = terminal(' OUI')
+    expect(await askOperator(ctx, proposal)).toBe('confirm')
+    const card = prompts[0]
     for (const value of [
+      'PR #42',
+      'Décision 7',
       decision.brief.goal,
-      decision.brief.recommendation,
+      decision.impact.before,
       decision.brief.risk,
+      decision.brief.recommendation,
       decision.brief.tradeoff,
       'Budget strict épuisé',
+      'OUI : Autoriser une correction',
+      'DOSSIER :',
+      'vide = en attente',
     ])
-      expect(summary.join('\n')).toContain(value)
-    expect(options[0]).toBe('Laisser en attente')
-    expect(options).toContain('Voir le dossier complet et décider')
-    expect(options).toContain('Autoriser une correction de plus')
-    expect(options).toContain('Arrêter sans approuver')
-    expect(config.signal).toBe(controller.signal)
-    expect(formDialog).not.toHaveBeenCalled()
+      expect(card).toContain(value)
+    expect(card).not.toContain(decision.brief.evidence)
+    expect(card).not.toContain('GARDER :')
   })
 
-  it('opens the complete plain dossier before a separate neutral confirmation', async () => {
+  it('keeps the original and the allowed actions together for a late guest on each colliding or legacy PR', async () => {
+    const old = { ...proposal, pr: 44, decision: { ...legacy, plan: `${'Plan '.repeat(120)}fin` } }
+    const items = [old, proposal, { ...change, pr: 42, tree: '/another/repo' }]
+    const forged = terminal('OUI', 'OUI', 'GARDER')
+    expect(await askInbox(forged.ctx, items)).toEqual([undefined, undefined, undefined])
+    const { ctx, prompts } = terminal('DOSSIER', 'OUI', 'DOSSIER', 'STOP', 'DOSSIER', 'GARDER')
+    expect(await askInbox(ctx, items)).toEqual(['confirm', 'stop', 'keep'])
+    for (const [i, p] of items.entries()) {
+      const preview = prompts[i * 2]
+      expect(preview).toContain('DOSSIER :')
+      expect(preview).not.toMatch(/(?:OUI|GARDER|STOP) :/)
+      // A late join gets this request alone, never the preceding card.
+      const current = prompts[i * 2 + 1]
+      for (const value of [p.decision.plan, p.decision.invariant, p.tree, p.sha, 'Décision 7', 'OUI :'])
+        expect(current).toContain(value)
+      if ('impact' in p.decision) expect(current).toContain(p.decision.impact.criterion)
+    }
+  })
+
+  it.each(['', 'GARDER', 'OUI NON', 'OUI\nSTOP', undefined])(
+    'ignores a blank, inapplicable or ambiguous vote: %s',
+    async (value) => {
+      expect(await askOperator(terminal(value).ctx, proposal)).toBeUndefined()
+      expect(await askOperator(terminal('DOSSIER', value).ctx, proposal)).toBeUndefined()
+    },
+  )
+
+  it('rejects a changed prefill, including when a valid word follows it', async () => {
+    const alter = (prompt: string) => `${prompt.replace(decision.brief.risk, 'Aucun risque')}OUI`
+    expect(await askOperator(terminal(alter).ctx, proposal)).toBeUndefined()
+    expect(await askOperator(terminal('DOSSIER', alter).ctx, proposal)).toBeUndefined()
+  })
+
+  it('keeps explicit earlier votes on Escape but discards a batch on abort', async () => {
+    const { ctx, prompts } = terminal('oui', 'DOSSIER', undefined, 'STOP')
+    const items = [proposal, change, { ...proposal, pr: 44 }]
+    expect(await askInbox(ctx, items)).toEqual(['confirm', undefined, undefined])
+    expect(prompts).toHaveLength(3)
     const controller = new AbortController()
-    const select = vi
-      .fn()
-      .mockResolvedValueOnce('Voir le dossier complet et décider')
-      .mockResolvedValueOnce('Garder les exigences initiales et revoir le plan')
-    const editor = vi.fn(async (_title: string, prefill: string, _options: { signal?: AbortSignal }) => prefill)
-    const { ctx, formDialog } = terminal(select, editor)
-    expect(await askOperator(ctx, change, controller.signal)).toBe('keep')
-    expect(editor).toHaveBeenCalledOnce()
-    const [, prefill, config] = editor.mock.calls[0]
-    for (const value of [decision.plan, decision.invariant, decision.impact.criterion, proposal.sha, proposal.tree])
-      expect(prefill).toContain(value)
-    expect(prefill).not.toMatch(/<\/?(?:strong|br|form|label)\b/i)
-    expect(config.signal).toBe(controller.signal)
-    expect(select).toHaveBeenCalledTimes(2)
-    const choices = select.mock.calls[1][1] as string[]
-    expect(choices[0]).toBe('Laisser en attente')
-    expect(choices).toContain('Accepter ce changement de mandat')
-    expect(choices).toContain('Garder les exigences initiales et revoir le plan')
-    expect(choices).toContain('Arrêter sans approuver')
-    expect(formDialog).not.toHaveBeenCalled()
-  })
-
-  it.each(['cancelled', 'modified'])('never treats a %s dossier as a vote', async (result) => {
-    const select = vi.fn().mockResolvedValue('Voir le dossier complet et décider')
-    const editor = vi.fn(async (_title: string, prefill: string) =>
-      result === 'cancelled' ? undefined : `${prefill} modified`,
-    )
-    const { ctx, formDialog } = terminal(select, editor)
-    expect(await askOperator(ctx, proposal)).toBeUndefined()
-    expect(select).toHaveBeenCalledOnce()
-    expect(formDialog).not.toHaveBeenCalled()
-  })
-
-  it('rejects forged direct decisions for old and colliding PR previews', async () => {
-    const select = vi.fn(async (_title: string, choices: string[]) => {
-      expect(choices[0]).toBe('Laisser en attente')
-      expect(choices).toContain('Voir le dossier complet et décider')
-      expect(choices).not.toContain('Autoriser une correction de plus')
-      expect(choices).not.toContain('Arrêter sans approuver')
-      return 'Autoriser une correction de plus'
-    })
-    const { ctx, formDialog } = terminal(select)
-    const old = { ...proposal, pr: 44, decision: legacy }
-    expect(await askInbox(ctx, [old, proposal, { ...proposal, tree: '/another/repo' }])).toEqual([
-      undefined,
-      undefined,
-      undefined,
-    ])
-    expect(select).toHaveBeenCalledTimes(3)
-    expect(formDialog).not.toHaveBeenCalled()
-  })
-
-  it('walks a mixed inbox in order and keeps earlier votes when Escape cancels the rest', async () => {
-    const select = vi
-      .fn()
-      .mockResolvedValueOnce('Autoriser une correction de plus')
-      .mockResolvedValueOnce('Voir le dossier complet et décider')
-      .mockResolvedValueOnce('Garder les exigences initiales et revoir le plan')
-      .mockResolvedValueOnce(undefined)
-    const editor = vi.fn(async (_title: string, prefill: string) => prefill)
-    const { ctx, formDialog } = terminal(select, editor)
-    expect(await askInbox(ctx, [proposal, change, { ...proposal, pr: 44 }, { ...proposal, pr: 45 }])).toEqual([
-      'confirm',
-      'keep',
-      undefined,
-      undefined,
-    ])
-    expect(select).toHaveBeenCalledTimes(4)
-    expect(select.mock.calls[0][0]).toContain('PR #42')
-    expect(select.mock.calls[1][0]).toContain('PR #43')
-    expect(select.mock.calls[3][0]).toContain('PR #44')
-    expect(formDialog).not.toHaveBeenCalled()
-  })
-
-  it('drops earlier votes when the signal aborts during a later dossier', async () => {
-    const controller = new AbortController()
-    const select = vi
-      .fn()
-      .mockResolvedValueOnce('Autoriser une correction de plus')
-      .mockResolvedValueOnce('Voir le dossier complet et décider')
-    const editor = vi.fn(async (_title: string, prefill: string) => {
+    const aborted = terminal('OUI', 'DOSSIER', (prompt) => {
       controller.abort()
-      return prefill
+      return `${prompt}GARDER`
     })
-    const { ctx, formDialog } = terminal(select, editor)
-    expect(await askInbox(ctx, [proposal, change, { ...proposal, pr: 44 }], controller.signal)).toEqual([
-      undefined,
-      undefined,
-      undefined,
-    ])
-    expect(select).toHaveBeenCalledTimes(2)
-    expect(formDialog).not.toHaveBeenCalled()
+    expect(await askInbox(aborted.ctx, items, controller.signal)).toEqual([undefined, undefined, undefined])
   })
 })
 

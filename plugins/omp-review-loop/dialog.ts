@@ -79,7 +79,7 @@ function hasCard(d: StoredDecision): d is Decision {
   return 'brief' in d && !!d.brief.recommendation && !!d.brief.tradeoff && !!d.brief.severity
 }
 
-function summary(p: Proposal, inspected = false) {
+function card(p: Proposal, collision: boolean) {
   const d = p.decision
   const brief = 'brief' in d ? d.brief : undefined
   const problem = 'impact' in d ? d.impact.before : (p.findings?.[0]?.mechanism ?? d.assumption)
@@ -100,8 +100,9 @@ function summary(p: Proposal, inspected = false) {
     )
   } else {
     lines.push(['Proposition initiale :', excerpt(d.plan, 140)])
-    if (!inspected) lines.push('Ancien format : consultez le dossier complet pour décider.')
+    lines.push('Ancien format : consultez le dossier complet pour décider.')
   }
+  if (collision) lines.push('Numéro de PR partagé : vérifiez le dossier et le dépôt.')
   lines.push(`${why} · Sans fusion`)
   return lines
 }
@@ -182,39 +183,32 @@ function section(rows: Row[], name: string, choices: Option[]) {
   return `<fieldset><p>${question.join('<br>')}</p>\n${radios.join('\n')}</fieldset>`
 }
 
-function card(p: Proposal, collision: boolean, inspected = false) {
-  const rows = summary(p, inspected)
-  if (collision) {
-    if (inspected && p.tree) rows.push(['Arbre :', p.tree])
-    else rows.push('Numéro de PR partagé : vérifiez le dossier et le dépôt.')
-  }
-  return rows
-}
+const words = { confirm: 'OUI', keep: 'GARDER', stop: 'STOP', details: 'DOSSIER', pending: '' }
 
-// A mirrored HTML form flattens the caption into a clipped one-line title.
-// A native selector keeps the following lines as wrapping details on both terminals.
+// Only the current request is replayed to a joining terminal. Never rely on
+// another reader's previous screen or a fixed-height selector for context.
 async function terminal(ui: ExtensionContext['ui'], p: Proposal, collision: boolean, signal?: AbortSignal) {
-  let inspected = false
-  while (!signal?.aborted) {
-    const choices = options(p, inspected || (hasCard(p.decision) && !collision), true)
-    const selected = await ui.select(
-      text(card(p, collision, inspected)),
-      choices.map(([, label]) => label),
-      { signal },
-    )
-    if (signal?.aborted || selected === undefined) return 'cancel'
-    const key = choices.find(([, label]) => label === selected)?.[0]
-    if (key !== 'details') return answer(key, p)
-    const original = text(dossier(p, Date.now()))
-    const copy = await ui.editor(`${identity(p)} · Dossier · Soumettre tel quel pour revenir`, original, { signal })
-    if (copy === undefined || signal?.aborted) return 'cancel'
-    if (copy !== original) {
-      ui.notify('Dossier modifié : aucune décision enregistrée pour cette demande.', 'warning')
-      return undefined
+  for (const full of [false, true]) {
+    const rows = full ? dossier(p, Date.now()) : card(p, collision)
+    const choices = options(p, full || (hasCard(p.decision) && !collision), !full)
+    const actions = choices.slice(1).map(([key, label]) => {
+      if (key === 'details') return 'DOSSIER : détails'
+      if (key === 'keep') return 'GARDER : mandat initial'
+      return `${words[key]} : ${label}`
+    })
+    const prompt = `${text(rows)}\n${actions.join(' · ')}\nChoix (vide = en attente) :`
+    const title = `${identity(p)} · ↑ Lire ${full ? 'le dossier' : 'la fiche'} · Choix en bas`
+    const result = await ui.editor(title, prompt, { signal })
+    if (signal?.aborted || result === undefined) return 'cancel'
+    if (result.startsWith(prompt)) {
+      const typed = result.slice(prompt.length).trim().toUpperCase()
+      const key = choices.find(([key]) => words[key] === typed)?.[0]
+      if (key === 'details') continue
+      if (key) return answer(key, p)
     }
-    inspected = true
+    ui.notify('Texte modifié ou choix inconnu : demande laissée en attente.', 'warning')
+    return undefined
   }
-  return 'cancel'
 }
 
 async function ask(
