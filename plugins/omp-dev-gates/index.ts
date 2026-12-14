@@ -117,7 +117,7 @@ export default function devGates(pi: ExtensionAPI) {
         nonmatches: pi.zod.array(pi.zod.object({ issue: id, distinctScope: id })),
         decisions: pi.zod.array(id),
         recordUrls: pi.zod.array(id),
-        suppliedRecords: pi.zod.array(id).optional(),
+        suppliedRecords: pi.zod.array(pi.zod.string().regex(/\S/)).optional(),
       })
       .optional(),
   })

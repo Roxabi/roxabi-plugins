@@ -165,6 +165,7 @@ it('delivers only the adjacent comparison with the original report and local lea
   const oid = git('rev-parse', 'HEAD')
   const url = `${related(filter).url}#issuecomment-81`
   const body = 'Log B41: credit notes excluded. Date endpoints and multiplicities not checked.'
+  const excerpt = '  B41:\n  B42:\n    dates: skipped'
   const updatedAt = '2026-01-03T03:04:05Z'
   publish(epic, { children: [filter] })
   publish(filter, {
@@ -184,6 +185,7 @@ it('delivers only the adjacent comparison with the original report and local lea
       nonmatches: [],
       decisions: [],
       recordUrls: [url],
+      suppliedRecords: [excerpt],
       scenario: {
         target: 'B42',
         inputs: 'X Mar 31, A Apr 1, C Apr 30, Y May 1',
@@ -229,7 +231,9 @@ it('delivers only the adjacent comparison with the original report and local lea
   expect(delivered).toContain(input.report.scenario.inputs)
   expect(delivered).toContain('B42')
   expect(delivered).toContain('"execution":"unknown"')
-  expect(delivered?.split('### Evidence').at(-1)?.trimEnd().endsWith(`${url}\n\n    ${body}`)).toBe(true)
+  const [tracker, supplied] = delivered?.split('\n\nSupplied separately (not tracker-verified):\n\n') ?? []
+  expect(tracker.endsWith(`${url}\n\n    ${body}`)).toBe(true)
+  expect(supplied.replace(/^ {4}/gm, '')).toBe(excerpt)
   expect(delivered).not.toContain('Unrelated prior discussion')
   expect(delivered).toContain(`Name match only: 42-catalog · ${oid}`)
   expect(delivered).not.toContain('Linked branch: 42-catalog')
@@ -240,6 +244,9 @@ it('delivers only the adjacent comparison with the original report and local lea
   expect(reply('R3', { ...result, isError: true })).toBeUndefined()
   expect(reply('R3', { ...result, toolName: 'inspect_issue' })).toBeUndefined()
   expect(reply('R3', { ...result, details: { changes: [], gaps: [], withheld: [] } })).toBeUndefined()
+
+  const blank = { ...input, report: { ...input.report, suppliedRecords: [' \t\n '] } }
+  await expect(call('inspect_delta', blank)).rejects.toThrow(/suppliedRecords/)
 })
 
 it('distinguishes hidden work from a missing result and rechecks even when timestamps stay the same', async () => {
