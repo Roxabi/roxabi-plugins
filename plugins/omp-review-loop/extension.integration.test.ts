@@ -799,6 +799,56 @@ it('holds owner and child edits until the pinned review is decided, including af
       successor.close()
       delegate.close()
 
+      // One PR can have two simultaneous decisions. Neither hides the other,
+      // including when both appear between two journal observations.
+      for (const order of ['risk-first','technical-first','together','revoked']) {
+        process.env.OMP_REVIEW_LOOP_DIR=${JSON.stringify(join(dir, 'parallel-proposals-'))}+order
+        const first=session(cwd,'main',[],'first-author')
+        const second=session(next,'main',[],'second-author')
+        const watcher=session(independent,'main',[],'watcher')
+        const startPR={...startSmall,pr:74,stream:'parallel'}
+        const a=await first.call(startPR)
+        await first.call({...block,review:a.review})
+        await first.call({...choose,review:a.review})
+        const b=await second.call({...startPR,sha:sha2})
+        await second.call({...block,review:b.review,sha:sha2})
+        watcher.ctx.ui.confirm=async()=>true
+        await watcher.call({kind:'delegate',pr:74})
+        const risk=()=>first.call({...choose,review:a.review,decision:riskChange})
+        const technical=()=>second.call({...choose,review:b.review,decision:technicalPlan})
+        const reversed=order==='technical-first'
+        const initial=await (reversed?technical:risk)()
+        if(order!=='together') {
+          watcher.tick()
+          assert.equal(watcher.wakes.length,1)
+          assert.ok(watcher.wakes[0].message.content.includes('décision '+initial.decisionId+' :'))
+        }
+        if(order==='revoked') {
+          first.ctx.ui.confirm=async()=>true
+          await first.call({kind:'revoke',pr:74})
+        }
+        const later=await (reversed?risk:technical)()
+        watcher.tick()
+        watcher.tick()
+        const messages=watcher.wakes.map(w=>w.message.content)
+        assert.equal(messages.length,order==='revoked'?1:2)
+        assert.equal(messages.filter(m=>m.includes('décision '+initial.decisionId+' :')).length,1)
+        assert.equal(messages.filter(m=>m.includes('décision '+later.decisionId+' :')).length,order==='revoked'?0:1)
+        assert.equal((await first.call({kind:'status'})).authority,'operator')
+        if(order!=='revoked') {
+          const proposal=reversed?initial:later
+          await watcher.call({kind:'coordinate',tree:realpathSync(next),sha:sha2,review:b.review,
+            decisionId:proposal.decisionId,feedback:'Use the session journal.'})
+          watcher.tick()
+          assert.equal(watcher.wakes.length,2)
+          assert.equal((await second.call({kind:'status'})).phase,'correction')
+        }
+        assert.equal(first.check('edit').block,true)
+        first.close()
+        second.close()
+        watcher.close()
+      }
+
       process.env.OMP_REVIEW_LOOP_DIR=${JSON.stringify(join(dir, 'withdraw-state'))}
       const author=session(cwd,'main',[],'withdraw-author')
       const withdrawalReview=await author.call({...startSmall,pr:22,stream:'withdrawal'})

@@ -96,7 +96,8 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
     const key = `${path}:${pr}`
     watches.get(key)?.()
     const reader = observeJournal(path)
-    let seen: number | undefined
+    // A previous worktree can still raise a risk while the new head needs a technical decision.
+    const seen = new Set<number>()
     const stop = () => {
       ctx.clearTimer(timer)
       reader.close()
@@ -109,15 +110,16 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
       const grant = entries.findLast(({ event }) => event.kind === 'delegation' && event.pr === pr)?.event
       if (grant?.kind !== 'delegation' || grant.target?.session !== session || grant.target.pid !== process.pid)
         return stop()
-      const item = pendingReviews(entries).find((p) => p.pr === pr && assignedTo(p, session))
-      if (item && item.decisionId !== seen && !owns(ctx, item, item.decision)) {
-        seen = item.decisionId
+      for (const item of pendingReviews(entries)) {
+        if (item.pr !== pr || seen.has(item.decisionId) || !assignedTo(item, session) || owns(ctx, item, item.decision))
+          continue
+        seen.add(item.decisionId)
         if (signalFirst) {
           pi.sendMessage(
             {
               customType: 'review-loop',
               display: true,
-              content: `PR #${pr} · décision ${seen} : consulte review_loop delegated. ${item.reviewRiskOnly ? 'Vérifie le déclencheur du risque. Si seul un développement hypothétique le crée, renvoie le plan avec revise sans durcissement. Aucun risque ne peut être accepté à la place de l’opérateur.' : 'Arbitrage technique délégué : guide la session dans le mandat initial.'}`,
+              content: `PR #${pr} · décision ${item.decisionId} : consulte review_loop delegated. ${item.reviewRiskOnly ? 'Vérifie le déclencheur du risque. Si seul un développement hypothétique le crée, renvoie le plan avec revise sans durcissement. Aucun risque ne peut être accepté à la place de l’opérateur.' : 'Arbitrage technique délégué : guide la session dans le mandat initial.'}`,
             },
             { deliverAs: 'nextTurn', triggerTurn: true },
           )
