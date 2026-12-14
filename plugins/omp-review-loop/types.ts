@@ -4,20 +4,60 @@ export type Prior = { review: number; pr: number; sha: string; findings: Finding
 export type Match = { current: number; review: number; previous: number; axis: Axis; reason: string }
 export type Compare = (current: Finding[], history: Prior[]) => Promise<Match[]>
 
-export type Candidate = { stream: string; pr: number; sha: string; tier: 'S' | 'M' | 'L'; from?: number }
+export type Candidate = {
+  stream: string
+  pr: number
+  sha: string
+  tier: 'S' | 'M' | 'L'
+  from?: number
+  budget?: 'strict' | 'bounded'
+  coordinator?: number
+  integrationParent?: string
+}
 export type Decision = {
   invariant: string
   assumption: string
   choice: 'redesign' | 'remove' | 'split'
   plan: string
-  changesScope: boolean
+  brief: {
+    goal: string
+    risk: string
+    likelihood: 'low' | 'medium' | 'high' | 'unknown'
+    basis: string
+    cause: 'confirmed' | 'suspected' | 'unknown'
+    evidence: string
+    level: string
+    check: string
+  }
+  impact: {
+    kind: 'technical' | 'integration' | 'scope' | 'criteria' | 'risk'
+    criterion: string
+    before: string
+    after: string
+    why: string
+  }
+  unblocks?: string
+}
+export type StoredDecision =
+  | Decision
+  | {
+      invariant: string
+      assumption: string
+      choice: 'redesign' | 'remove' | 'split'
+      plan: string
+      changesScope: boolean
+    }
+export function changesMandate(d: StoredDecision): boolean {
+  return 'impact' in d ? !['technical', 'integration'].includes(d.impact.kind) : d.changesScope
 }
 export type ReviewEvent =
   | ({ kind: 'begin' } & Candidate)
   | { kind: 'verdict'; review: number; verdict: 'approve' | 'block'; findings: Finding[] }
   | { kind: 'compared'; review: number; matches: Match[] }
-  | { kind: 'decision'; review: number; decision: Decision }
+  | { kind: 'decision'; review: number; decision: StoredDecision }
+  | { kind: 'withdraw'; review: number; decisionId: number }
   | { kind: 'operator'; review: number; action: 'confirm' | 'keep' | 'stop' }
+  | { kind: 'coordinator'; review: number; decisionId: number; coordinator: number }
   | { kind: 'guard'; review: number; tool: string }
 
 export type Entry = { id: number; at: number; tree: string; event: ReviewEvent }

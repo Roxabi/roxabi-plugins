@@ -14,4 +14,8 @@
 
 **Mandate**: The agreed scope, acceptance criteria and accepted risk. Only the operator can change them.
 
-**Extension**: One additional correction and delta review per PR at the tier limit, based on a design decision within the mandate. A further refusal requires operator arbitration.
+**Withdrawal**: The proposing session abandons an unanswered exception and returns to diagnosis under the same mandate and correction limits. It is not an operator decision.
+
+**Extension**: One additional correction and delta review based on a design decision within the mandate. The first review fixes how many extensions a PR allows. A further refusal requires operator arbitration.
+
+**Coordinator**: The dispatching process entrusted with the final technical extension of a bounded review. It cannot change the mandate.

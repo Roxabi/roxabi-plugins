@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite'
 import { createHash } from 'node:crypto'
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs'
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { Entry, Journal, ReviewEvent } from './types.ts'
@@ -14,10 +14,37 @@ export class StaleJournal extends Error {
 
 type Row = { id: number; at: number; tree: string; payload: string }
 
-export function journalPath(repo: string, directory?: string): string {
-  const root = directory ?? (process.env.OMP_REVIEW_LOOP_DIR || join(homedir(), '.local', 'state', 'omp-review-loop'))
+function journalDirectory() {
+  return process.env.OMP_REVIEW_LOOP_DIR || join(homedir(), '.local', 'state', 'omp-review-loop')
+}
+
+export function journalPath(repo: string, directory = journalDirectory()): string {
   const name = createHash('sha256').update(repo).digest('hex')
-  return join(root, `${name}.sqlite`)
+  return join(directory, `${name}.sqlite`)
+}
+
+const selectEntries = 'SELECT id, at, tree, payload FROM entries ORDER BY id'
+
+function decode({ id, at, tree, payload }: Row): Entry {
+  return { id, at, tree, event: JSON.parse(payload) as ReviewEvent }
+}
+
+// Inbox readers must not bootstrap a checkout, migrate a store or keep a lock during a dialog.
+export function* snapshots() {
+  const root = journalDirectory()
+  if (!existsSync(root)) return
+  for (const file of readdirSync(root, { withFileTypes: true })) {
+    if (!file.isFile() || !/^[a-f0-9]{64}\.sqlite$/.test(file.name)) continue
+    const path = join(root, file.name)
+    const db = new Database(path, { readonly: true })
+    let entries: Entry[]
+    try {
+      entries = db.query<Row, []>(selectEntries).all().map(decode)
+    } finally {
+      db.close()
+    }
+    yield { path, entries }
+  }
 }
 
 function connect(path: string): Journal {
@@ -32,7 +59,7 @@ function connect(path: string): Journal {
     const insert = db.query<unknown, [number, string, string]>(
       'INSERT INTO entries (at, tree, payload) VALUES (?, ?, ?)',
     )
-    const rows = db.query<Row, []>('SELECT id, at, tree, payload FROM entries ORDER BY id')
+    const rows = db.query<Row, []>(selectEntries)
     const append = db.transaction((expectedLastId: number, tree: string, event: ReviewEvent): Entry => {
       if ((last.get()?.id ?? 0) !== expectedLastId) throw new StaleJournal()
       const at = Date.now()
@@ -50,9 +77,7 @@ function connect(path: string): Journal {
       },
       read() {
         try {
-          return rows
-            .all()
-            .map(({ id, at, tree, payload }) => ({ id, at, tree, event: JSON.parse(payload) as ReviewEvent }))
+          return rows.all().map(decode)
         } catch {
           throw new Error('Unable to read journal')
         }
