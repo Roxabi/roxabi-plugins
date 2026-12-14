@@ -37,7 +37,7 @@ function checkCandidates(source: Observation, classified: Set<string>, gaps: Set
 export async function inspectDelta(plan: Comparison, cwd: string, signal?: AbortSignal) {
   const { epic, slices, other = [], unresolved = [] } = plan
   const byId = new Map<string, Slice>()
-  const observations = [epic]
+  const observations = [epic, ...other]
   for (const slice of slices) {
     if (byId.has(slice.id)) throw new Error(`Duplicate slice: ${slice.id}`)
     byId.set(slice.id, slice)
@@ -49,7 +49,7 @@ export async function inspectDelta(plan: Comparison, cwd: string, signal?: Abort
   const gaps = new Set(unresolved)
   const verified = new Map<string, Observation>()
   const classified = new Set<string>()
-  for (const token of [...observations, ...other]) {
+  for (const token of observations) {
     try {
       const current = await refresh(token, cwd, signal)
       const key = current.issue.url.toLowerCase()
@@ -62,15 +62,15 @@ export async function inspectDelta(plan: Comparison, cwd: string, signal?: Abort
     }
   }
 
-  // An unidentified neighbour can cover any unmatched result, including one
-  // independent of its own slice in the intended (not yet observed) graph.
-  for (const token of observations) {
-    const source = verified.get(token)
-    if (source) checkCandidates(source, classified, gaps)
-  }
+  // A nonmatch can still reveal a match through its links. Check each inspected
+  // source, independently of whether it is an endpoint in the intended graph.
+  for (const source of verified.values()) checkCandidates(source, classified, gaps)
+
   const changes: Change[] = []
   const root = verified.get(epic)
-  const available = new Set<string>()
+  // Existing dependency endpoints need identity, not proof of a missing parent
+  // link. Only a positive membership conflict invalidates the proposed grouping.
+  const endpoints = new Map<string, Observation | null>()
   if (root) {
     const parent = root.issue.url
     const children = new Set(root.children?.map(({ url }) => url?.toLowerCase()))
@@ -81,13 +81,16 @@ export async function inspectDelta(plan: Comparison, cwd: string, signal?: Abort
       const url = issue.issue.url
       const listed = children.has(url.toLowerCase())
       const belongs = issue.parent?.url?.toLowerCase() === parent.toLowerCase()
-      if (!issue.parentKnown || (!listed && !root.childrenComplete)) {
-        gaps.add(`${url}: unverified parent link to ${parent}`)
-      } else if (listed !== belongs || (issue.parent && !belongs)) {
+      const membershipKnown = listed || root.childrenComplete
+      if (issue.parentKnown && ((membershipKnown && listed !== belongs) || (issue.parent && !belongs))) {
         gaps.add(`${url}: conflicting parent link to ${parent}`)
-      } else {
-        available.add(id)
-        if (!listed) changes.push({ kind: 'attach', id, parent })
+        continue
+      }
+      endpoints.set(id, issue)
+      if (!issue.parentKnown || !membershipKnown) {
+        gaps.add(`${url}: unverified parent link to ${parent}`)
+      } else if (!listed) {
+        changes.push({ kind: 'attach', id, parent })
       }
     }
   }
@@ -97,20 +100,19 @@ export async function inspectDelta(plan: Comparison, cwd: string, signal?: Abort
     if (match) continue
     if (!root || gaps.size) withheld.push(id)
     else {
-      available.add(id)
+      endpoints.set(id, null)
       changes.push({ kind: 'create', id, parent: root.issue.url })
     }
   }
 
   // A known repair between existing endpoints does not need proof of absence
   // for another slice. A link to a withheld creation has no such endpoints.
-  for (const { id, match, blockedBy } of slices) {
-    if (!available.has(id)) continue
-    const issue = match && verified.get(match)
+  for (const { id, blockedBy } of slices) {
+    const issue = endpoints.get(id)
+    if (issue === undefined) continue
     for (const prerequisite of new Set(blockedBy)) {
-      if (!available.has(prerequisite)) continue
-      const source = byId.get(prerequisite)?.match
-      const blocker = source && verified.get(source)
+      const blocker = endpoints.get(prerequisite)
+      if (blocker === undefined) continue
       if (issue && blocker) {
         const incoming = issue.blockers?.some(({ url }) => url?.toLowerCase() === blocker.issue.url.toLowerCase())
         const outgoing = blocker.dependents?.some(({ url }) => url?.toLowerCase() === issue.issue.url.toLowerCase())

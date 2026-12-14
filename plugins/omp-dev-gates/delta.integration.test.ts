@@ -170,6 +170,55 @@ it('holds creations with incomplete membership or outgoing edges but keeps an in
   })
 })
 
+it('checks outgoing evidence even on an epic child classified as a nonmatch', async () => {
+  publish(epic, { children: [filter, prior] })
+  publish(filter, { attached: true })
+  publish(prior, { body: 'Existing CSV interface', attached: true, hidden: 'outgoing' })
+  const root = await observe(epic)
+  const dates = await observe(filter)
+  expect(await compare(root, dates, undefined, await observe(prior))).toEqual({
+    ...held,
+    gaps: [expect.stringContaining(`${related(prior).url}: incomplete dependents`)],
+  })
+
+  // The missing result was a dependent outside the child list. Inspect it before deciding.
+  const amounts = 46
+  publish(prior, { body: 'Existing CSV interface', attached: true, outgoing: [amounts] })
+  const writer = await observe(prior)
+  expect(await compare(root, dates, undefined, writer)).toEqual({
+    ...held,
+    gaps: [expect.stringContaining(related(amounts).url)],
+  })
+  publish(amounts, { body: 'Preserve gross cents by invoice ID', incoming: [prior] })
+  expect(await compare(root, dates, await observe(amounts), writer)).toEqual({
+    changes: [{ kind: 'attach', id: 'amounts', parent }, ...summary],
+    gaps: [],
+    withheld: [],
+  })
+})
+
+it('repairs a proven dependency even when a partial child page omits one matched endpoint', async () => {
+  publish(epic, { children: [filter, total], hidden: 'children' })
+  publish(filter, { attached: true, outgoing: [total] })
+  publish(prior, { attached: true })
+  publish(total, { attached: true, incoming: [filter] })
+  const root = await observe(epic)
+  const dates = await observe(filter)
+  const sum = await observe(total)
+  expect(await compare(root, dates, await observe(prior), undefined, sum)).toEqual({
+    changes: [{ kind: 'block', id: 'total', blockedBy: 'amounts' }],
+    withheld: [],
+    gaps: expect.arrayContaining([expect.stringContaining(`${parent}: incomplete children`)]),
+  })
+
+  // The same repair needs evidence in both dependency directions.
+  publish(prior, { attached: true, hidden: 'outgoing' })
+  expect(await compare(root, dates, await observe(prior), undefined, sum)).toMatchObject({
+    changes: [],
+    gaps: expect.arrayContaining([expect.stringContaining('incomplete dependents')]),
+  })
+})
+
 it('repairs only the missing prerequisite and returns no writes after reconciliation', async () => {
   publish(epic, { children: [filter, prior, total] })
   publish(filter, { attached: true, outgoing: [total] })

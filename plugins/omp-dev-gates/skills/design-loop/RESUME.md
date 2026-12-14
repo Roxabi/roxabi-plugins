@@ -25,11 +25,11 @@ Map each intended result to the issue URLs and specific clauses that establish i
 2. Call `inspect_delta` before reporting changes. Copy exact `observation` strings from this comparison's `inspect_issue` results, not URLs or plain numbers:
    - `epic`: the parent observation.
    - `slices`: one `{id, blockedBy, match?}` per intended issue. Use the same local IDs and direct sibling prerequisite IDs as the graph. Include `match` for every existing match, even if closed or not yet attached. Omit `match` for an unmapped result.
-   - `other`: observations of inspected candidates whose commitments demonstrably cover none of the intended results. Name the reason in the comparison. Put ambiguous or unreadable leads in `unresolved` as short source-specific strings instead.
+   - `other`: observations of inspected candidates whose commitments demonstrably cover none of the intended results. Their links still provide leads. Name the reason for each nonmatch. Put ambiguous or unreadable leads in `unresolved` as short source-specific strings instead.
 3. If an observation changed or an unclassified URL appears, inspect it, rematch and recompute. If a gap persists, finish with that gap. The tool rechecks the supplied observations; it cannot judge semantic equivalence or find an unmentioned issue.
 4. **Report only `changes` as proposed writes.** `create` includes its parent; `attach` links existing work; `block` means `id` depends on `blockedBy`. For each change, cite the obligation it serves. Give a new issue its tier, target and check. Preserve existing labels and estimates. In `withheld`, IDs name outcomes awaiting investigation, **not** new issues or endpoints. If the tool is unavailable, the change list is unverified: report the gap instead of synthesizing operations.
 
-For example, one of one prerequisite hidden with zero open still leaves the amount issue's existence unknown. Keep its per-ID check in the proof, not a creation or a link to it in the change list. When readable, the prerequisite may be that very issue.
+Even with zero open blockers, a hidden prerequisite can be the amount issue itself. Keep its per-ID check in the proof, not a creation or a link to it in the change list. Conversely, an incomplete child list can leave a parent link unknown while two matched issues still prove a missing dependency between them.
 
 ## Return one read-only delta
 
