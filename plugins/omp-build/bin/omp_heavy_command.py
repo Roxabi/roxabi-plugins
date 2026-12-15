@@ -201,13 +201,15 @@ def run(args, slot, job):
 
     # A cancellation during fork must reach the command, not the waiter's handler.
     mask = signal.pthread_sigmask(signal.SIG_BLOCK, CANCEL_SIGNALS)
+    peaks = usage['launch_reading']()
     child = os.fork()
     if child == 0:
         launch(args, slot, job, mask)
+    stop = usage['sample'](child, peaks)
     for sig in CANCEL_SIGNALS:
         signal.signal(sig, forward)
     signal.pthread_sigmask(signal.SIG_SETMASK, mask)
-    code = usage['supervise'](child, job)
+    code = usage['supervise'](child, job, peaks, stop)
     child = 0
     return code
 

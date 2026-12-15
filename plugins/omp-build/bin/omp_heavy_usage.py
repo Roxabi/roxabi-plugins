@@ -2,9 +2,9 @@
 
 import json
 import os
-import select
 import signal
 import sys
+import threading
 import time
 
 # Machine readings are rates over about this window, not decaying averages:
@@ -92,20 +92,34 @@ def memory_kib(pid):
     return anonymous, peak
 
 
-def tree_memory_kib(root, exited):
-    """Return the anonymous KiB summed over root's live tree and its largest peak resident KiB.
+def note_available(peaks):
+    available = memory_available()
+    if available is not None and (peaks['lowest'] is None or available < peaks['lowest']):
+        peaks['lowest'] = available
 
-    Daemons reparented away are not counted. Return None as soon as exited() reports
-    the command's exit, so a scan in progress never holds up its result.
+
+def launch_reading():
+    """Read, just before fork, the memory the command starts with (this process's, which the fork shares)."""
+    anonymous, largest = memory_kib(os.getpid())
+    peaks = dict(anonymous=anonymous, largest=largest, lowest=None)
+    note_available(peaks)
+    return peaks
+
+
+def scan(root, peaks, stop):
+    """Fold one sample of root's live tree into peaks. Daemons reparented away are not counted.
+
+    Each process's peak counts as soon as it is read; the tree's anonymous sum counts
+    once the scan completes. stop abandons the scan.
     """
     try:
         names = os.listdir('/proc')
     except OSError:
-        return None
+        return
     children = {}
     for name in names:
-        if exited():
-            return None
+        if stop.is_set():
+            return
         if not name.isdigit():
             continue
         try:
@@ -116,61 +130,46 @@ def tree_memory_kib(root, exited):
         except (OSError, ValueError, IndexError):
             continue
         children.setdefault(parent, []).append(int(name))
-    anonymous = largest = 0
-    pending = [root]
+    anonymous, pending = 0, [root]
     while pending:
-        if exited():
-            return None
+        if stop.is_set():
+            return
         pid = pending.pop()
         pending.extend(children.get(pid, ()))
         process_anonymous, process_peak = memory_kib(pid)
-        anonymous, largest = anonymous + process_anonymous, max(largest, process_peak)
-    return anonymous, largest
+        anonymous += process_anonymous
+        peaks['largest'] = max(peaks['largest'], process_peak)
+    peaks['anonymous'] = max(peaks['anonymous'], anonymous)
 
 
-def sample(child, pidfd):
-    """Sample the command's tree every SAMPLE_SECONDS until it exits; None when no sample completed."""
-    watcher = select.poll()
-    watcher.register(pidfd, select.POLLIN)
+def sample(child, peaks):
+    """Sample the command's tree every SAMPLE_SECONDS on a thread, off its completion path.
 
-    def exited():
-        return bool(watcher.poll(0))
+    Start it while cancellations are blocked: the thread inherits the mask, so they reach
+    the main thread that forwards them. Set the returned event to stop it.
+    """
+    stop = threading.Event()
 
-    anonymous = largest = 0
-    lowest = None
-    sampled = False
-    while (reading := tree_memory_kib(child, exited)) is not None:
-        sampled = True
-        anonymous, largest = max(anonymous, reading[0]), max(largest, reading[1])
-        available = memory_available()
-        if available is not None:
-            lowest = available if lowest is None else min(lowest, available)
-        # The pidfd becomes readable when the command exits; a signal resumes the poll.
-        if watcher.poll(SAMPLE_SECONDS * 1000):
-            break
-    return (anonymous, largest, lowest) if sampled else None
+    def loop():
+        while not stop.is_set():
+            scan(child, peaks, stop)
+            note_available(peaks)
+            stop.wait(SAMPLE_SECONDS)
+
+    threading.Thread(target=loop, name='omp-heavy-usage', daemon=True).start()
+    return stop
 
 
-def supervise(child, job):
-    """Wait for the command and record what it used. Sampling never delays its completion."""
-    try:
-        pidfd = os.pidfd_open(child)
-    except (AttributeError, OSError):
-        pidfd = None  # Only the reaped usage is recorded.
-    peaks = None
-    if pidfd is not None:
-        try:
-            peaks = sample(child, pidfd)
-        finally:
-            os.close(pidfd)
+def supervise(child, job, peaks, stop):
+    """Reap the command as soon as it exits and record what it used; a sample in progress is left behind."""
     _, status, reaped = os.wait4(child, 0)
+    stop.set()
     # wait4 covers reaped processes only; a sampled worker that outlives the command still counts.
-    largest = max(reaped.ru_maxrss, peaks[1] if peaks else 0)
-    job.update(cpu_ms=round((reaped.ru_utime + reaped.ru_stime) * 1000), max_rss_mib=round(largest / 1024))
-    if peaks:
-        job['peak_anon_mib'] = round(peaks[0] / 1024)
-        if peaks[2] is not None:
-            job['min_mem_available_gib'] = round(peaks[2], 1)
+    largest = max(reaped.ru_maxrss, peaks['largest'])
+    job.update(cpu_ms=round((reaped.ru_utime + reaped.ru_stime) * 1000), max_rss_mib=round(largest / 1024),
+               peak_anon_mib=round(peaks['anonymous'] / 1024))
+    if peaks['lowest'] is not None:
+        job['min_mem_available_gib'] = round(peaks['lowest'], 1)
     return os.waitstatus_to_exitcode(status)
 
 

@@ -125,8 +125,8 @@ kill of the wrapper leaves no record. Records also carry, when they apply:
 |---|---|
 | `wait_reasons` | Heavy commands: milliseconds waited per reason (`registration`, `fifo`, `slots`, `drain`, `machine`, `ram`, `memory_pressure`, `cpu`, `ramp`) |
 | `cpu_count`, `admission` | Admitted heavy commands: CPUs granted; available GiB, memory pressure, idle CPUs and running commands at admission |
-| `cpu_ms`, `max_rss_mib` | User and system time of the command and its reaped descendants; peak resident size of its largest process, reaped or sampled in its live tree |
-| `peak_anon_mib`, `min_mem_available_gib` | Largest anonymous memory of the command's live process tree and lowest available memory, sampled every two seconds. The command's exit drops a sample in progress, so a command too short for one sample has neither field. Daemons that leave the tree are not counted |
+| `cpu_ms`, `max_rss_mib` | User and system time of the command and its reaped descendants; peak resident size of its largest process, reaped or read in its live tree |
+| `peak_anon_mib`, `min_mem_available_gib` | Largest anonymous memory of the command's live process tree and lowest available memory, read at launch and then every two seconds by a separate thread. The result never waits for a sample in progress. Daemons that leave the tree are not counted |
 | `cancel` | A command ended by a signal or a cancelled waiter: `phase` (`waiting` or `running`), `signal`, and for a waiter the sending process name when known |
 
 Before a new line would take the journal over 5 MB (5,000,000 bytes), the
