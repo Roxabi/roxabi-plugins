@@ -38,11 +38,15 @@ export function* journalPaths() {
   }
 }
 
-export function* snapshots() {
+export function* snapshots(delegatedOwner?: string) {
   for (const path of journalPaths()) {
     const db = new Database(path, { readonly: true })
     let entries: Entry[]
     try {
+      // Avoid replaying unrelated clones at session startup. A hash hit is only a prefilter:
+      // the latest per-PR binding, not this historical match, determines recovery.
+      if (delegatedOwner && !db.query('SELECT 1 FROM entries WHERE instr(payload, ?) LIMIT 1').get(delegatedOwner))
+        continue
       entries = db.query<Row, []>(selectEntries).all().map(decode)
     } finally {
       db.close()

@@ -28,7 +28,7 @@ it('keeps a confirmed blocks mandate scoped to its launcher and requires grouped
       `
 import assert from 'node:assert/strict'
 import {createInterface} from 'node:readline'
-import {readFileSync} from 'node:fs'
+import {readFileSync,truncateSync} from 'node:fs'
 import * as zod from '@oh-my-pi/omptype/zod'
 import {installLegacyPiSpecifierShim,loadLegacyPiModule} from '@oh-my-pi/pi-coding-agent/extensibility/plugins/legacy-pi-compat'
 const plugin=${JSON.stringify(plugin)}
@@ -66,6 +66,10 @@ if (process.env.TEST_ROLE === 'instance') {
       else if(req.op==='tick') {for(const fn of [...timers])fn();value=wakes}
       else if(req.op==='check') value=hooks.tool_call({toolName:'edit'},ctx)
       else if(req.op==='hot') {hooks.session_shutdown();ctx=open();value=process.env.OMP_REVIEW_DISPATCH_INSTANCE}
+      else if(req.op==='switchBack') {
+        hooks.session_switch({}, {...ctx,sessionManager:{...ctx.sessionManager,getSessionId:()=>sessionId+'-away'}})
+        hooks.session_switch({},ctx)
+      }
       else if(req.op==='inbox') {
         const result=Bun.spawnSync([process.execPath,'--no-install',plugin+'/inbox.ts'],{env:{...process.env}})
         assert.equal(result.exitCode,0,new TextDecoder().decode(result.stderr))
@@ -133,6 +137,20 @@ if (process.env.TEST_ROLE === 'instance') {
   const coord=await instance(repos[2],'orchestrator')
   const old=await instance(repos[0],'before-grant',coord)
   const oldKey=await queue(old,repos[0],80,'strict','before-grant')
+  const original=await instance(repos[2],'unindexed')
+  const baseline=await original.call({kind:'begin',pr:89,tier:'S',stream:'direct-grant',sha:repos[2].sha})
+  await original.call({kind:'verdict',review:baseline.review,sha:repos[2].sha,verdict:'approve',findings:[]})
+  await original.call({kind:'delegate',pr:89})
+  await original.close()
+  // Recreate the on-disk state after an interrupted registry initialization. Only the
+  // previously committed clone binding survives; there is no registry owner index.
+  truncateSync(process.env.OMP_REVIEW_LOOP_DIR+'/orchestrators.sqlite')
+  assert.ok((await coord.request({op:'inbox'})).some(x=>x.pr===80 && x.tree===oldKey.tree))
+  const unindexed=await instance(repos[2],'unindexed')
+  const partial=await unindexed.call({kind:'delegated'})
+  assert.deepEqual(partial.reactivation.prs,[{tree:repos[2].cwd,pr:89}])
+  assert.equal((await unindexed.call({kind:'resume-delegations'})).state,'resumed')
+  await unindexed.close()
   assert.equal((await coord.ui(true,false)),0)
   assert.equal((await coord.call({kind:'delegate-blocks'})).state,'cancelled')
   await coord.ui(false,true)
@@ -149,8 +167,11 @@ if (process.env.TEST_ROLE === 'instance') {
   const future=await instance(repos[1],'future-worker',coord)
   const futureKey=await queue(future,repos[1],80,'bounded','future')
   const stranger=await instance(repos[2],'stranger')
+  await stranger.call({kind:'delegate',pr:89})
+  await stranger.call({kind:'revoke',pr:89})
   const automatic=await instance(repos[2],'automatic-worker',stranger,'bounded')
   const automaticKey=await queue(automatic,repos[2],83,undefined,'automatic-analysis')
+  await stranger.request({op:'switchBack'})
   const single=(await stranger.call({kind:'delegated'})).delegated.find(x=>x.tree===automaticKey.tree && x.decisionId===automaticKey.decisionId)
   assert.equal(single.arbitrationCount,1)
   assert.equal(single.arbitrationChain,false)
@@ -186,6 +207,8 @@ if (process.env.TEST_ROLE === 'instance') {
   assert.equal(exhausted.authority,'operator')
   const alerts=await stranger.call({kind:'delegated'})
   assert.equal(alerts.arbitrationAlerts.find(x=>x.pr===83).arbitrationCount,2)
+  assert.deepEqual(alerts.arbitrationAlerts.find(x=>x.pr===83).previousArbitration,
+    {review:freshKey.review,decisionId:freshKey.decisionId,plan:examined.plan})
   assert.ok(!alerts.delegated.some(x=>x.pr===83))
   await assert.rejects(stranger.call({...freshKey,sha:repos[2].third,review:frozen.review,decisionId:exhausted.decisionId}))
   await automatic.command('stop '+frozen.review)

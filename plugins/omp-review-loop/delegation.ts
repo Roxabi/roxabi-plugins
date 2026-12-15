@@ -135,7 +135,9 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
   function watch(ctx: ExtensionContext, who: Identity, signalFirst: boolean, restoring = false) {
     stop?.()
     const initial = registry()
-    if (!initial.known.has(who.owner)) return
+    // Returning to this exact instance restores presence even without explicit grants:
+    // it may still be responsible for a separate bounded launch.
+    if (initial.offline.has(who.session)) withRegistry((_, record) => record('online', who))
     const { activePaths, blocks, prs } = mandates(who, initial)
     if (restoring && ctx.hasUI && (blocks || prs.length)) {
       ctx.ui.notify(
@@ -145,7 +147,6 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
     }
     if (!activePaths.size && !sameInstance(initial.blocks.get(who.owner)?.target, who)) return
     holder = who
-    if (initial.offline.has(who.session)) withRegistry((_, record) => record('online', who))
     const readers = new Map<string, JournalObserver>()
     const sessionId = ctx.sessionManager.getSessionId()
     let view = initial
@@ -211,7 +212,6 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
       const applied = plan.apply(view)
       if (request.kind === 'delegate-blocks' || request.kind === 'revoke-blocks') record(request.kind, who)
       else if ('blocks' in applied && applied.blocks) record('delegate-blocks', who)
-      if (request.kind === 'delegate' && !view.known.has(who.owner)) record('online', who)
       return applied
     })
     watch(ctx, who, fromCommand)

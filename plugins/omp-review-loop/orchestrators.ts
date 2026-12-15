@@ -31,7 +31,6 @@ type Event = Required<Dispatcher> & { id: number; kind: Kind }
 export type Registry = {
   version: number
   blocks: Map<string, BlockGrant>
-  known: Set<string>
   offline: Set<string>
   resolve: ResolveBlocks
   reachable: (target: Dispatcher) => boolean
@@ -41,12 +40,10 @@ function project(db?: Database): Registry {
   const blocks = new Map<string, BlockGrant>()
   const byInstance = new Map<string, string>()
   const offline = new Set<string>()
-  const known = new Set<string>()
   let version = 0
   if (db) {
     for (const { id, kind, owner, pid, session } of db.query<Event, []>('SELECT * FROM events ORDER BY id').all()) {
       version = id
-      known.add(owner)
       if (kind === 'offline') offline.add(session)
       else if (kind === 'online') offline.delete(session)
       else {
@@ -69,7 +66,7 @@ function project(db?: Database): Registry {
       return false
     }
   }
-  return { version, blocks, known, offline, resolve, reachable }
+  return { version, blocks, offline, resolve, reachable }
 }
 
 const filename = 'orchestrators.sqlite'
@@ -80,6 +77,8 @@ export function registry(previous?: Registry) {
   const db = new Database(file, { readonly: true })
   try {
     db.run('PRAGMA busy_timeout = 5000')
+    // A crash between private file creation and the first schema commit leaves no grants.
+    if (!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'").get()) return project()
     if (previous && db.query<{ id: number }, []>('SELECT max(id) AS id FROM events').get()?.id === previous.version)
       return previous
     return project(db)

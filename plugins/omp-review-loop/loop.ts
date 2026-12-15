@@ -168,9 +168,14 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       r.coordinatorConfirmed = false
       r.coordinatorAction = undefined
       r.coordinatorFeedback = undefined
-      if (!afterAnalysis && phase(r) === 'operator' && !changesMandate(event.decision)) {
+      if (phase(r) === 'operator' && !changesMandate(event.decision)) {
         r.binding.arbitrations ??= []
-        r.binding.arbitrations.push({ review: r.id, decisionId: id, plan: event.decision.plan })
+        const requests = r.binding.arbitrations
+        const current = { review: r.id, decisionId: id, plan: event.decision.plan }
+        // An analysis reply supersedes the proposal within the same request.
+        const index = afterAnalysis ? requests.findLastIndex((item) => item.decisionId === r.arbitrationId) : -1
+        if (index >= 0) requests[index] = current
+        else requests.push(current)
         r.arbitrationId = id
       }
       break

@@ -40,8 +40,8 @@ export function inbox(view = registry(), who?: Dispatcher) {
   return items.sort((a, b) => a.at - b.at)
 }
 
-export function* targets(view: Registry) {
-  for (const { path, entries } of snapshots()) {
+export function* targets(view: Registry, delegatedOwner?: string) {
+  for (const { path, entries } of snapshots(delegatedOwner)) {
     for (const item of delegationTargets(entries, view.resolve)) yield { ...item, path }
   }
 }
@@ -50,19 +50,18 @@ export function mandates(who: Required<Dispatcher>, view: Registry) {
   const blocks = view.blocks.get(who.owner)
   const prs = []
   const activePaths = new Set<string>()
-  if (view.known.has(who.owner)) {
-    for (const item of targets(view)) {
-      if (item.delegationScope !== 'pr' || item.delegateOwner !== who.owner) continue
-      if (item.delegateSession === who.session && item.delegate === who.pid) activePaths.add(item.path)
-      else
-        prs.push({
-          path: item.path,
-          tree: item.tree,
-          pr: item.pr,
-          review: item.review,
-          delegationId: item.delegationId,
-        })
-    }
+  // Per-PR grants commit to the clone journal, independently of the block registry.
+  for (const item of targets(view, who.owner)) {
+    if (item.delegationScope !== 'pr' || item.delegateOwner !== who.owner) continue
+    if (item.delegateSession === who.session && item.delegate === who.pid) activePaths.add(item.path)
+    else
+      prs.push({
+        path: item.path,
+        tree: item.tree,
+        pr: item.pr,
+        review: item.review,
+        delegationId: item.delegationId,
+      })
   }
   return { blocks: blocks?.target && !sameInstance(blocks.target, who) ? blocks.id : undefined, prs, activePaths }
 }
