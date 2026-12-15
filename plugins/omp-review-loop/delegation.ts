@@ -1,0 +1,220 @@
+import { isDeepStrictEqual } from 'node:util'
+import type { ExtensionAPI, ExtensionContext } from '@oh-my-pi/pi-coding-agent'
+import { assignedTo, inbox, mandates, targets } from './inbox.ts'
+import { type JournalObserver, journalPaths, observeJournal } from './journal.ts'
+import { type ProposalKey, pendingReviews } from './loop.ts'
+import { dispatcher, type Registry, registry, sameInstance, withRegistry } from './orchestrators.ts'
+import type { Dispatcher, StoredDecision } from './types.ts'
+import { inReviewedTree } from './workspace.ts'
+
+type Request =
+  | { kind: 'delegate' | 'revoke'; pr: number; tree?: string }
+  | { kind: 'delegate-blocks' | 'revoke-blocks' | 'resume-delegations' }
+type Owns = (ctx: ExtensionContext, key: ProposalKey, decision: StoredDecision) => boolean
+
+type Identity = Required<Dispatcher>
+const rights =
+  'Autoriser une correction technique, demander un autre plan ou arrêter la revue, même après épuisement du budget. Un risque hypothétique peut être renvoyé pour révision. Aucun changement de périmètre, de critères ou de risque accepté, aucune approbation ni fusion.'
+const scope =
+  'Tous les blocs déjà lancés et futurs de cette session, tous dépôts locaux confondus. Les délégations et exclusions par PR restent prioritaires.'
+const next =
+  'Check delegated now. Use coordinate with feedback only on listed proposals. For reviewRiskOnly, only revise speculative hardening.'
+
+function targetFor(view: Registry, pr: number, tree?: string) {
+  const matches = []
+  for (const item of targets(view)) if (item.pr === pr && (!tree || item.tree === tree)) matches.push(item)
+  if (!matches.length) throw new Error(`Aucune revue locale pour la PR #${pr} dans ce dépôt.`)
+  if (matches.length > 1)
+    throw new Error(
+      `Plusieurs dépôts pour la PR #${pr}. Précisez le répertoire : ${matches.map((m) => m.tree).join(' · ')}`,
+    )
+  return matches[0]
+}
+
+// Collect a closed set of PR grants before opening the dialog. Confirmation covers no later grants.
+function prepare(request: Request, who: Identity, owns: (item: ProposalKey, decision: StoredDecision) => boolean) {
+  const view = registry()
+  if ('pr' in request) {
+    const { pr, tree, path, sha, review, delegationId, delegationScope, delegate } = targetFor(
+      view,
+      request.pr,
+      request.tree,
+    )
+    const grant = request.kind === 'delegate'
+    if (grant) {
+      if (inbox(view).some((item) => item.path === path && item.pr === pr && owns(item, item.decision)))
+        throw new Error('Delegate from the orchestrator, not the proposing session')
+    } else if (!delegate) throw new Error('No explicit delegation to revoke for this PR')
+    return {
+      title: grant ? `Déléguer la PR #${pr} à cette session ?` : `Révoquer la délégation de la PR #${pr} ?`,
+      description: `${tree} · ${sha.slice(0, 8)}\n${
+        grant
+          ? `Cette session (${who.pid}) pour les arbitrages restants de cette PR. ${rights}${delegate ? ` Remplace la délégation au processus ${delegate}.` : ''}`
+          : `Exclure cette PR de la délégation, y compris après une reprise. Les décisions déjà enregistrées restent valables.`
+      }`,
+      apply(current: Registry) {
+        inReviewedTree(
+          tree,
+          path,
+          (loop) => loop.setDelegation(pr, review, delegationId, grant ? who : undefined, delegationScope),
+          current,
+        )
+        return {
+          state: grant ? ('delegated' as const) : ('revoked' as const),
+          pr,
+          tree,
+          next: grant ? next : undefined,
+        }
+      },
+    }
+  }
+  const previous = view.blocks.get(who.owner)
+  if (request.kind !== 'resume-delegations') {
+    const grant = request.kind === 'delegate-blocks'
+    if (grant && previous?.target)
+      throw new Error('Mandat déjà accordé. Après redémarrage, utilisez /review-loop resume.')
+    if (!grant && !previous?.target) throw new Error('Aucun mandat de blocs à révoquer pour cette session.')
+    return {
+      title: grant ? 'Déléguer les arbitrages de vos blocs à cette session ?' : 'Révoquer la délégation des blocs ?',
+      description: `Session ${who.pid} · ${scope}\n${grant ? rights : 'Les décisions enregistrées restent valables.'}`,
+      apply(current: Registry) {
+        if (previous?.id !== current.blocks.get(who.owner)?.id)
+          throw new Error('Block delegation changed; check delegated')
+        return {
+          state: grant ? ('delegated' as const) : ('revoked' as const),
+          scope: 'blocks',
+          next: grant ? next : undefined,
+        }
+      },
+    }
+  }
+  const { blocks, prs } = mandates(who, view)
+  if (!blocks && !prs.length) throw new Error('Aucune délégation à réactiver pour cette session.')
+  const list = prs.map(({ pr, tree }) => `PR #${pr} · ${tree}`)
+  if (blocks) list.unshift(scope)
+  return {
+    title: 'Réactiver ces délégations dans cette session ?',
+    description: `Session ${who.pid} · Les anciens titulaires sont remplacés. Aucune décision ne sera prise.\n${list.join('\n')}\n${rights}`,
+    apply(current: Registry) {
+      const latest = mandates(who, current)
+      if (latest.blocks !== blocks || !isDeepStrictEqual(latest.prs, prs))
+        throw new Error('Delegations changed during confirmation; check delegated')
+      const failed = []
+      for (const { path, tree, pr, review, delegationId } of prs) {
+        try {
+          inReviewedTree(tree, path, (loop) => loop.setDelegation(pr, review, delegationId, who, 'pr'), current)
+        } catch (error) {
+          // A removed checkout cannot be rebound. Never claim that it was restored.
+          failed.push({ tree, pr, reason: error instanceof Error ? error.message : String(error) })
+        }
+      }
+      return {
+        state: failed.length ? ('incomplete' as const) : ('resumed' as const),
+        blocks: !!blocks,
+        prs: prs.length - failed.length,
+        failed,
+        next,
+      }
+    },
+  }
+}
+
+export function delegations(pi: ExtensionAPI, owns: Owns) {
+  let stop: (() => void) | undefined
+  let holder: Identity | undefined
+  const seen = new Set<string>()
+
+  function clear() {
+    stop?.()
+    seen.clear()
+    const who = holder
+    holder = undefined
+    if (who) withRegistry((_, record) => record('offline', who))
+  }
+
+  function watch(ctx: ExtensionContext, who: Identity, signalFirst: boolean, restoring = false) {
+    stop?.()
+    const initial = registry()
+    if (!initial.known.has(who.owner)) return
+    const { activePaths, blocks, prs } = mandates(who, initial)
+    if (restoring && ctx.hasUI && (blocks || prs.length)) {
+      ctx.ui.notify(
+        `Délégation à réactiver · ${blocks ? 'blocs actuels et futurs · ' : ''}${prs.length} PR individuelle(s) · /review-loop resume`,
+        'warning',
+      )
+    }
+    if (!activePaths.size && !sameInstance(initial.blocks.get(who.owner)?.target, who)) return
+    holder = who
+    if (initial.offline.has(who.session)) withRegistry((_, record) => record('online', who))
+    const readers = new Map<string, JournalObserver>()
+    const sessionId = ctx.sessionManager.getSessionId()
+    let view = initial
+    const check = () => {
+      if (ctx.sessionManager.getSessionId() !== sessionId) return clear()
+      view = registry(view)
+      const all = sameInstance(view.blocks.get(who.owner)?.target, who)
+      if (!all && !activePaths.size) return stop?.()
+      for (const path of all ? journalPaths() : activePaths) {
+        let reader = readers.get(path)
+        if (!reader) {
+          reader = observeJournal(path)
+          readers.set(path, reader)
+        }
+        const entries = reader.changes()
+        if (!entries) continue
+        for (const item of pendingReviews(entries, view.resolve)) {
+          const key = `${path}:${item.decisionId}`
+          if (!item.delegationId || seen.has(key) || !assignedTo(item, who) || owns(ctx, item, item.decision)) continue
+          seen.add(key)
+          if (signalFirst) {
+            pi.sendMessage(
+              {
+                customType: 'review-loop',
+                display: true,
+                content: `${item.tree} · PR #${item.pr} · décision ${item.decisionId} : consulte review_loop delegated. ${item.reviewRiskOnly ? 'Risque hypothétique : revise uniquement, jamais accepter de risque.' : item.arbitrationChain ? `Arbitrages en chaîne (${item.arbitrationCount}). Compare les causes et demande une analyse d’architecture avec analyze si le niveau de correction reste incertain.` : 'Arbitrage technique dans le mandat initial.'}`,
+              },
+              { deliverAs: 'nextTurn', triggerTurn: true },
+            )
+          }
+        }
+      }
+      signalFirst = true
+    }
+    const timer = ctx.setInterval(check, 2000)
+    stop = () => {
+      ctx.clearTimer(timer)
+      for (const reader of readers.values()) reader.close()
+      stop = undefined
+    }
+    check()
+  }
+
+  function restore(ctx: ExtensionContext) {
+    if (ctx.agent.kind === 'main') watch(ctx, dispatcher(ctx.sessionManager.getSessionId()), true, true)
+  }
+  pi.on('session_start', (_, ctx) => restore(ctx))
+  pi.on('session_switch', (_, ctx) => {
+    clear()
+    restore(ctx)
+  })
+  pi.on('session_shutdown', clear)
+
+  return async (ctx: ExtensionContext, request: Request, fromCommand: boolean, signal?: AbortSignal) => {
+    if (!ctx.hasUI || !ctx.ui.confirm) throw new Error('Delegation requires interactive operator confirmation')
+    const sessionId = ctx.sessionManager.getSessionId()
+    const who = dispatcher(sessionId)
+    const plan = prepare(request, who, (item, decision) => owns(ctx, item, decision))
+    const confirmed = await ctx.ui.confirm(plan.title, plan.description, { signal })
+    if (confirmed !== true || signal?.aborted || sessionId !== ctx.sessionManager.getSessionId())
+      return { state: 'cancelled' as const }
+    const result = withRegistry((view, record) => {
+      const applied = plan.apply(view)
+      if (request.kind === 'delegate-blocks' || request.kind === 'revoke-blocks') record(request.kind, who)
+      else if ('blocks' in applied && applied.blocks) record('delegate-blocks', who)
+      if (request.kind === 'delegate' && !view.known.has(who.owner)) record('online', who)
+      return applied
+    })
+    watch(ctx, who, fromCommand)
+    return result
+  }
+}

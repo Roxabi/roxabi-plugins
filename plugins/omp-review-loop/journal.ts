@@ -14,7 +14,7 @@ export class StaleJournal extends Error {
 
 type Row = { id: number; at: number; tree: string; payload: string }
 
-function journalDirectory() {
+export function journalDirectory() {
   return process.env.OMP_REVIEW_LOOP_DIR || join(homedir(), '.local', 'state', 'omp-review-loop')
 }
 
@@ -30,12 +30,16 @@ function decode({ id, at, tree, payload }: Row): Entry {
 }
 
 // Inbox readers must not bootstrap a checkout, migrate a store or keep a lock during a dialog.
-export function* snapshots() {
+export function* journalPaths() {
   const root = journalDirectory()
   if (!existsSync(root)) return
   for (const file of readdirSync(root, { withFileTypes: true })) {
-    if (!file.isFile() || !/^[a-f0-9]{64}\.sqlite$/.test(file.name)) continue
-    const path = join(root, file.name)
+    if (file.isFile() && /^[a-f0-9]{64}\.sqlite$/.test(file.name)) yield join(root, file.name)
+  }
+}
+
+export function* snapshots() {
+  for (const path of journalPaths()) {
     const db = new Database(path, { readonly: true })
     let entries: Entry[]
     try {
@@ -49,6 +53,11 @@ export function* snapshots() {
 
 // Only an explicitly delegated session watches a journal. Check its append
 // cursor before replaying, without acquiring a write handle or running Git.
+export type JournalObserver = {
+  changes: () => Entry[] | undefined
+  close: () => void
+}
+
 export function observeJournal(path: string) {
   const db = new Database(path, { readonly: true })
   const last = db.query<{ id: number | null }, []>('SELECT MAX(id) AS id FROM entries')
@@ -122,13 +131,17 @@ function connect(path: string): Journal {
   }
 }
 
+export function prepareJournal(path: string) {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+  const fd = openSync(path, 'a', 0o600)
+  closeSync(fd)
+  chmodSync(path, 0o600)
+}
+
 export function openJournal(repo: string, directory?: string): Journal {
   try {
     const path = journalPath(repo, directory)
-    mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-    const fd = openSync(path, 'a', 0o600)
-    closeSync(fd)
-    chmodSync(path, 0o600)
+    prepareJournal(path)
     return connect(path)
   } catch {
     throw new Error('Unable to open journal')

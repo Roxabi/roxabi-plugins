@@ -1,9 +1,11 @@
 import { completeSimple } from '@oh-my-pi/pi-ai'
 import type { ExtensionAPI, ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import { compare } from './compare.ts'
+import { delegations } from './delegation.ts'
 import { askOperator } from './dialog.ts'
-import { coordinate, delegated, delegations, dispatcherFingerprint, dispatcherInstance, showInbox } from './inbox.ts'
+import { coordinate, delegated, showInbox } from './inbox.ts'
 import type { PendingReview } from './loop.ts'
+import { dispatcher, dispatcherInstance } from './orchestrators.ts'
 import { continuations } from './resume.ts'
 import { decisionLimits } from './types.ts'
 import { reviewWorkspace } from './workspace.ts'
@@ -104,10 +106,13 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
   process.env.OMP_REVIEW_DISPATCH_INSTANCE = dispatcherInstance
   const pid = Number(process.env.OMP_REVIEW_COORDINATOR)
   const coordinator = Number.isSafeInteger(pid) && pid > 0 ? pid : undefined
-  const coordinatorSession =
-    coordinator && coordinator !== process.pid
-      ? dispatcherFingerprint(process.env.OMP_REVIEW_COORDINATOR_SESSION, process.env.OMP_REVIEW_COORDINATOR_INSTANCE)
+  const origin = process.env.OMP_REVIEW_COORDINATOR_SESSION
+  const instance = process.env.OMP_REVIEW_COORDINATOR_INSTANCE
+  const launch =
+    coordinator && coordinator !== process.pid && origin && instance
+      ? dispatcher(origin, instance, coordinator)
       : undefined
+  const boundedLaunch = process.env.OMP_REVIEW_BUDGET === 'bounded'
   const z = pi.zod
   const review = z.number().int().positive()
   const sha = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
@@ -117,6 +122,9 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
     action: z.union([
       z.object({ kind: z.literal('status') }),
       z.object({ kind: z.literal('delegated') }).strict(),
+      z.object({ kind: z.literal('delegate-blocks') }).strict(),
+      z.object({ kind: z.literal('revoke-blocks') }).strict(),
+      z.object({ kind: z.literal('resume-delegations') }).strict(),
       z.object({
         kind: z.literal('begin'),
         stream: z.string(),
@@ -147,7 +155,7 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
           sha,
           review,
           decisionId: review,
-          action: z.enum(['confirm', 'revise', 'stop']).optional(),
+          action: z.enum(['confirm', 'revise', 'stop', 'analyze']).optional(),
           feedback: text.optional(),
         })
         .strict(),
@@ -166,6 +174,8 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
                 likelihood: grade,
                 basis: text,
                 failedApproach: text,
+                codeSmell: text.optional(),
+                callers: text.optional(),
               })
               .strict()
               .optional(),
@@ -203,7 +213,7 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
     loadMode: 'essential',
     parameters,
     description:
-      'Begin before review. Freeze budget; bounded only if authorized. One verdict per SHA, current blockers only. No speculative hardening. Keep stream across PRs; from = predecessor. Recurrence or tier limit requires decision.designReview. Submit decision before mandate changes. Only the author may withdraw an exception. On explicit request present for the human or delegate/revoke via interactive confirmation. Check delegated before coordinate. Explicit grants require feedback: confirm/revise/stop for technical corrections, revise only for hypothetical risk. No code, secrets or raw reports.',
+      'Begin before review. Freeze budget; bounded only if authorized. One verdict per SHA, current blockers only. No speculative hardening. Keep stream across PRs; from = predecessor. Recurrence or tier limit requires decision.designReview. Submit decision before mandate changes. Only the author may withdraw an exception. On explicit request present, delegate/revoke a PR, delegate-blocks/revoke-blocks for this orchestrator’s launches, or resume-delegations. Only delegated items allow coordinate. On arbitrationChain check the previous plan. Use analyze with feedback to request architecture and code-smell analysis on a technical hold, including bounded dispatch. Explicit grants require feedback: confirm/revise/stop or analyze; revise only for hypothetical risk. No code, secrets or raw reports.',
     async execute(_id, params, signal, _update, ctx) {
       if (ctx.agent.kind !== 'main') throw new Error('The review owner consolidates all axes in the main session')
       const { action } = parameters.parse(params)
@@ -211,28 +221,38 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
         const details = await showInbox(ctx, action.pr, action, signal)
         return { content: [{ type: 'text', text: JSON.stringify(details) }], details }
       }
-      if (action.kind === 'delegate' || action.kind === 'revoke') {
+      if (
+        action.kind === 'delegate' ||
+        action.kind === 'revoke' ||
+        action.kind === 'delegate-blocks' ||
+        action.kind === 'revoke-blocks' ||
+        action.kind === 'resume-delegations'
+      ) {
         const details = await manageDelegation(ctx, action, false, signal)
         return { content: [{ type: 'text', text: JSON.stringify(details) }], details }
       }
       if (action.kind === 'coordinate' || action.kind === 'delegated') {
         const session = ctx.sessionManager.getSessionId()
         const owns = (item: PendingReview) => resume.owns(ctx, item, item.decision)
-        const details =
-          action.kind === 'coordinate'
-            ? coordinate(action, session, owns)
-            : { delegated: delegated(session).filter((item) => !owns(item)) }
+        const details = action.kind === 'coordinate' ? coordinate(action, session, owns) : delegated(session, owns)
         return { content: [{ type: 'text', text: JSON.stringify(details) }], details }
       }
       const loop = workspace.get(ctx.cwd, action.kind === 'begin')
       if (!loop && action.kind !== 'status') throw new Error('No review here. Begin in the reviewed Git checkout.')
       const parent = action.kind === 'begin' ? workspace.requireCommit(ctx.cwd, action.sha) : undefined
+      let budget = action.kind === 'begin' ? action.budget : undefined
+      if (action.kind === 'begin' && !budget && boundedLaunch && !loop?.hasPR(action.pr)) {
+        if (!launch) throw new Error('A bounded launch requires the original dispatcher identity')
+        budget = 'bounded'
+      }
       const request =
         action.kind === 'begin'
           ? {
               ...action,
-              coordinator: action.budget === 'bounded' ? coordinator : undefined,
-              coordinatorSession: action.budget === 'bounded' ? coordinatorSession : undefined,
+              budget,
+              coordinator: budget === 'bounded' ? coordinator : undefined,
+              coordinatorSession: budget === 'bounded' ? launch?.session : undefined,
+              launch,
               integrationParent: parent && loop?.approved(action.pr, parent) ? parent : undefined,
             }
           : action.kind === 'arbitrate'
@@ -257,11 +277,14 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
         } else {
           resume.queue(ctx, review, decisionId, status.sha)
           if (ctx.hasUI) {
-            const recipient =
-              status.authority === 'coordinator' || status.reviewRiskOnly ? 'Orchestrateur' : 'Opérateur'
+            const recipient = status.reactivationRequired
+              ? 'Délégation à réactiver'
+              : status.authority === 'coordinator' || status.reviewRiskOnly
+                ? 'Orchestrateur'
+                : 'Opérateur'
             const goal = 'brief' in decision ? decision.brief.goal : status.stream
             ctx.ui.notify(
-              `${recipient} · PR #${status.pr} · ${goal.replace(/\p{Cc}/gu, ' ')} · décision ${decisionId} · /review-loop inbox ${status.pr}`,
+              `${recipient} · PR #${status.pr} · ${status.arbitrationChain ? `Arbitrages en chaîne (${status.arbitrationCount}) · ` : ''}${goal.replace(/\p{Cc}/gu, ' ')} · décision ${decisionId} · /review-loop inbox ${status.pr}`,
               'info',
             )
           }
@@ -269,10 +292,19 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
       }
       if (status?.phase !== 'operator') resume.clear()
       const state = status ?? { phase: 'idle' as const, bindings: [] }
+      const stale = state.phase === 'operator' && state.reactivationRequired
       const details = {
         ...state,
-        state: state.phase === 'operator' ? `awaiting_${state.authority}` : state.phase,
-        next: next[state.phase],
+        state: stale
+          ? 'reactivation_required'
+          : state.phase === 'operator'
+            ? `awaiting_${state.authority}`
+            : state.phase,
+        next: stale
+          ? 'Délégation à réactiver dans l’orchestrateur. Arbitrage humain toujours possible. Attendre sans relancer la question.'
+          : state.phase === 'diagnosis' && state.coordinatorAction === 'analyze'
+            ? 'No edits. Read coordinatorFeedback. Trace affected callers to the layer enforcing the invariant. Resubmit an in-mandate decision with designReview.callers, designReview.codeSmell (evidence for or against), rationale in impact.why and a regression in brief.check.'
+            : next[state.phase],
       }
       return { content: [{ type: 'text', text: JSON.stringify(details) }], details }
     },
@@ -320,19 +352,45 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
   })
 
   pi.registerCommand('review-loop', {
-    description: 'Review decisions: inbox [PR], delegate <PR> [tree], revoke <PR> [tree], status or stop <review ID>',
+    description:
+      'Review decisions: inbox [PR], delegate/revoke <PR> [tree] or blocks, resume, status or stop <review ID>',
     async handler(args, ctx) {
       if (ctx.agent.kind !== 'main') throw new Error('Operator command only')
-      const delegation = /^(delegate|revoke)\s+#?([1-9]\d*)(?:\s+(.+))?$/.exec(args.trim())
-      if (delegation) {
-        const kind = delegation[1] === 'delegate' ? 'delegate' : 'revoke'
-        const result = await manageDelegation(ctx, { kind, pr: Number(delegation[2]), tree: delegation[3] }, true)
+      const command = args.trim()
+      const delegation = /^(delegate|revoke)\s+#?([1-9]\d*)(?:\s+(.+))?$/.exec(command)
+      if (delegation || command === 'delegate blocks' || command === 'revoke blocks' || command === 'resume') {
+        const result = await manageDelegation(
+          ctx,
+          delegation
+            ? {
+                kind: delegation[1] === 'delegate' ? 'delegate' : 'revoke',
+                pr: Number(delegation[2]),
+                tree: delegation[3],
+              }
+            : {
+                kind:
+                  command === 'resume'
+                    ? 'resume-delegations'
+                    : command === 'delegate blocks'
+                      ? 'delegate-blocks'
+                      : 'revoke-blocks',
+              },
+          true,
+        )
         const labels = {
           cancelled: 'Opération annulée',
           delegated: 'Arbitrages techniques délégués à cette session',
           revoked: 'Délégation révoquée',
+          resumed: 'Délégations réactivées',
+          incomplete: 'Reprise incomplète',
         }
-        ctx.ui.notify(`PR #${result.pr} · ${labels[result.state]}`, 'info')
+        const label = `${delegation ? `PR #${delegation[2]} · ` : ''}${labels[result.state]}`
+        if ('failed' in result && result.failed.length)
+          ctx.ui.notify(
+            `${label} · ${result.failed.map((item) => `${item.tree} #${item.pr} : ${item.reason}`).join(' · ')}`,
+            'warning',
+          )
+        else ctx.ui.notify(label, 'info')
         return
       }
       const inbox = /^inbox(?:\s+#?([1-9]\d*))?$/.exec(args.trim())
@@ -347,7 +405,9 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
           !status || status.phase === 'idle'
             ? phaseLabel.idle
             : `PR #${status.pr} · ${status.sha.slice(0, 8)} · ${phaseLabel[status.phase]} · revue ${status.review}`
-        ctx.ui.notify(summary, 'info')
+        if (status && status.phase === 'operator' && status.reactivationRequired)
+          ctx.ui.notify(`${summary} · Délégation à réactiver`, 'warning')
+        else ctx.ui.notify(summary, 'info')
         return
       }
       const match = /^stop ([1-9]\d*)$/.exec(args.trim())
@@ -361,7 +421,7 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
         !loop.gate()
       )
         throw new Error(
-          'Use /review-loop inbox [PR], delegate <PR> [tree], revoke <PR> [tree], status or stop <review ID>',
+          'Use /review-loop inbox [PR], delegate/revoke <PR> [tree] or blocks, resume, status or stop <review ID>',
         )
       const title = `Arrêter la revue de la PR #${status.pr} ?`
       if (!(await ctx.ui.confirm(title, 'Aucune correction ni fusion ne sera approuvée.'))) return
