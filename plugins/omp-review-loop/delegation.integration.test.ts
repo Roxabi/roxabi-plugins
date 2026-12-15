@@ -31,6 +31,7 @@ import {createInterface} from 'node:readline'
 import {readFileSync,truncateSync} from 'node:fs'
 import * as zod from '@oh-my-pi/omptype/zod'
 import {installLegacyPiSpecifierShim,loadLegacyPiModule} from '@oh-my-pi/pi-coding-agent/extensibility/plugins/legacy-pi-compat'
+import {journalPath,prepareJournal} from ${JSON.stringify(join(plugin, 'journal.ts'))}
 const plugin=${JSON.stringify(plugin)}
 const repos=${JSON.stringify(repos)}
 const runner=${JSON.stringify(runner)}
@@ -145,6 +146,9 @@ if (process.env.TEST_ROLE === 'instance') {
   // Recreate the on-disk state after an interrupted registry initialization. Only the
   // previously committed clone binding survives; there is no registry owner index.
   truncateSync(process.env.OMP_REVIEW_LOOP_DIR+'/orchestrators.sqlite')
+  // A concurrent first begin in another clone has only published its file. Recovery and
+  // the live watcher must ignore it now and pick up the first decision once it is ready.
+  prepareJournal(journalPath(repos[1].cwd+'/.git'))
   assert.ok((await coord.request({op:'inbox'})).some(x=>x.pr===80 && x.tree===oldKey.tree))
   const unindexed=await instance(repos[2],'unindexed')
   const partial=await unindexed.call({kind:'delegated'})

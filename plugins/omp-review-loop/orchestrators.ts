@@ -2,7 +2,7 @@ import { Database } from 'bun:sqlite'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { journalDirectory, prepareJournal } from './journal.ts'
+import { journalDirectory, openReader, prepareJournal } from './journal.ts'
 import type { BlockGrant, Dispatcher, ResolveBlocks } from './types.ts'
 
 // The stable hash finds a previous grant. Only the fresh instance fingerprint can exercise it.
@@ -74,11 +74,9 @@ const filename = 'orchestrators.sqlite'
 export function registry(previous?: Registry) {
   const file = join(journalDirectory(), filename)
   if (!existsSync(file)) return project()
-  const db = new Database(file, { readonly: true })
+  const db = openReader(file, 'events')
+  if (!db) return project()
   try {
-    db.run('PRAGMA busy_timeout = 5000')
-    // A crash between private file creation and the first schema commit leaves no grants.
-    if (!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'").get()) return project()
     if (previous && db.query<{ id: number }, []>('SELECT max(id) AS id FROM events').get()?.id === previous.version)
       return previous
     return project(db)

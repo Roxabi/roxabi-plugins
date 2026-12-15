@@ -159,6 +159,7 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
         let reader = readers.get(path)
         if (!reader) {
           reader = observeJournal(path)
+          if (!reader) continue
           readers.set(path, reader)
         }
         const entries = reader.changes()

@@ -38,9 +38,24 @@ export function* journalPaths() {
   }
 }
 
+// prepareJournal makes a private file visible before the writer commits its schema.
+// Readers skip that window without creating tables or masking database errors.
+export function openReader(path: string, table: 'entries' | 'events') {
+  const db = new Database(path, { readonly: true })
+  let ready = false
+  try {
+    db.run('PRAGMA busy_timeout = 5000')
+    ready = !!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)
+    return ready ? db : undefined
+  } finally {
+    if (!ready) db.close()
+  }
+}
+
 export function* snapshots(delegatedOwner?: string) {
   for (const path of journalPaths()) {
-    const db = new Database(path, { readonly: true })
+    const db = openReader(path, 'entries')
+    if (!db) continue
     let entries: Entry[]
     try {
       // Avoid replaying unrelated clones at session startup. A hash hit is only a prefilter:
@@ -63,7 +78,8 @@ export type JournalObserver = {
 }
 
 export function observeJournal(path: string) {
-  const db = new Database(path, { readonly: true })
+  const db = openReader(path, 'entries')
+  if (!db) return
   const last = db.query<{ id: number | null }, []>('SELECT MAX(id) AS id FROM entries')
   const rows = db.query<Row, []>(selectEntries)
   let cursor = 0
