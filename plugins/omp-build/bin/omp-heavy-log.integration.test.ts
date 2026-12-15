@@ -93,13 +93,8 @@ it.skipIf(process.platform !== 'linux')(
         min_mem_available_gib: expect.any(Number),
       })
       const lightRecord = records.find((record) => record.pid === light.child.pid)
-      expect(lightRecord).toMatchObject({
-        kind: 'light',
-        cpu_ms: expect.any(Number),
-        max_rss_mib: expect.any(Number),
-        peak_anon_mib: expect.any(Number),
-        min_mem_available_gib: expect.any(Number),
-      })
+      // An immediate command may exit before its first sample completes.
+      expect(lightRecord).toMatchObject({ kind: 'light', cpu_ms: expect.any(Number), max_rss_mib: expect.any(Number) })
       expect(lightRecord).not.toHaveProperty('admission')
       expect(lightRecord).not.toHaveProperty('wait_reasons')
     } finally {
