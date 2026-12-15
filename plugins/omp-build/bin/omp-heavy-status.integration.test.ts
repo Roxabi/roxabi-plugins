@@ -7,7 +7,7 @@ import { holdSlot, type Running, settle, start, twoSlots, wrapper } from './omp-
 const statusSetup = [
   'import builtins, os, runpy, sys',
   "main = runpy.run_path(sys.argv[1])['main']",
-  "main.__globals__['resources'] = lambda pid=0: (12, 0, 0, set(range(8)))",
+  "main.__globals__['resources'] = lambda pid=0: (12, 8, 0, set(range(8)), 8)",
   "main.__globals__['RAMP_SECONDS'] = 0",
   "sys.argv = [sys.argv[1], 'status']",
 ]

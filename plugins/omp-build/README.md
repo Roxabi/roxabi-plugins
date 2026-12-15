@@ -36,6 +36,7 @@ On Linux with Python 3.9 or newer, install the wrapper from the `roxabi-plugins`
 checkout and opt in to one shared queue across OMP sessions and worktrees:
 
 ```bash
+install -D -m 644 plugins/omp-build/bin/omp_heavy_usage.py "$HOME/.local/bin/omp_heavy_usage.py"
 install -D -m 644 plugins/omp-build/bin/omp_heavy_command.py "$HOME/.local/bin/omp_heavy_command.py"
 install -D -m 755 plugins/omp-build/bin/omp-heavy "$HOME/.local/bin/omp-heavy"
 mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/omp"
@@ -56,42 +57,51 @@ If wrapped, explicit test/spec files (without runner options), standalone packag
 `lint` and `typecheck`, and `scripts/product/validate.sh` (direct or via `bash`
 or `sh`, without arguments) bypass the queue. Unknown commands stay queued.
 
-Let the wrapper schedule work; do not reserve slots between agents. It ignores
-`OMP_HEAVY_SECOND_SLOT_MIN_AVAILABLE_GIB`. The first heavy command always runs.
-Further commands start in FIFO order, at least ten seconds after the most recent
-still-running launch. Each needs memory pressure below 1% and the following:
+Let the wrapper schedule work; do not reserve slots between agents and do not
+narrow its CPUs with `taskset`. It ignores `OMP_HEAVY_SECOND_SLOT_MIN_AVAILABLE_GIB`.
+`omp-heavy --help` prints usage without queuing. The first heavy command always
+runs. Further commands start in FIFO order, at least ten seconds after the most
+recent still-running launch. Memory comes first: running out of it harms every
+session, while CPU contention only slows commands down. Each further command
+needs memory pressure below 1%, at least two idle logical CPUs and the following:
 
-| Concurrent commands | Logical CPUs | Available RAM | CPU pressure |
-|---|---:|---:|---:|
-| 2 | ≥8 | ≥12 GiB | <20% |
-| 3 | ≥16 | ≥20 GiB | <10% |
+| Concurrent commands | Logical CPUs on the machine | Available RAM |
+|---|---:|---:|
+| 2 | ≥8 | ≥12 GiB |
+| 3 | ≥16 | ≥20 GiB |
 
-Pressure is Linux PSI `some avg10`. Missing readings limit the queue to one.
+Idle CPUs come from `/proc/stat` and memory pressure from the Linux PSI `some`
+counter, both as rates over the last two seconds (at least a quarter of a
+second). A command that has just ended therefore no longer counts against the
+next admission. Missing readings limit the queue to one.
 
 At launch, each heavy command gets a fixed subset of the caller's allowed
-logical CPUs, excluding IDs held by other validations. Git, hooks, builds and
-test runners inherit this Linux affinity. It limits CPU access, not Node heap
-size or the number of processes a tool can create. For admitted commands the
-wrapper removes the inherited `VITEST_MAX_WORKERS` override so Vitest can use
-the CPUs it sees and respect explicit project settings. Light commands keep
-the caller's affinity and worker settings.
+logical CPUs. Git, hooks, builds and test runners inherit this Linux affinity.
+It limits CPU access, not Node heap size or the number of processes a tool can
+create; fewer CPUs usually start fewer test workers and so use less memory. For
+admitted commands the wrapper removes the inherited `VITEST_MAX_WORKERS`
+override so Vitest can use the CPUs it sees and respect explicit project
+settings. Light commands keep the caller's affinity and worker settings.
 
 Below eight CPUs, a single validation can use them all. Otherwise the ceiling
-per launch is half the caller's CPUs, rounded up. If the first launch lacks the
-RAM or pressure headroom for a second, it gets half its usual budget (rounded
-down, at least one CPU). From 16 CPUs, the second launch takes at most two
-thirds of the remaining CPUs, rounded down with a minimum of one. On an idle
-24-CPU machine, three successive admissions therefore get 12, 8 and 4 CPUs.
-The wrapper never resizes running jobs. Freed CPUs become available at the
-next admission. A waiter whose allowed CPUs are all assigned waits its turn.
+per launch is half the machine's CPUs, rounded up. The first launch gets the
+ceiling, or half of it (rounded down, at least one CPU) when less than 12 GiB is
+available or memory pressure reaches 1%; CPU readings never shrink it. A further
+launch gets the ceiling, limited to the CPUs the caller may use, or fewer when
+neither its free CPUs nor the measured idle CPUs reach it (at least one). CPUs no
+other validation holds come first, then the least shared ones: a caller whose
+allowed CPUs are all held shares them instead of waiting. On an idle 24-CPU
+machine, three successive admissions get 12 CPUs each, the third sharing those of
+the others. The wrapper never resizes running jobs.
 
-`omp-heavy status` shows the current readings, running commands and waiters in
-order, with repository, PID, elapsed time and the reason for the next admission.
-`RUN` shows the foreground command PID and assigned CPU count; `WAIT` shows
-the waiting wrapper PID. The CPU count and `next:` decision use the first
-waiter's current CPU set, or the caller's if nobody is waiting. `ready cpus=N`
-previews the grant. If the queue changes during the lookup or the first
-waiter is taking a slot, `preview unavailable` replaces the estimate.
+`omp-heavy status` shows available RAM, the machine's logical and idle CPUs,
+memory pressure, running commands and waiters in order, with repository, PID,
+elapsed time and the reason for the next admission. `RUN` shows the foreground
+command PID and assigned CPU count; `WAIT` shows the waiting wrapper PID. The
+`next:` decision uses the first waiter's current CPU set, or the caller's if
+nobody is waiting. `ready cpus=N` previews the grant. If the queue changes
+during the lookup or the first waiter is taking a slot, `preview unavailable`
+replaces the estimate.
 Run `status` again for a fresh reading. A lock without timing or CPU metadata
 (an older wrapper or a surviving hook) drains before another heavy launch;
 an unknown CPU count appears as `?`.
@@ -107,9 +117,17 @@ uses the locks directly.
 `$XDG_RUNTIME_DIR/omp-heavy.timings.jsonl` receives one private JSON line per invocation
 on completion. It includes a command label (not arguments), repository, wrapper PID,
 `kind`, `ended_at` (Unix seconds), `wait_ms`, `run_ms` and `exit_code` (negative
-for signals). Admitted heavy jobs also record `cpu_count`. Cancelled waiters
-have zero run time. Execution ends when the foreground command exits, even if
-a descendant retains the lock. An uncatchable kill leaves no record.
+for signals). Cancelled waiters have zero run time. Execution ends when the
+foreground command exits, even if a descendant retains the lock. An uncatchable
+kill of the wrapper leaves no record. Records also carry, when they apply:
+
+| Field | Content |
+|---|---|
+| `wait_reasons` | Heavy commands: milliseconds waited per reason (`registration`, `fifo`, `slots`, `drain`, `machine`, `ram`, `memory_pressure`, `cpu`, `ramp`) |
+| `cpu_count`, `admission` | Admitted heavy commands: CPUs granted; available GiB, memory pressure, idle CPUs and running commands at admission |
+| `cpu_ms`, `max_rss_mib` | User and system time of the command and its reaped descendants; resident size of its largest process |
+| `peak_anon_mib`, `min_mem_available_gib` | Largest anonymous memory of the command's live process tree and lowest available memory, sampled every two seconds without delaying completion. Daemons that leave the tree are not counted |
+| `cancel` | A command ended by a signal or a cancelled waiter: `phase` (`waiting` or `running`), `signal`, and the sending process name when known |
 
 Before a new line would take the journal over 5 MB (5,000,000 bytes), the
 wrapper moves it to `omp-heavy.timings.jsonl.1`, replacing the previous archive.

@@ -103,10 +103,10 @@ it.skipIf(process.platform !== 'linux')(
       await holder.waitFor('stdout', 'ready omp-heavy.lock\n')
 
       for (const resources of [
-        [11.99, 0, 0, 8],
-        [12, 0, 0, 7],
-        [12, 20, 0, 8],
-        [12, 0, 1, 8],
+        [11, 8, 0, 8],
+        [12, 8, 0, 7],
+        [12, 1.99, 0, 8],
+        [12, 8, 1, 8],
       ] as Resources[]) {
         const blocked = start(root, root, [process.execPath, '-e', holdSlot(0)], {
           resources,
@@ -129,17 +129,17 @@ it.skipIf(process.platform !== 'linux')(
       }
 
       const second = start(root, root, [process.execPath, '-e', holdSlot(29)], {
-        resources: [12, 19.99, 0.99, 8],
+        resources: [12, 2, 0.99, 8],
         env: { OMP_HEAVY_SECOND_SLOT_MIN_AVAILABLE_GIB: 'inf' },
       })
       children.push(second)
       await second.waitFor('stdout', 'ready omp-heavy.lock.1\n')
 
       for (const resources of [
-        [19.99, 0, 0, 16],
-        [20, 0, 0, 15],
-        [20, 10, 0, 16],
-        [20, 0, 1, 16],
+        [19, 16, 0, 16],
+        [20, 16, 0, 15],
+        [20, 1.99, 0, 16],
+        [20, 16, 1, 16],
       ] as Resources[]) {
         const blocked = start(root, root, [process.execPath, '-e', holdSlot(0)], {
           resources,
@@ -152,7 +152,7 @@ it.skipIf(process.platform !== 'linux')(
       }
 
       const third = start(root, root, [process.execPath, '-e', holdSlot(31)], {
-        resources: [20, 9.99, 0.99, 16],
+        resources: [20, 2, 0.99, 16],
         env: { OMP_HEAVY_SECOND_SLOT_MIN_AVAILABLE_GIB: 'inf' },
       })
       children.push(third)
@@ -174,7 +174,7 @@ it.skipIf(process.platform !== 'linux')(
 )
 
 it.skipIf(process.platform !== 'linux')(
-  'shows the queue without arguments and lets a focused test pass while full and coverage tests wait',
+  'shows the queue and lets a focused test pass while full and coverage tests wait',
   async () => {
     const root = mkdtempSync(join(tmpdir(), 'omp-heavy-status-'))
     const runtime = join(root, 'runtime')
@@ -281,12 +281,14 @@ it.skipIf(process.platform !== 'linux')(
       await first.waitFor('stdout', 'ready omp-heavy.lock\n')
 
       for (const [resources, reason] of [
-        [[11, 0, 0, 8], 'RAM'],
-        [[12, 20, 0, 8], 'CPU'],
+        [[11, 8, 0, 8], 'RAM: need 12 GiB available'],
+        [[12, 1.99, 0, 8], 'CPU: need 2 idle CPUs'],
+        [[12, 8, 1, 8], 'RAM: need memory pressure below 1%'],
+        [[12, 8, 0, 7], 'CPU limit: need 8 logical CPUs'],
       ] as [Resources, string][]) {
         const config = { resources }
         const blocked = await queue(config)
-        expect(await status(config)).toMatch(new RegExp(`\\b${reason}\\b`, 'i'))
+        expect(await status(config)).toContain(`next: ${reason}`)
         expect(await cancel(blocked)).toBe('SIGTERM')
       }
 

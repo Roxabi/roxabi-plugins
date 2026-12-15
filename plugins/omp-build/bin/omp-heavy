@@ -13,6 +13,8 @@ from runpy import run_path
 # Load just this companion without adding the whole bin directory to sys.path.
 command = run_path(str(Path(__file__).resolve().with_name('omp_heavy_command.py')))
 allocation = command['allocation']
+usage = command['usage']
+resources = usage['resources']
 
 # Preserve both original locks and ticket ordering across a live upgrade.
 SLOT_NAMES = ('omp-heavy.lock', 'omp-heavy.lock.1', 'omp-heavy.lock.2')
@@ -24,6 +26,10 @@ LOG_NAME = 'omp-heavy.timings.jsonl'
 LOG_MAX_BYTES = 5_000_000
 POLL_SECONDS = 0.5
 RAMP_SECONDS = 10
+USAGE = 'usage: omp-heavy <command> [args...]\n       omp-heavy status'
+HELP = '''Run a heavy local validation once a shared slot admits it; known light commands run at once.
+Admission is FIFO and depends on available memory first, then on idle CPUs.
+`omp-heavy status` shows running and waiting commands and the next admission.'''
 
 
 def open_lock(path, flags=os.O_RDWR | os.O_CREAT):
@@ -47,25 +53,6 @@ def try_lock(fd, mode=fcntl.LOCK_EX):
 
 def announce_wait():
     print('omp-heavy: waiting for a validation slot', file=sys.stderr, flush=True)
-
-
-def pressure(resource):
-    try:
-        with open('/proc/pressure/' + resource) as source:
-            for line in source:
-                if line.startswith('some avg10='):
-                    return float(line.split()[1].split('=')[1])
-    except (OSError, ValueError):
-        return None
-
-
-def resources(pid=0):
-    try:
-        with open('/proc/meminfo') as source:
-            available = next((int(line.split()[1]) / 1024**2 for line in source if line.startswith('MemAvailable:')), None)
-    except OSError:
-        available = None
-    return available, pressure('cpu'), pressure('memory'), os.sched_getaffinity(pid)
 
 
 def bind_cpus(cpus):
@@ -129,6 +116,7 @@ def first_in_line(runtime, ticket_name):
 
 
 def admit(slots, job):
+    """Return (slot, '') once admitted, or (None, wait reason key)."""
     # Only the FIFO head can contend for slots. Keep one free descriptor locked
     # while counting the others, including inherited locks whose owner has exited.
     free = None
@@ -141,35 +129,56 @@ def admit(slots, job):
         else:
             fcntl.flock(fd, fcntl.LOCK_UN)
     if free is None:
-        return None
-    reason, cpus = allocation(active, resources(), time.monotonic(), RAMP_SECONDS)
-    if reason:
+        return None, 'slots'
+    sample = resources()
+    key, _, cpus = allocation(active, sample, time.monotonic(), RAMP_SECONDS)
+    if key:
         fcntl.flock(free, fcntl.LOCK_UN)
-        return None
+        return None, key
     # The FIFO ticket stays locked until binding succeeds. Subsequent waiters
     # see an untimed slot until the child publishes the granted CPUs and PID.
     os.ftruncate(free, 0)
     job['cpus'] = bind_cpus(cpus)
     # Vitest's environment override wins over both CPU discovery and project limits.
     os.environ.pop('VITEST_MAX_WORKERS', None)
+    available, idle, memory, _, _ = sample
+    rounded = usage['rounded']
+    job['admission'] = dict(available_gib=rounded(available, 1), memory_pressure=rounded(memory, 2),
+                            idle_cpus=rounded(idle, 1), active=len(active))
     job['started'] = time.monotonic()
-    return free
+    return free, ''
 
 
 def acquire(runtime, job):
+    # Each interval between admission checks is charged to the reason seen at its start.
+    waits = {}
+    reason = ['registration', time.monotonic()]
+
+    def note(key):
+        now = time.monotonic()
+        waits[reason[0]] = waits.get(reason[0], 0) + now - reason[1]
+        reason[:] = [key, now]
+
     queue = open_lock(runtime / QUEUE_NAME)
     slots = [open_lock(runtime / name) for name in SLOT_NAMES]
-    ticket, name, waiting = take_ticket(runtime, queue, job)
-    os.close(queue)
-    while True:
-        if first_in_line(runtime, name):
-            slot = admit(slots, job)
-            if slot is not None:
-                break
-        if not waiting:
-            announce_wait()
-            waiting = True
-        time.sleep(POLL_SECONDS)
+    try:
+        ticket, name, waiting = take_ticket(runtime, queue, job)
+        os.close(queue)
+        while True:
+            if first_in_line(runtime, name):
+                slot, key = admit(slots, job)
+                if slot is not None:
+                    break
+            else:
+                key = 'fifo'
+            note(key)
+            if not waiting:
+                announce_wait()
+                waiting = True
+            command['pause'](POLL_SECONDS)
+    finally:
+        note(None)
+        job['waits'] = waits
     (runtime / name).unlink()
     os.close(ticket)
     for fd in slots:
@@ -199,9 +208,10 @@ def status(runtime):
         locked = command['lock_snapshot']()
         return live_jobs(runtime, SLOT_NAMES, locked), live_jobs(runtime, sorted(ticket_names(runtime)), locked)
 
+    # Open the rate window first so the brief wait for a span cannot fall between two snapshots.
+    usage['window']()
     active, waiting = snapshot()
     now = time.monotonic()
-    cores = '?'
     try:
         sample = resources(next(iter(waiting.values()))['pid']) if waiting else resources()
     except (KeyError, ProcessLookupError, PermissionError):
@@ -213,16 +223,15 @@ def status(runtime):
         if (active, waiting) != snapshot() or (waiting and not all(active.values())):
             reason = 'preview unavailable: queue changed or slot not published'
         else:
-            cores = len(sample[3])
-            reason, cpus = allocation(active.values(), sample, now, RAMP_SECONDS)
+            _, reason, cpus = allocation(active.values(), sample, now, RAMP_SECONDS)
             if not reason:
                 reason = f'ready cpus={len(cpus)}'
-    ram, cpu, memory, _ = sample
+    ram, idle, memory, _, machine = sample
 
     def value(number):
         return '?' if number is None else f'{number:.1f}'
 
-    print(f'RAM {value(ram)} GiB available | CPU {cores} logical | pressure 10s: CPU {value(cpu)}% RAM {value(memory)}%')
+    print(f'RAM {value(ram)} GiB available | CPU {machine} logical, {value(idle)} idle | memory pressure {value(memory)}%')
     print(f'{len(active)} running, {len(waiting)} waiting | next: {reason}')
     for job in active.values():
         count = len(job['cpus']) if job.get('cpus') else '?'
@@ -257,24 +266,13 @@ def append_timing(runtime, line):
         os.close(guard)
 
 
-def record(runtime, job, code, finished):
-    started = job.get('started', finished)
-    event = {key: job[key] for key in ('pid', 'repo', 'command', 'kind')}
-    if 'cpus' in job:
-        event['cpu_count'] = len(job['cpus'])
-    event.update(ended_at=time.time(), wait_ms=round((started - job['queued']) * 1000),
-                 run_ms=round((finished - started) * 1000), exit_code=code)
-    try:
-        append_timing(runtime, encode(event))
-    except OSError as error:
-        # A logging failure must never turn a successful push into a retry.
-        print(f'omp-heavy: cannot log timings: {error}', file=sys.stderr)
-
-
 def main():
     args = sys.argv[1:]
-    if not args:
-        print('omp-heavy: usage: omp-heavy <command> [args...]', file=sys.stderr)
+    if args[:1] in (['-h'], ['--help']):
+        print(f'{USAGE}\n\n{HELP}')
+        return 0
+    if not args or args[0].startswith('-'):
+        print(f'omp-heavy: {USAGE}', file=sys.stderr)
         return 2
     runtime = Path(os.environ.get('XDG_RUNTIME_DIR', ''))
     try:
@@ -289,7 +287,7 @@ def main():
         if args == ['status']:
             status(runtime)
             return 0
-        return command['execute'](args, runtime, acquire, record)
+        return command['execute'](args, runtime, acquire, append_timing)
     except OSError as error:
         prefix = 'status unavailable: ' if args == ['status'] else ''
         print(f'omp-heavy: {prefix}{error}', file=sys.stderr)

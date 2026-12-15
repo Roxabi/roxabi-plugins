@@ -13,7 +13,7 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
-import { holdSlot, type Running, settle, start, threeSlots } from './omp-heavy-test-fixture'
+import { cancel, holdSlot, oneSlot, type Running, settle, start, threeSlots, waiting } from './omp-heavy-test-fixture'
 
 const limit = 5_000_000
 const journal = (root: string) => join(root, 'omp-heavy.timings.jsonl')
@@ -50,6 +50,64 @@ function events(path: string) {
     .split('\n')
     .map((line) => JSON.parse(line))
 }
+
+it.skipIf(process.platform !== 'linux')(
+  'records wait reasons, cancellation phases, admission and command usage',
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), 'omp-heavy-usage-'))
+    const children: Running[] = []
+    try {
+      const holder = start(root, root, [process.execPath, '-e', holdSlot(0)], oneSlot)
+      children.push(holder)
+      await holder.waitFor('stdout', 'ready ')
+      const waiter = start(root, root, [process.execPath, '-e', holdSlot(0)], { ...oneSlot, signalReady: true })
+      children.push(waiter)
+      await waiter.waitFor('stderr', waiting)
+      await waiter.waitFor('stderr', 'signal-ready\n')
+      expect(await cancel(waiter)).toBe('SIGTERM')
+
+      expect(await cancel(holder)).toBe('SIGTERM')
+      const bun = join(root, 'bun')
+      writeFileSync(bun, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+      const light = start(root, root, [bun, 'run', 'test', 'example.test.ts'], {})
+      children.push(light)
+      expect((await light.closed).code).toBe(0)
+
+      const records = events(journal(root))
+      const cancelled = records.find((record) => record.pid === waiter.child.pid)
+      expect(cancelled).toMatchObject({
+        cancel: { phase: 'waiting', signal: 'SIGTERM', sender: expect.any(String) },
+        wait_reasons: { registration: expect.any(Number), machine: expect.any(Number) },
+      })
+      const reasonMs = Object.values(cancelled.wait_reasons as Record<string, number>).reduce((sum, ms) => sum + ms, 0)
+      expect(Math.abs(reasonMs - cancelled.wait_ms)).toBeLessThan(300)
+
+      const heavy = records.find((record) => record.pid === holder.child.pid)
+      expect(heavy).toMatchObject({
+        admission: { available_gib: 1, memory_pressure: 0, idle_cpus: 1, active: 0 },
+        wait_reasons: { registration: expect.any(Number) },
+        cancel: { phase: 'running', signal: 'SIGTERM' },
+        cpu_ms: expect.any(Number),
+        max_rss_mib: expect.any(Number),
+        peak_anon_mib: expect.any(Number),
+        min_mem_available_gib: expect.any(Number),
+      })
+      const lightRecord = records.find((record) => record.pid === light.child.pid)
+      expect(lightRecord).toMatchObject({
+        kind: 'light',
+        cpu_ms: expect.any(Number),
+        max_rss_mib: expect.any(Number),
+        peak_anon_mib: expect.any(Number),
+        min_mem_available_gib: expect.any(Number),
+      })
+      expect(lightRecord).not.toHaveProperty('admission')
+      expect(lightRecord).not.toHaveProperty('wait_reasons')
+    } finally {
+      await settle(children, root)
+    }
+  },
+  15_000,
+)
 
 it.skipIf(process.platform !== 'linux')('appends below the limit without replacing the archive', async () => {
   const root = mkdtempSync(join(tmpdir(), 'omp-heavy-log-'))

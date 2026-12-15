@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.21.36 (unreleased)
+
+- `omp-heavy` admits on memory first. CPU no longer blocks the first command, and blocks a further one only when fewer than two logical CPUs are idle. Idle CPUs and memory pressure are rates over the last two seconds, so a command that has just ended no longer shrinks or delays the next grant. Only a memory shortage halves the first grant. A caller narrowed with `taskset` shares its CPUs instead of waiting at the head of the queue. `omp-heavy --help` prints usage without queuing (#1122).
+- The timing journal records why each command waited (`wait_reasons`), the readings at admission (`admission`), what the command used (`cpu_ms`, `max_rss_mib`, `peak_anon_mib`, `min_mem_available_gib`) and how a cancelled command ended (`cancel`). `omp-heavy status` shows idle CPUs and memory pressure.
+- Installing `omp-heavy` now also copies its new companion `omp_heavy_usage.py` into `~/.local/bin`; see the README.
+
 ## 0.21.35 (unreleased)
 
 - `omp-heavy` assigns each heavy validation a CPU budget at launch and drops the inherited `VITEST_MAX_WORKERS` override for that validation. `omp-heavy status` shows the allocation, and the timing journal records it as `cpu_count`.
