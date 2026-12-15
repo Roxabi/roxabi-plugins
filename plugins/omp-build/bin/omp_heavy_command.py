@@ -7,11 +7,21 @@ import re
 import signal
 import sys
 import time
+from collections import Counter
 from pathlib import Path
+from runpy import run_path
+
+# Load the readings companion without adding the whole bin directory to sys.path.
+usage = run_path(str(Path(__file__).resolve().with_name('omp_heavy_usage.py')))
 
 CANCEL_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
-# Each additional slot: minimum CPUs, minimum available GiB, maximum CPU PSI (exclusive).
-LIMITS = ((8, 12, 20), (16, 20, 10))
+# Each additional slot: minimum logical CPUs on the machine, minimum available GiB.
+LIMITS = ((8, 12), (16, 20))
+# Memory stall share (PSI some, percent of the sampling window) that blocks a further
+# slot and halves the first grant. Memory comes first: exhausting it harms every session.
+MEMORY_PRESSURE_LIMIT = 1
+# CPU only slows commands down: a further command needs this many idle logical CPUs.
+MIN_IDLE_CPUS = 2
 
 
 def lock_snapshot():
@@ -49,51 +59,56 @@ def lock_snapshot():
     return locked
 
 
-def pressure_limit(sample, ram, cpu):
-    available, cpu_pressure, memory_pressure, _ = sample
+def memory_limit(available, pressure, ram):
+    """Return a wait reason key and text, or two empty strings when memory allows."""
     if available is None or available < ram:
-        return f'RAM: need {ram} GiB available'
-    if memory_pressure is None or memory_pressure >= 1:
-        return 'RAM: need memory pressure below 1%'
-    if cpu_pressure is None or cpu_pressure >= cpu:
-        return f'CPU: need pressure below {cpu}%'
-    return ''
+        return 'ram', f'RAM: need {ram} GiB available'
+    if pressure is None or pressure >= MEMORY_PRESSURE_LIMIT:
+        return 'memory_pressure', f'RAM: need memory pressure below {MEMORY_PRESSURE_LIMIT}%'
+    return '', ''
 
 
 def allocation(active, sample, now, ramp):
-    """Return a wait reason or the CPU IDs available to the FIFO head."""
+    """Return (wait key, wait text, CPU IDs). Empty key and text grant the IDs to the FIFO head."""
+    active = list(active)
+    available, idle, pressure, allowed, machine = sample
     if len(active) > len(LIMITS):
-        return 'limit: all slots busy', ()
+        return 'slots', 'limit: all slots busy', ()
     if any('started' not in job or not job.get('cpus') for job in active):
-        return 'ramp: waiting for a slot without a CPU budget to drain', ()
+        return 'drain', 'ramp: waiting for a slot without a CPU budget to drain', ()
 
-    allowed = sample[3]
-    cores = len(allowed)
     # Leave room for another validation, except on hosts that can run only one.
-    budget = (cores + 1) // 2 if cores >= LIMITS[0][0] else cores
+    cap = (machine + 1) // 2 if machine >= LIMITS[0][0] else machine
+    held = Counter(cpu for job in active for cpu in job['cpus'])
     if not active:
-        # Never strand the first command, even when telemetry is missing.
-        if pressure_limit(sample, *LIMITS[0][1:]):
+        # Never strand the first command, even when telemetry is missing. Only a
+        # memory shortage shrinks it: fewer CPUs start fewer workers.
+        budget = min(cap, len(allowed))
+        if memory_limit(available, pressure, LIMITS[0][1])[0]:
             budget = max(1, budget // 2)
-        return '', sorted(allowed)[:budget]
+        return '', '', grant(allowed, held, budget)
 
-    minimum, ram, cpu = LIMITS[len(active) - 1]
-    if cores < minimum:
-        return f'CPU limit: need {minimum} logical CPUs', ()
-    reason = pressure_limit(sample, ram, cpu)
-    if reason:
-        return reason, ()
+    # Compare with the machine, not the caller's mask: a narrowed caller shares its CPUs.
+    minimum, ram = LIMITS[len(active) - 1]
+    if machine < minimum:
+        return 'machine', f'CPU limit: need {minimum} logical CPUs', ()
+    key, reason = memory_limit(available, pressure, ram)
+    if key:
+        return key, reason, ()
+    if idle is None or idle < MIN_IDLE_CPUS:
+        return 'cpu', f'CPU: need {MIN_IDLE_CPUS} idle CPUs', ()
     remaining = max(job['started'] for job in active) + ramp - now
     if remaining > 0:
-        return f'ramp: {remaining:.1f}s', ()
+        return 'ramp', f'ramp: {remaining:.1f}s', ()
 
-    free = allowed.difference(*(job['cpus'] for job in active))
-    if not free:
-        return 'CPU: all allowed CPUs assigned', ()
-    if len(active) == 1 and cores >= LIMITS[1][0]:
-        # Keep a third of the remaining IDs for a possible third validation.
-        budget = min(budget, max(1, len(free) * 2 // 3))
-    return '', sorted(free)[:budget]
+    free = sum(1 for cpu in allowed if not held[cpu])
+    budget = min(cap, len(allowed), max(1, free, int(idle)))
+    return '', '', grant(allowed, held, budget)
+
+
+def grant(allowed, held, budget):
+    # CPUs no validation holds come first, then the least shared ones.
+    return sorted(sorted(allowed, key=lambda cpu: (held[cpu], cpu))[:budget])
 
 
 def describe(args):
@@ -186,15 +201,17 @@ def run(args, slot, job):
 
     # A cancellation during fork must reach the command, not the waiter's handler.
     mask = signal.pthread_sigmask(signal.SIG_BLOCK, CANCEL_SIGNALS)
+    peaks = usage['launch_reading']()
     child = os.fork()
     if child == 0:
         launch(args, slot, job, mask)
+    stop = usage['sample'](child, peaks)
     for sig in CANCEL_SIGNALS:
         signal.signal(sig, forward)
     signal.pthread_sigmask(signal.SIG_SETMASK, mask)
-    _, status = os.waitpid(child, 0)
+    code = usage['supervise'](child, job, peaks, stop)
     child = 0
-    return os.waitstatus_to_exitcode(status)
+    return code
 
 
 class Cancelled(Exception):
@@ -205,7 +222,22 @@ def cancel(signum, frame):
     raise Cancelled(signum)
 
 
-def execute(args, runtime, acquire, record):
+def pause(seconds):
+    """Sleep between admission checks and name the process that cancels a waiting command."""
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, CANCEL_SIGNALS)
+    try:
+        # A cancellation stays pending until the sleep ends. Only a zero-timeout poll
+        # collects it: a blocking sigtimedwait interrupted past its deadline (for
+        # example by SIGSTOP then SIGCONT) returns an unset siginfo in CPython.
+        time.sleep(seconds)
+        info = signal.sigtimedwait(CANCEL_SIGNALS, 0)
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+    if info is not None:
+        raise Cancelled(info.si_signo, usage['sender'](info.si_pid))
+
+
+def execute(args, runtime, acquire, append):
     os.environ.pop('OMP_HEAVY_SECOND_SLOT_MIN_AVAILABLE_GIB', None)
     label, light = describe(args)
     job = dict(pid=os.getpid(), repo=display_label(repository()), command=display_label(label),
@@ -221,13 +253,17 @@ def execute(args, runtime, acquire, record):
         code = run(args, slot, job)
     except Cancelled as error:
         code = -error.args[0]
+        job['cancel'] = usage['cancellation']('waiting', *error.args)
+    else:
+        if code < 0:
+            job['cancel'] = usage['cancellation']('running', -code)
     finished = time.monotonic()
     if slot is not None:
         # A surviving descendant may still hold this slot. Never advertise the
         # finished command's PID as a cancellation target.
         os.ftruncate(slot, 0)
         os.close(slot)
-    record(runtime, job, code, finished)
+    usage['record'](runtime, job, code, finished, append)
     if code < 0:
         if -code not in (signal.SIGKILL, signal.SIGSTOP):
             signal.signal(-code, signal.SIG_DFL)

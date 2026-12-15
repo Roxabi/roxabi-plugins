@@ -14,7 +14,7 @@ const shim = [
   'os.sched_setaffinity(0, selected)',
   "os.environ['AFFINITY_TEST_START'] = json.dumps(sorted(os.sched_getaffinity(0)))",
   "main = runpy.run_path(wrapper)['main']",
-  "main.__globals__['resources'] = lambda: (1, 0, 0, os.sched_getaffinity(0))",
+  "main.__globals__['resources'] = lambda pid=0: (1, 0, 0, os.sched_getaffinity(pid), os.cpu_count() or 1)",
   "main.__globals__['RAMP_SECONDS'] = 0",
   'sys.argv = [wrapper, command, *sys.argv[4:]]',
   'sys.exit(main())',

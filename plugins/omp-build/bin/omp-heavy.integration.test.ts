@@ -120,7 +120,7 @@ it.skipIf(process.platform !== 'linux')(
 
       const newcomer = await queue('newcomer')
       process.kill(secondPid, 'SIGCONT')
-      expect((await second.closed).code).toBe(0)
+      expect((await second.closed).code, second.stderr).toBe(0)
       expect((await newcomer.closed).code).toBe(0)
       expect(readFileSync(log, 'utf8')).toBe('first\nsecond\nnewcomer\n')
       for (const waiter of [first, second, newcomer]) expect(waiter.stderr).toBe(waiting)
@@ -333,12 +333,56 @@ it.skipIf(process.platform !== 'linux')(
         timeout: 5000,
       })
       expect(noCommand.status).toBe(2)
-      expect(noCommand.stderr).toBe('omp-heavy: usage: omp-heavy <command> [args...]\n')
+      expect(noCommand.stderr).toBe('omp-heavy: usage: omp-heavy <command> [args...]\n       omp-heavy status\n')
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
   },
 )
+
+it.skipIf(process.platform !== 'linux')('handles help and invalid options without queuing', () => {
+  const root = mkdtempSync(join(tmpdir(), 'omp-heavy-help-'))
+  try {
+    const usage = 'usage: omp-heavy <command> [args...]\n       omp-heavy status\n'
+    for (const option of ['--help', '-h']) {
+      const result = spawnSync(wrapper, [option], {
+        env: { ...process.env, XDG_RUNTIME_DIR: undefined },
+        encoding: 'utf8',
+        timeout: 5000,
+      })
+      expect(result.status).toBe(0)
+      expect(result.stdout).toContain(usage)
+      expect(result.stderr).toBe('')
+    }
+    const invalid = spawnSync(wrapper, ['-x'], {
+      env: { ...process.env, XDG_RUNTIME_DIR: root },
+      encoding: 'utf8',
+      timeout: 5000,
+    })
+    expect(invalid.status).toBe(2)
+    expect(invalid.stdout).toBe('')
+    expect(invalid.stderr).toBe(`omp-heavy: ${usage}`)
+    expect(readdirSync(root)).toEqual([])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+it.skipIf(process.platform !== 'linux')('does not delay an immediate command for the sampling interval', () => {
+  const root = mkdtempSync(join(tmpdir(), 'omp-heavy-immediate-'))
+  try {
+    const started = performance.now()
+    const result = spawnSync(wrapper, ['true'], {
+      env: { ...process.env, XDG_RUNTIME_DIR: root },
+      encoding: 'utf8',
+      timeout: 5000,
+    })
+    expect(result.status, result.stderr).toBe(0)
+    expect(performance.now() - started).toBeLessThan(1500)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
 
 it.skipIf(process.platform !== 'linux')('exports the inherited lock descriptor and refuses a symlink lock', () => {
   const root = mkdtempSync(join(tmpdir(), 'omp-heavy-fd-'))

@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { holdSlot, type Resources, type Running, settle, start, waiting, wrapper } from './omp-heavy-test-fixture'
 
-const healthy: Resources = [20, 0, 0, 24]
+const healthy: Resources = [20, 24, 0, 24]
 
 function mask(root: string, holder: Running): number[] {
   const slot = /ready (omp-heavy\.lock(?:\.\d+)?)\n/.exec(holder.stdout)?.[1]
@@ -17,7 +17,7 @@ function mask(root: string, holder: Running): number[] {
 }
 
 it.skipIf(process.platform !== 'linux')(
-  'shares 24 CPUs without overlap, reuses released CPUs and reports the budgets',
+  'allocates disjoint caps then shares the least-held CPUs and reuses released CPUs',
   async () => {
     const root = mkdtempSync(join(tmpdir(), 'omp-heavy-budget-'))
     const children: Running[] = []
@@ -39,17 +39,18 @@ it.skipIf(process.platform !== 'linux')(
       expect(firstMask).toHaveLength(12)
       const firstStatus = await status()
       expect(firstStatus).toMatch(/^RUN .*\bcpus=12\b/m)
-      expect(firstStatus).toMatch(/next: ready[^\n]*\bcpus=8\b/i)
+      expect(firstStatus).toContain('RAM 20.0 GiB available | CPU 24 logical, 24.0 idle | memory pressure 0.0%')
+      expect(firstStatus).toMatch(/next: ready[^\n]*\bcpus=12\b/i)
 
       const second = await launch()
       const secondMask = mask(root, second)
       const third = await launch()
       const thirdMask = mask(root, third)
-      expect(secondMask).toHaveLength(8)
-      expect(thirdMask).toHaveLength(4)
-      expect(new Set([...firstMask, ...secondMask, ...thirdMask]).size).toBe(24)
+      expect(secondMask).toHaveLength(12)
+      expect(new Set([...firstMask, ...secondMask]).size).toBe(24)
+      expect(thirdMask).toEqual(firstMask)
       const fullStatus = await status()
-      for (const count of [12, 8, 4]) expect(fullStatus).toMatch(new RegExp(`^RUN .*\\bcpus=${count}\\b`, 'm'))
+      expect(fullStatus.match(/^RUN .*\bcpus=12\b/gm)).toHaveLength(3)
 
       first.child.stdin.end('release')
       expect((await first.closed).code).toBe(0)
@@ -76,8 +77,8 @@ it.skipIf(process.platform !== 'linux')(
         .map((line) => JSON.parse(line))
       for (const [child, count] of [
         [first, 12],
-        [second, 8],
-        [third, 4],
+        [second, 12],
+        [third, 12],
         [replacement, 12],
       ] as const) {
         expect(records.find((record) => record.pid === child.child.pid)).toMatchObject({
@@ -96,36 +97,42 @@ it.skipIf(process.platform !== 'linux')(
 )
 
 it.skipIf(process.platform !== 'linux')(
-  'does not overlap a holder when the waiter is restricted to already assigned CPUs',
+  'admits a fully held seven-CPU mask and unblocks the waiter behind it',
   async () => {
     const root = mkdtempSync(join(tmpdir(), 'omp-heavy-budget-restricted-'))
     const children: Running[] = []
-    const restricted: Resources = [20, 0, 0, 8]
     try {
       const holder = start(root, root, [process.execPath, '-e', holdSlot(0)], { resources: healthy })
       children.push(holder)
       await holder.waitFor('stdout', 'ready ')
-      const waiter = start(root, root, [process.execPath, '-e', holdSlot(0)], { resources: restricted })
+      const waiter = start(root, root, [process.execPath, '-e', holdSlot(0)], {
+        resources: healthy,
+        peer: { pid: 0, cores: 7 },
+        ramp: true,
+      })
       children.push(waiter)
       await waiter.waitFor('stderr', waiting)
+      const next = start(root, root, [process.execPath, '-e', holdSlot(0)], { resources: healthy })
+      children.push(next)
+      await next.waitFor('stderr', waiting)
       if (!waiter.child.pid) throw new Error('missing waiter PID')
       const status = start(root, root, ['status'], {
         resources: healthy,
-        peer: { pid: waiter.child.pid, cores: restricted[3] },
+        peer: { pid: waiter.child.pid, cores: 7 },
+        ramp: true,
       })
       children.push(status)
       expect((await status.closed).code).toBe(0)
-      expect(status.stdout).toContain('next: CPU: all allowed CPUs assigned')
-      expect(status.stdout).toMatch(/^WAIT #1 .*CPU: all allowed CPUs assigned$/m)
-      expect(waiter.stdout).toBe('')
-      holder.child.stdin.end('release')
-      expect((await holder.closed).code).toBe(0)
+      expect(status.stdout).toContain('next: ramp:')
+      const path = join(root, 'omp-heavy.lock')
+      const job = JSON.parse(readFileSync(path, 'utf8'))
+      writeFileSync(path, JSON.stringify({ ...job, started: 0 }))
       await waiter.waitFor('stdout', 'ready ')
-      const granted = mask(root, waiter)
-      expect(granted).toHaveLength(4)
-      expect(granted.every((cpu) => cpu < restricted[3])).toBe(true)
-      waiter.child.stdin.end('release')
-      expect((await waiter.closed).code).toBe(0)
+      expect(mask(root, waiter)).toEqual([0, 1, 2, 3, 4, 5, 6])
+      await next.waitFor('stdout', 'ready ')
+      expect(mask(root, next)).toEqual([12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23])
+      for (const child of [holder, waiter, next]) child.child.stdin.end('release')
+      for (const child of [holder, waiter, next]) expect((await child.closed).code).toBe(0)
     } finally {
       await settle(children, root)
     }
@@ -167,7 +174,7 @@ def sample(pid=0):
         ticket.unlink()
     elif transition == 'replaced':
         ticket.rename(runtime / (state['TICKET_PREFIX'] + '2'))
-    return 24, 0, 0, set(range(8, 13))
+    return 24, 24, 0, set(range(8, 13)), 24
 
 status = state['status']
 status.__globals__['resources'] = sample
@@ -177,7 +184,7 @@ status(runtime)
       const status = start(root, root, ['-I', '-c', script, wrapper, transition], {}, 'python3')
       children.push(status)
       expect((await status.closed).code, status.stderr).toBe(0)
-      expect(status.stdout).toContain('CPU ? logical')
+      expect(status.stdout).toContain('CPU 24 logical, 24.0 idle')
       expect(status.stdout).toContain('next: preview unavailable:')
       expect(status.stdout).toMatch(/^WAIT #1 .*preview unavailable:/m)
       expect(status.stdout).not.toContain('CPU limit: need 8 logical CPUs')
@@ -224,12 +231,40 @@ it.skipIf(process.platform !== 'linux')(
 )
 
 it.skipIf(process.platform !== 'linux')(
-  'downsizes the first grant under shared pressure while keeping a one-CPU minimum',
+  'grants the full cap after handover even when no CPUs are idle',
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), 'omp-heavy-handover-'))
+    const children: Running[] = []
+    try {
+      const holder = start(root, root, [process.execPath, '-e', holdSlot(0)], { resources: healthy })
+      children.push(holder)
+      await holder.waitFor('stdout', 'ready ')
+      const next = start(root, root, [process.execPath, '-e', holdSlot(0)], {
+        resources: [20, 0, 0, 24],
+      })
+      children.push(next)
+      await next.waitFor('stderr', waiting)
+      holder.child.stdin.end('release')
+      expect((await holder.closed).code).toBe(0)
+      await next.waitFor('stdout', 'ready ')
+      expect(mask(root, next)).toEqual(Array.from({ length: 12 }, (_, index) => index))
+      next.child.stdin.end('release')
+      expect((await next.closed).code).toBe(0)
+    } finally {
+      await settle(children, root)
+    }
+  },
+  15_000,
+)
+
+it.skipIf(process.platform !== 'linux')(
+  'halves the first grant only under memory pressure or shortage',
   async () => {
     for (const [resources, count] of [
       [[20, 0, 0, 7], 7],
       [[11.99, 0, 0, 24], 6],
-      [[20, 20, 0, 24], 6],
+      [[20, 0, 0, 24], 12],
+      [[12, 0, 0.99, 24], 12],
       [[20, 0, 1, 24], 6],
       [[1, 0, 0, 1], 1],
     ] as [Resources, number][]) {

@@ -10,10 +10,11 @@ export type TestConfig = {
   ramp?: boolean
   env?: Record<string, string>
   peer?: { pid: number; cores: number }
+  signalReady?: boolean
 }
-export const twoSlots: TestConfig = { resources: [12, 0, 0, 8] }
-export const oneSlot: TestConfig = { resources: [1, 0, 0, 1] }
-export const threeSlots: TestConfig = { resources: [20, 0, 0, 16] }
+export const twoSlots: TestConfig = { resources: [12, 8, 0, 8] }
+export const oneSlot: TestConfig = { resources: [1, 1, 0, 1] }
+export const threeSlots: TestConfig = { resources: [20, 16, 0, 16] }
 // Prints the name of the inherited slot file, then holds it until stdin delivers data.
 export const holdSlot = (code: number) =>
   "const slot = require('node:fs').readlinkSync('/proc/self/fd/' + process.env.OMP_HEAVY_LOCK_FD).split('/').pop(); " +
@@ -28,7 +29,7 @@ export type Running = {
 }
 
 export function start(cwd: string, runtime: string, args: string[], config: TestConfig, command = wrapper): Running {
-  const [ram, cpu, memory, cores] = config.resources ?? [20, 0, 0, 16]
+  const [ram, idle, memory, cores] = config.resources ?? [20, 16, 0, 16]
   const mask = config.peer ? `set(range(${config.peer.cores})) if pid == ${config.peer.pid} else allowed` : 'allowed'
   const script = [
     'import runpy, sys',
@@ -37,9 +38,24 @@ export function start(cwd: string, runtime: string, args: string[], config: Test
     // Simulate the sampled machine's CPU IDs even on small CI runners.
     // The affinity integration suite exercises the real kernel binding.
     `allowed = set(range(${cores}))`,
-    `main.__globals__['resources'] = lambda pid=0: (${ram}, ${cpu}, ${memory}, ${mask})`,
+    `main.__globals__['resources'] = lambda pid=0: (${ram}, ${idle}, ${memory}, ${mask}, ${cores})`,
     "main.__globals__['bind_cpus'] = lambda cpus: sorted(allowed.intersection(cpus))",
     ...(config.ramp ? [] : ["main.__globals__['RAMP_SECONDS'] = 0"]),
+    ...(config.signalReady
+      ? [
+          'import signal',
+          "command = main.__globals__['command']",
+          "original_pause = command['pause']",
+          'def pause(seconds):',
+          "    previous = signal.pthread_sigmask(signal.SIG_BLOCK, command['CANCEL_SIGNALS'])",
+          "    print('signal-ready', file=sys.stderr, flush=True)",
+          '    try:',
+          '        original_pause(seconds)',
+          '    finally:',
+          '        signal.pthread_sigmask(signal.SIG_SETMASK, previous)',
+          "command['pause'] = pause",
+        ]
+      : []),
     'sys.argv = [wrapper, *sys.argv[2:]]',
     'sys.exit(main())',
   ].join('\n')
