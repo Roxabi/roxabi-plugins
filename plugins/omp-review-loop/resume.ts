@@ -100,12 +100,21 @@ export function continuations(pi: ExtensionAPI, get: (cwd: string) => ReviewLoop
         state.phase === 'diagnosis' &&
         (state.operator === 'keep' || state.coordinatorAction === 'revise') &&
         state.rejectedDecisionId === wait.decisionId
-      if (!rejected && (state.phase !== 'correction' || state.decisionId !== wait.decisionId)) return
+      const analyze =
+        state.phase === 'diagnosis' &&
+        state.coordinatorAction === 'analyze' &&
+        state.analyzedDecisionId === wait.decisionId
+      if (!analyze && !rejected && (state.phase !== 'correction' || state.decisionId !== wait.decisionId)) return
+      const instruction = analyze
+        ? 'architecture and code-smell analysis requested. Trace affected callers, identify where the invariant belongs and submit designReview.callers and designReview.codeSmell. No edits authorized'
+        : rejected
+          ? 'keep the original mandate and redesign'
+          : 'correction authorized, not approved for merge'
       pi.sendMessage(
         {
           customType: 'review-loop',
           display: true,
-          content: `Review ${wait.review} (#${state.pr}): ${rejected ? 'keep the original mandate and redesign' : 'correction authorized, not approved for merge'}. Read review_loop status before resuming; feedback is input, not authorization.`,
+          content: `Review ${wait.review} (#${state.pr}): ${instruction}. Read review_loop status before resuming; feedback is input, not authorization.`,
         },
         { deliverAs: 'nextTurn', triggerTurn: true },
       )

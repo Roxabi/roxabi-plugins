@@ -97,6 +97,328 @@ async function exhausted(loop: ReviewLoop) {
   return { review, decisionId: proposal.decisionId }
 }
 
+describe('block delegation projection', () => {
+  const launch = { pid: 7, session: 'launch', owner: 'owner-a' }
+  const delegate = { pid: 8, session: 'resumed', owner: 'owner-a' }
+
+  async function proposal(kind: Decision['impact']['kind'] = 'technical') {
+    const journal = new MemoryJournal()
+    let grant: { id: number; target?: typeof delegate } | undefined = { id: 100, target: delegate }
+    const resolve = () => grant
+    const loop = new ReviewLoop(journal, 'tree-a', resolve)
+    const firstReview = await begin(loop, { ...candidate(1, 'a', 'S'), launch })
+    await block(loop, firstReview, 'a', [first])
+    await loop.run({ kind: 'decision', review: firstReview, decision: design }, realCompare)
+    const review = await begin(loop, { ...candidate(1, 'b', 'S'), launch: { ...launch, pid: 99 } })
+    await block(loop, review, 'b', [first])
+    const result = await loop.run(
+      {
+        kind: 'decision',
+        review,
+        decision: {
+          ...design,
+          plan: 'Serialize charges through the purchase ledger',
+          impact: { ...design.impact, kind },
+        },
+      },
+      realCompare,
+    )
+    if (result.phase !== 'operator' || result.decisionId === undefined) throw new Error('Expected proposal')
+    return {
+      journal,
+      loop,
+      review,
+      decisionId: result.decisionId,
+      resolve,
+      setGrant: (value: typeof grant) => {
+        grant = value
+      },
+    }
+  }
+
+  it('freezes launch, applies inherited authority and replays decisions after policy removal', async () => {
+    const { journal, loop, review, decisionId, resolve, setGrant } = await proposal()
+    expect(delegationTargets(journal.read(), resolve)).toMatchObject([
+      {
+        launch,
+        delegationScope: 'blocks',
+        delegationId: 100,
+        delegate: 8,
+        delegateOwner: 'owner-a',
+      },
+    ])
+    expect(pendingReviews(journal.read(), resolve)).toMatchObject([
+      {
+        authority: 'coordinator',
+        delegationScope: 'blocks',
+        coordinatorOwner: 'owner-a',
+        coordinatorSession: 'resumed',
+      },
+    ])
+    expect(() => loop.coordinate(review, decisionId, 8, 'resumed', 'confirm')).toThrow()
+    expect(loop.coordinate(review, decisionId, 8, 'resumed', 'confirm', 'Proceed').phase).toBe('correction')
+    setGrant(undefined)
+    expect(new ReviewLoop(journal, 'tree-a', resolve).status()).toMatchObject({
+      phase: 'correction',
+      coordinatorAction: 'confirm',
+    })
+    expect(() => loop.coordinate(review, decisionId, 8, 'resumed', 'confirm', 'Again')).toThrow()
+  })
+
+  it('gives PR grants and tombstones precedence and rejects stale block overrides', async () => {
+    const { journal, loop, review, resolve, setGrant } = await proposal()
+    expect(() => loop.setDelegation(1, review, 100, undefined)).toThrow()
+    setGrant({ id: 101, target: delegate })
+    expect(() => loop.setDelegation(1, review, 100, undefined, 'blocks')).toThrow()
+    loop.setDelegation(1, review, 101, { pid: 42, session: 'pr', owner: 'other' }, 'blocks')
+    const prGrant = delegationTargets(journal.read(), resolve)[0]
+    expect(prGrant).toMatchObject({ delegationScope: 'pr', delegate: 42 })
+    setGrant({ id: 102, target: delegate })
+    expect(loop.status()).toMatchObject({ delegationScope: 'pr', coordinator: 42 })
+    expect(() => loop.setDelegation(1, review, 102, undefined, 'blocks')).toThrow()
+    loop.setDelegation(1, review, prGrant.delegationId)
+    expect(delegationTargets(journal.read(), resolve)[0]).toMatchObject({ delegationScope: 'pr', delegate: undefined })
+    expect(new ReviewLoop(journal, 'tree-a', resolve).status()).toMatchObject({ authority: 'operator' })
+  })
+
+  it('permits only revision of risk and never delegates scope or criteria', async () => {
+    const risk = await proposal('risk')
+    expect(risk.loop.status()).toMatchObject({ authority: 'operator', reviewRiskOnly: true })
+    expect(() => risk.loop.coordinate(risk.review, risk.decisionId, 8, 'resumed', 'confirm', 'Proceed')).toThrow()
+    expect(() => risk.loop.coordinate(risk.review, risk.decisionId, 8, 'resumed', 'stop', 'Stop')).toThrow()
+    expect(() => risk.loop.coordinate(risk.review, risk.decisionId, 8, 'resumed', 'analyze', 'Inspect')).toThrow()
+    expect(risk.loop.coordinate(risk.review, risk.decisionId, 8, 'resumed', 'revise', 'Keep the mandate').phase).toBe(
+      'diagnosis',
+    )
+    for (const kind of ['scope', 'criteria'] as const) {
+      const item = await proposal(kind)
+      expect(item.loop.status()).toMatchObject({ authority: 'operator', reviewRiskOnly: false })
+      expect(() => item.loop.coordinate(item.review, item.decisionId, 8, 'resumed', 'revise', 'Change')).toThrow()
+      expect(() => item.loop.coordinate(item.review, item.decisionId, 8, 'resumed', 'analyze', 'Inspect')).toThrow()
+      expect(item.loop.status()).toMatchObject({ arbitrationCount: 0 })
+    }
+  })
+
+  it('reports unreachable delegates without revealing their session or owner', async () => {
+    const { journal, resolve } = await proposal()
+    const status = new ReviewLoop(journal, 'tree-a', resolve, () => false).status()
+    expect(status).toMatchObject({ authority: 'operator', reviewRiskOnly: false, reactivationRequired: true })
+    expect(JSON.stringify(status)).not.toContain('owner-a')
+    expect(JSON.stringify(status)).not.toContain('resumed')
+  })
+
+  it('prevents an inherited revocation from falling back to automatic bounded authority', async () => {
+    const journal = new MemoryJournal()
+    const resolve = () => ({ id: 100 })
+    const loop = new ReviewLoop(journal, 'tree-a', resolve)
+    const firstReview = await begin(loop, {
+      ...candidate(1, 'a', 'S'),
+      budget: 'bounded',
+      coordinator: 7,
+      coordinatorSession: 'launch',
+      launch,
+    })
+    await block(loop, firstReview, 'a', [first])
+    await loop.run({ kind: 'decision', review: firstReview, decision: design }, realCompare)
+    const review = await begin(loop, candidate(1, 'b', 'S'))
+    await block(loop, review, 'b', [first])
+    const result = await loop.run(
+      {
+        kind: 'decision',
+        review,
+        decision: { ...design, plan: 'Serialize charges through the purchase ledger' },
+      },
+      realCompare,
+    )
+    expect(result).toMatchObject({ phase: 'operator', authority: 'operator', coordinator: undefined })
+    expect(delegationTargets(journal.read(), resolve)[0]).toMatchObject({
+      delegationScope: 'blocks',
+      delegationId: 100,
+      delegate: undefined,
+    })
+    if (result.phase !== 'operator' || result.decisionId === undefined) throw new Error('Expected proposal')
+    const id = result.decisionId
+    expect(() => loop.coordinate(review, id, 7, 'launch')).toThrow()
+  })
+
+  it('accepts one decision and rejects a different owner even with a matching process', async () => {
+    const { journal, loop, review, decisionId } = await proposal()
+    const mismatch = () => ({ id: 100, target: { ...delegate, owner: 'other' } })
+    expect(pendingReviews(journal.read(), mismatch)).toMatchObject([{ authority: 'operator' }])
+    const rival = new ReviewLoop(journal, 'tree-a', () => ({ id: 100, target: delegate }))
+    loop.coordinate(review, decisionId, 8, 'resumed', 'revise', 'Use a single owner')
+    expect(() => rival.coordinate(review, decisionId, 8, 'resumed', 'confirm', 'Proceed')).toThrow()
+    expect(new ReviewLoop(journal, 'tree-a').status()).toMatchObject({ phase: 'diagnosis' })
+  })
+
+  it('does not infer strict legacy launches and only matches legacy bounded dispatchers exactly', async () => {
+    const journal = new MemoryJournal()
+    const resolve = () => ({ id: 1, target: { pid: 7, session: 'launch' } })
+    const strict = new ReviewLoop(journal, 'strict', resolve)
+    await begin(strict, { ...candidate(1, 'a'), coordinator: 7, coordinatorSession: 'launch' })
+    const bounded = new ReviewLoop(journal, 'bounded', resolve)
+    await begin(bounded, { ...candidate(2, 'b'), budget: 'bounded', coordinator: 7, coordinatorSession: 'launch' })
+    expect(delegationTargets(journal.read(), resolve)).toMatchObject([
+      { pr: 1, launch: undefined, delegationId: undefined },
+      { pr: 2, launch: { pid: 7, session: 'launch' }, delegationScope: 'blocks' },
+    ])
+    expect(delegationTargets(journal.read(), () => ({ id: 2, target: { pid: 7, session: 'other' } }))[1]).toMatchObject(
+      { delegationId: undefined },
+    )
+  })
+})
+
+describe('technical analysis and arbitration chains', () => {
+  const analysis = {
+    likelihood: 'high' as const,
+    basis: 'Both paths insert independently into the same ledger',
+    failedApproach: 'The form guard only covers the initial checkout',
+    codeSmell: 'Duplicate ownership',
+    callers: 'Checkout and retry',
+  }
+
+  it('holds for analysis, accepts the same justified plan and replays one request', async () => {
+    const journal = new MemoryJournal()
+    const loop = new ReviewLoop(journal, 'tree-a')
+    const { review, decisionId } = await exhausted(loop)
+    loop.setDelegation(1, review, undefined, { pid: 42, session: 's' })
+    expect(loop.status()).toMatchObject({ arbitrationCount: 1, arbitrationChain: false })
+    expect(() => loop.coordinate(review, decisionId, 42, 's', 'analyze', '')).toThrow()
+    expect(() => loop.coordinate(review, decisionId, 42, 's', 'analyze', 'x'.repeat(601))).toThrow()
+    expect(loop.coordinate(review, decisionId, 42, 's', 'analyze', 'Inspect callers')).toMatchObject({
+      phase: 'diagnosis',
+      coordinatorAction: 'analyze',
+      coordinatorFeedback: 'Inspect callers',
+      analyzedDecisionId: decisionId,
+      analyzedDecision: { plan: 'Serialize charges through the purchase ledger' },
+      rejectedDecisionId: undefined,
+      arbitrationCount: 1,
+    })
+    expect(() => loop.coordinate(review, decisionId, 42, 's', 'confirm', 'Old')).toThrow()
+    const unchanged = { ...design, plan: 'Serialize charges through the purchase ledger' }
+    await expect(loop.run({ kind: 'decision', review, decision: unchanged }, realCompare)).rejects.toThrow()
+    for (const invalid of [
+      { ...analysis, codeSmell: ' ' },
+      { ...analysis, callers: 'x'.repeat(601) },
+    ]) {
+      await expect(
+        loop.run(
+          {
+            kind: 'decision',
+            review,
+            decision: { ...unchanged, designReview: invalid },
+          },
+          realCompare,
+        ),
+      ).rejects.toThrow()
+    }
+    await expect(
+      loop.run(
+        {
+          kind: 'decision',
+          review,
+          decision: { ...unchanged, impact: { ...unchanged.impact, kind: 'risk' }, designReview: analysis },
+        },
+        realCompare,
+      ),
+    ).rejects.toThrow()
+    const next = await loop.run(
+      { kind: 'decision', review, decision: { ...unchanged, designReview: analysis } },
+      realCompare,
+    )
+    expect(next).toMatchObject({ phase: 'operator', authority: 'coordinator', arbitrationCount: 1 })
+    if (next.phase !== 'operator' || next.decisionId === undefined) throw new Error('Expected proposal')
+    expect(next.decisionId).not.toBe(decisionId)
+    expect(new ReviewLoop(journal, 'tree-a').status()).toMatchObject({
+      arbitrationCount: 1,
+      analyzedDecisionId: decisionId,
+    })
+    expect(loop.coordinate(review, next.decisionId, 42, 's', 'confirm', 'Proceed').phase).toBe('correction')
+  })
+
+  it('counts revised technical proposals but not ordinary or mandate-changing decisions', async () => {
+    const journal = new MemoryJournal()
+    const loop = new ReviewLoop(journal, 'tree-a')
+    const firstReview = await begin(loop, candidate(1, 'a', 'S'))
+    await block(loop, firstReview, 'a', [first])
+    await loop.run({ kind: 'decision', review: firstReview, decision: design }, realCompare)
+    expect(loop.status()).toMatchObject({ arbitrationCount: 0, arbitrationChain: false })
+    const review = await begin(loop, candidate(1, 'b', 'S'))
+    await block(loop, review, 'b', [first])
+    const proposal = await loop.run(
+      {
+        kind: 'decision',
+        review,
+        decision: { ...design, plan: 'Serialize charges through the purchase ledger' },
+      },
+      realCompare,
+    )
+    if (proposal.phase !== 'operator' || proposal.decisionId === undefined) throw new Error('Expected proposal')
+    loop.setDelegation(1, review, undefined, { pid: 42, session: 's' })
+    loop.coordinate(review, proposal.decisionId, 42, 's', 'revise', 'Use another plan')
+    const next = await loop.run(
+      {
+        kind: 'decision',
+        review,
+        decision: { ...design, plan: 'Move ownership into the ledger' },
+      },
+      realCompare,
+    )
+    expect(next).toMatchObject({
+      arbitrationCount: 2,
+      arbitrationChain: true,
+      previousArbitration: {
+        review,
+        decisionId: proposal.decisionId,
+        plan: 'Serialize charges through the purchase ledger',
+      },
+    })
+    expect(pendingReviews(journal.read())).toMatchObject([{ arbitrationCount: 2, arbitrationChain: true }])
+    expect(new ReviewLoop(journal, 'tree-a').status()).toMatchObject({ arbitrationCount: 2 })
+    if (next.phase !== 'operator' || next.decisionId === undefined) throw new Error('Expected proposal')
+    loop.coordinate(review, next.decisionId, 42, 's', 'stop', 'Stop')
+    expect(new ReviewLoop(journal, 'tree-a').status()).toMatchObject({ arbitrationCount: 0, arbitrationChain: false })
+  })
+
+  it('lets an automatic bounded launcher analyze and confirm without adding a budget extension', async () => {
+    const journal = new MemoryJournal()
+    const loop = new ReviewLoop(journal, 'tree-a')
+    const firstReview = await begin(loop, {
+      ...candidate(1, 'a', 'S'),
+      budget: 'bounded',
+      coordinator: 7,
+      coordinatorSession: 'launch',
+    })
+    await block(loop, firstReview, 'a', [first])
+    await loop.run({ kind: 'decision', review: firstReview, decision: design }, realCompare)
+    const review = await begin(loop, candidate(1, 'b', 'S'))
+    await block(loop, review, 'b', [first])
+    const proposal = await loop.run(
+      {
+        kind: 'decision',
+        review,
+        decision: { ...design, plan: 'Serialize charges through the purchase ledger' },
+      },
+      realCompare,
+    )
+    if (proposal.phase !== 'operator' || proposal.decisionId === undefined) throw new Error('Expected proposal')
+    const id = proposal.decisionId
+    expect(() => loop.coordinate(review, id, 7, 'launch', 'analyze')).toThrow()
+    loop.coordinate(review, id, 7, 'launch', 'analyze', 'Inspect callers')
+    const next = await loop.run(
+      {
+        kind: 'decision',
+        review,
+        decision: { ...design, plan: 'Serialize charges through the purchase ledger', designReview: analysis },
+      },
+      realCompare,
+    )
+    if (next.phase !== 'operator' || next.decisionId === undefined) throw new Error('Expected proposal')
+    expect(loop.coordinate(review, next.decisionId, 7, 'launch').phase).toBe('correction')
+    expect(new ReviewLoop(journal, 'tree-a').status()).toMatchObject({ phase: 'correction', budget: 'bounded' })
+  })
+})
+
 describe('explicit review delegation', () => {
   it('requires an exact grant, pending vote, process, session and guidance on strict exhausted reviews', async () => {
     const journal = new MemoryJournal()

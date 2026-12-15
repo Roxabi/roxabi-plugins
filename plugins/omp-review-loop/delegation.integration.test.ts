@@ -1,0 +1,331 @@
+import { execFileSync, spawnSync } from 'node:child_process'
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { expect, it } from 'vitest'
+
+it('keeps a confirmed blocks mandate scoped to its launcher and requires grouped reactivation after restart', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'review-delegation-'))
+  try {
+    const repos = ['first', 'second', 'foreign'].map((name) => {
+      const cwd = join(dir, name)
+      execFileSync('git', ['init', '-q', cwd])
+      const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
+      const tree = git('mktree')
+      const commit = (subject: string) =>
+        git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit-tree', tree, '-m', subject)
+      return { cwd, sha: commit('first'), next: commit('second'), third: commit('third') }
+    })
+    const plugin = join(dir, 'installed')
+    cpSync(fileURLToPath(new URL('.', import.meta.url)), plugin, {
+      recursive: true,
+      filter: (file) => !file.endsWith('.test.ts'),
+    })
+    const runner = join(dir, 'scenario.ts')
+    writeFileSync(
+      runner,
+      `
+import assert from 'node:assert/strict'
+import {createInterface} from 'node:readline'
+import {readFileSync,truncateSync} from 'node:fs'
+import * as zod from '@oh-my-pi/omptype/zod'
+import {installLegacyPiSpecifierShim,loadLegacyPiModule} from '@oh-my-pi/pi-coding-agent/extensibility/plugins/legacy-pi-compat'
+import {journalPath,prepareJournal} from ${JSON.stringify(join(plugin, 'journal.ts'))}
+const plugin=${JSON.stringify(plugin)}
+const repos=${JSON.stringify(repos)}
+const runner=${JSON.stringify(runner)}
+installLegacyPiSpecifierShim()
+const {default:extension}=await loadLegacyPiModule(plugin+'/index.ts')
+
+if (process.env.TEST_ROLE === 'instance') {
+  const cwd=process.env.TEST_CWD
+  const sessionId=process.env.TEST_SESSION
+  let ui=true, confirmation=true, confirmations=0, entries=[], timers, hooks, wakes
+  const open=()=>{
+    timers=new Set(); hooks={}; wakes=[]
+    const ctx={cwd,agent:{kind:'main'},hasUI:ui,
+      ui:{confirm:async()=>{confirmations++;return confirmation},notify:()=>{},formDialog:async()=>undefined},
+      sessionManager:{getSessionId:()=>sessionId,getBranch:()=>entries,getHeader:()=>({id:sessionId,cwd})},
+      setInterval:fn=>{timers.add(fn);return fn},clearTimer:fn=>timers.delete(fn)}
+    extension({zod,on:(event,fn)=>{const prev=hooks[event];hooks[event]=prev?(...args)=>{prev(...args);return fn(...args)}:fn},
+      registerTool:t=>hooks[t.name]=t,registerCommand:(key,c)=>hooks[key]=c,
+      appendEntry:(customType,data)=>entries.push({type:'custom',customType,data}),
+      sendMessage:(message,options)=>wakes.push({message,options})})
+    hooks.session_start?.({},ctx)
+    return ctx
+  }
+  let ctx=open()
+  console.log(JSON.stringify({pid:process.pid,instance:process.env.OMP_REVIEW_DISPATCH_INSTANCE}))
+  for await (const line of createInterface({input:process.stdin})) {
+    try {
+      const req=JSON.parse(line)
+      let value
+      if(req.op==='call') value=(await hooks.review_loop.execute('test',{action:req.action},undefined,undefined,ctx)).details
+      else if(req.op==='command') value=await hooks['review-loop'].handler(req.args,ctx)
+      else if(req.op==='ui') {ui=req.enabled;ctx.hasUI=ui;confirmation=req.confirm;value=confirmations}
+      else if(req.op==='tick') {for(const fn of [...timers])fn();value=wakes}
+      else if(req.op==='check') value=hooks.tool_call({toolName:'edit'},ctx)
+      else if(req.op==='hot') {hooks.session_shutdown();ctx=open();value=process.env.OMP_REVIEW_DISPATCH_INSTANCE}
+      else if(req.op==='switchBack') {
+        hooks.session_switch({}, {...ctx,sessionManager:{...ctx.sessionManager,getSessionId:()=>sessionId+'-away'}})
+        hooks.session_switch({},ctx)
+      }
+      else if(req.op==='inbox') {
+        const result=Bun.spawnSync([process.execPath,'--no-install',plugin+'/inbox.ts'],{env:{...process.env}})
+        assert.equal(result.exitCode,0,new TextDecoder().decode(result.stderr))
+        value=JSON.parse(new TextDecoder().decode(result.stdout))
+      } else if(req.op==='close') {hooks.session_shutdown();console.log(JSON.stringify({value:true}));break}
+      console.log(JSON.stringify({value:value??null}))
+    } catch(error) {console.log(JSON.stringify({error:String(error)}))}
+  }
+} else {
+  const decoder=new TextDecoder()
+  async function instance(repo,session,dispatcher,budget) {
+    const env={...process.env,TEST_ROLE:'instance',TEST_CWD:repo.cwd,TEST_SESSION:session}
+    delete env.OMP_REVIEW_BUDGET
+    if(budget) env.OMP_REVIEW_BUDGET=budget
+    delete env.OMP_REVIEW_COORDINATOR
+    delete env.OMP_REVIEW_COORDINATOR_SESSION
+    delete env.OMP_REVIEW_COORDINATOR_INSTANCE
+    if(dispatcher) {
+      env.OMP_REVIEW_COORDINATOR=String(dispatcher.pid)
+      env.OMP_REVIEW_COORDINATOR_SESSION=dispatcher.session
+      env.OMP_REVIEW_COORDINATOR_INSTANCE=dispatcher.instance
+    }
+    const proc=Bun.spawn([process.execPath,'--no-install','-e',readFileSync(runner,'utf8')],{env,stdin:'pipe',stdout:'pipe',stderr:'pipe'})
+    const reader=proc.stdout.getReader()
+    let buffer=''
+    const read=async()=>{
+      while(!buffer.includes('\\n')) {
+        const part=await reader.read()
+        if(part.done) throw Error('Process exited: '+await new Response(proc.stderr).text())
+        buffer+=decoder.decode(part.value,{stream:true})
+      }
+      const end=buffer.indexOf('\\n'), line=buffer.slice(0,end)
+      buffer=buffer.slice(end+1)
+      return JSON.parse(line)
+    }
+    const ready=await read()
+    async function request(req) {
+      proc.stdin.write(JSON.stringify(req)+'\\n')
+      const answer=await read()
+      if(answer.error) throw Error(answer.error)
+      return answer.value
+    }
+    return {...ready,session,request,call:action=>request({op:'call',action}),
+      ui:(enabled,confirm)=>request({op:'ui',enabled,confirm}),
+      command:args=>request({op:'command',args}),tick:()=>request({op:'tick'}),
+      close:async()=>{await request({op:'close'});await proc.stdin.end();assert.equal(await proc.exited,0,await new Response(proc.stderr).text())}}
+  }
+  const finding={invariant:'Keep drafts',surface:'editor',mechanism:'remount'}
+  const decision={invariant:'Keep drafts',assumption:'The panel survives refresh',choice:'redesign',plan:'Store drafts in the session',
+    designReview:{likelihood:'unknown',basis:'No frequency data',failedApproach:'The panel owns the draft'},
+    brief:{goal:'Keep drafts',risk:'Draft loss',severity:'medium',recommendation:'Keep the draft',tradeoff:'Keep state',likelihood:'unknown',basis:'No frequency data',cause:'confirmed',evidence:'Refresh removes the draft',level:'Draft lifetime',check:'Refresh the editor'},
+    impact:{kind:'technical',criterion:'Draft survives',before:'Lost',after:'Retained',why:'Keep the session owner'}}
+  async function queue(worker,repo,pr,budget,stream) {
+    const start={kind:'begin',pr,tier:'S',stream,sha:repo.sha,budget}
+    const first=await worker.call(start)
+    assert.equal(first.budget,budget??'bounded')
+    await worker.call({kind:'verdict',review:first.review,sha:repo.sha,verdict:'block',findings:[finding]})
+    await worker.call({kind:'decision',review:first.review,decision})
+    const second=await worker.call({...start,sha:repo.next})
+    await worker.call({kind:'verdict',review:second.review,sha:repo.next,verdict:'block',findings:[finding]})
+    const pending=await worker.call({kind:'decision',review:second.review,decision:{...decision,plan:'Keep the draft in the owning session entry'}})
+    assert.equal(pending.phase,'operator')
+    return {kind:'coordinate',tree:repo.cwd,sha:repo.next,review:second.review,decisionId:pending.decisionId}
+  }
+  const coord=await instance(repos[2],'orchestrator')
+  const old=await instance(repos[0],'before-grant',coord)
+  const oldKey=await queue(old,repos[0],80,'strict','before-grant')
+  const original=await instance(repos[2],'unindexed')
+  const baseline=await original.call({kind:'begin',pr:89,tier:'S',stream:'direct-grant',sha:repos[2].sha})
+  await original.call({kind:'verdict',review:baseline.review,sha:repos[2].sha,verdict:'approve',findings:[]})
+  await original.call({kind:'delegate',pr:89})
+  await original.close()
+  // Recreate the on-disk state after an interrupted registry initialization. Only the
+  // previously committed clone binding survives; there is no registry owner index.
+  truncateSync(process.env.OMP_REVIEW_LOOP_DIR+'/orchestrators.sqlite')
+  // A concurrent first begin in another clone has only published its file. Recovery and
+  // the live watcher must ignore it now and pick up the first decision once it is ready.
+  prepareJournal(journalPath(repos[1].cwd+'/.git'))
+  assert.ok((await coord.request({op:'inbox'})).some(x=>x.pr===80 && x.tree===oldKey.tree))
+  const unindexed=await instance(repos[2],'unindexed')
+  const partial=await unindexed.call({kind:'delegated'})
+  assert.deepEqual(partial.reactivation.prs,[{tree:repos[2].cwd,pr:89}])
+  assert.equal((await unindexed.call({kind:'resume-delegations'})).state,'resumed')
+  await unindexed.close()
+  assert.equal((await coord.ui(true,false)),0)
+  assert.equal((await coord.call({kind:'delegate-blocks'})).state,'cancelled')
+  await coord.ui(false,true)
+  await assert.rejects(coord.call({kind:'delegate-blocks'}))
+  await coord.ui(true,true)
+  assert.equal((await coord.call({kind:'delegate-blocks'})).state,'delegated')
+  let listing=await coord.call({kind:'delegated'})
+  assert.ok(listing.delegated.some(x=>x.decisionId===oldKey.decisionId && x.tree===oldKey.tree))
+  assert.equal((await coord.request({op:'hot'})),coord.instance)
+  listing=await coord.call({kind:'delegated'})
+  assert.ok(listing.delegated.some(x=>x.tree===oldKey.tree && x.decisionId===oldKey.decisionId))
+
+  await coord.tick()
+  const future=await instance(repos[1],'future-worker',coord)
+  const futureKey=await queue(future,repos[1],80,'bounded','future')
+  const stranger=await instance(repos[2],'stranger')
+  await stranger.call({kind:'delegate',pr:89})
+  await stranger.call({kind:'revoke',pr:89})
+  const automatic=await instance(repos[2],'automatic-worker',stranger,'bounded')
+  const automaticKey=await queue(automatic,repos[2],83,undefined,'automatic-analysis')
+  await stranger.request({op:'switchBack'})
+  const single=(await stranger.call({kind:'delegated'})).delegated.find(x=>x.tree===automaticKey.tree && x.decisionId===automaticKey.decisionId)
+  assert.equal(single.arbitrationCount,1)
+  assert.equal(single.arbitrationChain,false)
+  await assert.rejects(stranger.call({...automaticKey,action:'analyze'}))
+  await assert.rejects(stranger.call({...automaticKey,action:'analyze',feedback:' '}))
+  const analysis='Trace the draft ownership through both current callers.'
+  await stranger.call({...automaticKey,action:'analyze',feedback:analysis})
+  await automatic.tick()
+  assert.equal((await automatic.tick()).length,1)
+  const analyzed=await automatic.call({kind:'status'})
+  assert.equal(analyzed.phase,'diagnosis')
+  assert.equal(analyzed.coordinatorAction,'analyze')
+  assert.equal(analyzed.coordinatorFeedback,analysis)
+  assert.equal((await automatic.request({op:'check'})).block,true)
+  await assert.rejects(stranger.call({...automaticKey,action:'confirm'}))
+  await assert.rejects(automatic.call({kind:'decision',review:automaticKey.review,decision:{...decision,
+    plan:'Keep the draft with the common session owner'}}))
+  const examined={...decision,plan:'Keep the draft with the common session owner',
+    designReview:{...decision.designReview,codeSmell:'Two panels duplicate ownership',callers:'Both editor and preview use the session owner'}}
+  const reproposed=await automatic.call({kind:'decision',review:automaticKey.review,decision:examined})
+  assert.equal(reproposed.phase,'operator')
+  assert.notEqual(reproposed.decisionId,automaticKey.decisionId)
+  const freshKey={...automaticKey,decisionId:reproposed.decisionId}
+  assert.ok((await stranger.call({kind:'delegated'})).delegated.some(x=>x.tree===freshKey.tree && x.decisionId===freshKey.decisionId))
+  await stranger.call({...freshKey,action:'confirm'})
+  assert.equal((await automatic.call({kind:'status'})).phase,'correction')
+  await assert.rejects(automatic.call({kind:'begin',pr:83,tier:'S',stream:'automatic-analysis',sha:repos[2].third,budget:'strict'}))
+  const frozen=await automatic.call({kind:'begin',pr:83,tier:'S',stream:'automatic-analysis',sha:repos[2].third})
+  assert.equal(frozen.budget,'bounded')
+  await automatic.call({kind:'verdict',review:frozen.review,sha:repos[2].third,verdict:'block',findings:[finding]})
+  const exhausted=await automatic.call({kind:'decision',review:frozen.review,decision:{...decision,
+    plan:'Bind both draft callers to one editor model'}})
+  assert.equal(exhausted.authority,'operator')
+  const alerts=await stranger.call({kind:'delegated'})
+  assert.equal(alerts.arbitrationAlerts.find(x=>x.pr===83).arbitrationCount,2)
+  assert.deepEqual(alerts.arbitrationAlerts.find(x=>x.pr===83).previousArbitration,
+    {review:freshKey.review,decisionId:freshKey.decisionId,plan:examined.plan})
+  assert.ok(!alerts.delegated.some(x=>x.pr===83))
+  await assert.rejects(stranger.call({...freshKey,sha:repos[2].third,review:frozen.review,decisionId:exhausted.decisionId}))
+  await automatic.command('stop '+frozen.review)
+  const strictKey=await queue(automatic,repos[2],84,'strict','explicit-strict')
+  assert.equal((await automatic.call({kind:'status'})).budget,'strict')
+  assert.ok(!(await stranger.call({kind:'delegated'})).delegated.some(x=>x.pr===84))
+  await assert.rejects(stranger.call({...strictKey,feedback:'Strict budget'}))
+  await automatic.command('stop '+strictKey.review)
+  await automatic.close()
+  const noLaunch=await instance(repos[2],'no-launch',undefined,'bounded')
+  await assert.rejects(noLaunch.call({kind:'begin',pr:85,tier:'S',stream:'no-launch',sha:repos[2].sha}),/dispatcher identity/)
+  await noLaunch.close()
+  const outsider=await instance(repos[2],'foreign-worker',stranger)
+  const outsiderKey=await queue(outsider,repos[2],81,'strict','unrelated')
+  listing=await coord.call({kind:'delegated'})
+  assert.ok(listing.delegated.some(x=>x.tree===futureKey.tree && x.decisionId===futureKey.decisionId))
+  assert.ok(!listing.delegated.some(x=>x.tree===outsiderKey.tree))
+  assert.ok(listing.delegated.every(x=>x.delegationScope==='blocks' && Number.isInteger(x.delegationId)))
+  await coord.tick()
+  const signals=await coord.tick()
+  assert.equal(signals.filter(x=>x.message.content.includes(futureKey.tree) && x.message.content.includes('décision '+futureKey.decisionId+' :')).length,1)
+  await assert.rejects(coord.call({...futureKey,feedback:' '}))
+  assert.equal((await coord.call({kind:'revoke',pr:80,tree:repos[0].cwd})).state,'revoked')
+  await assert.rejects(coord.call({...oldKey,feedback:'Excluded'}))
+  assert.ok((await coord.call({kind:'delegated'})).delegated.some(x=>x.tree===futureKey.tree))
+  assert.equal((await coord.call({kind:'delegate',pr:81,tree:repos[2].cwd})).state,'delegated')
+  listing=await coord.call({kind:'delegated'})
+  assert.ok(listing.delegated.some(x=>x.tree===outsiderKey.tree && x.delegationScope==='pr'))
+  await coord.close()
+
+  const restored=await instance(repos[2],'orchestrator')
+  assert.notEqual(restored.instance,coord.instance)
+  const stale=await restored.call({kind:'delegated'})
+  assert.deepEqual(stale.delegated,[])
+  assert.equal(stale.reactivation.blocks,true)
+  assert.ok(stale.reactivation.prs.some(x=>x.pr===81 && x.tree===repos[2].cwd))
+  assert.ok(!stale.reactivation.prs.some(x=>x.pr===80))
+  assert.ok(stale.unavailable.some(x=>x.tree===futureKey.tree && x.reactivationRequired===true && x.delegationScope==='blocks'))
+  assert.ok(stale.unavailable.some(x=>x.tree===outsiderKey.tree && x.reactivationRequired===true && x.delegationScope==='pr'))
+  const status=await future.call({kind:'status'})
+  assert.equal(status.authority,'operator')
+  assert.equal(status.reactivationRequired,true)
+  assert.equal(status.delegationScope,'blocks')
+  assert.ok(Number.isInteger(status.delegationId))
+  const inbox=await restored.request({op:'inbox'})
+  assert.ok(inbox.some(x=>x.tree===futureKey.tree && x.reactivationRequired===true))
+  await assert.rejects(restored.call({...futureKey,feedback:'Before resume'}))
+  const other=await instance(repos[2],'another-session')
+  const notMine=await other.call({kind:'delegated'})
+  assert.equal(notMine.reactivation.blocks,false)
+  assert.deepEqual(notMine.reactivation.prs,[])
+  await restored.ui(true,false)
+  assert.equal((await restored.call({kind:'resume-delegations'})).state,'cancelled')
+  await restored.ui(false,true)
+  await assert.rejects(restored.call({kind:'resume-delegations'}))
+  const before=await restored.ui(true,true)
+  assert.equal((await restored.call({kind:'resume-delegations'})).state,'resumed')
+  assert.equal(await restored.ui(true,true),before+1)
+  listing=await restored.call({kind:'delegated'})
+  assert.ok(listing.delegated.some(x=>x.tree===futureKey.tree && x.delegationScope==='blocks'))
+  assert.ok(listing.delegated.some(x=>x.tree===outsiderKey.tree && x.delegationScope==='pr'))
+  assert.ok(!listing.delegated.some(x=>x.tree===oldKey.tree))
+  await assert.rejects(restored.call({...oldKey,feedback:'Still excluded'}))
+  await restored.call({...futureKey,action:'confirm',feedback:'Keep the correction within the mandate'})
+  await assert.rejects(restored.call({...futureKey,action:'confirm',feedback:'No double answer'}))
+  await future.tick()
+  await future.tick()
+  assert.equal((await future.call({kind:'status'})).phase,'correction')
+  assert.equal((await restored.call({kind:'revoke-blocks'})).state,'revoked')
+  listing=await restored.call({kind:'delegated'})
+  assert.ok(listing.delegated.some(x=>x.tree===outsiderKey.tree && x.delegationScope==='pr'))
+  await restored.tick()
+  await restored.call({...outsiderKey,action:'revise',feedback:'Reconsider the plan'})
+  const revised=await outsider.call({kind:'decision',review:outsiderKey.review,decision:{...decision,
+    plan:'Retain the draft with the common session owner'}})
+  const revisedKey={...outsiderKey,decisionId:revised.decisionId}
+  const chain=(await restored.call({kind:'delegated'})).delegated.find(x=>x.tree===revisedKey.tree && x.decisionId===revisedKey.decisionId)
+  assert.equal(chain.arbitrationCount,2)
+  assert.equal(chain.arbitrationChain,true)
+  const chainNotices=await restored.tick()
+  assert.ok(chainNotices.some(x=>x.message.content.includes('Arbitrages en chaîne')))
+  await restored.call({...revisedKey,action:'confirm',feedback:'The common owner stays in scope'})
+  const risk=await outsider.call({kind:'decision',review:outsiderKey.review,decision:{...decision,
+    plan:'Add a safeguard for a hypothetical caller',
+    impact:{...decision.impact,kind:'risk',after:'Accept a hypothetical failure',why:'A future caller may behave differently'}}})
+  assert.equal(risk.authority,'operator')
+  const riskKey={...outsiderKey,decisionId:risk.decisionId}
+  await assert.rejects(restored.call({...riskKey,action:'confirm',feedback:'Accept risk'}))
+  await assert.rejects(restored.call({...riskKey,action:'stop',feedback:'Stop on speculative risk'}))
+  await restored.call({...riskKey,action:'revise',feedback:'No current caller reaches this risk'})
+  const afterRevoke=await instance(repos[1],'after-revoke',restored)
+  const revokedKey=await queue(afterRevoke,repos[1],82,'strict','after-revoke')
+  assert.ok(!(await restored.call({kind:'delegated'})).delegated.some(x=>x.tree===revokedKey.tree && x.pr===82))
+  await assert.rejects(restored.call({...revokedKey,feedback:'Grant was revoked'}))
+  await restored.command('delegate blocks')
+  await restored.command('revoke blocks')
+  await restored.command('delegate blocks')
+  await restored.close()
+  const commandResume=await instance(repos[2],'orchestrator')
+  await commandResume.ui(true,true)
+  await commandResume.command('resume')
+  assert.ok((await commandResume.call({kind:'delegated'})).delegated.some(x=>x.pr===82))
+  for(const p of [old,future,outsider,stranger,other,afterRevoke,commandResume]) await p.close()
+}
+`,
+    )
+    const result = spawnSync('bun', ['--no-install', '-e', readFileSync(runner, 'utf8')], {
+      encoding: 'utf8',
+      env: { ...process.env, OMP_REVIEW_LOOP_DIR: join(dir, 'state') },
+      timeout: 50000,
+    })
+    expect(result.status, result.error?.message ?? result.stderr).toBe(0)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

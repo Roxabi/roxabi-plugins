@@ -13,6 +13,10 @@ export type Proposal = {
   at?: number
   authority?: 'operator' | 'coordinator'
   delegationId?: number
+  reactivationRequired?: boolean
+  arbitrationCount?: number
+  arbitrationChain?: boolean
+  previousArbitration?: { review: number; decisionId: number; plan: string }
   stream?: string
   budget?: 'strict' | 'bounded'
   findings?: Finding[]
@@ -48,7 +52,11 @@ const grades = { low: 'faible', medium: 'moyenne', high: 'élevée', unknown: 'i
 const causes = { confirmed: 'établie', suspected: 'suspectée', unknown: 'inconnue' }
 const choices = { redesign: 'Refonte', remove: 'Retrait', split: 'Découpage' }
 
-function reason({ decision, authority, delegationId, blocks, limit, budget }: Proposal) {
+function reason({ decision, authority, delegationId, reactivationRequired, blocks, limit, budget }: Proposal) {
+  if (reactivationRequired)
+    return changesMandate(decision)
+      ? 'À vous de décider · Risque supplémentaire · Délégation de révision à réactiver'
+      : 'Délégation à réactiver · Vous pouvez toujours décider'
   if (changesMandate(decision))
     return `À vous de décider · ${'impact' in decision ? impacts[decision.impact.kind] : 'Changement de mandat'}`
   if (authority === 'coordinator')
@@ -80,6 +88,14 @@ function dossier(p: Proposal, now: number) {
     if (value) rows.push([`${label} :`, value])
   }
   add('Répertoire', p.tree)
+  if (p.arbitrationChain) {
+    rows.push({ heading: `Arbitrages en chaîne · ${p.arbitrationCount} demandes techniques sur cette PR` })
+    if (p.previousArbitration)
+      add(`Plan précédent (décision ${p.previousArbitration.decisionId})`, p.previousArbitration.plan)
+    rows.push(
+      'Vérifier la cause commune et le niveau de correction. La répétition seule ne prouve pas un défaut de conception.',
+    )
+  }
   rows.push({ heading: 'Décision' })
   if ('brief' in d) {
     add('Objectif', d.brief.goal)
@@ -106,6 +122,8 @@ function dossier(p: Proposal, now: number) {
     add('Cause', `${causes[b.cause]} · ${b.evidence}`)
     if (d.designReview) {
       add('Limite de l’approche précédente', d.designReview.failedApproach)
+      add('Chemins appelants', d.designReview.callers)
+      add('Indices de mauvaise conception', d.designReview.codeSmell)
       add('Probabilité d’un défaut de conception', `${grades[d.designReview.likelihood]} · ${d.designReview.basis}`)
     }
     add('Niveau de correction', b.level)

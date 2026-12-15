@@ -324,13 +324,14 @@ it('holds owner and child edits until the pinned review is decided, including af
       restored.close()
 
       const coordinatorScript=
-        "import {coordinate,delegated,dispatcherInstance} from "+JSON.stringify(${JSON.stringify(join(plugin, 'inbox.ts'))})+
+        "import {coordinate,delegated} from "+JSON.stringify(${JSON.stringify(join(plugin, 'inbox.ts'))})+
+        ";import {dispatcherInstance} from "+JSON.stringify(${JSON.stringify(join(plugin, 'orchestrators.ts'))})+
         ";import assert from 'node:assert/strict';console.log(dispatcherInstance);for await(const line of console) {"+
         "const [prior,key]=JSON.parse(line);assert.throws(()=>coordinate(prior,'supervisor-a'),/No matching/);"+
-        "assert.deepEqual(delegated('different-session'),[]);const mine=delegated('supervisor-a');"+
+        "assert.deepEqual(delegated('different-session').delegated,[]);const mine=delegated('supervisor-a').delegated;"+
         "assert.deepEqual(mine.map(x=>x.decisionId),[key.decisionId]);assert.ok(!('coordinatorSession' in mine[0])&&!('path' in mine[0]));"+
         "assert.throws(()=>coordinate(key,'different-session'),/No matching/);coordinate(key,'supervisor-a');"+
-        "assert.deepEqual(delegated('supervisor-a'),[]);break}"
+        "assert.deepEqual(delegated('supervisor-a').delegated,[]);break}"
       const coordinator=Bun.spawn([process.execPath,'--no-install','-e',coordinatorScript],{stdin:'pipe',stdout:'pipe',stderr:'pipe'})
       // Both workers have the same PID and session. Only the second was actually
       // launched by this instance, so the first still needs the operator.

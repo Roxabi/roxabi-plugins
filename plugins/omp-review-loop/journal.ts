@@ -14,7 +14,7 @@ export class StaleJournal extends Error {
 
 type Row = { id: number; at: number; tree: string; payload: string }
 
-function journalDirectory() {
+export function journalDirectory() {
   return process.env.OMP_REVIEW_LOOP_DIR || join(homedir(), '.local', 'state', 'omp-review-loop')
 }
 
@@ -30,15 +30,38 @@ function decode({ id, at, tree, payload }: Row): Entry {
 }
 
 // Inbox readers must not bootstrap a checkout, migrate a store or keep a lock during a dialog.
-export function* snapshots() {
+export function* journalPaths() {
   const root = journalDirectory()
   if (!existsSync(root)) return
   for (const file of readdirSync(root, { withFileTypes: true })) {
-    if (!file.isFile() || !/^[a-f0-9]{64}\.sqlite$/.test(file.name)) continue
-    const path = join(root, file.name)
-    const db = new Database(path, { readonly: true })
+    if (file.isFile() && /^[a-f0-9]{64}\.sqlite$/.test(file.name)) yield join(root, file.name)
+  }
+}
+
+// prepareJournal makes a private file visible before the writer commits its schema.
+// Readers skip that window without creating tables or masking database errors.
+export function openReader(path: string, table: 'entries' | 'events') {
+  const db = new Database(path, { readonly: true })
+  let ready = false
+  try {
+    db.run('PRAGMA busy_timeout = 5000')
+    ready = !!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)
+    return ready ? db : undefined
+  } finally {
+    if (!ready) db.close()
+  }
+}
+
+export function* snapshots(delegatedOwner?: string) {
+  for (const path of journalPaths()) {
+    const db = openReader(path, 'entries')
+    if (!db) continue
     let entries: Entry[]
     try {
+      // Avoid replaying unrelated clones at session startup. A hash hit is only a prefilter:
+      // the latest per-PR binding, not this historical match, determines recovery.
+      if (delegatedOwner && !db.query('SELECT 1 FROM entries WHERE instr(payload, ?) LIMIT 1').get(delegatedOwner))
+        continue
       entries = db.query<Row, []>(selectEntries).all().map(decode)
     } finally {
       db.close()
@@ -49,8 +72,14 @@ export function* snapshots() {
 
 // Only an explicitly delegated session watches a journal. Check its append
 // cursor before replaying, without acquiring a write handle or running Git.
+export type JournalObserver = {
+  changes: () => Entry[] | undefined
+  close: () => void
+}
+
 export function observeJournal(path: string) {
-  const db = new Database(path, { readonly: true })
+  const db = openReader(path, 'entries')
+  if (!db) return
   const last = db.query<{ id: number | null }, []>('SELECT MAX(id) AS id FROM entries')
   const rows = db.query<Row, []>(selectEntries)
   let cursor = 0
@@ -122,13 +151,17 @@ function connect(path: string): Journal {
   }
 }
 
+export function prepareJournal(path: string) {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+  const fd = openSync(path, 'a', 0o600)
+  closeSync(fd)
+  chmodSync(path, 0o600)
+}
+
 export function openJournal(repo: string, directory?: string): Journal {
   try {
     const path = journalPath(repo, directory)
-    mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-    const fd = openSync(path, 'a', 0o600)
-    closeSync(fd)
-    chmodSync(path, 0o600)
+    prepareJournal(path)
     return connect(path)
   } catch {
     throw new Error('Unable to open journal')

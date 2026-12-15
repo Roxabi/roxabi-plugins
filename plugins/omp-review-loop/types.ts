@@ -4,6 +4,10 @@ export type Prior = { review: number; pr: number; sha: string; findings: Finding
 export type Match = { current: number; review: number; previous: number; axis: Axis; reason: string }
 export type Compare = (current: Finding[], history: Prior[]) => Promise<Match[]>
 
+export type Dispatcher = { pid: number; session: string; owner?: string }
+export type BlockGrant = { id: number; target?: Dispatcher }
+export type ResolveBlocks = (launch: Dispatcher) => BlockGrant | undefined
+
 export type Candidate = {
   stream: string
   pr: number
@@ -13,6 +17,7 @@ export type Candidate = {
   budget?: 'strict' | 'bounded'
   coordinator?: number
   coordinatorSession?: string
+  launch?: Dispatcher
   integrationParent?: string
 }
 export const decisionLimits = {
@@ -33,6 +38,8 @@ export type Decision = {
     likelihood: 'low' | 'medium' | 'high' | 'unknown'
     basis: string
     failedApproach: string
+    codeSmell?: string
+    callers?: string
   }
   brief: {
     goal: string
@@ -83,7 +90,8 @@ export type ReviewEvent =
       review: number
       pr: number
       expectedDelegationId?: number
-      target?: { pid: number; session: string }
+      target?: Dispatcher
+      blockGrant?: BlockGrant
     }
   | {
       kind: 'coordinator'
@@ -92,7 +100,8 @@ export type ReviewEvent =
       coordinator: number
       delegationId?: number
       session?: string
-      action?: 'confirm' | 'revise' | 'stop'
+      blockGrant?: BlockGrant
+      action?: 'confirm' | 'revise' | 'stop' | 'analyze'
       feedback?: string
     }
   | { kind: 'guard'; review: number; tool: string }

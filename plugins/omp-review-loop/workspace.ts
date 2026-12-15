@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { realpathSync } from 'node:fs'
 import { existingJournal, journalPath, openJournal } from './journal.ts'
 import { ReviewLoop } from './loop.ts'
+import { type Registry, registry } from './orchestrators.ts'
 import type { Journal } from './types.ts'
 
 function locate(cwd: string) {
@@ -19,14 +20,14 @@ function locate(cwd: string) {
   return { repo: realpathSync(common), tree: realpathSync(root) }
 }
 
-export function inReviewedTree<T>(tree: string, path: string, run: (loop: ReviewLoop) => T): T {
+export function inReviewedTree<T>(tree: string, path: string, run: (loop: ReviewLoop) => T, view?: Registry): T {
   const location = locate(tree)
   if (!location || location.tree !== tree || journalPath(location.repo) !== path)
     throw new Error('Review checkout no longer matches the original journal')
   const journal = existingJournal(location.repo)
   if (!journal) throw new Error('Missing review journal')
   try {
-    return run(new ReviewLoop(journal, tree))
+    return run(new ReviewLoop(journal, tree, view?.resolve, view?.reachable))
   } finally {
     journal.close()
   }
@@ -65,7 +66,13 @@ export function reviewWorkspace() {
       }
       if (!loop) {
         journal = create ? openJournal(location.repo) : existingJournal(location.repo)
-        if (journal) loop = new ReviewLoop(journal, location.tree)
+        if (journal)
+          loop = new ReviewLoop(
+            journal,
+            location.tree,
+            (launch) => registry().resolve(launch),
+            (target) => registry().reachable(target),
+          )
       }
       return loop
     },

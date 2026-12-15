@@ -88,6 +88,31 @@ function terminal(...choices: (Selection | (() => Selection))[]) {
 }
 
 describe('terminal review decisions', () => {
+  it('distinguishes an interrupted delegation from a live one and presents the evidence behind repeated holds', async () => {
+    const { ctx, pages } = terminal({ key: 'pending' })
+    const designReview = {
+      likelihood: 'medium' as const,
+      basis: 'Deux écrans remplacent le même brouillon.',
+      failedApproach: 'La vue ne vit pas assez longtemps.',
+      callers: 'Création et modification passent par le panneau.',
+      codeSmell: 'Deux propriétaires du même état.',
+    }
+    await askOperator(ctx, {
+      ...proposal,
+      reactivationRequired: true,
+      arbitrationChain: true,
+      arbitrationCount: 2,
+      previousArbitration: { review: 4, decisionId: 5, plan: 'Restaurer à la fermeture du panneau' },
+      decision: { ...decision, designReview },
+    })
+    expect(pages[0].text).toContain('Délégation à réactiver')
+    expect(pages[0].text).not.toContain('Orchestrateur d’origine habilité')
+    expect(pages[0].text).toContain('Arbitrages en chaîne · 2')
+    expect(pages[0].text).toContain('Restaurer à la fermeture du panneau')
+    expect(pages[0].text).toContain(designReview.callers)
+    expect(pages[0].text).toContain(designReview.codeSmell)
+  })
+
   it('shows the complete dossier and its explicit choices in one scrollable view', async () => {
     const { ctx, pages } = terminal({ key: 'confirm' })
     expect(await askOperator(ctx, proposal)).toEqual({ action: 'confirm' })
