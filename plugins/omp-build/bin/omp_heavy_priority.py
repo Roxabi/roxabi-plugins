@@ -76,8 +76,24 @@ def control_file(path):
     return text
 
 
+def valid_head(path):
+    # Git's validate_headref recognizes a symbolic ref (including the old
+    # symlink form) or a detached object ID, not merely a file named HEAD.
+    try:
+        mode = path.lstat().st_mode
+        if stat.S_ISLNK(mode):
+            return os.readlink(path).startswith('refs/')
+        if not stat.S_ISREG(mode):
+            return False
+        with path.open('rb', buffering=0) as source:
+            prefix = source.read(255)
+        return re.match(rb'(?:ref:\s*refs/|[0-9a-fA-F]{40})', prefix) is not None
+    except OSError:
+        return False
+
+
 def common_identity(gitdir):
-    if not (gitdir / 'HEAD').is_file():
+    if not valid_head(gitdir / 'HEAD'):
         return None
     try:
         relative = control_file(gitdir / 'commondir')
@@ -85,8 +101,7 @@ def common_identity(gitdir):
         common = gitdir
     else:
         common = gitdir / relative
-    if not ((common / 'HEAD').is_file() and (common / 'objects').is_dir()
-            and (common / 'refs').is_dir()):
+    if not ((common / 'objects').is_dir() and (common / 'refs').is_dir()):
         return None
     info = common.stat()
     if not stat.S_ISDIR(info.st_mode):

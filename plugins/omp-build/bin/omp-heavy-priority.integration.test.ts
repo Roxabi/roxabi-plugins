@@ -363,6 +363,49 @@ it.skipIf(process.platform !== 'linux')(
 )
 
 it.skipIf(process.platform !== 'linux')(
+  'revokes from a lookalike but preserves a real nested bare repository',
+  async () => {
+    const f = fixture()
+    try {
+      const repo = join(f.root, 'repo')
+      const fixtureDir = join(repo, 'fixture')
+      const bare = join(repo, 'bare')
+      git(f.root, 'init', repo)
+      git(repo, 'init', '--bare', bare)
+      mkdirSync(join(fixtureDir, 'objects'), { recursive: true })
+      mkdirSync(join(fixtureDir, 'refs'))
+      writeFileSync(join(fixtureDir, 'HEAD'), 'not a ref\n')
+      const common = (dir: string) => git(dir, 'rev-parse', '--path-format=absolute', '--git-common-dir')
+      expect(common(fixtureDir)).toBe(common(repo))
+      expect(common(bare)).not.toBe(common(repo))
+      const active = await f.holder()
+      const first = await f.queue('first', repo)
+      await f.priority('repo', repo, '60')
+      const nested = await f.queue('nested', fixtureDir)
+      const separate = await f.queue('bare', bare)
+      await f.check([
+        [first, 'repo'],
+        [nested, 'repo'],
+        [separate, 'normal'],
+      ])
+      await f.priority('repo', bare, '60')
+      await f.priority('repo', fixtureDir, 'off')
+      const later = await f.queue('later', fixtureDir)
+      await f.check([
+        [separate, 'repo'],
+        [first, 'normal'],
+        [nested, 'normal'],
+        [later, 'normal'],
+      ])
+      await f.drain(active, [first, nested, separate, later], ['bare', 'first', 'nested', 'later'])
+    } finally {
+      await settle(f.children, f.root)
+    }
+  },
+  30_000,
+)
+
+it.skipIf(process.platform !== 'linux')(
   'retains a clone grant without local config but not across a filesystem boundary',
   async () => {
     const f = fixture()
