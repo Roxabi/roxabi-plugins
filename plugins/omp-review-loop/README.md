@@ -42,6 +42,8 @@ The same live instance keeps its grants. After a restart, Tern offers one groupe
 
 The orchestrator can authorize a correction, request a different plan or stop without approval. It must include guidance for the owner, available as `coordinatorFeedback` in `status`. The operator can still decide directly. The first valid answer closes the proposal.
 
+Only one delegated technical confirmation beyond the tier limit is allowed per stream cycle, across linked split and replacement PRs. Later technical holds return to the operator; an explicit delegate may only `revise` or `stop`. Human confirmation does not reset the cap; approval or stop does. Status and pending proposals expose `delegatedConfirms`, `delegatedConfirmLimit` and `delegatedCapReached`.
+
 The `delegated` tool result selects only actionable proposals. Its `reactivation` field identifies recoverable stale block and PR grants; `unavailable` lists pending stale decisions that cannot currently be acted on. Stale delegation-bearing pending entries and status report their `delegationScope`, numeric `delegationId` and `reactivationRequired: true`; status retains operator authority until reactivation.
 
 For a new review, use a bounded launch when the explicit mandate and repository permit a second technical extension. In a Tern worker brief include this standalone line:
@@ -75,6 +77,8 @@ While held, the hook admits inspection, waiting and the owner's checkpoint. Only
 ## Matching and limits
 
 Use one stable workstream across worktrees of the same clone. Pass the predecessor PR as `from` when replacing or splitting. A new PR has a fresh tier budget but inherits the workstream’s evidence. Only refusals consume the PR budget: S one, M two, L three. Approval never resets it. A merge whose first parent was approved on this PR and whose findings do not recur is classified as an integration, not a recurrence. This does not reset the budget either.
+
+On recurrence or at the tier limit, avoid stacking client state machines on the same invariant: prefer simplifying away the race surface, splitting, or removing it. Data loss/corruption, security/ACL/isolation failures, crashes and broken normal flow block even at unmeasured frequency. Transient sub-second UI concurrency artifacts protected by an existing server/write guard belong in `Known limits` and a follow-up issue.
 
 **Step back before another fix.** On a recurrence or at the tier limit, the owner must explain why the current approach fails and assess how likely a design flaw is. The assessment distinguishes a local mistake from a structural problem, such as two modules owning the same state. It names evidence or a way to resolve uncertainty. This is separate from the likelihood of harm to users. The owner identifies where the invariant belongs, corrects there and verifies a regression case with the affected callers. The dossier shows the reasoning when arbitration is needed.
 

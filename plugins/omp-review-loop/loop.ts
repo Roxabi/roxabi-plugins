@@ -49,11 +49,13 @@ type Review = Candidate & {
   rejected?: { id: number; decision: StoredDecision }
   guarded: boolean
   blocks: number
+  delegatedConfirms: number
   attempt?: { review: number; plan: string }
   failedFindings?: number[]
 }
 
 const limit = { S: 1, M: 2, L: 3 }
+const DELEGATED_TECHNICAL_CONFIRMS_MAX = 1
 
 type Phase = 'reviewing' | 'approved' | 'comparing' | 'diagnosis' | 'operator' | 'stopped' | 'correction'
 function phase(r: Review): Phase {
@@ -134,6 +136,8 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       findings: [],
       guarded: false,
       blocks: 0,
+      delegatedConfirms:
+        [...reviews.values()].findLast((item) => item.stream === candidate.stream)?.delegatedConfirms ?? 0,
       attempt:
         source?.decision && source.sha !== candidate.sha && phase(source) === 'correction'
           ? { review: source.id, plan: normalized(source.decision.plan) }
@@ -143,6 +147,9 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
   }
   const r = reviews.get(event.review)
   if (!r || r.tree !== tree) throw new Error('Review journal contains an unbound transition')
+  const setStreamConfirms = (count: number) => {
+    for (const item of reviews.values()) if (item.stream === r.stream) item.delegatedConfirms = count
+  }
   switch (event.kind) {
     case 'verdict':
       r.verdict = event.verdict
@@ -150,7 +157,10 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       r.findings = event.findings
       if (r.verdict === 'block')
         r.blocks = [...reviews.values()].filter((x) => x.pr === r.pr && x.verdict === 'block').length
-      else r.binding.arbitrations = []
+      else {
+        r.binding.arbitrations = []
+        setStreamConfirms(0)
+      }
       break
     case 'compared':
       r.matches = event.matches
@@ -194,7 +204,10 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       r.operator = event.action
       r.operatorFeedback = event.feedback
       if (event.action === 'keep') rejectPlan(r)
-      if (event.action === 'stop') r.binding.arbitrations = []
+      if (event.action === 'stop') {
+        r.binding.arbitrations = []
+        setStreamConfirms(0)
+      }
       break
     case 'delegation': {
       const latest = [...reviews.values()].findLast((item) => item.pr === event.pr)
@@ -222,7 +235,7 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
         if (
           (event.blockGrant !== undefined && r.binding.delegation !== undefined) ||
           phase(r) !== 'operator' ||
-          !canCoordinate(r, event.action, grant) ||
+          !canCoordinate(r, event.action, grant, true) ||
           r.decisionId !== event.decisionId ||
           grant?.id !== event.delegationId ||
           grant.target?.pid !== event.coordinator ||
@@ -241,7 +254,7 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
         if (event.action === 'analyze') {
           if (
             phase(r) !== 'operator' ||
-            !canCoordinate(r, 'analyze') ||
+            !canCoordinate(r, 'analyze', undefined, true) ||
             r.decisionId !== event.decisionId ||
             r.coordinator !== event.coordinator ||
             r.coordinatorSession !== event.session ||
@@ -253,7 +266,12 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
           analyzePlan(r)
         } else r.coordinatorConfirmed = true
       }
-      if (event.action === 'stop') r.binding.arbitrations = []
+      if (event.action === 'stop') {
+        r.binding.arbitrations = []
+        setStreamConfirms(0)
+      } else if (event.action === 'confirm' || (event.delegationId === undefined && event.action === undefined)) {
+        setStreamConfirms(r.delegatedConfirms + 1)
+      }
       break
     }
     case 'guard':
@@ -459,7 +477,18 @@ function previousBlockers(r: Review, all: Review[]): Prior[] {
   return history.sort((a, b) => Number(b.pr === r.pr) - Number(a.pr === r.pr) || b.review - a.review)
 }
 
-function authority(r: Review, grant = r.binding.delegation): 'operator' | 'coordinator' {
+function delegatedCapReached(r: Review, grant = r.binding.delegation) {
+  return (
+    phase(r) === 'operator' &&
+    !!r.decision &&
+    !changesMandate(r.decision) &&
+    (!!grant?.target || (grant === undefined && r.budget === 'bounded' && r.coordinator !== undefined)) &&
+    r.delegatedConfirms >= DELEGATED_TECHNICAL_CONFIRMS_MAX
+  )
+}
+
+function authority(r: Review, grant = r.binding.delegation, replay = false): 'operator' | 'coordinator' {
+  if (!replay && delegatedCapReached(r, grant)) return 'operator'
   if (grant !== undefined) return grant.target && r.decision && !changesMandate(r.decision) ? 'coordinator' : 'operator'
   return r.budget === 'bounded' &&
     r.blocks === limit[r.tier] + 1 &&
@@ -488,10 +517,11 @@ function analysisRequired(r: Review, grant = r.binding.delegation) {
   )
 }
 
-function canCoordinate(r: Review, action: string | undefined, grant = r.binding.delegation) {
+function canCoordinate(r: Review, action: string | undefined, grant = r.binding.delegation, replay = false) {
   if (reviewRiskOnly(r, grant)) return action === 'revise'
+  if (!replay && delegatedCapReached(r, grant)) return !!grant?.target && (action === 'revise' || action === 'stop')
   return (
-    authority(r, grant) === 'coordinator' &&
+    authority(r, grant, replay) === 'coordinator' &&
     (action === 'confirm' || action === 'revise' || action === 'stop' || action === 'analyze')
   )
 }
@@ -509,6 +539,9 @@ export type PendingReview = {
   tier: Candidate['tier']
   blocks: number
   limit: number
+  delegatedConfirms: number
+  delegatedConfirmLimit: number
+  delegatedCapReached: boolean
   authority: 'operator' | 'coordinator'
   reviewRiskOnly: boolean
   decision: StoredDecision
@@ -548,6 +581,9 @@ export function pendingReviews(entries: Entry[], resolveBlocks?: ResolveBlocks):
             tier: r.tier,
             blocks: r.blocks,
             limit: limit[r.tier],
+            delegatedConfirms: r.delegatedConfirms,
+            delegatedConfirmLimit: DELEGATED_TECHNICAL_CONFIRMS_MAX,
+            delegatedCapReached: delegatedCapReached(r, grant),
             authority: authority(r, grant),
             reviewRiskOnly: reviewRiskOnly(r, grant),
             decision: r.decision,
@@ -688,7 +724,7 @@ export class ReviewLoop {
       !!grant?.target &&
       !!this.reachable &&
       !this.reachable(grant.target) &&
-      (authority(r, grant) === 'coordinator' || reviewRiskOnly(r, grant))
+      (authority(r, grant) === 'coordinator' || reviewRiskOnly(r, grant) || delegatedCapReached(r, grant))
     return {
       ...base,
       phase: phase(r),
@@ -721,6 +757,9 @@ export class ReviewLoop {
       decisionAt: r.decisionAt,
       blocks: r.blocks,
       limit: limit[r.tier],
+      delegatedConfirms: r.delegatedConfirms,
+      delegatedConfirmLimit: DELEGATED_TECHNICAL_CONFIRMS_MAX,
+      delegatedCapReached: delegatedCapReached(r, grant),
       verdict: r.verdict,
       findings: r.findings,
       matches: r.matches?.map((m) => {

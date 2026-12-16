@@ -26,6 +26,8 @@ const recoveryOffers = new Set<string>()
 
 function guidance(item: PendingReview) {
   if (item.reviewRiskOnly) return 'Risque hypothétique : revise uniquement, jamais accepter de risque.'
+  if (item.delegatedCapReached)
+    return 'Plafond atteint : revise ou stop uniquement ; la confirmation revient à l’opérateur.'
   if (!item.arbitrationChain) return 'Arbitrage technique dans le mandat initial.'
   if (!process.env.TERN_PANE)
     return `Arbitrages en chaîne (${item.arbitrationCount}). Compare les causes ; analyse facultative avec analyze.`
