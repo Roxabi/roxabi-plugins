@@ -252,6 +252,9 @@ if (process.env.TEST_ROLE === 'instance') {
   const exhausted=await automatic.call({kind:'decision',review:frozen.review,decision:{...decision,
     plan:'Bind both draft callers to one editor model'}})
   assert.equal(exhausted.authority,'operator')
+  assert.equal(exhausted.delegatedConfirms,1)
+  assert.equal(exhausted.delegatedConfirmLimit,1)
+  assert.equal(exhausted.delegatedCapReached,true)
   const alerts=await stranger.call({kind:'delegated'})
   assert.equal(alerts.arbitrationAlerts.find(x=>x.pr===83).arbitrationCount,2)
   assert.deepEqual(alerts.arbitrationAlerts.find(x=>x.pr===83).previousArbitration,
