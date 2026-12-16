@@ -6,6 +6,9 @@ import stat
 import subprocess
 import time
 from pathlib import Path
+from runpy import run_path
+
+ordering = run_path(str(Path(__file__).resolve().with_name('omp_heavy_queue.py')))
 
 
 def live_jobs(runtime, names, locked, open_lock, metadata):
@@ -28,17 +31,16 @@ def show_job(state, job, now, key, reason=''):
     print(f"{state} pid={job.get('pid', '?')} {elapsed} {job.get('repo', '?')} | {job.get('command', '?')} {reason}".rstrip())
 
 
-def status(runtime, command, resources, ramp, slots, ordering):
+def status(runtime, command, usage, resources, allocation, ramp, slots, ticket_names, open_lock, metadata):
     def snapshot():
         locked = command['lock_snapshot']()
         rules = ordering['rules_for'](runtime)
-        read = (locked, ordering['open_lock'], ordering['metadata'])
-        active = live_jobs(runtime, slots, *read)
-        jobs = live_jobs(runtime, ordering['ticket_names'](runtime), *read)
+        active = live_jobs(runtime, slots, locked, open_lock, metadata)
+        jobs = live_jobs(runtime, ticket_names(runtime), locked, open_lock, metadata)
         names = ordering['order'](jobs, rules)
         return active, [(name, jobs[name]) for name in names], rules
 
-    command['usage']['window']()
+    usage['window']()
     active, waiting, rules = snapshot()
     now = time.monotonic()
     try:
@@ -50,7 +52,7 @@ def status(runtime, command, resources, ramp, slots, ordering):
         if (active, waiting) != snapshot()[:2] or (waiting and not all(active.values())):
             reason = 'preview unavailable: queue changed or slot not published'
         else:
-            _, reason, cpus = command['allocation'](active.values(), sample, now, ramp)
+            _, reason, cpus = allocation(active.values(), sample, now, ramp)
             if not reason:
                 reason = f'ready cpus={len(cpus)}'
     ram, idle, memory, _, machine = sample
@@ -74,9 +76,11 @@ def status(runtime, command, resources, ramp, slots, ordering):
 def parse(args):
     timeouts = {'--exec-timeout': None, '--wait-timeout': None}
     urgent = False
+    explicit = False
     while args and args[0].startswith('-'):
         flag = args.pop(0)
         if flag == '--':
+            explicit = True
             break
         if flag == '--priority' and not urgent:
             urgent = True
@@ -87,9 +91,16 @@ def parse(args):
         if not math.isfinite(value) or value <= 0 or value > 86400 * 365:
             raise ValueError()
         timeouts[flag] = value
-    if not args or ((args == ['status'] or args[0] == 'priority') and (urgent or any(timeouts.values()))):
+    if not args:
         raise ValueError()
-    return timeouts, urgent
+    control = None
+    if not explicit and (args == ['status'] or args[0] == 'priority'):
+        if urgent or any(timeouts.values()):
+            raise ValueError()
+        control = args[0]
+    timeouts['control'] = control
+    timeouts['--priority'] = urgent
+    return timeouts
 
 
 SAFE_PUSH_FLAGS = frozenset((

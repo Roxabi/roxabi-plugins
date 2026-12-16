@@ -11,11 +11,11 @@ from runpy import run_path
 
 # Load companions without adding the whole bin directory to sys.path.
 command = run_path(str(Path(__file__).resolve().with_name('omp_heavy_command.py')))
-ordering = run_path(str(Path(__file__).resolve().with_name('omp_heavy_queue.py')))
 allocation = command['allocation']
 usage = command['usage']
 resources = usage['resources']
 policy = command['policy']
+ordering = policy['ordering']
 priority = ordering['priority']
 open_lock = ordering['open_lock']
 try_lock = ordering['try_lock']
@@ -81,7 +81,7 @@ def take_ticket(runtime, queue, job, deadline, state):
     return announced
 
 
-def admit(slots, job, deadline):
+def admit(slots, job, deadline, still_first):
     """Return (slot, '') once admitted, or (None, wait reason key)."""
     # Only the selected waiter can contend for slots. Keep one free descriptor locked
     # while counting the others, including inherited locks whose owner has exited.
@@ -104,6 +104,10 @@ def admit(slots, job, deadline):
     if key:
         fcntl.flock(free, fcntl.LOCK_UN)
         return None, key
+    # Resource sampling can span a priority expiry. Commit the order at binding.
+    if not still_first():
+        fcntl.flock(free, fcntl.LOCK_UN)
+        return None, 'fifo'
     # The ticket stays locked until binding succeeds. Subsequent waiters
     # see an untimed slot until the child publishes the granted CPUs and PID.
     os.ftruncate(free, 0)
@@ -177,7 +181,8 @@ def acquire(runtime, job, wait_timeout, *, urgent):
 
 
 def status(runtime):
-    policy['status'](runtime, command, resources, RAMP_SECONDS, SLOT_NAMES, ordering)
+    policy['status'](runtime, command, usage, resources, allocation, RAMP_SECONDS,
+                     SLOT_NAMES, ordering['ticket_names'], open_lock, ordering['metadata'])
 
 
 def append_timing(runtime, line):
@@ -207,7 +212,7 @@ def main():
         print(f'{USAGE}\n\n{HELP}')
         return 0
     try:
-        timeouts, urgent = policy['parse'](args)
+        options = policy['parse'](args)
     except ValueError:
         print(f'omp-heavy: {USAGE}', file=sys.stderr)
         return 2
@@ -221,20 +226,21 @@ def main():
         return 2
 
     try:
-        if args == ['status']:
+        if options['control'] == 'status':
             status(runtime)
             return 0
-        if args[0] == 'priority':
+        if options['control'] == 'priority':
             print(ordering['change'](runtime, args[1:]))
             return 0
+        urgent = options['--priority']
         priority['validate_flags'](urgent)
         return command['execute'](args, runtime, partial(acquire, urgent=urgent), append_timing,
-                                  timeouts['--wait-timeout'], timeouts['--exec-timeout'])
+                                  options['--wait-timeout'], options['--exec-timeout'])
     except ValueError as error:
         print(f'omp-heavy: {error}', file=sys.stderr)
         return 2
     except OSError as error:
-        prefix = 'status unavailable: ' if args == ['status'] else ''
+        prefix = 'status unavailable: ' if options['control'] == 'status' else ''
         print(f'omp-heavy: {prefix}{error}', file=sys.stderr)
         return 1
 

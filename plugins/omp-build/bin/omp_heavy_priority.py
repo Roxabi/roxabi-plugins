@@ -6,7 +6,7 @@ import math
 import os
 import re
 import secrets
-import subprocess
+import stat
 import time
 from pathlib import Path
 
@@ -60,20 +60,67 @@ def caller():
     return 'agent', handle
 
 
+def control_file(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError('not a regular file')
+        data = os.read(fd, 4097)
+    finally:
+        os.close(fd)
+    if len(data) > 4096:
+        raise ValueError('control file too long')
+    text = os.fsdecode(data).removesuffix('\n')
+    if not text or any(char in text for char in ('\n', '\r', '\0')):
+        raise ValueError('invalid control file')
+    return text
+
+
+def common_identity(gitdir):
+    if not (gitdir / 'HEAD').is_file():
+        return None
+    try:
+        relative = control_file(gitdir / 'commondir')
+    except FileNotFoundError:
+        common = gitdir
+    else:
+        common = gitdir / relative
+    if not ((common / 'HEAD').is_file() and (common / 'config').is_file()
+            and (common / 'objects').is_dir() and (common / 'refs').is_dir()):
+        return None
+    info = common.stat()
+    if not stat.S_ISDIR(info.st_mode):
+        return None
+    return f'{info.st_dev}:{info.st_ino}'
+
+
 def clone_identity(path):
-    env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
     try:
         root = Path(path).resolve(strict=True)
-        result = subprocess.run(['git', '-C', str(root), 'rev-parse', '--git-common-dir'],
-                                env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                check=False, text=True, timeout=2)
-        output = result.stdout.removesuffix('\n')
-        if result.returncode or not output or '\n' in output or '\r' in output:
+        if not root.is_dir():
             return None
-        common = Path(output)
-        return str((root / common).resolve(strict=True))
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        return None
+        for _ in range(128):
+            dotgit = root / '.git'
+            try:
+                info = dotgit.stat()
+            except FileNotFoundError:
+                identity = common_identity(root)
+                if identity:
+                    return identity
+            else:
+                if stat.S_ISDIR(info.st_mode):
+                    return common_identity(dotgit)
+                if stat.S_ISREG(info.st_mode):
+                    text = control_file(dotgit)
+                    if text.startswith('gitdir: ') and text[8:]:
+                        return common_identity(root / text[8:])
+                return None
+            if root.parent == root:
+                break
+            root = root.parent
+    except (OSError, ValueError):
+        pass
+    return None
 
 
 def validate_flags(urgent):
@@ -125,8 +172,10 @@ class Policy:
             temp.unlink(missing_ok=True)
 
     def _prune(self, waiting):
-        self.state['repos'] = {key: end for key, end in self.state['repos'].items()
-                               if isinstance(end, (int, float)) and math.isfinite(end) and end > self.now}
+        self.state['repos'] = {key: entry for key, entry in self.state['repos'].items()
+                               if isinstance(entry, dict)
+                               and isinstance(entry.get('until'), (int, float))
+                               and math.isfinite(entry['until']) and entry['until'] > self.now}
         self.state['grants'] = {key: value for key, value in self.state['grants'].items()
                                 if value is True and live(key)}
         self.state['tickets'] = {key: value for key, value in self.state['tickets'].items()
@@ -143,8 +192,8 @@ class Policy:
         if entry.get('operator', job.get('urgent') is True):
             return 'operator'
         clone = job.get('clone')
-        expiry = self.state['repos'].get(clone) if isinstance(clone, str) else None
-        if isinstance(expiry, (int, float)) and expiry > self.now:
+        repo = self.state['repos'].get(clone) if isinstance(clone, str) else None
+        if isinstance(repo, dict) and isinstance(repo.get('until'), (int, float)) and repo['until'] > self.now:
             return 'repo'
         owner = entry.get('delegate')
         if (owner and owner == job.get('launcher') and live(owner)
@@ -153,10 +202,11 @@ class Policy:
         return 'normal'
 
     def summary(self):
-        for clone, expiry in sorted(self.state['repos'].items()):
-            if isinstance(expiry, (int, float)) and expiry > self.now:
-                label = ''.join(c if c.isprintable() else '?' for c in clone)
-                yield f'priority repo {label} {math.ceil(expiry - self.now)}s remaining'
+        for clone, repo in sorted(self.state['repos'].items()):
+            if isinstance(repo, dict) and isinstance(repo.get('until'), (int, float)) and repo['until'] > self.now:
+                label = ''.join(c if c.isprintable() else '?' for c in repo.get('path', clone))
+                remaining = math.ceil(repo['until'] - self.now)
+                yield f'priority repo {label} {remaining}s remaining'
         for handle in sorted(self.state['grants']):
             if live(handle):
                 yield f'priority delegate {handle}'
@@ -188,7 +238,7 @@ class Policy:
                     raise ValueError('duration must be positive and finite') from None
                 if not math.isfinite(seconds) or seconds <= 0 or not math.isfinite(self.now + seconds):
                     raise ValueError('duration must be positive and finite')
-                self.state['repos'][clone] = self.now + seconds
+                self.state['repos'][clone] = {'until': self.now + seconds, 'path': target}
             result = f'priority repo {value}'
         elif action == 'delegate':
             if value not in ('on', 'off') or not HANDLE.fullmatch(target):
@@ -220,8 +270,6 @@ class Policy:
             entry = self.state['tickets'].setdefault(name, {})
             if kind == 'operator':
                 entry['operator'] = value == 'on'
-                if value == 'off':
-                    entry.pop('delegate', None)
             elif value == 'on':
                 entry['delegate'] = handle
             else:

@@ -26,13 +26,22 @@ function fixture() {
   mkdirSync(runtime)
   writeFileSync(clock, '0')
   const script = [
-    'import runpy, sys, time',
+    'import os, runpy, sys, time',
+    'from pathlib import Path',
     'wrapper, clock = sys.argv[1:3]',
     'original_time = time.monotonic',
     'time.monotonic = lambda: original_time() + float(open(clock).read())',
     "main = runpy.run_path(wrapper)['main']",
     'allowed = set(range(1))',
-    "main.__globals__['resources'] = lambda pid=0: (1, 1, 0, allowed, 1)",
+    'def sample(pid=0):',
+    "    armed = Path(clock + '.armed')",
+    '    if armed.exists() and armed.read_text() == str(os.getpid()):',
+    "        Path(clock + '.next').write_text('120')",
+    "        os.replace(clock + '.next', clock)",
+    "        Path(clock + '.witness').write_text(str(os.getpid()))",
+    '        armed.unlink()',
+    '    return (1, 1, 0, allowed, 1)',
+    "main.__globals__['resources'] = sample",
     "main.__globals__['bind_cpus'] = lambda cpus: sorted(allowed.intersection(cpus))",
     "main.__globals__['RAMP_SECONDS'] = 0",
     'sys.argv = [wrapper, *sys.argv[3:]]',
@@ -101,7 +110,22 @@ function fixture() {
     writeFileSync(`${clock}.next`, String(seconds))
     renameSync(`${clock}.next`, clock)
   }
-  return { root, runtime, children, command, holder, queue, check, priority, drain, advanceClock }
+  const armSample = (job: Job) => writeFileSync(`${clock}.armed`, String(job.running.child.pid))
+  const sampleWitness = () => readFileSync(`${clock}.witness`, 'utf8')
+  return {
+    root,
+    runtime,
+    children,
+    command,
+    holder,
+    queue,
+    check,
+    priority,
+    drain,
+    advanceClock,
+    armSample,
+    sampleWitness,
+  }
 }
 
 const processExec = process.execPath
@@ -261,6 +285,81 @@ it.skipIf(process.platform !== 'linux')(
         [nextNormal, nextExisting, nextFuture],
         ['normal', 'existing', 'future', 'next-existing', 'next-future', 'next-normal'],
       )
+    } finally {
+      await settle(f.children, f.root)
+    }
+  },
+  30_000,
+)
+
+it.skipIf(process.platform !== 'linux')(
+  'keeps a moved clone priority and excludes a replacement at its old path',
+  async () => {
+    const f = fixture()
+    try {
+      const origin = join(f.root, 'origin')
+      const original = join(f.root, 'project')
+      const moved = join(f.root, 'moved')
+      mkdirSync(origin)
+      git(origin, 'init')
+      git(f.root, 'clone', origin, original)
+      const active = await f.holder()
+      const existing = await f.queue('existing', original)
+      await f.priority('repo', original, '60')
+      await f.check([[existing, 'repo']])
+      renameSync(original, moved)
+      git(f.root, 'clone', origin, original)
+      const nested = join(moved, 'nested')
+      mkdirSync(nested)
+      const replacement = await f.queue('replacement', original)
+      const relocated = await f.queue('relocated', moved)
+      const subdir = await f.queue('subdir', nested)
+      await f.check([
+        [existing, 'repo'],
+        [relocated, 'repo'],
+        [subdir, 'repo'],
+        [replacement, 'normal'],
+      ])
+      await f.priority('repo', nested, 'off')
+      await f.check([
+        [existing, 'normal'],
+        [replacement, 'normal'],
+        [relocated, 'normal'],
+        [subdir, 'normal'],
+      ])
+      await f.drain(
+        active,
+        [existing, replacement, relocated, subdir],
+        ['existing', 'replacement', 'relocated', 'subdir'],
+      )
+    } finally {
+      await settle(f.children, f.root)
+    }
+  },
+  30_000,
+)
+
+it.skipIf(process.platform !== 'linux')(
+  'rechecks priority when a repository grant expires during the selected waiter resource sample',
+  async () => {
+    const f = fixture()
+    try {
+      const repo = join(f.root, 'project')
+      mkdirSync(repo)
+      git(repo, 'init')
+      const active = await f.holder()
+      const promoted = await f.queue('promoted', repo)
+      const normal = await f.queue('normal')
+      const other = await f.queue('other', f.root, true)
+      await f.priority('repo', repo, '60')
+      await f.check([
+        [promoted, 'repo'],
+        [other, 'operator'],
+        [normal, 'normal'],
+      ])
+      f.armSample(promoted)
+      await f.drain(active, [normal, promoted, other], ['other', 'promoted', 'normal'])
+      expect(f.sampleWitness()).toBe(String(promoted.running.child.pid))
     } finally {
       await settle(f.children, f.root)
     }

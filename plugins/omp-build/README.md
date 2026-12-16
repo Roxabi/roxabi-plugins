@@ -36,12 +36,21 @@ On Linux with Python 3.9 or newer, install the wrapper from the `roxabi-plugins`
 checkout and opt in to one shared queue across OMP sessions and worktrees:
 
 ```bash
-install -D -m 644 plugins/omp-build/bin/omp_heavy_usage.py "$HOME/.local/bin/omp_heavy_usage.py"
-install -D -m 644 plugins/omp-build/bin/omp_heavy_priority.py "$HOME/.local/bin/omp_heavy_priority.py"
-install -D -m 644 plugins/omp-build/bin/omp_heavy_queue.py "$HOME/.local/bin/omp_heavy_queue.py"
-install -D -m 644 plugins/omp-build/bin/omp_heavy_policy.py "$HOME/.local/bin/omp_heavy_policy.py"
-install -D -m 644 plugins/omp-build/bin/omp_heavy_command.py "$HOME/.local/bin/omp_heavy_command.py"
-install -D -m 755 plugins/omp-build/bin/omp-heavy "$HOME/.local/bin/omp-heavy"
+# Stage next to the destination and atomically replace dependencies first.
+(
+  set -e
+  bin="$HOME/.local/bin"
+  mkdir -p "$bin"
+  stage=$(mktemp -d "$bin/.omp-heavy.XXXXXXXX")
+  trap 'rm -rf "$stage"' EXIT
+  for component in usage priority queue policy command; do
+    file="omp_heavy_$component.py"
+    install -m 644 "plugins/omp-build/bin/$file" "$stage/$file"
+    mv -Tf "$stage/$file" "$bin/$file"
+  done
+  install -m 755 plugins/omp-build/bin/omp-heavy "$stage/omp-heavy"
+  mv -Tf "$stage/omp-heavy" "$bin/omp-heavy"
+)
 mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/omp"
 touch "${XDG_CONFIG_HOME:-$HOME/.config}/omp/omp-heavy.enabled"
 ```
@@ -153,10 +162,13 @@ omp-heavy priority ticket "$ticket" on       # promote an existing waiter, never
 omp-heavy priority ticket "$ticket" off
 ```
 
-The repository is the Git common directory of the working directory. A positive
+The repository is identified by the Git common directory of the working directory,
+not its name or path. Moving a clone on the same filesystem preserves the grant.
+Replacing it at the old path does not transfer the grant. A positive
 finite duration applies to existing and future tickets, not other clones with
 the same name. Separate promotions can overlap: removing a repository window
-does not remove an individual choice and vice versa.
+does not remove an individual choice and vice versa. A ticket's `off` removes
+only the caller's own promotion. Use `--` to run a command named `priority`.
 
 To delegate ticket priority, ask the orchestrator to run `omp-heavy priority whoami`
 and return its handle. In the operator shell run `omp-heavy priority delegate "$handle" on`.

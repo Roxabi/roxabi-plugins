@@ -5,6 +5,7 @@ import fcntl
 import json
 import os
 import stat
+import time
 from pathlib import Path
 from runpy import run_path
 
@@ -88,10 +89,21 @@ def attempt(runtime, queue, name, admit):
     if not try_lock(queue):
         return None, 'fifo'
     try:
-        names = order(waiting(runtime), rules_for(runtime))
+        jobs = waiting(runtime)
+        rules = rules_for(runtime)
+        names = order(jobs, rules)
         if not names or names[0] != name:
             return None, 'fifo'
-        slot, reason = admit()
+
+        def still_first():
+            # Grants and new tickets require this lock, but time can pass and
+            # a launcher can exit. Reapply the same order used for selection.
+            if jobs[name]['priority'] not in ('repo', 'delegated'):
+                return True
+            rules.now = time.monotonic()
+            return order(jobs, rules)[0] == name
+
+        slot, reason = admit(still_first)
         if slot is not None:
             (runtime / name).unlink()
         return slot, reason
