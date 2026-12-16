@@ -119,7 +119,7 @@ def describe(args):
     label = exe
     tail = args[1:]
     if exe == 'git' and 'push' in tail:
-        return 'git push', policy['light_push'](repository)
+        return 'git push', tail[:1] == ['push'] and policy['light_push'](repository)
     if exe == 'bun' and os.environ.get('OMP_BUILD_HEAVY_PUSH') == '1':
         return 'feature push', False
     if exe in ('bash', 'sh') and tail in (['scripts/product/validate.sh'], ['./scripts/product/validate.sh']):

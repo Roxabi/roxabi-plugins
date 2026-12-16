@@ -29,11 +29,13 @@ def show_job(state, job, now, key, reason=''):
 
 
 def expire(child, timed_out, killed, done):
-    timed_out.set()
+    if done.is_set():
+        return
     try:
         os.kill(child, signal.SIGTERM)
     except ProcessLookupError:
         return
+    timed_out.set()
     if not done.wait(2):
         try:
             os.kill(child, signal.SIGKILL)
@@ -54,7 +56,7 @@ def parse(args):
         if not math.isfinite(value) or value <= 0:
             raise ValueError()
         timeouts[flag] = value
-    if not args:
+    if not args or (args == ['status'] and any(value is not None for value in timeouts.values())):
         raise ValueError()
     return timeouts
 
@@ -66,7 +68,7 @@ def light_push(repository):
         with os.fdopen(fd) as source:
             info = os.fstat(source.fileno())
             if stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and not info.st_mode & 0o022:
-                names = {line.partition('#')[0].strip() for line in source}
+                names = {name for line in source if (name := line.partition('#')[0].strip())}
                 if repository().split(':', 1)[0] in names:
                     return True
     except (OSError, UnicodeError):

@@ -49,6 +49,25 @@ it.skipIf(process.platform !== 'linux')(
   15_000,
 )
 
+it.skipIf(process.platform !== 'linux')('does not mark an already exited child as timed out', () => {
+  const script = [
+    'import runpy, sys, threading',
+    'policy = runpy.run_path(sys.argv[1])',
+    'timed_out, killed, done = threading.Event(), threading.Event(), threading.Event()',
+    'def missing(pid, sig): raise ProcessLookupError()',
+    "policy['expire'].__globals__['os'].kill = missing",
+    "policy['expire'](123, timed_out, killed, done)",
+    'assert not timed_out.is_set()',
+    'done.set()',
+    "policy['expire'](123, timed_out, killed, done)",
+    'assert not timed_out.is_set()',
+  ].join('\n')
+  const result = spawnSync('python3', ['-I', '-c', script, join(import.meta.dirname, 'omp_heavy_policy.py')], {
+    encoding: 'utf8',
+  })
+  expect(result.status, result.stderr).toBe(0)
+})
+
 it.skipIf(process.platform !== 'linux')('rejects invalid flags without creating queue files', () => {
   const root = mkdtempSync(join(tmpdir(), 'omp-heavy-invalid-'))
   try {
@@ -59,6 +78,8 @@ it.skipIf(process.platform !== 'linux')('rejects invalid flags without creating 
       ['--wait-timeout', 'nan', 'true'],
       ['--exec-timeout', 'inf', 'true'],
       ['--unknown', 'true'],
+      ['--exec-timeout', '1', 'status'],
+      ['--wait-timeout', '1', 'status'],
     ]) {
       const result = spawnSync(wrapper, args, { env: { ...process.env, XDG_RUNTIME_DIR: root }, encoding: 'utf8' })
       expect(result.status).toBe(2)

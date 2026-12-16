@@ -10,6 +10,7 @@ it.skipIf(process.platform !== 'linux')(
   async () => {
     const root = mkdtempSync(join(tmpdir(), 'omp-heavy-light-'))
     const repo = join(root, 'example-light')
+    const other = join(root, 'example-hookless')
     const config = join(root, 'config')
     const allow = join(config, 'omp-heavy', 'light-push-repos')
     const hook = join(repo, '.git', 'hooks', 'pre-push')
@@ -18,7 +19,9 @@ it.skipIf(process.platform !== 'linux')(
     const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' })
     try {
       mkdirSync(repo)
+      mkdirSync(other)
       mkdirSync(join(config, 'omp-heavy'), { recursive: true })
+      execFileSync('git', ['init', '-q', '--initial-branch=main'], { cwd: other, stdio: 'pipe' })
       git('init', '-q', '--initial-branch=main')
       git(
         '-c',
@@ -47,6 +50,15 @@ it.skipIf(process.platform !== 'linux')(
       const hookless = push()
       expect((await hookless.closed).code).toBe(0)
       writeFileSync(hook, `#!/bin/sh\necho hook >> '${marker}'\n`, { mode: 0o700 })
+      for (const [cwd, args] of [
+        [other, ['-C', repo, 'push', 'origin', 'main']],
+        [other, ['-c', 'core.hooksPath=/nonexistent', 'push', 'origin', 'main']],
+      ] as const) {
+        const indirect = start(cwd, root, ['--wait-timeout', '0.5', 'git', ...args], { ...oneSlot, env })
+        children.push(indirect)
+        await indirect.waitFor('stderr', waiting)
+        expect((await indirect.closed).code).toBe(124)
+      }
       const hooked = push()
       await hooked.waitFor('stderr', waiting)
       expect((await hooked.closed).code).toBe(124)
@@ -74,6 +86,8 @@ it.skipIf(process.platform !== 'linux')(
         .map((line) => JSON.parse(line))
       expect(logs.filter((event) => event.command === 'git push').map((event) => event.kind)).toEqual([
         'light',
+        'heavy',
+        'heavy',
         'heavy',
         'light',
         'heavy',
