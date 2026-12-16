@@ -118,7 +118,7 @@ def describe(args):
     label = exe
     tail = args[1:]
     if exe == 'git' and 'push' in tail:
-        return 'git push', tail[:1] == ['push'] and policy['light_push'](repository, tail)
+        return 'git push', tail[:1] == ['push'] and policy['light_push'](args[0], repository, tail)
     if exe == 'bun' and os.environ.get('OMP_BUILD_HEAVY_PUSH') == '1':
         return 'feature push', False
     if exe in ('bash', 'sh') and tail in (['scripts/product/validate.sh'], ['./scripts/product/validate.sh']):
@@ -177,7 +177,7 @@ def launch(args, slot, job, mask):
     # Execute in the process advertised by status. execvp preserves the caller's
     # inheritable descriptors as well as the slot passed through to Git hooks.
     try:
-        for sig in CANCEL_SIGNALS:
+        for sig in (*CANCEL_SIGNALS, signal.SIGCHLD):
             signal.signal(sig, signal.SIG_DFL)
         signal.pthread_sigmask(signal.SIG_SETMASK, mask)
         if slot is not None:
@@ -193,30 +193,32 @@ def launch(args, slot, job, mask):
 
 
 def run(args, slot, job, exec_timeout):
-    def forward(signum, frame):
-        if child:
+    signals = (*CANCEL_SIGNALS, signal.SIGCHLD)
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, signals)
+    previous = signal.getsignal(signal.SIGCHLD)
+    child = stop = None
+    state = {'reaped': False}
+    try:
+        signal.signal(signal.SIGCHLD, lambda signum, frame: None)
+        peaks = usage['launch_reading']()
+        child = os.fork()
+        if child == 0:
+            launch(args, slot, job, mask)
+        stop = usage['sample'](child, peaks)
+        return usage['supervise'](child, job, peaks, stop, exec_timeout, CANCEL_SIGNALS, state)
+    finally:
+        if stop is not None:
+            stop.set()
+        if child and not state['reaped']:
             try:
-                os.kill(child, signum)
-            except ProcessLookupError:
-                pass  # The foreground process has already exited.
-
-    # A cancellation during fork must reach the command, not the waiter's handler.
-    mask = signal.pthread_sigmask(signal.SIG_BLOCK, CANCEL_SIGNALS)
-    peaks = usage['launch_reading']()
-    child = os.fork()
-    if child == 0:
-        launch(args, slot, job, mask)
-    stop = usage['sample'](child, peaks)
-    for sig in CANCEL_SIGNALS:
-        signal.signal(sig, forward)
-    signal.pthread_sigmask(signal.SIG_SETMASK, mask)
-    expired = policy['watchdog'](child, exec_timeout) if exec_timeout is not None else None
-    code = usage['supervise'](child, job, peaks, stop)
-    child = 0
-    if expired:
-        job['cancel'] = dict(phase='running', signal=expired, reason='exec_timeout')
-        return 124
-    return code
+                os.kill(child, signal.SIGKILL)
+                os.wait4(child, 0)
+            except (ProcessLookupError, ChildProcessError):
+                pass
+        while signal.sigtimedwait(signals, 0) is not None:
+            pass
+        signal.signal(signal.SIGCHLD, previous)
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
 
 
 class Cancelled(Exception):

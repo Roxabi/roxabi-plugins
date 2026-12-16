@@ -35,7 +35,14 @@ it.skipIf(process.platform !== 'linux')(
       )
       git('init', '-q', '--bare', join(root, 'origin.git'))
       git('remote', 'add', 'origin', join(root, 'origin.git'))
-      const env = { HOME: root, XDG_CONFIG_HOME: config, GIT_CONFIG_GLOBAL: undefined, GIT_CONFIG_COUNT: undefined }
+      const env = {
+        HOME: root,
+        XDG_CONFIG_HOME: config,
+        GIT_CONFIG_GLOBAL: undefined,
+        GIT_CONFIG_COUNT: undefined,
+        GIT_CONFIG_KEY_0: undefined,
+        GIT_CONFIG_VALUE_0: undefined,
+      }
       const holder = start(root, root, [process.execPath, '-e', holdSlot(0)], oneSlot)
       children.push(holder)
       await holder.waitFor('stdout', 'ready omp-heavy.lock\n')
@@ -123,10 +130,18 @@ it.skipIf(process.platform !== 'linux')(
       const holder = start(root, root, [process.execPath, '-e', holdSlot(0)], oneSlot)
       children.push(holder)
       await holder.waitFor('stdout', 'ready omp-heavy.lock\n')
-      const expectHeavy = async (args: string[]) => {
-        const child = start(repo, root, ['--wait-timeout', '0.4', 'git', 'push', ...args], {
+      const expectHeavy = async (args: string[], extra: Record<string, string> = {}, gitExe = 'git') => {
+        const child = start(repo, root, ['--wait-timeout', '0.4', gitExe, 'push', ...args], {
           ...oneSlot,
-          env: { HOME: root, XDG_CONFIG_HOME: config, GIT_CONFIG_GLOBAL: undefined, GIT_CONFIG_COUNT: undefined },
+          env: {
+            HOME: root,
+            XDG_CONFIG_HOME: config,
+            GIT_CONFIG_GLOBAL: undefined,
+            GIT_CONFIG_COUNT: undefined,
+            GIT_CONFIG_KEY_0: undefined,
+            GIT_CONFIG_VALUE_0: undefined,
+            ...extra,
+          },
         })
         children.push(child)
         await child.waitFor('stderr', waiting)
@@ -135,6 +150,20 @@ it.skipIf(process.platform !== 'linux')(
       const allow = join(config, 'omp-heavy', 'light-push-repos')
       writeFileSync(allow, 'example\n', { mode: 0o600 })
       await expectHeavy(['--recurse-submodules=on-demand'])
+      await expectHeavy(['--rec'])
+      await expectHeavy(['--recurs'])
+      await expectHeavy([], { GIT_CONFIG: join(repo, '.git', 'config') })
+      const fakeDir = join(root, 'bin')
+      mkdirSync(fakeDir)
+      const fakeGit = join(fakeDir, 'git')
+      writeFileSync(fakeGit, '#!/bin/sh\nexit 1\n', { mode: 0o700 })
+      await expectHeavy([], {}, fakeGit)
+      git('config', 'submodule.recurse', 'true')
+      await expectHeavy([])
+      git('config', '--unset', 'submodule.recurse')
+      writeFileSync(join(repo, '.gitmodules'), '')
+      await expectHeavy([])
+      unlinkSync(join(repo, '.gitmodules'))
       git('config', 'push.recurseSubmodules', 'on-demand')
       await expectHeavy([])
       git('config', '--unset', 'push.recurseSubmodules')

@@ -4,6 +4,7 @@ import errno
 import fcntl
 import json
 import os
+import signal
 import stat
 import sys
 import time
@@ -71,7 +72,7 @@ def metadata(fd):
         return {}
 
 
-def take_ticket(runtime, queue, job, deadline):
+def take_ticket(runtime, queue, job, deadline, state):
     """Publish an already locked ticket."""
     pending = runtime / PENDING_NAME
     announced = not try_lock(queue)
@@ -82,16 +83,18 @@ def take_ticket(runtime, queue, job, deadline):
             if remaining is not None and remaining <= 0:
                 raise command['WaitTimeout']()
             command['pause'](POLL_SECONDS if remaining is None else min(POLL_SECONDS, remaining))
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, command['CANCEL_SIGNALS'])
     try:
         pending.unlink(missing_ok=True)
-        ticket = open_lock(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
-        fcntl.flock(ticket, fcntl.LOCK_EX)
-        os.write(ticket, (json.dumps(job, separators=(',', ':')) + '\n').encode())
-        name = f'{TICKET_PREFIX}{time.monotonic_ns():020d}.{os.getpid()}'
-        pending.rename(runtime / name)
+        state['ticket'] = open_lock(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+        fcntl.flock(state['ticket'], fcntl.LOCK_EX)
+        os.write(state['ticket'], (json.dumps(job, separators=(',', ':')) + '\n').encode())
+        state['name'] = f'{TICKET_PREFIX}{time.monotonic_ns():020d}.{os.getpid()}'
+        pending.rename(runtime / state['name'])
     finally:
         fcntl.flock(queue, fcntl.LOCK_UN)
-    return ticket, name, announced
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+    return announced
 
 
 def ticket_names(runtime):
@@ -144,6 +147,10 @@ def admit(slots, job, deadline):
     # see an untimed slot until the child publishes the granted CPUs and PID.
     os.ftruncate(free, 0)
     job['cpus'] = bind_cpus(cpus)
+    if deadline is not None and time.monotonic() >= deadline:
+        os.ftruncate(free, 0)
+        fcntl.flock(free, fcntl.LOCK_UN)
+        raise command['WaitTimeout']()
     # Vitest's environment override wins over both CPU discovery and project limits.
     os.environ.pop('VITEST_MAX_WORKERS', None)
     available, idle, memory, _, _ = sample
@@ -166,14 +173,15 @@ def acquire(runtime, job, wait_timeout):
     queue = open_lock(runtime / QUEUE_NAME)
     slots = [open_lock(runtime / name) for name in SLOT_NAMES]
     deadline = None if wait_timeout is None else job['queued'] + wait_timeout
-    ticket = name = slot = None
+    state = {'ticket': None, 'name': None}
+    slot = None
     remove_ticket = False
     try:
-        ticket, name, waiting = take_ticket(runtime, queue, job, deadline)
+        waiting = take_ticket(runtime, queue, job, deadline, state)
         while True:
             if deadline is not None and time.monotonic() >= deadline:
                 raise command['WaitTimeout']()
-            if first_in_line(runtime, name):
+            if first_in_line(runtime, state['name']):
                 slot, key = admit(slots, job, deadline)
                 if slot is not None:
                     remove_ticket = True
@@ -186,17 +194,17 @@ def acquire(runtime, job, wait_timeout):
                 waiting = True
             remaining = None if deadline is None else deadline - time.monotonic()
             command['pause'](POLL_SECONDS if remaining is None else max(0, min(POLL_SECONDS, remaining)))
-    except command['WaitTimeout']:
+    except (command['WaitTimeout'], command['Cancelled']):
         remove_ticket = True
         raise
     finally:
         note(None)
         job['waits'] = waits
         os.close(queue)
-        if name is not None and remove_ticket:
-            (runtime / name).unlink(missing_ok=True)
-        if ticket is not None:
-            os.close(ticket)
+        if state['name'] is not None and remove_ticket:
+            (runtime / state['name']).unlink(missing_ok=True)
+        if state['ticket'] is not None:
+            os.close(state['ticket'])
         for fd in slots:
             if fd != slot:
                 os.close(fd)
@@ -204,43 +212,8 @@ def acquire(runtime, job, wait_timeout):
 
 
 def status(runtime):
-    def snapshot():
-        # Keep names: a replacement ticket can reuse a PID and its metadata.
-        locked = command['lock_snapshot']()
-        live_jobs = policy['live_jobs']
-        return (live_jobs(runtime, SLOT_NAMES, locked, open_lock, metadata),
-                live_jobs(runtime, sorted(ticket_names(runtime)), locked, open_lock, metadata))
-
-    # Open the rate window first so the brief wait for a span cannot fall between two snapshots.
-    usage['window']()
-    active, waiting = snapshot()
-    now = time.monotonic()
-    try:
-        sample = resources(next(iter(waiting.values()))['pid']) if waiting else resources()
-    except (KeyError, ProcessLookupError, PermissionError):
-        sample = resources()
-        reason = 'CPU: first waiter affinity unavailable'
-    else:
-        # Admission clears its slot before binding and removes the ticket only
-        # afterwards. A still-locked ticket alone cannot validate a sampled mask.
-        if (active, waiting) != snapshot() or (waiting and not all(active.values())):
-            reason = 'preview unavailable: queue changed or slot not published'
-        else:
-            _, reason, cpus = allocation(active.values(), sample, now, RAMP_SECONDS)
-            if not reason:
-                reason = f'ready cpus={len(cpus)}'
-    ram, idle, memory, _, machine = sample
-
-    def value(number):
-        return '?' if number is None else f'{number:.1f}'
-
-    print(f'RAM {value(ram)} GiB available | CPU {machine} logical, {value(idle)} idle | memory pressure {value(memory)}%')
-    print(f'{len(active)} running, {len(waiting)} waiting | next: {reason}')
-    for job in active.values():
-        count = len(job['cpus']) if job.get('cpus') else '?'
-        policy['show_job']('RUN', job, now, 'started', f'cpus={count}')
-    for position, job in enumerate(waiting.values(), 1):
-        policy['show_job'](f'WAIT #{position}', job, now, 'queued', reason if position == 1 else 'FIFO')
+    policy['status'](runtime, command, usage, resources, allocation, RAMP_SECONDS,
+                     SLOT_NAMES, ticket_names, open_lock, metadata)
 
 
 def append_timing(runtime, line):

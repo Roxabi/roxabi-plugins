@@ -153,8 +153,9 @@ it.skipIf(process.platform !== 'linux')(
       const [ticket] = queued
       if (ticket === undefined || queued.length !== 1) throw new Error(`expected one ticket, found: ${queued}`)
       expect(await cancel(cancelled)).toBe('SIGTERM')
-
-      // Holds the cancelled ticket the way a waiter stopped while removing it would.
+      expect(tickets()).toEqual([])
+      // Simulate an abandoned ticket still held by another reaper.
+      writeFileSync(join(root, ticket), '{}')
       const stopped = start(
         root,
         root,

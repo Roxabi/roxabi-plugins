@@ -21,6 +21,9 @@ function supervise(scenario: string[]): Record<string, unknown> {
     "        os.write(ready, b'%d\\n' % os.getpid())",
     '        time.sleep(30)',
     '        os._exit(0)',
+    'cancel_signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)',
+    'signal.pthread_sigmask(signal.SIG_BLOCK, (*cancel_signals, signal.SIGCHLD))',
+    'signal.signal(signal.SIGCHLD, lambda signum, frame: None)',
     ...scenario,
   ].join('\n')
   const result = spawnSync('python3', ['-I', '-c', script, usage], { encoding: 'utf8', timeout: 10_000 })
@@ -40,7 +43,7 @@ it.skipIf(process.platform !== 'linux')('counts a sampled worker that outlives t
     'worker = read_pids(ready_r, 1)[0]',
     'job = {}',
     'try:',
-    "    code = usage['supervise'](child, job, peaks, usage['sample'](child, peaks))",
+    "    code = usage['supervise'](child, job, peaks, usage['sample'](child, peaks), None, cancel_signals, {'reaped': False})",
     'finally:',
     '    os.kill(worker, signal.SIGKILL)',
     'print(json.dumps(dict(job, code=code)))',
@@ -82,7 +85,7 @@ it.skipIf(process.platform !== 'linux')(
       "state['memory_kib'] = slow",
       'job = {}',
       'try:',
-      "    code = usage['supervise'](child, job, peaks, usage['sample'](child, peaks))",
+      "    code = usage['supervise'](child, job, peaks, usage['sample'](child, peaks), None, cancel_signals, {'reaped': False})",
       '    returned = time.monotonic()',
       'finally:',
       '    for worker in workers:',

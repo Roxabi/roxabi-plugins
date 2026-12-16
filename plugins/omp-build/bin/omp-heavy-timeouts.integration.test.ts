@@ -78,6 +78,31 @@ it.skipIf(process.platform !== 'linux')(
   10_000,
 )
 
+it.skipIf(process.platform !== 'linux')('expires during CPU binding without launching', () => {
+  const root = mkdtempSync(join(tmpdir(), 'omp-heavy-binding-'))
+  try {
+    const script = [
+      'import runpy, sys, time',
+      "main = runpy.run_path(sys.argv[1])['main']",
+      "main.__globals__['resources'] = lambda: (20, 16, 0, {0}, 16)",
+      'def bind(cpus): time.sleep(0.1); return list(cpus)',
+      "main.__globals__['bind_cpus'] = bind",
+      "sys.argv = [sys.argv[1], '--wait-timeout', '0.05', sys.argv[2], '-e', \"process.stdout.write('started')\"]",
+      'sys.exit(main())',
+    ].join('\n')
+    const result = spawnSync('python3', ['-I', '-c', script, wrapper, process.execPath], {
+      env: { ...process.env, XDG_RUNTIME_DIR: root },
+      encoding: 'utf8',
+    })
+    expect(result.status, result.stderr).toBe(124)
+    expect(result.stdout).toBe('')
+    expect(events(root)[0].cancel).toEqual({ phase: 'waiting', reason: 'wait_timeout' })
+    expect(readdirSync(root).filter((name) => name.startsWith('omp-heavy.ticket.'))).toEqual([])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 it.skipIf(process.platform !== 'linux')('expires during admission sampling without launching', () => {
   const root = mkdtempSync(join(tmpdir(), 'omp-heavy-sampling-'))
   try {
@@ -102,25 +127,56 @@ it.skipIf(process.platform !== 'linux')('expires during admission sampling witho
   }
 })
 
-it.skipIf(process.platform !== 'linux')('does not mark an already exited child as timed out', () => {
-  const script = [
-    'import runpy, sys',
-    'policy = runpy.run_path(sys.argv[1])',
-    'def missing(fd, sig): raise ProcessLookupError()',
-    "scope = policy['watchdog'].__globals__",
-    "scope['os'].pidfd_open = lambda child: 10",
-    "scope['os'].close = lambda fd: None",
-    "scope['signal'].pidfd_send_signal = missing",
-    'class Poll:',
-    '    def register(self, *args): pass',
-    '    def poll(self, timeout): return []',
-    "scope['select'].poll = Poll",
-    "assert policy['watchdog'](123, 0) is None",
-  ].join('\n')
-  const result = spawnSync('python3', ['-I', '-c', script, join(import.meta.dirname, 'omp_heavy_policy.py')], {
-    encoding: 'utf8',
-  })
-  expect(result.status, result.stderr).toBe(0)
+it.skipIf(process.platform !== 'linux')(
+  'preserves natural exits and external cancellation under a deadline',
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), 'omp-heavy-external-'))
+    const children: Running[] = []
+    try {
+      const natural = start(root, root, ['--exec-timeout', '2', process.execPath, '-e', 'process.exit(23)'], oneSlot)
+      children.push(natural)
+      expect((await natural.closed).code).toBe(23)
+      expect(events(root).at(-1).cancel).toBeUndefined()
+      const child = start(root, root, ['--exec-timeout', '5', process.execPath, '-e', holdSlot(0)], oneSlot)
+      children.push(child)
+      await child.waitFor('stdout', 'ready omp-heavy.lock\n')
+      if (child.child.pid === undefined) throw new Error('missing supervisor PID')
+      process.kill(child.child.pid, 'SIGTERM')
+      expect((await child.closed).signal).toBe('SIGTERM')
+      expect(events(root).at(-1).cancel).toEqual({ phase: 'running', signal: 'SIGTERM' })
+    } finally {
+      await settle(children, root)
+    }
+  },
+  10_000,
+)
+
+it.skipIf(process.platform !== 'linux')('cleans a ticket interrupted during registration before logging', () => {
+  const root = mkdtempSync(join(tmpdir(), 'omp-heavy-registration-'))
+  try {
+    const script = [
+      'import os, runpy, signal, sys',
+      "main = runpy.run_path(sys.argv[1])['main']",
+      'original = os.write',
+      'def write(fd, data):',
+      '    result = original(fd, data)',
+      '    if b"queued" in data: os.kill(os.getpid(), signal.SIGTERM)',
+      '    return result',
+      'os.write = write',
+      "sys.argv = [sys.argv[1], sys.argv[2], '-e', \"process.stdout.write('unexpected')\"]",
+      'sys.exit(main())',
+    ].join('\n')
+    const result = spawnSync('python3', ['-I', '-c', script, wrapper, process.execPath], {
+      env: { ...process.env, XDG_RUNTIME_DIR: root },
+      encoding: 'utf8',
+    })
+    expect(result.signal).toBe('SIGTERM')
+    expect(result.stdout).toBe('')
+    expect(readdirSync(root).filter((name) => name.startsWith('omp-heavy.ticket.'))).toEqual([])
+    expect(events(root)[0].cancel).toMatchObject({ phase: 'waiting', signal: 'SIGTERM' })
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })
 
 it.skipIf(process.platform !== 'linux')('rejects invalid flags without creating queue files', () => {

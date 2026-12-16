@@ -59,8 +59,16 @@ the queue, list its base repository name in
 `${XDG_CONFIG_HOME:-$HOME/.config}/omp-heavy/light-push-repos`, one per line.
 Comments start with `#`. The file must be owned by the current user, regular,
 not a symlink, at most 65536 bytes, and not group- or world-writable. Git
-repository or configuration environment redirects and recursive submodule pushes
-remain heavy, including when allowlisted. Configured pre-push hooks also remain
+repository, object or configuration environment redirects, repositories with
+`.gitmodules`, and recursive submodule settings remain heavy, including when
+allowlisted. Only direct `git push` with positional arguments and these flags
+can be light: `-u`, `--set-upstream`, `--force-with-lease[=...]`,
+`--force-if-includes`, `--no-force-if-includes`, `--tags`, `--follow-tags`,
+`--delete`, `-d`, `--dry-run`, `-n`, `--atomic`, `--no-atomic`, `--porcelain`,
+`--quiet`, `-q`, `--verbose`, `-v`, `--progress`, `--no-progress`, `--all`,
+`--prune`, `--mirror`, `--ipv4`, `-4`, `--ipv6`, `-6`, `--no-signed`,
+`--signed=false`, `--no-recurse-submodules`, `--recurse-submodules=no`, and
+`--verify`. Other options stay heavy. Configured pre-push hooks also remain
 heavy unless explicitly allowlisted. Hooks always run normally; `/feature` pushes
 remain heavy.
 

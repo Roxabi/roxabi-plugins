@@ -2,8 +2,6 @@
 
 import math
 import os
-import select
-import signal
 import stat
 import subprocess
 import time
@@ -30,38 +28,39 @@ def show_job(state, job, now, key, reason=''):
     print(f"{state} pid={job.get('pid', '?')} {elapsed} {job.get('repo', '?')} | {job.get('command', '?')} {reason}".rstrip())
 
 
-def watchdog(child, timeout):
-    pidfd = os.pidfd_open(child)
+def status(runtime, command, usage, resources, allocation, ramp, slots, ticket_names, open_lock, metadata):
+    def snapshot():
+        locked = command['lock_snapshot']()
+        return (live_jobs(runtime, slots, locked, open_lock, metadata),
+                live_jobs(runtime, sorted(ticket_names(runtime)), locked, open_lock, metadata))
+
+    usage['window']()
+    active, waiting = snapshot()
+    now = time.monotonic()
     try:
-        poller = select.poll()
-        poller.register(pidfd, select.POLLIN)
+        sample = resources(next(iter(waiting.values()))['pid']) if waiting else resources()
+    except (KeyError, ProcessLookupError, PermissionError):
+        sample = resources()
+        reason = 'CPU: first waiter affinity unavailable'
+    else:
+        if (active, waiting) != snapshot() or (waiting and not all(active.values())):
+            reason = 'preview unavailable: queue changed or slot not published'
+        else:
+            _, reason, cpus = allocation(active.values(), sample, now, ramp)
+            if not reason:
+                reason = f'ready cpus={len(cpus)}'
+    ram, idle, memory, _, machine = sample
 
-        def exited(deadline):
-            while True:
-                remaining = deadline - time.monotonic()
-                try:
-                    if poller.poll(math.ceil(max(0, min(remaining, 3600)) * 1000)):
-                        return True
-                except InterruptedError:
-                    continue
-                if remaining <= 0 or time.monotonic() >= deadline:
-                    return False
+    def value(number):
+        return '?' if number is None else f'{number:.1f}'
 
-        if exited(time.monotonic() + timeout):
-            return None
-        try:
-            signal.pidfd_send_signal(pidfd, signal.SIGTERM)
-        except ProcessLookupError:
-            return None
-        if exited(time.monotonic() + 2):
-            return 'SIGTERM'
-        try:
-            signal.pidfd_send_signal(pidfd, signal.SIGKILL)
-            return 'SIGKILL'
-        except ProcessLookupError:
-            return 'SIGTERM'
-    finally:
-        os.close(pidfd)
+    print(f'RAM {value(ram)} GiB available | CPU {machine} logical, {value(idle)} idle | memory pressure {value(memory)}%')
+    print(f'{len(active)} running, {len(waiting)} waiting | next: {reason}')
+    for job in active.values():
+        count = len(job['cpus']) if job.get('cpus') else '?'
+        show_job('RUN', job, now, 'started', f'cpus={count}')
+    for position, job in enumerate(waiting.values(), 1):
+        show_job(f'WAIT #{position}', job, now, 'queued', reason if position == 1 else 'FIFO')
 
 
 def parse(args):
@@ -81,39 +80,63 @@ def parse(args):
     return timeouts
 
 
-def light_push(repository, tail):
-    redirects = ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT',
-                 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM')
-    if any(key in os.environ for key in redirects):
+SAFE_PUSH_FLAGS = frozenset((
+    '-u', '--set-upstream', '--force-with-lease', '--force-if-includes', '--no-force-if-includes',
+    '--tags', '--follow-tags', '--delete', '-d', '--dry-run', '-n', '--atomic', '--no-atomic',
+    '--porcelain', '--quiet', '-q', '--verbose', '-v', '--progress', '--no-progress', '--all',
+    '--prune', '--mirror', '--ipv4', '-4', '--ipv6', '-6', '--no-signed', '--signed=false',
+    '--no-recurse-submodules', '--recurse-submodules=no', '--verify',
+))
+
+
+def light_push(git_exe, repository, tail):
+    redirects = ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY',
+                 'GIT_ALTERNATE_OBJECT_DIRECTORIES')
+    if any(key in redirects or key.startswith('GIT_CONFIG') for key in os.environ):
         return False
-    if any(arg == '--recurse-submodules' or
-           (arg.startswith('--recurse-submodules=') and arg != '--recurse-submodules=no') for arg in tail):
-        return False
-    try:
-        setting = subprocess.run(['git', 'config', '--get', 'push.recurseSubmodules'],
-                                 capture_output=True, timeout=2)
-        if setting.returncode not in (0, 1) or (setting.returncode == 0 and
-                setting.stdout.strip().lower() not in (b'', b'no', b'false')):
+    for arg in tail[1:]:
+        if arg == '--':
+            break
+        if arg.startswith('-') and arg not in SAFE_PUSH_FLAGS and not arg.startswith('--force-with-lease='):
             return False
-    except (OSError, subprocess.SubprocessError):
+    try:
+        top = subprocess.run([git_exe, 'rev-parse', '--show-toplevel'], capture_output=True, timeout=2, check=True)
+        toplevel = os.fsdecode(top.stdout).removesuffix('\n')
+        if not toplevel or '\n' in toplevel or (Path(toplevel) / '.gitmodules').exists():
+            return False
+        for key in ('push.recurseSubmodules', 'submodule.recurse'):
+            setting = subprocess.run([git_exe, 'config', '--get', key], capture_output=True, timeout=2)
+            if setting.returncode not in (0, 1) or setting.stdout.strip().lower() not in (b'', b'no', b'false', b'0'):
+                return False
+    except (OSError, subprocess.SubprocessError, ValueError):
         return False
     config = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')
     try:
         fd = os.open(config / 'omp-heavy' / 'light-push-repos', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(fd) as source:
-            info = os.fstat(source.fileno())
-            if (stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and
-                    not info.st_mode & 0o022 and info.st_size <= 65536):
-                names = {name for line in source if (name := line.partition('#')[0].strip())}
-                if repository().split(':', 1)[0] in names:
-                    return True
+        try:
+            info = os.fstat(fd)
+            if stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and not info.st_mode & 0o022:
+                chunks, total = [], 0
+                while total < 65537:
+                    chunk = os.read(fd, 65537 - total)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    total += len(chunk)
+                if total <= 65536:
+                    names = {name for line in b''.join(chunks).decode('utf-8').splitlines()
+                             if (name := line.partition('#')[0].strip())}
+                    if repository().split(':', 1)[0] in names:
+                        return True
+        finally:
+            os.close(fd)
     except (OSError, UnicodeError):
         pass
     try:
-        hooks = subprocess.run(['git', 'hook', 'list', 'pre-push'], capture_output=True, timeout=2)
+        hooks = subprocess.run([git_exe, 'hook', 'list', 'pre-push'], capture_output=True, timeout=2)
         if hooks.returncode not in (1, 129):
             return False
-        result = subprocess.run(['git', 'rev-parse', '--git-path', 'hooks/pre-push'],
+        result = subprocess.run([git_exe, 'rev-parse', '--git-path', 'hooks/pre-push'],
                                 capture_output=True, timeout=2, check=True)
         path = os.fsdecode(result.stdout).removesuffix('\n')
         if not path or '\n' in path:
