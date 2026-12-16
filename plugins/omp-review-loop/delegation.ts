@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util'
 import type { ExtensionAPI, ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import { assignedTo, inbox, mandates, targets } from './inbox.ts'
 import { type JournalObserver, journalPaths, observeJournal } from './journal.ts'
-import { type ProposalKey, pendingReviews } from './loop.ts'
+import { type PendingReview, type ProposalKey, pendingReviews } from './loop.ts'
 import { dispatcher, type Registry, registry, sameInstance, withRegistry } from './orchestrators.ts'
 import type { Dispatcher, StoredDecision } from './types.ts'
 import { inReviewedTree } from './workspace.ts'
@@ -19,6 +19,21 @@ const scope =
   'Tous les blocs déjà lancés et futurs de cette session, tous dépôts locaux confondus. Les délégations et exclusions par PR restent prioritaires.'
 const next =
   'Check delegated now. Use coordinate with feedback only on listed proposals. For reviewRiskOnly, only revise speculative hardening.'
+
+// Prompt history is not authority. The fingerprint changes on cold restart, not on a session switch.
+const launchOffers = new Set<string>()
+const recoveryOffers = new Set<string>()
+
+function guidance(item: PendingReview) {
+  if (item.reviewRiskOnly) return 'Risque hypothétique : revise uniquement, jamais accepter de risque.'
+  if (!item.arbitrationChain) return 'Arbitrage technique dans le mandat initial.'
+  if (!process.env.TERN_PANE)
+    return `Arbitrages en chaîne (${item.arbitrationCount}). Compare les causes ; analyse facultative avec analyze.`
+  const instruction = item.analysisRequired
+    ? 'Demande une analyse d’architecture et des code smells avec analyze avant arbitrage.'
+    : 'Examine la réponse à la demande d’analyse et compare au plan précédent.'
+  return `Arbitrages en chaîne (${item.arbitrationCount}). ${instruction}`
+}
 
 function targetFor(view: Registry, pr: number, tree?: string) {
   const matches = []
@@ -88,8 +103,15 @@ function prepare(request: Request, who: Identity, owns: (item: ProposalKey, deci
       },
     }
   }
-  const { blocks, prs } = mandates(who, view)
-  if (!blocks && !prs.length) throw new Error('Aucune délégation à réactiver pour cette session.')
+  const plan = recoveryPlan(who, mandates(who, view))
+  if (!plan) throw new Error('Aucune délégation à réactiver pour cette session.')
+  return plan
+}
+
+function recoveryPlan(who: Identity, inventory: ReturnType<typeof mandates>) {
+  const { blocks } = inventory
+  const prs = inventory.recoverable()
+  if (!blocks && !prs.length) return
   const list = prs.map(({ pr, tree }) => `PR #${pr} · ${tree}`)
   if (blocks) list.unshift(scope)
   return {
@@ -97,7 +119,9 @@ function prepare(request: Request, who: Identity, owns: (item: ProposalKey, deci
     description: `Session ${who.pid} · Les anciens titulaires sont remplacés. Aucune décision ne sera prise.\n${list.join('\n')}\n${rights}`,
     apply(current: Registry) {
       const latest = mandates(who, current)
-      if (latest.blocks !== blocks || !isDeepStrictEqual(latest.prs, prs))
+      // Only a change of mandate invalidates consent for the whole group.
+      // A checkout removed while the dialog was open fails its own write below.
+      if (latest.blocks !== blocks || !isDeepStrictEqual(latest.prs, inventory.prs))
         throw new Error('Delegations changed during confirmation; check delegated')
       const failed = []
       for (const { path, tree, pr, review, delegationId } of prs) {
@@ -132,20 +156,15 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
     if (who) withRegistry((_, record) => record('offline', who))
   }
 
-  function watch(ctx: ExtensionContext, who: Identity, signalFirst: boolean, restoring = false) {
+  function watch(ctx: ExtensionContext, who: Identity, signalFirst: boolean) {
     stop?.()
     const initial = registry()
     // Returning to this exact instance restores presence even without explicit grants:
     // it may still be responsible for a separate bounded launch.
     if (initial.offline.has(who.session)) withRegistry((_, record) => record('online', who))
-    const { activePaths, blocks, prs } = mandates(who, initial)
-    if (restoring && ctx.hasUI && (blocks || prs.length)) {
-      ctx.ui.notify(
-        `Délégation à réactiver · ${blocks ? 'blocs actuels et futurs · ' : ''}${prs.length} PR individuelle(s) · /review-loop resume`,
-        'warning',
-      )
-    }
-    if (!activePaths.size && !sameInstance(initial.blocks.get(who.owner)?.target, who)) return
+    const inventory = mandates(who, initial)
+    const { activePaths } = inventory
+    if (!activePaths.size && !sameInstance(initial.blocks.get(who.owner)?.target, who)) return inventory
     holder = who
     const readers = new Map<string, JournalObserver>()
     const sessionId = ctx.sessionManager.getSessionId()
@@ -173,7 +192,7 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
               {
                 customType: 'review-loop',
                 display: true,
-                content: `${item.tree} · PR #${item.pr} · décision ${item.decisionId} : consulte review_loop delegated. ${item.reviewRiskOnly ? 'Risque hypothétique : revise uniquement, jamais accepter de risque.' : item.arbitrationChain ? `Arbitrages en chaîne (${item.arbitrationCount}). Compare les causes et demande une analyse d’architecture avec analyze si le niveau de correction reste incertain.` : 'Arbitrage technique dans le mandat initial.'}`,
+                content: `${item.tree} · PR #${item.pr} · décision ${item.decisionId} : consulte review_loop delegated. ${guidance(item)}`,
               },
               { deliverAs: 'nextTurn', triggerTurn: true },
             )
@@ -189,33 +208,77 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
       stop = undefined
     }
     check()
+    return inventory
   }
 
-  function restore(ctx: ExtensionContext) {
-    if (ctx.agent.kind === 'main') watch(ctx, dispatcher(ctx.sessionManager.getSessionId()), true, true)
-  }
-  pi.on('session_start', (_, ctx) => restore(ctx))
-  pi.on('session_switch', (_, ctx) => {
-    clear()
-    restore(ctx)
-  })
-  pi.on('session_shutdown', clear)
-
-  return async (ctx: ExtensionContext, request: Request, fromCommand: boolean, signal?: AbortSignal) => {
+  async function change(ctx: ExtensionContext, request: Request, fromCommand: boolean, signal?: AbortSignal) {
     if (!ctx.hasUI || !ctx.ui.confirm) throw new Error('Delegation requires interactive operator confirmation')
-    const sessionId = ctx.sessionManager.getSessionId()
-    const who = dispatcher(sessionId)
+    const who = dispatcher(ctx.sessionManager.getSessionId())
     const plan = prepare(request, who, (item, decision) => owns(ctx, item, decision))
+    return confirm(ctx, who, request.kind, plan, fromCommand, signal)
+  }
+
+  async function confirm(
+    ctx: ExtensionContext,
+    who: Identity,
+    kind: Request['kind'],
+    plan: ReturnType<typeof prepare>,
+    fromCommand: boolean,
+    signal?: AbortSignal,
+  ) {
+    const sessionId = ctx.sessionManager.getSessionId()
     const confirmed = await ctx.ui.confirm(plan.title, plan.description, { signal })
     if (confirmed !== true || signal?.aborted || sessionId !== ctx.sessionManager.getSessionId())
       return { state: 'cancelled' as const }
     const result = withRegistry((view, record) => {
       const applied = plan.apply(view)
-      if (request.kind === 'delegate-blocks' || request.kind === 'revoke-blocks') record(request.kind, who)
+      if (kind === 'delegate-blocks' || kind === 'revoke-blocks') record(kind, who)
       else if ('blocks' in applied && applied.blocks) record('delegate-blocks', who)
       return applied
     })
     watch(ctx, who, fromCommand)
     return result
   }
+
+  async function prepareDispatch(ctx: ExtensionContext, signal?: AbortSignal) {
+    const who = dispatcher(ctx.sessionManager.getSessionId())
+    const prior = registry().blocks.get(who.owner)
+    if (sameInstance(prior?.target, who)) return { state: 'active' as const }
+    if (prior && !prior.target) return { state: 'revoked' as const }
+    const offered = prior ? recoveryOffers : launchOffers
+    if (offered.has(who.session)) return { state: 'already-offered' as const }
+    if (!ctx.hasUI || !ctx.ui.confirm) return { state: 'unavailable' as const }
+    offered.add(who.session)
+    return change(ctx, { kind: prior ? 'resume-delegations' : 'delegate-blocks' }, false, signal)
+  }
+
+  async function restore(ctx: ExtensionContext) {
+    if (ctx.agent.kind !== 'main') return
+    const who = dispatcher(ctx.sessionManager.getSessionId())
+    const inventory = watch(ctx, who, true)
+    if (!ctx.hasUI) return
+    const plan = recoveryPlan(who, inventory)
+    if (!plan) return
+    if (!process.env.TERN_PANE || !ctx.ui.confirm || recoveryOffers.has(who.session)) {
+      ctx.ui.notify('Délégation à réactiver · /review-loop resume', 'warning')
+      return
+    }
+    // A restart offers only the existing set, never a new blanket grant for a PR-only holder.
+    recoveryOffers.add(who.session)
+    const result = await confirm(ctx, who, 'resume-delegations', plan, true)
+    if (result.state === 'resumed') ctx.ui.notify('Délégations réactivées', 'info')
+    else if (result.state === 'incomplete') {
+      const missing = result.failed.map((item) => `${item.tree} #${item.pr}`).join(' · ')
+      ctx.ui.notify(`Reprise incomplète : ${missing}`, 'warning')
+    } else ctx.ui.notify('Délégations non réactivées · /review-loop resume', 'warning')
+  }
+
+  pi.on('session_start', (_, ctx) => restore(ctx))
+  pi.on('session_switch', (_, ctx) => {
+    clear()
+    return restore(ctx)
+  })
+  pi.on('session_shutdown', clear)
+
+  return { change, prepareDispatch }
 }

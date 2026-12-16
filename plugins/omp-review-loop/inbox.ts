@@ -4,7 +4,7 @@ import { snapshots } from './journal.ts'
 import { delegationTargets, type PendingReview, type ProposalKey, pendingReviews } from './loop.ts'
 import { dispatcher, type Registry, registry, sameInstance, withRegistry } from './orchestrators.ts'
 import type { Dispatcher } from './types.ts'
-import { inReviewedTree } from './workspace.ts'
+import { inReviewedTree, reviewedRepo } from './workspace.ts'
 
 export function assignedTo(row: PendingReview, who: Dispatcher) {
   return (
@@ -28,6 +28,7 @@ export function inbox(view = registry(), who?: Dispatcher) {
       if (stale) {
         proposal.authority = 'operator'
         proposal.reviewRiskOnly = false
+        proposal.analysisRequired = false
       }
       items.push({
         ...proposal,
@@ -48,7 +49,7 @@ export function* targets(view: Registry, delegatedOwner?: string) {
 
 export function mandates(who: Required<Dispatcher>, view: Registry) {
   const blocks = view.blocks.get(who.owner)
-  const prs = []
+  const prs: { path: string; tree: string; pr: number; review: number; delegationId?: number }[] = []
   const activePaths = new Set<string>()
   // Per-PR grants commit to the clone journal, independently of the block registry.
   for (const item of targets(view, who.owner)) {
@@ -63,7 +64,12 @@ export function mandates(who: Required<Dispatcher>, view: Registry) {
         delegationId: item.delegationId,
       })
   }
-  return { blocks: blocks?.target && !sameInstance(blocks.target, who) ? blocks.id : undefined, prs, activePaths }
+  return {
+    blocks: blocks?.target && !sameInstance(blocks.target, who) ? blocks.id : undefined,
+    prs,
+    activePaths,
+    recoverable: () => prs.filter(({ tree, path }) => typeof reviewedRepo(tree, path) === 'string'),
+  }
 }
 
 // Observing a held proposal, including one in a different clone, never grants a right to answer it.
@@ -86,7 +92,8 @@ export function delegated(sessionId: string, owns?: (proposal: PendingReview) =>
       actionable.push(item)
     }
   }
-  const { blocks, prs } = mandates(who, view)
+  const { blocks, recoverable } = mandates(who, view)
+  const prs = recoverable()
   return {
     delegated: actionable,
     arbitrationAlerts,
@@ -121,11 +128,15 @@ export function coordinate(key: Coordination, sessionId: string, owns?: (proposa
         const current = loop.status()
         if (
           current.phase !== 'operator' ||
+          current.review !== review ||
+          current.decisionId !== decisionId ||
           current.sha !== sha ||
           current.delegationId !== item.delegationId ||
           current.delegationScope !== item.delegationScope
         )
           throw new Error('The active delegation or proposal has changed')
+        if (process.env.TERN_PANE && current.analysisRequired && (action === 'confirm' || action === 'revise'))
+          throw new Error('Analyze this technical arbitration and await the owner’s reply before deciding')
         loop.coordinate(review, decisionId, who.pid, who.session, action, feedback)
       },
       view,
