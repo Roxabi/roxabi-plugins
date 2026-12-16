@@ -607,19 +607,13 @@ end
 
 local function formatLiveCounts(
 	active: number?,
-	limit: number?,
 	working: number,
 	waiting: number,
 	done: number,
 	offTab: number,
 	decisions: number
 ): string?
-	local base: string? = nil
-	if active ~= nil and limit ~= nil then
-		base = string.format("%d/%d", active, limit)
-	elseif active ~= nil then
-		base = tostring(active)
-	end
+	local base: string? = if active ~= nil then tostring(active) else nil
 	local tokens: { string } = {}
 	if decisions > 0 then
 		table.insert(tokens, if decisions == 1 then "⚠" else ("⚠" .. tostring(decisions)))
@@ -917,7 +911,6 @@ tern.chrome.tab_title(function(tab)
 		local info = liveWipDetails(orch)
 		local badge = formatLiveCounts(
 			info.active,
-			info.limit,
 			info.working,
 			info.waiting,
 			info.done,
@@ -952,7 +945,7 @@ tern.chrome.tab_title(function(tab)
 			end
 		end
 		local decisions = countDistinctDecisions(tabBounds, nil)
-		local subBadge = formatLiveCounts(#tabBounds, nil, working, waiting, done, 0, decisions)
+		local subBadge = formatLiveCounts(#tabBounds, working, waiting, done, 0, decisions)
 		if hasUserName then
 			if subBadge then
 				return tab.name .. " · " .. subBadge
@@ -966,7 +959,7 @@ tern.chrome.tab_title(function(tab)
 			return "↳ " .. parentName .. " · " .. subBadge
 		end
 		local baseLabel = formatTabLabel(tabBounds[1], tab.panes or 1)
-		local activityBadge = formatLiveCounts(nil, nil, working, waiting, done, 0, decisions)
+		local activityBadge = formatLiveCounts(nil, working, waiting, done, 0, decisions)
 		if baseLabel and activityBadge then
 			return baseLabel .. " · " .. activityBadge
 		end
