@@ -275,6 +275,26 @@ it.skipIf(process.platform !== 'linux')(
       process.kill(childPid, 'SIGKILL')
       expect((await killedInGrace.closed).signal).toBe('SIGKILL')
       expect(events(root).at(-1).cancel).toEqual({ phase: 'running', signal: 'SIGKILL' })
+      // Duplicate SIGTERM to the wrapper during the 2s timeout grace must not send a second SIGTERM;
+      // escalation proceeds to SIGKILL after the grace period.
+      const graceOnce = start(
+        root,
+        root,
+        [
+          '--exec-timeout',
+          '0.15',
+          process.execPath,
+          '-e',
+          "process.once('SIGTERM', () => console.log('grace-term')); process.stdin.resume()",
+        ],
+        oneSlot,
+      )
+      children.push(graceOnce)
+      await graceOnce.waitFor('stdout', 'grace-term\n')
+      if (graceOnce.child.pid === undefined) throw new Error('missing graceOnce supervisor PID')
+      process.kill(graceOnce.child.pid, 'SIGTERM')
+      expect((await graceOnce.closed).code).toBe(124)
+      expect(events(root).at(-1).cancel).toEqual({ phase: 'running', signal: 'SIGKILL', reason: 'exec_timeout' })
     } finally {
       await settle(children, root)
     }

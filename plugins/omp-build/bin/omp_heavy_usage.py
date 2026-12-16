@@ -188,6 +188,9 @@ def supervise(child, job, peaks, stop, timeout, cancel_signals, state):
             info = signal.sigtimedwait(cancel_signals, 0)
             if info is None:
                 break
+            # Do not send a second SIGTERM while the timeout's own SIGTERM grace is in flight.
+            if timeout_signal == signal.SIGTERM and info.si_signo == signal.SIGTERM:
+                continue
             send(info.si_signo)
         next_deadline = kill_deadline if timeout_signal == signal.SIGTERM else (
             deadline if timeout_signal is None else None)
