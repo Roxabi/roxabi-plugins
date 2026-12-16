@@ -6,6 +6,7 @@ import os
 import re
 import signal
 import sys
+import threading
 import time
 from collections import Counter
 from pathlib import Path
@@ -13,6 +14,7 @@ from runpy import run_path
 
 # Load the readings companion without adding the whole bin directory to sys.path.
 usage = run_path(str(Path(__file__).resolve().with_name('omp_heavy_usage.py')))
+policy = run_path(str(Path(__file__).resolve().with_name('omp_heavy_policy.py')))
 
 CANCEL_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
 # Each additional slot: minimum logical CPUs on the machine, minimum available GiB.
@@ -117,7 +119,7 @@ def describe(args):
     label = exe
     tail = args[1:]
     if exe == 'git' and 'push' in tail:
-        return 'git push', False
+        return 'git push', policy['light_push'](repository)
     if exe == 'bun' and os.environ.get('OMP_BUILD_HEAVY_PUSH') == '1':
         return 'feature push', False
     if exe in ('bash', 'sh') and tail in (['scripts/product/validate.sh'], ['./scripts/product/validate.sh']):
@@ -191,7 +193,7 @@ def launch(args, slot, job, mask):
         os._exit(127 if error.errno == errno.ENOENT else 126)
 
 
-def run(args, slot, job):
+def run(args, slot, job, exec_timeout):
     def forward(signum, frame):
         if child:
             try:
@@ -209,12 +211,34 @@ def run(args, slot, job):
     for sig in CANCEL_SIGNALS:
         signal.signal(sig, forward)
     signal.pthread_sigmask(signal.SIG_SETMASK, mask)
-    code = usage['supervise'](child, job, peaks, stop)
+    timed_out = threading.Event()
+    killed = threading.Event()
+
+    done = threading.Event()
+    timer = (threading.Timer(exec_timeout, policy['expire'], args=(child, timed_out, killed, done))
+             if exec_timeout is not None else None)
+    if timer:
+        timer.start()
+    try:
+        code = usage['supervise'](child, job, peaks, stop)
+    finally:
+        done.set()
+        if timer:
+            timer.cancel()
+            timer.join()
     child = 0
+    if timed_out.is_set():
+        job['cancel'] = dict(phase='running', signal='SIGKILL' if killed.is_set() else 'SIGTERM',
+                             reason='exec_timeout')
+        return 124
     return code
 
 
 class Cancelled(Exception):
+    pass
+
+
+class WaitTimeout(Exception):
     pass
 
 
@@ -237,7 +261,7 @@ def pause(seconds):
         raise Cancelled(info.si_signo, usage['sender'](info.si_pid))
 
 
-def execute(args, runtime, acquire, append):
+def execute(args, runtime, acquire, append, wait_timeout=None, exec_timeout=None):
     os.environ.pop('OMP_HEAVY_SECOND_SLOT_MIN_AVAILABLE_GIB', None)
     label, light = describe(args)
     job = dict(pid=os.getpid(), repo=display_label(repository()), command=display_label(label),
@@ -249,8 +273,11 @@ def execute(args, runtime, acquire, append):
         else:
             for sig in CANCEL_SIGNALS:
                 signal.signal(sig, cancel)
-            slot = acquire(runtime, job)
-        code = run(args, slot, job)
+            slot = acquire(runtime, job, wait_timeout)
+        code = run(args, slot, job, exec_timeout)
+    except WaitTimeout:
+        code = 124
+        job['cancel'] = dict(phase='waiting', reason='wait_timeout')
     except Cancelled as error:
         code = -error.args[0]
         job['cancel'] = usage['cancellation']('waiting', *error.args)

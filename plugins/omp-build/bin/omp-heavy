@@ -15,6 +15,7 @@ command = run_path(str(Path(__file__).resolve().with_name('omp_heavy_command.py'
 allocation = command['allocation']
 usage = command['usage']
 resources = usage['resources']
+policy = run_path(str(Path(__file__).resolve().with_name('omp_heavy_policy.py')))
 
 # Preserve both original locks and ticket ordering across a live upgrade.
 SLOT_NAMES = ('omp-heavy.lock', 'omp-heavy.lock.1', 'omp-heavy.lock.2')
@@ -29,7 +30,8 @@ RAMP_SECONDS = 10
 USAGE = 'usage: omp-heavy <command> [args...]\n       omp-heavy status'
 HELP = '''Run a heavy local validation once a shared slot admits it; known light commands run at once.
 Admission is FIFO and depends on available memory first, then on idle CPUs.
-`omp-heavy status` shows running and waiting commands and the next admission.'''
+`omp-heavy status` shows running and waiting commands and the next admission.
+Before the command, use [--exec-timeout <seconds>] [--wait-timeout <seconds>] [--].'''
 
 
 def open_lock(path, flags=os.O_RDWR | os.O_CREAT):
@@ -73,13 +75,17 @@ def metadata(fd):
         return {}
 
 
-def take_ticket(runtime, queue, job):
-    """Publish an already locked ticket. Only registration takes a blocking lock."""
+def take_ticket(runtime, queue, job, deadline):
+    """Publish an already locked ticket."""
     pending = runtime / PENDING_NAME
     announced = not try_lock(queue)
     if announced:
         announce_wait()
-        fcntl.flock(queue, fcntl.LOCK_EX)
+        while not try_lock(queue):
+            remaining = None if deadline is None else deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
+                raise command['WaitTimeout']()
+            command['pause'](POLL_SECONDS if remaining is None else min(POLL_SECONDS, remaining))
     try:
         pending.unlink(missing_ok=True)
         ticket = open_lock(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
@@ -149,8 +155,7 @@ def admit(slots, job):
     return free, ''
 
 
-def acquire(runtime, job):
-    # Each interval between admission checks is charged to the reason seen at its start.
+def acquire(runtime, job, wait_timeout):
     waits = {}
     reason = ['registration', time.monotonic()]
 
@@ -161,13 +166,18 @@ def acquire(runtime, job):
 
     queue = open_lock(runtime / QUEUE_NAME)
     slots = [open_lock(runtime / name) for name in SLOT_NAMES]
+    deadline = None if wait_timeout is None else job['queued'] + wait_timeout
+    ticket = name = slot = None
+    remove_ticket = False
     try:
-        ticket, name, waiting = take_ticket(runtime, queue, job)
-        os.close(queue)
+        ticket, name, waiting = take_ticket(runtime, queue, job, deadline)
         while True:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise command['WaitTimeout']()
             if first_in_line(runtime, name):
                 slot, key = admit(slots, job)
                 if slot is not None:
+                    remove_ticket = True
                     break
             else:
                 key = 'fifo'
@@ -175,38 +185,32 @@ def acquire(runtime, job):
             if not waiting:
                 announce_wait()
                 waiting = True
-            command['pause'](POLL_SECONDS)
+            remaining = None if deadline is None else deadline - time.monotonic()
+            command['pause'](POLL_SECONDS if remaining is None else max(0, min(POLL_SECONDS, remaining)))
+    except command['WaitTimeout']:
+        remove_ticket = True
+        raise
     finally:
         note(None)
         job['waits'] = waits
-    (runtime / name).unlink()
-    os.close(ticket)
-    for fd in slots:
-        if fd != slot:
-            os.close(fd)
+        os.close(queue)
+        if name is not None and remove_ticket:
+            (runtime / name).unlink(missing_ok=True)
+        if ticket is not None:
+            os.close(ticket)
+        for fd in slots:
+            if fd != slot:
+                os.close(fd)
     return slot
-
-
-def live_jobs(runtime, names, locked):
-    jobs = {}
-    for name in names:
-        try:
-            fd = open_lock(runtime / name, os.O_RDONLY)
-        except FileNotFoundError:
-            continue
-        try:
-            if locked(fd):
-                jobs[name] = metadata(fd)
-        finally:
-            os.close(fd)
-    return jobs
 
 
 def status(runtime):
     def snapshot():
         # Keep names: a replacement ticket can reuse a PID and its metadata.
         locked = command['lock_snapshot']()
-        return live_jobs(runtime, SLOT_NAMES, locked), live_jobs(runtime, sorted(ticket_names(runtime)), locked)
+        live_jobs = policy['live_jobs']
+        return (live_jobs(runtime, SLOT_NAMES, locked, open_lock, metadata),
+                live_jobs(runtime, sorted(ticket_names(runtime)), locked, open_lock, metadata))
 
     # Open the rate window first so the brief wait for a span cannot fall between two snapshots.
     usage['window']()
@@ -235,14 +239,9 @@ def status(runtime):
     print(f'{len(active)} running, {len(waiting)} waiting | next: {reason}')
     for job in active.values():
         count = len(job['cpus']) if job.get('cpus') else '?'
-        show_job('RUN', job, now, 'started', f'cpus={count}')
+        policy['show_job']('RUN', job, now, 'started', f'cpus={count}')
     for position, job in enumerate(waiting.values(), 1):
-        show_job(f'WAIT #{position}', job, now, 'queued', reason if position == 1 else 'FIFO')
-
-
-def show_job(state, job, now, key, reason=''):
-    elapsed = f'{max(0, now - job[key]):.1f}s' if key in job else '?'
-    print(f"{state} pid={job.get('pid', '?')} {elapsed} {job.get('repo', '?')} | {job.get('command', '?')} {reason}".rstrip())
+        policy['show_job'](f'WAIT #{position}', job, now, 'queued', reason if position == 1 else 'FIFO')
 
 
 def append_timing(runtime, line):
@@ -271,7 +270,9 @@ def main():
     if args[:1] in (['-h'], ['--help']):
         print(f'{USAGE}\n\n{HELP}')
         return 0
-    if not args or args[0].startswith('-'):
+    try:
+        timeouts = policy['parse'](args)
+    except ValueError:
         print(f'omp-heavy: {USAGE}', file=sys.stderr)
         return 2
     runtime = Path(os.environ.get('XDG_RUNTIME_DIR', ''))
@@ -287,7 +288,8 @@ def main():
         if args == ['status']:
             status(runtime)
             return 0
-        return command['execute'](args, runtime, acquire, append_timing)
+        return command['execute'](args, runtime, acquire, append_timing,
+                                  timeouts['--wait-timeout'], timeouts['--exec-timeout'])
     except OSError as error:
         prefix = 'status unavailable: ' if args == ['status'] else ''
         print(f'omp-heavy: {prefix}{error}', file=sys.stderr)
