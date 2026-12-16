@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.21.38 (unreleased)
+
+- `omp-heavy` can prioritize a clone for a specified duration, one new command or an exact waiting ticket. A separate operator grant lets a live OMP orchestrator prioritize only tickets from its own blocks. Install the two new companions `omp_heavy_queue.py` and `omp_heavy_priority.py` with the wrapper.
+
 ## 0.21.37 (unreleased)
 
 - `omp-heavy` runs hookless Git pushes or explicitly allowlisted repositories without waiting for a validation slot, while preserving all hooks. Optional wait and execution timeouts apply independently. Install the new `omp_heavy_policy.py` companion along with the wrapper.

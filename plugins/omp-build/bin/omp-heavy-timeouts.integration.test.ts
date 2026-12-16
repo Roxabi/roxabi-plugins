@@ -377,8 +377,8 @@ it.skipIf(process.platform !== 'linux')(
         "main.__globals__['bind_cpus'] = lambda cpus: list(cpus)",
         'orig_acquire = main.__globals__["acquire"]',
         'orig_append = main.__globals__["append_timing"]',
-        'def wrapped_acquire(runtime, job, wait_timeout):',
-        '    slot = orig_acquire(runtime, job, wait_timeout)',
+        'def wrapped_acquire(runtime, job, wait_timeout, *, urgent):',
+        '    slot = orig_acquire(runtime, job, wait_timeout, urgent=urgent)',
         '    os.kill(os.getpid(), signal.SIGTERM)',
         '    return slot',
         'def checked_append(runtime, line):',
@@ -513,6 +513,10 @@ it.skipIf(process.platform !== 'linux')('rejects invalid flags without creating 
       ['--unknown', 'true'],
       ['--exec-timeout', '1', 'status'],
       ['--wait-timeout', '1', 'status'],
+      ['--priority', 'status'],
+      ['--priority', '--priority', 'true'],
+      ['--wait-timeout', '1', 'priority', 'whoami'],
+      ['--priority', 'priority', 'whoami'],
     ]) {
       const result = spawnSync(wrapper, args, { env: { ...process.env, XDG_RUNTIME_DIR: root }, encoding: 'utf8' })
       expect(result.status).toBe(2)

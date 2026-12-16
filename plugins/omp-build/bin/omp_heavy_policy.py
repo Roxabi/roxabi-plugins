@@ -28,25 +28,29 @@ def show_job(state, job, now, key, reason=''):
     print(f"{state} pid={job.get('pid', '?')} {elapsed} {job.get('repo', '?')} | {job.get('command', '?')} {reason}".rstrip())
 
 
-def status(runtime, command, usage, resources, allocation, ramp, slots, ticket_names, open_lock, metadata):
+def status(runtime, command, resources, ramp, slots, ordering):
     def snapshot():
         locked = command['lock_snapshot']()
-        return (live_jobs(runtime, slots, locked, open_lock, metadata),
-                live_jobs(runtime, sorted(ticket_names(runtime)), locked, open_lock, metadata))
+        rules = ordering['rules_for'](runtime)
+        read = (locked, ordering['open_lock'], ordering['metadata'])
+        active = live_jobs(runtime, slots, *read)
+        jobs = live_jobs(runtime, ordering['ticket_names'](runtime), *read)
+        names = ordering['order'](jobs, rules)
+        return active, [(name, jobs[name]) for name in names], rules
 
-    usage['window']()
-    active, waiting = snapshot()
+    command['usage']['window']()
+    active, waiting, rules = snapshot()
     now = time.monotonic()
     try:
-        sample = resources(next(iter(waiting.values()))['pid']) if waiting else resources()
+        sample = resources(waiting[0][1]['pid']) if waiting else resources()
     except (KeyError, ProcessLookupError, PermissionError):
         sample = resources()
         reason = 'CPU: first waiter affinity unavailable'
     else:
-        if (active, waiting) != snapshot() or (waiting and not all(active.values())):
+        if (active, waiting) != snapshot()[:2] or (waiting and not all(active.values())):
             reason = 'preview unavailable: queue changed or slot not published'
         else:
-            _, reason, cpus = allocation(active.values(), sample, now, ramp)
+            _, reason, cpus = command['allocation'](active.values(), sample, now, ramp)
             if not reason:
                 reason = f'ready cpus={len(cpus)}'
     ram, idle, memory, _, machine = sample
@@ -59,25 +63,33 @@ def status(runtime, command, usage, resources, allocation, ramp, slots, ticket_n
     for job in active.values():
         count = len(job['cpus']) if job.get('cpus') else '?'
         show_job('RUN', job, now, 'started', f'cpus={count}')
-    for position, job in enumerate(waiting.values(), 1):
-        show_job(f'WAIT #{position}', job, now, 'queued', reason if position == 1 else 'FIFO')
+    for position, (name, job) in enumerate(waiting, 1):
+        ticket = name.removeprefix(ordering['TICKET_PREFIX'])
+        detail = f"ticket={ticket} priority={job['priority']}"
+        show_job(f'WAIT #{position}', job, now, 'queued', f"{detail} {reason if position == 1 else 'FIFO'}")
+    for line in rules.summary():
+        print(line)
 
 
 def parse(args):
     timeouts = {'--exec-timeout': None, '--wait-timeout': None}
+    urgent = False
     while args and args[0].startswith('-'):
         flag = args.pop(0)
         if flag == '--':
             break
+        if flag == '--priority' and not urgent:
+            urgent = True
+            continue
         if flag not in timeouts or not args:
             raise ValueError()
         value = float(args.pop(0))
         if not math.isfinite(value) or value <= 0 or value > 86400 * 365:
             raise ValueError()
         timeouts[flag] = value
-    if not args or (args == ['status'] and any(value is not None for value in timeouts.values())):
+    if not args or ((args == ['status'] or args[0] == 'priority') and (urgent or any(timeouts.values()))):
         raise ValueError()
-    return timeouts
+    return timeouts, urgent
 
 
 SAFE_PUSH_FLAGS = frozenset((
