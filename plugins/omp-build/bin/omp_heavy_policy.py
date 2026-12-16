@@ -130,28 +130,38 @@ def light_push(git_exe, repository, tail):
             return False
     except (OSError, subprocess.SubprocessError, ValueError):
         return False
-    config = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')
+    base_repo = None
     try:
-        fd = os.open(config / 'omp-heavy' / 'light-push-repos', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        try:
-            info = os.fstat(fd)
-            if stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and not info.st_mode & 0o022:
-                chunks, total = [], 0
-                while total < 65537:
-                    chunk = os.read(fd, 65537 - total)
-                    if not chunk:
-                        break
-                    chunks.append(chunk)
-                    total += len(chunk)
-                if total <= 65536:
-                    names = {name for line in b''.join(chunks).decode('utf-8').splitlines()
-                             if (name := line.partition('#')[0].strip())}
-                    if repository().split(':', 1)[0] in names:
-                        return True
-        finally:
-            os.close(fd)
-    except (OSError, UnicodeError):
+        common = subprocess.run([git_exe, 'rev-parse', '--git-common-dir'], capture_output=True, timeout=2, check=True)
+        raw_common = os.fsdecode(common.stdout).removesuffix('\n')
+        if raw_common and '\n' not in raw_common:
+            common_path = (Path.cwd() / raw_common).resolve()
+            base_repo = common_path.parent.name if common_path.name == '.git' else common_path.name
+    except (OSError, subprocess.SubprocessError, ValueError):
         pass
+    config = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')
+    if base_repo:
+        try:
+            fd = os.open(config / 'omp-heavy' / 'light-push-repos', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            try:
+                info = os.fstat(fd)
+                if stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and not info.st_mode & 0o022:
+                    chunks, total = [], 0
+                    while total < 65537:
+                        chunk = os.read(fd, 65537 - total)
+                        if not chunk:
+                            break
+                        chunks.append(chunk)
+                        total += len(chunk)
+                    if total <= 65536:
+                        names = {name for line in b''.join(chunks).decode('utf-8').splitlines()
+                                 if (name := line.partition('#')[0].strip())}
+                        if base_repo in names:
+                            return True
+            finally:
+                os.close(fd)
+        except (OSError, UnicodeError):
+            pass
     try:
         hooks = subprocess.run([git_exe, 'hook', 'list', 'pre-push'], capture_output=True, timeout=2)
         if hooks.returncode not in (1, 129):

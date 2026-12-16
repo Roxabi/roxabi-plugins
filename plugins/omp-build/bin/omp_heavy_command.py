@@ -192,15 +192,14 @@ def launch(args, slot, job, mask):
         os._exit(127 if error.errno == errno.ENOENT else 126)
 
 
-def run(args, slot, job, exec_timeout):
-    mask = signal.pthread_sigmask(signal.SIG_BLOCK, CANCEL_SIGNALS)
+def run(args, slot, job, exec_timeout, child_mask):
     child = stop = None
     state = {'reaped': False}
     try:
         peaks = usage['launch_reading']()
         child = os.fork()
         if child == 0:
-            launch(args, slot, job, mask)
+            launch(args, slot, job, child_mask)
         stop = usage['sample'](child, peaks)
         return usage['supervise'](child, job, peaks, stop, exec_timeout, CANCEL_SIGNALS, state)
     finally:
@@ -212,11 +211,8 @@ def run(args, slot, job, exec_timeout):
                 os.wait4(child, 0)
             except (ProcessLookupError, ChildProcessError):
                 pass
-        for sig in CANCEL_SIGNALS:
-            signal.signal(sig, signal.SIG_DFL)
         while signal.sigtimedwait(CANCEL_SIGNALS, 0) is not None:
             pass
-        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
 
 
 class Cancelled(Exception):
@@ -227,25 +223,26 @@ class WaitTimeout(Exception):
     pass
 
 
-def cancel(signum, frame):
-    for sig in CANCEL_SIGNALS:
-        signal.signal(sig, signal.SIG_DFL)
-    raise Cancelled(signum)
+def check_cancel():
+    """Collect a pending blocked cancellation deterministically without async handlers."""
+    info = signal.sigtimedwait(CANCEL_SIGNALS, 0)
+    if info is not None:
+        raise Cancelled(info.si_signo, usage['sender'](info.si_pid))
 
 
 def pause(seconds):
     """Sleep between admission checks and name the process that cancels a waiting command."""
-    previous = signal.pthread_sigmask(signal.SIG_BLOCK, CANCEL_SIGNALS)
-    try:
-        # A cancellation stays pending until the sleep ends. Only a zero-timeout poll
-        # collects it: a blocking sigtimedwait interrupted past its deadline (for
-        # example by SIGSTOP then SIGCONT) returns an unset siginfo in CPython.
-        time.sleep(seconds)
-        info = signal.sigtimedwait(CANCEL_SIGNALS, 0)
-    finally:
-        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
-    if info is not None:
-        raise Cancelled(info.si_signo, usage['sender'](info.si_pid))
+    # Signals stay blocked throughout waiting. Only a zero-timeout poll collects
+    # them: a blocking sigtimedwait interrupted past its deadline (for example
+    # by SIGSTOP then SIGCONT) returns an unset siginfo in CPython.
+    end = time.monotonic() + max(0.0, seconds)
+    check_cancel()
+    while True:
+        remaining = end - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(0.05, remaining))
+        check_cancel()
 
 
 def execute(args, runtime, acquire, append, wait_timeout=None, exec_timeout=None):
@@ -253,39 +250,40 @@ def execute(args, runtime, acquire, append, wait_timeout=None, exec_timeout=None
     label, light = describe(args)
     job = dict(pid=os.getpid(), repo=display_label(repository()), command=display_label(label),
                kind='light' if light else 'heavy', queued=time.monotonic())
-    held = {'slot': None}
+    # Keep cancellation signals blocked across waiting, admission, supervision, slot
+    # release, and journaling so no async exception can tear ownership or cleanup.
+    initial_mask = signal.pthread_sigmask(signal.SIG_BLOCK, CANCEL_SIGNALS)
+    slot = None
     try:
-        if light:
-            job['started'] = job['queued']
+        try:
+            if light:
+                job['started'] = job['queued']
+            else:
+                slot = acquire(runtime, job, wait_timeout)
+                check_cancel()
+            code = run(args, slot, job, exec_timeout, initial_mask)
+        except WaitTimeout:
+            code = 124
+            job['cancel'] = dict(phase='waiting', reason='wait_timeout')
+        except Cancelled as error:
+            code = -error.args[0]
+            job['cancel'] = usage['cancellation']('waiting', *error.args)
         else:
-            for sig in CANCEL_SIGNALS:
-                signal.signal(sig, cancel)
-            acquire(runtime, job, wait_timeout, held)
-        code = run(args, held['slot'], job, exec_timeout)
-    except WaitTimeout:
-        code = 124
-        job['cancel'] = dict(phase='waiting', reason='wait_timeout')
-    except Cancelled as error:
-        code = -error.args[0]
-        job['cancel'] = usage['cancellation']('waiting', *error.args)
-    else:
-        if code < 0:
-            job['cancel'] = usage['cancellation']('running', -code)
-    finished = time.monotonic()
-    mask = signal.pthread_sigmask(signal.SIG_BLOCK, CANCEL_SIGNALS)
-    try:
-        for sig in CANCEL_SIGNALS:
-            signal.signal(sig, signal.SIG_DFL)
-        slot = held['slot']
-        held['slot'] = None
+            if code < 0:
+                job['cancel'] = usage['cancellation']('running', -code)
+        finished = time.monotonic()
         if slot is not None:
             # A surviving descendant may still hold this slot. Never advertise the
             # finished command's PID as a cancellation target.
             os.ftruncate(slot, 0)
             os.close(slot)
+            slot = None
         usage['record'](runtime, job, code, finished, append)
     finally:
-        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+        if slot is not None:
+            os.ftruncate(slot, 0)
+            os.close(slot)
+        signal.pthread_sigmask(signal.SIG_SETMASK, initial_mask)
     if code < 0:
         if -code not in (signal.SIGKILL, signal.SIGSTOP):
             signal.signal(-code, signal.SIG_DFL)

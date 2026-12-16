@@ -192,6 +192,13 @@ it.skipIf(process.platform !== 'linux')(
         git('config', 'hook.example.command', 'true')
         await expectHeavy([])
       }
+      // A normal checkout whose basename contains ':' must not inherit an allowlisted prefix.
+      const colonRepo = join(root, 'example:other')
+      mkdirSync(colonRepo)
+      execFileSync('git', ['init', '-q', '--initial-branch=main'], { cwd: colonRepo })
+      writeFileSync(join(colonRepo, '.git', 'hooks', 'pre-push'), '#!/bin/sh\nexit 0\n', { mode: 0o700 })
+      writeFileSync(allow, 'example\n', { mode: 0o600 })
+      await expectHeavy([], {}, 'git', colonRepo)
       writeFileSync(allow, `example\n${'x'.repeat(65536)}`, { mode: 0o600 })
       // An oversized allowlist must not let an executable hook skip the queue.
       writeFileSync(join(repo, '.git', 'hooks', 'pre-push'), '#!/bin/sh\nexit 0\n', { mode: 0o700 })

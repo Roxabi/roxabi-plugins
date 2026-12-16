@@ -217,6 +217,25 @@ it.skipIf(process.platform !== 'linux')(
       process.kill(stubborn.child.pid, 'SIGTERM')
       expect((await stubborn.closed).code).toBe(124)
       expect(events(root).at(-1).cancel).toEqual({ phase: 'running', signal: 'SIGKILL', reason: 'exec_timeout' })
+      // An ignored non-SIGTERM signal (SIGHUP) before expiry must not mask a real SIGTERM timeout.
+      const sighupChild = start(
+        root,
+        root,
+        [
+          '--exec-timeout',
+          '0.35',
+          process.execPath,
+          '-e',
+          "process.on('SIGHUP', () => {}); console.log('ready'); process.stdin.resume()",
+        ],
+        oneSlot,
+      )
+      children.push(sighupChild)
+      await sighupChild.waitFor('stdout', 'ready\n')
+      if (sighupChild.child.pid === undefined) throw new Error('missing sighup supervisor PID')
+      process.kill(sighupChild.child.pid, 'SIGHUP')
+      expect((await sighupChild.closed).code).toBe(124)
+      expect(events(root).at(-1).cancel).toEqual({ phase: 'running', signal: 'SIGTERM', reason: 'exec_timeout' })
     } finally {
       await settle(children, root)
     }
@@ -229,7 +248,7 @@ it.skipIf(process.platform !== 'linux')(
   () => {
     const root = mkdtempSync(join(tmpdir(), 'omp-heavy-handoff-'))
     try {
-      // 1. SIGTERM arriving right after acquire() unmasks must still release the acquired slot before logging.
+      // 1. SIGTERM arriving right after acquire() returns must still release the acquired slot before logging.
       const handoffScript = [
         'import os, runpy, signal, sys',
         "main = runpy.run_path(sys.argv[1])['main']",
@@ -237,8 +256,8 @@ it.skipIf(process.platform !== 'linux')(
         "main.__globals__['bind_cpus'] = lambda cpus: list(cpus)",
         'orig_acquire = main.__globals__["acquire"]',
         'orig_append = main.__globals__["append_timing"]',
-        'def wrapped_acquire(runtime, job, wait_timeout, held=None):',
-        '    slot = orig_acquire(runtime, job, wait_timeout, held)',
+        'def wrapped_acquire(runtime, job, wait_timeout):',
+        '    slot = orig_acquire(runtime, job, wait_timeout)',
         '    os.kill(os.getpid(), signal.SIGTERM)',
         '    return slot',
         'def checked_append(runtime, line):',

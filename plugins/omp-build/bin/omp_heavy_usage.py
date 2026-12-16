@@ -164,7 +164,8 @@ def supervise(child, job, peaks, stop, timeout, cancel_signals, state):
     """Own all signaling and reaping, with cancellation taking priority over deadlines."""
     started = time.monotonic()
     deadline = None if timeout is None else started + timeout
-    kill_deadline = timeout_signal = external = None
+    kill_deadline = timeout_signal = None
+    external_sigterm = False
 
     def reap():
         pid, status, usage = os.wait4(child, os.WNOHANG)
@@ -188,8 +189,8 @@ def supervise(child, job, peaks, stop, timeout, cancel_signals, state):
             info = signal.sigtimedwait(cancel_signals, 0)
             if info is None:
                 break
-            if external is None and timeout_signal is None:
-                external = info.si_signo
+            if info.si_signo == signal.SIGTERM and timeout_signal is None:
+                external_sigterm = True
             send(info.si_signo)
         next_deadline = kill_deadline if timeout_signal == 'SIGTERM' else (
             deadline if timeout_signal is None else None)
@@ -223,7 +224,7 @@ def supervise(child, job, peaks, stop, timeout, cancel_signals, state):
     timed_out = (
         timeout_signal == 'SIGKILL' and os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGKILL
     ) or (
-        timeout_signal == 'SIGTERM' and external is None
+        timeout_signal == 'SIGTERM' and not external_sigterm
         and os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGTERM
     )
     if timed_out:

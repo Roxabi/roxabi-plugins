@@ -79,11 +79,11 @@ def take_ticket(runtime, queue, job, deadline, state):
     if announced:
         announce_wait()
         while not try_lock(queue):
+            command['check_cancel']()
             remaining = None if deadline is None else deadline - time.monotonic()
             if remaining is not None and remaining <= 0:
                 raise command['WaitTimeout']()
             command['pause'](POLL_SECONDS if remaining is None else min(POLL_SECONDS, remaining))
-    mask = signal.pthread_sigmask(signal.SIG_BLOCK, command['CANCEL_SIGNALS'])
     try:
         pending.unlink(missing_ok=True)
         state['ticket'] = open_lock(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
@@ -93,7 +93,6 @@ def take_ticket(runtime, queue, job, deadline, state):
         pending.rename(runtime / state['name'])
     finally:
         fcntl.flock(queue, fcntl.LOCK_UN)
-        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
     return announced
 
 
@@ -161,7 +160,7 @@ def admit(slots, job, deadline):
     return free, ''
 
 
-def acquire(runtime, job, wait_timeout, held=None):
+def acquire(runtime, job, wait_timeout):
     waits = {}
     reason = ['registration', time.monotonic()]
 
@@ -177,8 +176,10 @@ def acquire(runtime, job, wait_timeout, held=None):
     slot = None
     remove_ticket = False
     try:
+        command['check_cancel']()
         waiting = take_ticket(runtime, queue, job, deadline, state)
         while True:
+            command['check_cancel']()
             if deadline is not None and time.monotonic() >= deadline:
                 raise command['WaitTimeout']()
             if first_in_line(runtime, state['name']):
@@ -198,39 +199,22 @@ def acquire(runtime, job, wait_timeout, held=None):
         remove_ticket = True
         raise
     finally:
-        cleanup_mask = signal.pthread_sigmask(signal.SIG_BLOCK, command['CANCEL_SIGNALS'])
-        try:
-            note(None)
-            job['waits'] = waits
-            if state['name'] is not None and remove_ticket:
-                (runtime / state['name']).unlink(missing_ok=True)
-            if state['ticket'] is not None:
-                os.close(state['ticket'])
-            os.close(queue)
-            for fd in slots:
-                if fd != slot:
-                    os.close(fd)
-            if slot is not None:
-                pending = signal.sigtimedwait(command['CANCEL_SIGNALS'], 0)
-                if pending is not None:
-                    os.ftruncate(slot, 0)
-                    os.close(slot)
-                    slot = None
-                    for sig in command['CANCEL_SIGNALS']:
-                        signal.signal(sig, signal.SIG_DFL)
-                    raise command['Cancelled'](pending.si_signo, usage['sender'](pending.si_pid))
-                if held is not None:
-                    held['slot'] = slot
-            else:
-                for sig in command['CANCEL_SIGNALS']:
-                    signal.signal(sig, signal.SIG_DFL)
-        finally:
+        note(None)
+        job['waits'] = waits
+        if state['name'] is not None and remove_ticket:
+            (runtime / state['name']).unlink(missing_ok=True)
+        if state['ticket'] is not None:
+            os.close(state['ticket'])
+        os.close(queue)
+        for fd in slots:
+            if fd != slot:
+                os.close(fd)
+        if slot is not None:
             try:
-                signal.pthread_sigmask(signal.SIG_SETMASK, cleanup_mask)
+                command['check_cancel']()
             except command['Cancelled']:
-                if slot is not None and held is None:
-                    os.ftruncate(slot, 0)
-                    os.close(slot)
+                os.ftruncate(slot, 0)
+                os.close(slot)
                 raise
     return slot
 
