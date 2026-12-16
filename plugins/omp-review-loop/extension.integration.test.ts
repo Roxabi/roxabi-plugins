@@ -683,6 +683,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       orchestrator.tick()
       assert.equal(orchestrator.wakes.length,1)
       assert.match(orchestrator.wakes[0].message.content,/delegated/)
+      assert.match(orchestrator.wakes[0].message.content,/analyse facultative/)
       assert.ok(!orchestrator.wakes[0].message.content.includes(feedback))
       assert.equal((await explicitWorker.call({kind:'status'})).authority,'coordinator')
       const replanKey={...technicalKey,decisionId:replanned.decisionId}

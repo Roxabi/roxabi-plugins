@@ -312,16 +312,6 @@ describe('technical analysis and arbitration chains', () => {
         ),
       ).rejects.toThrow()
     }
-    await expect(
-      loop.run(
-        {
-          kind: 'decision',
-          review,
-          decision: { ...unchanged, impact: { ...unchanged.impact, kind: 'risk' }, designReview: analysis },
-        },
-        realCompare,
-      ),
-    ).rejects.toThrow()
     const next = await loop.run(
       { kind: 'decision', review, decision: { ...unchanged, designReview: analysis } },
       realCompare,
@@ -334,6 +324,84 @@ describe('technical analysis and arbitration chains', () => {
       analyzedDecisionId: decisionId,
     })
     expect(loop.coordinate(review, next.decisionId, 42, 's', 'confirm', 'Proceed').phase).toBe('correction')
+  })
+
+  it.each(['scope', 'criteria', 'risk'] as const)(
+    'holds a post-analysis %s change for the operator and replays its evidence',
+    async (kind) => {
+      for (const action of ['confirm', 'keep'] as const) {
+        const journal = new MemoryJournal()
+        const loop = new ReviewLoop(journal, 'tree-a')
+        const { review, decisionId } = await exhausted(loop)
+        loop.setDelegation(1, review, undefined, { pid: 42, session: 's' })
+        loop.coordinate(review, decisionId, 42, 's', 'analyze', 'Trace callers')
+        const decision = {
+          ...design,
+          plan: 'Change the purchase workflow',
+          impact: { ...design.impact, kind },
+          designReview: analysis,
+        }
+        await expect(
+          loop.run(
+            { kind: 'decision', review, decision: { ...decision, designReview: design.designReview } },
+            realCompare,
+          ),
+        ).rejects.toThrow()
+        const proposal = await loop.run({ kind: 'decision', review, decision }, realCompare)
+        expect(proposal).toMatchObject({
+          phase: 'operator',
+          authority: 'operator',
+          arbitrationCount: 1,
+          analysisRequired: false,
+          decision: { impact: { kind }, designReview: analysis },
+        })
+        if (proposal.phase !== 'operator' || proposal.decisionId === undefined) throw new Error('Expected proposal')
+        expect(proposal.decisionId).not.toBe(decisionId)
+        expect(new ReviewLoop(journal, 'tree-a').status()).toMatchObject({
+          phase: 'operator',
+          authority: 'operator',
+          arbitrationCount: 1,
+          decision: { impact: { kind }, designReview: analysis },
+        })
+        const replyId = proposal.decisionId
+        for (const coordinatorAction of ['confirm', 'stop'] as const)
+          expect(() => loop.coordinate(review, replyId, 42, 's', coordinatorAction, 'Proceed')).toThrow()
+        expect(answer(loop, review, action).phase).toBe(action === 'confirm' ? 'correction' : 'diagnosis')
+      }
+    },
+  )
+
+  it('rejects a post-analysis mandate change missing evidence during replay', async () => {
+    const journal = new MemoryJournal()
+    const loop = new ReviewLoop(journal, 'tree-a')
+    const { review, decisionId } = await exhausted(loop)
+    loop.setDelegation(1, review, undefined, { pid: 42, session: 's' })
+    loop.coordinate(review, decisionId, 42, 's', 'analyze', 'Trace callers')
+    journal.append(journal.lastId(), 'tree-a', {
+      kind: 'decision',
+      review,
+      decision: { ...design, impact: { ...design.impact, kind: 'scope' } },
+    })
+    expect(() => new ReviewLoop(journal, 'tree-a').status()).toThrow()
+    expect(() => pendingReviews(journal.read())).toThrow()
+  })
+
+  it('counts a technical hold answered by the operator before a later delegation', async () => {
+    const journal = new MemoryJournal()
+    const loop = new ReviewLoop(journal, 'tree-a')
+    const { review } = await exhausted(loop)
+    expect(loop.status()).toMatchObject({ authority: 'operator', arbitrationCount: 1 })
+    expect(answer(loop, review, 'confirm').phase).toBe('correction')
+    const later = await begin(loop, candidate(1, 'c', 'S'))
+    await block(loop, later, 'c', [first])
+    const proposal = await loop.run(
+      { kind: 'decision', review: later, decision: { ...design, plan: 'Centralize purchase execution' } },
+      realCompare,
+    )
+    expect(proposal).toMatchObject({ authority: 'operator', arbitrationCount: 2, arbitrationChain: true })
+    loop.setDelegation(1, later, undefined, { pid: 42, session: 's' })
+    expect(loop.status()).toMatchObject({ authority: 'coordinator', arbitrationCount: 2, analysisRequired: true })
+    expect(new ReviewLoop(journal, 'tree-a').status()).toMatchObject({ arbitrationCount: 2, analysisRequired: true })
   })
 
   it('counts revised technical proposals but not ordinary or mandate-changing decisions', async () => {

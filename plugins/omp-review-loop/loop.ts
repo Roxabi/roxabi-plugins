@@ -276,7 +276,6 @@ function analyzePlan(r: Review) {
 
 function validateAnalysisDecision(decision: StoredDecision) {
   if (
-    changesMandate(decision) ||
     !('impact' in decision) ||
     !decision.designReview ||
     !['low', 'medium', 'high', 'unknown'].includes(decision.designReview.likelihood) ||
@@ -285,7 +284,7 @@ function validateAnalysisDecision(decision: StoredDecision) {
     !text(decision.designReview.codeSmell) ||
     !text(decision.designReview.callers)
   )
-    throw new Error('Analysis requires an in-mandate design review with code smell and callers')
+    throw new Error('Analysis requires a design review with code smell and callers')
 }
 
 function validDispatcher(target: Dispatcher) {

@@ -28,7 +28,7 @@ it('keeps a confirmed blocks mandate scoped to its launcher and requires grouped
       `
 import assert from 'node:assert/strict'
 import {createInterface} from 'node:readline'
-import {readFileSync,truncateSync} from 'node:fs'
+import {readFileSync,renameSync,truncateSync} from 'node:fs'
 import * as zod from '@oh-my-pi/omptype/zod'
 import {installLegacyPiSpecifierShim,loadLegacyPiModule} from '@oh-my-pi/pi-coding-agent/extensibility/plugins/legacy-pi-compat'
 import {journalPath,prepareJournal} from ${JSON.stringify(join(plugin, 'journal.ts'))}
@@ -168,7 +168,20 @@ if (process.env.TEST_ROLE === 'instance') {
   const partial=await unindexed.call({kind:'delegated'})
   assert.deepEqual(partial.reactivation.prs,[])
   await assert.rejects(unindexed.call({kind:'revoke-blocks'}),/Aucun mandat/)
+  // Restoring just a PR does not answer the first launch's separate consent question.
+  await unindexed.ui(true,false)
+  assert.equal((await unindexed.call(preflight)).state,'cancelled')
+  assert.equal((await unindexed.call(preflight)).state,'already-offered')
+  assert.equal(await unindexed.ui(true,true),2)
   await unindexed.close()
+  // The PR journal outlives its checkout. It cannot be offered for recovery while absent.
+  const removed=repos[2].cwd
+  renameSync(removed,removed+'-away')
+  const missing=await instance(repos[0],'unindexed',undefined,undefined,true)
+  assert.equal(await missing.ui(true,true),0)
+  assert.deepEqual((await missing.call({kind:'delegated'})).reactivation.prs,[])
+  await missing.close()
+  renameSync(removed+'-away',removed)
   assert.equal((await coord.ui(true,false)),0)
   assert.equal((await coord.call({kind:'delegate-blocks'})).state,'cancelled')
   await coord.ui(false,true)

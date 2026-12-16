@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util'
 import type { ExtensionAPI, ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import { assignedTo, inbox, mandates, targets } from './inbox.ts'
 import { type JournalObserver, journalPaths, observeJournal } from './journal.ts'
-import { type ProposalKey, pendingReviews } from './loop.ts'
+import { type PendingReview, type ProposalKey, pendingReviews } from './loop.ts'
 import { dispatcher, type Registry, registry, sameInstance, withRegistry } from './orchestrators.ts'
 import type { Dispatcher, StoredDecision } from './types.ts'
 import { inReviewedTree } from './workspace.ts'
@@ -21,11 +21,14 @@ const next =
   'Check delegated now. Use coordinate with feedback only on listed proposals. For reviewRiskOnly, only revise speculative hardening.'
 
 // Prompt history is not authority. The fingerprint changes on cold restart, not on a session switch.
-const offered = new Set<string>()
+const launchOffers = new Set<string>()
+const recoveryOffers = new Set<string>()
 
-function guidance(item: ReturnType<typeof pendingReviews>[number]) {
+function guidance(item: PendingReview) {
   if (item.reviewRiskOnly) return 'Risque hypothétique : revise uniquement, jamais accepter de risque.'
   if (!item.arbitrationChain) return 'Arbitrage technique dans le mandat initial.'
+  if (!process.env.TERN_PANE)
+    return `Arbitrages en chaîne (${item.arbitrationCount}). Compare les causes ; analyse facultative avec analyze.`
   const instruction = item.analysisRequired
     ? 'Demande une analyse d’architecture et des code smells avec analyze avant arbitrage.'
     : 'Examine la réponse à la demande d’analyse et compare au plan précédent.'
@@ -222,6 +225,7 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
     const prior = registry().blocks.get(who.owner)
     if (sameInstance(prior?.target, who)) return { state: 'active' as const }
     if (prior && !prior.target) return { state: 'revoked' as const }
+    const offered = prior ? recoveryOffers : launchOffers
     if (offered.has(who.session)) return { state: 'already-offered' as const }
     if (!ctx.hasUI || !ctx.ui.confirm) return { state: 'unavailable' as const }
     offered.add(who.session)
@@ -232,12 +236,12 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
     if (ctx.agent.kind !== 'main') return
     const who = dispatcher(ctx.sessionManager.getSessionId())
     if (!watch(ctx, who, true) || !ctx.hasUI) return
-    if (!process.env.TERN_PANE || !ctx.ui.confirm || offered.has(who.session)) {
+    if (!process.env.TERN_PANE || !ctx.ui.confirm || recoveryOffers.has(who.session)) {
       ctx.ui.notify('Délégation à réactiver · /review-loop resume', 'warning')
       return
     }
     // A restart offers only the existing set, never a new blanket grant for a PR-only holder.
-    offered.add(who.session)
+    recoveryOffers.add(who.session)
     const result = await change(ctx, { kind: 'resume-delegations' }, true)
     if (result.state === 'resumed') ctx.ui.notify('Délégations réactivées', 'info')
     else if (result.state === 'incomplete') {

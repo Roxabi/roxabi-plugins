@@ -4,7 +4,7 @@ import { snapshots } from './journal.ts'
 import { delegationTargets, type PendingReview, type ProposalKey, pendingReviews } from './loop.ts'
 import { dispatcher, type Registry, registry, sameInstance, withRegistry } from './orchestrators.ts'
 import type { Dispatcher } from './types.ts'
-import { inReviewedTree } from './workspace.ts'
+import { inReviewedTree, reviewedRepo } from './workspace.ts'
 
 export function assignedTo(row: PendingReview, who: Dispatcher) {
   return (
@@ -55,7 +55,7 @@ export function mandates(who: Required<Dispatcher>, view: Registry) {
   for (const item of targets(view, who.owner)) {
     if (item.delegationScope !== 'pr' || item.delegateOwner !== who.owner) continue
     if (item.delegateSession === who.session && item.delegate === who.pid) activePaths.add(item.path)
-    else
+    else if (reviewedRepo(item.tree, item.path))
       prs.push({
         path: item.path,
         tree: item.tree,

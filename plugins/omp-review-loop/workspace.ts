@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { realpathSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import { existingJournal, journalPath, openJournal } from './journal.ts'
 import { ReviewLoop } from './loop.ts'
 import { type Registry, registry } from './orchestrators.ts'
@@ -20,11 +20,17 @@ function locate(cwd: string) {
   return { repo: realpathSync(common), tree: realpathSync(root) }
 }
 
-export function inReviewedTree<T>(tree: string, path: string, run: (loop: ReviewLoop) => T, view?: Registry): T {
+// Bind a recovery offer and its later write to the same checkout and clone.
+export function reviewedRepo(tree: string, path: string) {
+  if (!existsSync(tree)) return
   const location = locate(tree)
-  if (!location || location.tree !== tree || journalPath(location.repo) !== path)
-    throw new Error('Review checkout no longer matches the original journal')
-  const journal = existingJournal(location.repo)
+  if (location?.tree === tree && journalPath(location.repo) === path) return location.repo
+}
+
+export function inReviewedTree<T>(tree: string, path: string, run: (loop: ReviewLoop) => T, view?: Registry): T {
+  const repo = reviewedRepo(tree, path)
+  if (!repo) throw new Error('Review checkout no longer matches the original journal')
+  const journal = existingJournal(repo)
   if (!journal) throw new Error('Missing review journal')
   try {
     return run(new ReviewLoop(journal, tree, view?.resolve, view?.reachable))

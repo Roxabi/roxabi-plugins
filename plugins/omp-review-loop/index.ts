@@ -14,7 +14,7 @@ const reviewers = ['reviewer', 'security-reviewer', 'R-adversarial', 'R-security
 const inspection = ['read', 'find', 'grep', 'glob', 'web_search', 'wait', 'todo', 'ask']
 const tool = 'review_loop'
 const policy =
-  'Own PR reviews: review_loop status then begin BEFORE review. Use bounded when the manual mandate and repository permit it; otherwise strict. Keep the stream across splits and replacements; one verdict per SHA. Exclude hypothetical future development. On recurrence or tier limit assess design flaws. Necessary structural fixes within mandate stay technical. Declare mandate changes before edits. Before Tern launch/add call prepare-dispatch in the orchestrator. Never infer consent. Check delegated before coordinate; when analysisRequired request analyze before deciding. Do not duplicate inbox decisions. See skill://review-loop.'
+  'Own PR reviews: review_loop status then begin BEFORE review. Use bounded when the manual mandate and repository permit it; otherwise strict. Keep the stream across splits and replacements; one verdict per SHA. Exclude hypothetical future development. On recurrence or tier limit assess design flaws. Necessary structural fixes within mandate stay technical. Declare mandate changes before edits. Before Tern launch/add call prepare-dispatch in the orchestrator. Never infer consent. Check delegated before coordinate. In Tern only, analysisRequired mandates analyze before deciding. Do not duplicate inbox decisions. See skill://review-loop.'
 
 const comparisonTool = {
   name: 'report_matches',
@@ -214,7 +214,7 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
     loadMode: 'essential',
     parameters,
     description:
-      'Begin before review. Freeze budget; bounded only if authorized. One verdict per SHA, current blockers only. No speculative hardening. Keep stream across PRs; from = predecessor. Recurrence or tier limit requires decision.designReview. Submit decision before mandate changes. Only the author may withdraw an exception. Before Tern launch/add, prepare-dispatch offers delegation once. On explicit request present, delegate/revoke a PR or blocks, or resume-delegations. Only delegated items allow coordinate. For analysisRequired use analyze with feedback, then assess the new reply. Explicit grants require feedback: confirm/revise/stop or analyze; revise only for hypothetical risk. No code, secrets or raw reports.',
+      'Begin before review. Freeze budget; bounded only if authorized. One verdict per SHA, current blockers only. No speculative hardening. Keep stream across PRs; from = predecessor. Recurrence or tier limit requires decision.designReview. Submit decision before mandate changes. Only the author may withdraw an exception. Before Tern launch/add, prepare-dispatch offers delegation once. On explicit request present, delegate/revoke a PR or blocks, or resume-delegations. Only delegated items allow coordinate. In Tern, analysisRequired mandates analyze with feedback before deciding; optional elsewhere. Explicit grants require feedback: confirm/revise/stop or analyze; revise only for hypothetical risk. No code, secrets or raw reports.',
     async execute(_id, params, signal, _update, ctx) {
       if (ctx.agent.kind !== 'main') throw new Error('The review owner consolidates all axes in the main session')
       const { action } = parameters.parse(params)
@@ -312,7 +312,7 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
         next: stale
           ? 'Délégation à réactiver dans l’orchestrateur. Arbitrage humain toujours possible. Attendre sans relancer la question.'
           : state.phase === 'diagnosis' && state.coordinatorAction === 'analyze'
-            ? 'No edits. Read coordinatorFeedback. Trace affected callers to the layer enforcing the invariant. Resubmit an in-mandate decision with designReview.callers, designReview.codeSmell (evidence for or against), rationale in impact.why and a regression in brief.check.'
+            ? 'No edits. Read coordinatorFeedback. Trace affected callers to the layer enforcing the invariant. Submit designReview.callers, designReview.codeSmell, rationale in impact.why and a regression in brief.check. Declare any newly discovered scope, criteria or risk change for the operator.'
             : next[state.phase],
       }
       return { content: [{ type: 'text', text: JSON.stringify(details) }], details }
