@@ -20,6 +20,18 @@ const scope =
 const next =
   'Check delegated now. Use coordinate with feedback only on listed proposals. For reviewRiskOnly, only revise speculative hardening.'
 
+// Prompt history is not authority. The fingerprint changes on cold restart, not on a session switch.
+const offered = new Set<string>()
+
+function guidance(item: ReturnType<typeof pendingReviews>[number]) {
+  if (item.reviewRiskOnly) return 'Risque hypothétique : revise uniquement, jamais accepter de risque.'
+  if (!item.arbitrationChain) return 'Arbitrage technique dans le mandat initial.'
+  const instruction = item.analysisRequired
+    ? 'Demande une analyse d’architecture et des code smells avec analyze avant arbitrage.'
+    : 'Examine la réponse à la demande d’analyse et compare au plan précédent.'
+  return `Arbitrages en chaîne (${item.arbitrationCount}). ${instruction}`
+}
+
 function targetFor(view: Registry, pr: number, tree?: string) {
   const matches = []
   for (const item of targets(view)) if (item.pr === pr && (!tree || item.tree === tree)) matches.push(item)
@@ -132,20 +144,15 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
     if (who) withRegistry((_, record) => record('offline', who))
   }
 
-  function watch(ctx: ExtensionContext, who: Identity, signalFirst: boolean, restoring = false) {
+  function watch(ctx: ExtensionContext, who: Identity, signalFirst: boolean) {
     stop?.()
     const initial = registry()
     // Returning to this exact instance restores presence even without explicit grants:
     // it may still be responsible for a separate bounded launch.
     if (initial.offline.has(who.session)) withRegistry((_, record) => record('online', who))
     const { activePaths, blocks, prs } = mandates(who, initial)
-    if (restoring && ctx.hasUI && (blocks || prs.length)) {
-      ctx.ui.notify(
-        `Délégation à réactiver · ${blocks ? 'blocs actuels et futurs · ' : ''}${prs.length} PR individuelle(s) · /review-loop resume`,
-        'warning',
-      )
-    }
-    if (!activePaths.size && !sameInstance(initial.blocks.get(who.owner)?.target, who)) return
+    const pending = blocks || prs.length
+    if (!activePaths.size && !sameInstance(initial.blocks.get(who.owner)?.target, who)) return pending
     holder = who
     const readers = new Map<string, JournalObserver>()
     const sessionId = ctx.sessionManager.getSessionId()
@@ -173,7 +180,7 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
               {
                 customType: 'review-loop',
                 display: true,
-                content: `${item.tree} · PR #${item.pr} · décision ${item.decisionId} : consulte review_loop delegated. ${item.reviewRiskOnly ? 'Risque hypothétique : revise uniquement, jamais accepter de risque.' : item.arbitrationChain ? `Arbitrages en chaîne (${item.arbitrationCount}). Compare les causes et demande une analyse d’architecture avec analyze si le niveau de correction reste incertain.` : 'Arbitrage technique dans le mandat initial.'}`,
+                content: `${item.tree} · PR #${item.pr} · décision ${item.decisionId} : consulte review_loop delegated. ${guidance(item)}`,
               },
               { deliverAs: 'nextTurn', triggerTurn: true },
             )
@@ -189,19 +196,10 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
       stop = undefined
     }
     check()
+    return pending
   }
 
-  function restore(ctx: ExtensionContext) {
-    if (ctx.agent.kind === 'main') watch(ctx, dispatcher(ctx.sessionManager.getSessionId()), true, true)
-  }
-  pi.on('session_start', (_, ctx) => restore(ctx))
-  pi.on('session_switch', (_, ctx) => {
-    clear()
-    restore(ctx)
-  })
-  pi.on('session_shutdown', clear)
-
-  return async (ctx: ExtensionContext, request: Request, fromCommand: boolean, signal?: AbortSignal) => {
+  async function change(ctx: ExtensionContext, request: Request, fromCommand: boolean, signal?: AbortSignal) {
     if (!ctx.hasUI || !ctx.ui.confirm) throw new Error('Delegation requires interactive operator confirmation')
     const sessionId = ctx.sessionManager.getSessionId()
     const who = dispatcher(sessionId)
@@ -218,4 +216,42 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
     watch(ctx, who, fromCommand)
     return result
   }
+
+  async function prepareDispatch(ctx: ExtensionContext, signal?: AbortSignal) {
+    const who = dispatcher(ctx.sessionManager.getSessionId())
+    const prior = registry().blocks.get(who.owner)
+    if (sameInstance(prior?.target, who)) return { state: 'active' as const }
+    if (prior && !prior.target) return { state: 'revoked' as const }
+    if (offered.has(who.session)) return { state: 'already-offered' as const }
+    if (!ctx.hasUI || !ctx.ui.confirm) return { state: 'unavailable' as const }
+    offered.add(who.session)
+    return change(ctx, { kind: prior ? 'resume-delegations' : 'delegate-blocks' }, false, signal)
+  }
+
+  async function restore(ctx: ExtensionContext) {
+    if (ctx.agent.kind !== 'main') return
+    const who = dispatcher(ctx.sessionManager.getSessionId())
+    if (!watch(ctx, who, true) || !ctx.hasUI) return
+    if (!process.env.TERN_PANE || !ctx.ui.confirm || offered.has(who.session)) {
+      ctx.ui.notify('Délégation à réactiver · /review-loop resume', 'warning')
+      return
+    }
+    // A restart offers only the existing set, never a new blanket grant for a PR-only holder.
+    offered.add(who.session)
+    const result = await change(ctx, { kind: 'resume-delegations' }, true)
+    if (result.state === 'resumed') ctx.ui.notify('Délégations réactivées', 'info')
+    else if (result.state === 'incomplete') {
+      const missing = result.failed.map((item) => `${item.tree} #${item.pr}`).join(' · ')
+      ctx.ui.notify(`Reprise incomplète : ${missing}`, 'warning')
+    } else ctx.ui.notify('Délégations non réactivées · /review-loop resume', 'warning')
+  }
+
+  pi.on('session_start', (_, ctx) => restore(ctx))
+  pi.on('session_switch', (_, ctx) => {
+    clear()
+    return restore(ctx)
+  })
+  pi.on('session_shutdown', clear)
+
+  return { change, prepareDispatch }
 }

@@ -282,7 +282,7 @@ describe('technical analysis and arbitration chains', () => {
     const loop = new ReviewLoop(journal, 'tree-a')
     const { review, decisionId } = await exhausted(loop)
     loop.setDelegation(1, review, undefined, { pid: 42, session: 's' })
-    expect(loop.status()).toMatchObject({ arbitrationCount: 1, arbitrationChain: false })
+    expect(loop.status()).toMatchObject({ arbitrationCount: 1, arbitrationChain: false, analysisRequired: false })
     expect(() => loop.coordinate(review, decisionId, 42, 's', 'analyze', '')).toThrow()
     expect(() => loop.coordinate(review, decisionId, 42, 's', 'analyze', 'x'.repeat(601))).toThrow()
     expect(loop.coordinate(review, decisionId, 42, 's', 'analyze', 'Inspect callers')).toMatchObject({
@@ -367,17 +367,98 @@ describe('technical analysis and arbitration chains', () => {
     expect(next).toMatchObject({
       arbitrationCount: 2,
       arbitrationChain: true,
+      analysisRequired: true,
       previousArbitration: {
         review,
         decisionId: proposal.decisionId,
         plan: 'Serialize charges through the purchase ledger',
       },
     })
-    expect(pendingReviews(journal.read())).toMatchObject([{ arbitrationCount: 2, arbitrationChain: true }])
-    expect(new ReviewLoop(journal, 'tree-a').status()).toMatchObject({ arbitrationCount: 2 })
+    expect(pendingReviews(journal.read())).toMatchObject([
+      { arbitrationCount: 2, arbitrationChain: true, analysisRequired: true },
+    ])
+    expect(new ReviewLoop(journal, 'tree-a').status()).toMatchObject({ arbitrationCount: 2, analysisRequired: true })
     if (next.phase !== 'operator' || next.decisionId === undefined) throw new Error('Expected proposal')
-    loop.coordinate(review, next.decisionId, 42, 's', 'stop', 'Stop')
-    expect(new ReviewLoop(journal, 'tree-a').status()).toMatchObject({ arbitrationCount: 0, arbitrationChain: false })
+    loop.coordinate(review, next.decisionId, 42, 's', 'analyze', 'Trace callers')
+    const reply = await loop.run(
+      {
+        kind: 'decision',
+        review,
+        decision: { ...design, plan: 'Move ownership into the ledger', designReview: analysis },
+      },
+      realCompare,
+    )
+    expect(reply).toMatchObject({ arbitrationCount: 2, analysisRequired: false })
+    expect(pendingReviews(journal.read())).toMatchObject([{ arbitrationCount: 2, analysisRequired: false }])
+    if (reply.phase !== 'operator' || reply.decisionId === undefined) throw new Error('Expected analysis reply')
+    loop.coordinate(review, reply.decisionId, 42, 's', 'revise', 'Use a different plan')
+    const fresh = await loop.run(
+      {
+        kind: 'decision',
+        review,
+        decision: { ...design, plan: 'Centralize purchase execution', designReview: analysis },
+      },
+      realCompare,
+    )
+    expect(fresh).toMatchObject({ arbitrationCount: 3, analysisRequired: true })
+    expect(new ReviewLoop(journal, 'tree-a').status()).toMatchObject({ analysisRequired: true })
+    if (fresh.phase !== 'operator' || fresh.decisionId === undefined) throw new Error('Expected fresh proposal')
+    loop.coordinate(review, fresh.decisionId, 42, 's', 'stop', 'Stop')
+    expect(new ReviewLoop(journal, 'tree-a').status()).toMatchObject({
+      arbitrationCount: 0,
+      arbitrationChain: false,
+      analysisRequired: false,
+    })
+  })
+
+  it('requires analysis on a later head, but not on unrelated risk or after approval', async () => {
+    const journal = new MemoryJournal()
+    const loop = new ReviewLoop(journal, 'tree-a')
+    const { review, decisionId } = await exhausted(loop)
+    loop.setDelegation(1, review, undefined, { pid: 42, session: 's' })
+    loop.coordinate(review, decisionId, 42, 's', 'confirm', 'Proceed')
+
+    const later = await begin(loop, candidate(1, 'c', 'S'))
+    await block(loop, later, 'c', [first])
+    const risk = await loop.run(
+      {
+        kind: 'decision',
+        review: later,
+        decision: { ...design, plan: 'Use an external payment processor', impact: { ...design.impact, kind: 'risk' } },
+      },
+      realCompare,
+    )
+    expect(risk).toMatchObject({ arbitrationCount: 1, reviewRiskOnly: true, analysisRequired: false })
+    if (risk.phase !== 'operator' || risk.decisionId === undefined) throw new Error('Expected risk proposal')
+    loop.coordinate(later, risk.decisionId, 42, 's', 'revise', 'Stay within the mandate')
+    const technical = await loop.run(
+      {
+        kind: 'decision',
+        review: later,
+        decision: { ...design, plan: 'Centralize purchase execution', designReview: analysis },
+      },
+      realCompare,
+    )
+    expect(technical).toMatchObject({ arbitrationCount: 2, arbitrationChain: true, analysisRequired: true })
+    if (technical.phase !== 'operator' || technical.decisionId === undefined) throw new Error('Expected proposal')
+    loop.coordinate(later, technical.decisionId, 42, 's', 'analyze', 'Trace callers')
+    const reply = await loop.run(
+      {
+        kind: 'decision',
+        review: later,
+        decision: { ...design, plan: 'Centralize purchase execution', designReview: analysis },
+      },
+      realCompare,
+    )
+    expect(reply).toMatchObject({ arbitrationCount: 2, analysisRequired: false })
+    if (reply.phase !== 'operator' || reply.decisionId === undefined) throw new Error('Expected reply')
+    loop.coordinate(later, reply.decisionId, 42, 's', 'confirm', 'Proceed')
+    const final = await begin(loop, candidate(1, 'd', 'S'))
+    const approved = await loop.run(
+      { kind: 'verdict', review: final, sha: sha('d'), verdict: 'approve', findings: [] },
+      realCompare,
+    )
+    expect(approved).toMatchObject({ arbitrationCount: 0, arbitrationChain: false, analysisRequired: false })
   })
 
   it('lets an automatic bounded launcher analyze and confirm without adding a budget extension', async () => {

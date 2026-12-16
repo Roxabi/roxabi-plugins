@@ -62,6 +62,9 @@ it('holds owner and child edits until the pinned review is decided, including af
       import * as zod from '@oh-my-pi/omptype/zod'
       import { installLegacyPiSpecifierShim, loadLegacyPiModule } from '@oh-my-pi/pi-coding-agent/extensibility/plugins/legacy-pi-compat'
       import {openJournal} from ${JSON.stringify(join(plugin, 'journal.ts'))}
+      // This fixture exercises manual, non-Tern coordination, regardless of the parent terminal.
+      delete process.env.TERN_PANE
+      delete process.env.OMP_REVIEW_BUDGET
       installLegacyPiSpecifierShim()
       const {default:extension}=await loadLegacyPiModule(${JSON.stringify(join(plugin, 'index.ts'))})
       const cwd=${JSON.stringify(dir)}

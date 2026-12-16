@@ -14,7 +14,7 @@ const reviewers = ['reviewer', 'security-reviewer', 'R-adversarial', 'R-security
 const inspection = ['read', 'find', 'grep', 'glob', 'web_search', 'wait', 'todo', 'ask']
 const tool = 'review_loop'
 const policy =
-  'Own PR reviews: review_loop status then begin BEFORE dispatch. Use bounded when the explicit manual mandate and repository permit it; otherwise strict. Keep the stream across splits and replacements; one verdict per SHA. Exclude risks requiring hypothetical future development: no blocker, hardening or escalation. On recurrence or tier limit assess design flaws. Necessary structural fixes within mandate stay technical. Declare actual mandate changes before edits. On explicit request use delegate in the orchestrator session. Check delegated before coordinate. Do not duplicate inbox decisions. See skill://review-loop.'
+  'Own PR reviews: review_loop status then begin BEFORE review. Use bounded when the manual mandate and repository permit it; otherwise strict. Keep the stream across splits and replacements; one verdict per SHA. Exclude hypothetical future development. On recurrence or tier limit assess design flaws. Necessary structural fixes within mandate stay technical. Declare mandate changes before edits. Before Tern launch/add call prepare-dispatch in the orchestrator. Never infer consent. Check delegated before coordinate; when analysisRequired request analyze before deciding. Do not duplicate inbox decisions. See skill://review-loop.'
 
 const comparisonTool = {
   name: 'report_matches',
@@ -112,7 +112,7 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
     coordinator && coordinator !== process.pid && origin && instance
       ? dispatcher(origin, instance, coordinator)
       : undefined
-  const boundedLaunch = process.env.OMP_REVIEW_BUDGET === 'bounded'
+  const launchBudget = process.env.OMP_REVIEW_BUDGET
   const z = pi.zod
   const review = z.number().int().positive()
   const sha = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
@@ -122,6 +122,7 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
     action: z.union([
       z.object({ kind: z.literal('status') }),
       z.object({ kind: z.literal('delegated') }).strict(),
+      z.object({ kind: z.literal('prepare-dispatch') }).strict(),
       z.object({ kind: z.literal('delegate-blocks') }).strict(),
       z.object({ kind: z.literal('revoke-blocks') }).strict(),
       z.object({ kind: z.literal('resume-delegations') }).strict(),
@@ -213,7 +214,7 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
     loadMode: 'essential',
     parameters,
     description:
-      'Begin before review. Freeze budget; bounded only if authorized. One verdict per SHA, current blockers only. No speculative hardening. Keep stream across PRs; from = predecessor. Recurrence or tier limit requires decision.designReview. Submit decision before mandate changes. Only the author may withdraw an exception. On explicit request present, delegate/revoke a PR, delegate-blocks/revoke-blocks for this orchestrator’s launches, or resume-delegations. Only delegated items allow coordinate. On arbitrationChain check the previous plan. Use analyze with feedback to request architecture and code-smell analysis on a technical hold, including bounded dispatch. Explicit grants require feedback: confirm/revise/stop or analyze; revise only for hypothetical risk. No code, secrets or raw reports.',
+      'Begin before review. Freeze budget; bounded only if authorized. One verdict per SHA, current blockers only. No speculative hardening. Keep stream across PRs; from = predecessor. Recurrence or tier limit requires decision.designReview. Submit decision before mandate changes. Only the author may withdraw an exception. Before Tern launch/add, prepare-dispatch offers delegation once. On explicit request present, delegate/revoke a PR or blocks, or resume-delegations. Only delegated items allow coordinate. For analysisRequired use analyze with feedback, then assess the new reply. Explicit grants require feedback: confirm/revise/stop or analyze; revise only for hypothetical risk. No code, secrets or raw reports.',
     async execute(_id, params, signal, _update, ctx) {
       if (ctx.agent.kind !== 'main') throw new Error('The review owner consolidates all axes in the main session')
       const { action } = parameters.parse(params)
@@ -222,13 +223,17 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
         return { content: [{ type: 'text', text: JSON.stringify(details) }], details }
       }
       if (
+        action.kind === 'prepare-dispatch' ||
         action.kind === 'delegate' ||
         action.kind === 'revoke' ||
         action.kind === 'delegate-blocks' ||
         action.kind === 'revoke-blocks' ||
         action.kind === 'resume-delegations'
       ) {
-        const details = await manageDelegation(ctx, action, false, signal)
+        const details =
+          action.kind === 'prepare-dispatch'
+            ? await manageDelegation.prepareDispatch(ctx, signal)
+            : await manageDelegation.change(ctx, action, false, signal)
         return { content: [{ type: 'text', text: JSON.stringify(details) }], details }
       }
       if (action.kind === 'coordinate' || action.kind === 'delegated') {
@@ -241,9 +246,13 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
       if (!loop && action.kind !== 'status') throw new Error('No review here. Begin in the reviewed Git checkout.')
       const parent = action.kind === 'begin' ? workspace.requireCommit(ctx.cwd, action.sha) : undefined
       let budget = action.kind === 'begin' ? action.budget : undefined
-      if (action.kind === 'begin' && !budget && boundedLaunch && !loop?.hasPR(action.pr)) {
-        if (!launch) throw new Error('A bounded launch requires the original dispatcher identity')
-        budget = 'bounded'
+      if (action.kind === 'begin' && !loop?.hasPR(action.pr)) {
+        if (launchBudget === 'strict' && budget === 'bounded')
+          throw new Error('A strict dispatch cannot be widened to bounded')
+        if (launchBudget === 'bounded' && budget !== 'strict') {
+          if (!launch) throw new Error('A bounded launch requires the original dispatcher identity')
+          budget = 'bounded'
+        }
       }
       const request =
         action.kind === 'begin'
@@ -359,7 +368,7 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
       const command = args.trim()
       const delegation = /^(delegate|revoke)\s+#?([1-9]\d*)(?:\s+(.+))?$/.exec(command)
       if (delegation || command === 'delegate blocks' || command === 'revoke blocks' || command === 'resume') {
-        const result = await manageDelegation(
+        const result = await manageDelegation.change(
           ctx,
           delegation
             ? {

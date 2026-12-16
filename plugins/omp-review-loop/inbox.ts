@@ -28,6 +28,7 @@ export function inbox(view = registry(), who?: Dispatcher) {
       if (stale) {
         proposal.authority = 'operator'
         proposal.reviewRiskOnly = false
+        proposal.analysisRequired = false
       }
       items.push({
         ...proposal,
@@ -121,11 +122,15 @@ export function coordinate(key: Coordination, sessionId: string, owns?: (proposa
         const current = loop.status()
         if (
           current.phase !== 'operator' ||
+          current.review !== review ||
+          current.decisionId !== decisionId ||
           current.sha !== sha ||
           current.delegationId !== item.delegationId ||
           current.delegationScope !== item.delegationScope
         )
           throw new Error('The active delegation or proposal has changed')
+        if (process.env.TERN_PANE && current.analysisRequired && (action === 'confirm' || action === 'revise'))
+          throw new Error('Analyze this technical arbitration and await the owner’s reply before deciding')
         loop.coordinate(review, decisionId, who.pid, who.session, action, feedback)
       },
       view,

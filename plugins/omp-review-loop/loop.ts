@@ -43,6 +43,7 @@ type Review = Candidate & {
     arbitrations?: { review: number; decisionId: number; plan: string }[]
   }
   arbitrationId?: number
+  analysisReplyId?: number
   analyzed?: { id: number; decision: StoredDecision }
   rejectedPlans?: string[]
   rejected?: { id: number; decision: StoredDecision }
@@ -177,6 +178,7 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
         if (index >= 0) requests[index] = current
         else requests.push(current)
         r.arbitrationId = id
+        r.analysisReplyId = index >= 0 ? id : undefined
       }
       break
     }
@@ -477,6 +479,16 @@ function reviewRiskOnly(r: Review, grant = r.binding.delegation) {
   return !!grant?.target && !!r.decision && 'impact' in r.decision && r.decision.impact.kind === 'risk'
 }
 
+function analysisRequired(r: Review, grant = r.binding.delegation) {
+  return (
+    phase(r) === 'operator' &&
+    authority(r, grant) === 'coordinator' &&
+    (r.binding.arbitrations?.length ?? 0) >= 2 &&
+    r.arbitrationId === r.decisionId &&
+    r.analysisReplyId !== r.decisionId
+  )
+}
+
 function canCoordinate(r: Review, action: string | undefined, grant = r.binding.delegation) {
   if (reviewRiskOnly(r, grant)) return action === 'revise'
   return (
@@ -508,6 +520,7 @@ export type PendingReview = {
   delegationScope?: 'blocks' | 'pr'
   arbitrationCount: number
   arbitrationChain: boolean
+  analysisRequired: boolean
   previousArbitration?: { review: number; decisionId: number; plan: string }
 }
 
@@ -546,6 +559,7 @@ export function pendingReviews(entries: Entry[], resolveBlocks?: ResolveBlocks):
             delegationScope: grant?.target ? grant.scope : undefined,
             arbitrationCount: r.binding.arbitrations?.length ?? 0,
             arbitrationChain: (r.binding.arbitrations?.length ?? 0) >= 2,
+            analysisRequired: analysisRequired(r, grant),
             previousArbitration: r.binding.arbitrations?.findLast((item) => item.decisionId !== r.arbitrationId),
           },
         ]
@@ -722,6 +736,7 @@ export class ReviewLoop {
       analyzedDecision: r.analyzed?.decision,
       arbitrationCount: r.binding.arbitrations?.length ?? 0,
       arbitrationChain: (r.binding.arbitrations?.length ?? 0) >= 2,
+      analysisRequired: !stale && analysisRequired(r, grant),
       previousArbitration: r.binding.arbitrations?.findLast((item) => item.decisionId !== r.arbitrationId),
       operator: r.operator,
       operatorFeedback: r.operatorFeedback,
