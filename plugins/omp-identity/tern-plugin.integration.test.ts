@@ -60,6 +60,25 @@ describe.skipIf(process.platform !== 'linux')('Tern pane reader', () => {
     expect(run(path)).toBe('')
   })
 
+  it('reads a literal dash directory without consulting CDPATH', () => {
+    const root = directory()
+    const cache = join(root, '-', 'cache')
+    const cdpath = join(root, 'alternative')
+    const alternateCache = join(cdpath, '-', 'cache')
+    mkdirSync(cache, { recursive: true, mode: 0o700 })
+    mkdirSync(alternateCache, { recursive: true, mode: 0o700 })
+    const name = `42-${process.pid}-${start}.json`
+    writeFileSync(join(cache, name), '{"repo":"selected"}')
+    writeFileSync(join(alternateCache, name), '{"repo":"other"}')
+    expect(
+      execFileSync('sh', [reader, '-/cache'], {
+        cwd: root,
+        encoding: 'utf8',
+        env: { ...process.env, CDPATH: cdpath },
+      }),
+    ).toBe(`R ${name} {"repo":"selected"}\n`)
+  })
+
   it('passes a hostile-looking path as data and rejects oversized records', () => {
     const root = directory()
     const path = join(root, 'cache $(false)')

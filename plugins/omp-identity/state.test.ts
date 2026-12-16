@@ -60,7 +60,10 @@ describe('identity state', () => {
       '★ ORCH · example-app · feat/42-auth · #42 · 2/4 WIP',
     )
     expect(formatOmpStatus({ ...base, role: 'orchestrator', orchestratorPane: '9', pr: 55 })).toBe(
-      '★ ORCH #9 · example-app · feat/42-auth · #55',
+      '★ ORCH · example-app · feat/42-auth · #55',
+    )
+    expect(formatOmpStatus({ ...base, role: 'orchestrator', orchestratorPane: '9', issue: undefined })).toBe(
+      '★ ORCH · example-app · feat/42-auth',
     )
     expect(
       formatOmpStatus({
@@ -138,7 +141,7 @@ describe('identity state', () => {
       if (orch.role === 'orchestrator') {
         expect(orch.claimedRepo).toBe('alpha')
         expect(orch.wipActive).toBeNull()
-        expect(orch.orchestratorPane).toBe('9001')
+        expect(orch).not.toHaveProperty('orchestratorPane')
         expect(orch.wipLimit).toBe(5)
       }
 
@@ -222,6 +225,18 @@ describe('identity state', () => {
         role: 'bound',
         orchestratorAlive: true,
         orchestratorProcStart: claim.proc_start,
+      })
+      writeFileSync(reg, JSON.stringify([claim, { ...claim, session_id: 'child', slug: 'claimed', tern_pane: '42' }]))
+      expect(resolveRole(undefined, 'child', '42', env, process.pid + 1, captured)).toMatchObject({
+        role: 'orchestrator',
+        claimedRepo: 'claimed',
+      })
+      writeFileSync(reg, JSON.stringify([claim]))
+      expect(resolveRole(undefined, 'child', '42', env, process.pid + 1, captured)).toMatchObject({
+        role: 'bound',
+        orchestratorAlive: true,
+        orchestratorProcStart: claim.proc_start,
+        orchestratorSessionId: 'parent',
       })
       writeFileSync(reg, JSON.stringify([{ ...claim, proc_start: '0' }]))
       expect(resolveRole(undefined, 'child', undefined, env, process.pid + 1, captured)).toMatchObject({

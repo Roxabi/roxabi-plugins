@@ -247,17 +247,6 @@ export function resolveRole(
   pid = process.pid,
   binding: ParentBinding | null = captureParentBinding(env, pid) ?? null,
 ) {
-  if (binding)
-    return {
-      role: 'bound' as const,
-      orchestratorPid: binding.pid,
-      orchestratorPane: binding.pane,
-      orchestratorProcStart: binding.procStart,
-      orchestratorSessionId: binding.sessionId,
-      orchestratorAlive: binding.valid && processAlive(binding.pid, binding.procStart),
-      budget: binding.budget,
-      subject: binding.subject,
-    }
   const claims = readOrchestratorRegistry(registryPath(env))
   const ownedClaims = claims.filter((claim) => matchesOwner(claim, pid, sessionId, pane))
   const primaryClaim = (repoKey ? ownedClaims.find((claim) => claim.repo === repoKey) : undefined) ?? ownedClaims[0]
@@ -269,13 +258,23 @@ export function resolveRole(
       role: 'orchestrator' as const,
       claimedRepo: fallbackRepo,
       claimedRepoKey: primaryClaim.repo,
-      orchestratorPane: positive(primaryClaim.tern_pane) ? String(primaryClaim.tern_pane) : undefined,
       wipActive:
         primaryClaim.run_dir && primaryClaim.repo ? countActiveWip(primaryClaim.run_dir, primaryClaim.repo) : null,
       wipLimit: positive(primaryClaim.wip_limit) ?? null,
     }
   }
 
+  if (binding)
+    return {
+      role: 'bound' as const,
+      orchestratorPid: binding.pid,
+      orchestratorPane: binding.pane,
+      orchestratorProcStart: binding.procStart,
+      orchestratorSessionId: binding.sessionId,
+      orchestratorAlive: binding.valid && processAlive(binding.pid, binding.procStart),
+      budget: binding.budget,
+      subject: binding.subject,
+    }
   return { role: 'solo' as const }
 }
 
@@ -284,7 +283,7 @@ export function formatOmpStatus(record: Omit<PaneState, 'updatedAt'>): string | 
   const issue = record.pr || record.issue
   if (record.role === 'orchestrator')
     return [
-      `★ ORCH${record.orchestratorPane ? ` #${record.orchestratorPane}` : ''}`,
+      '★ ORCH',
       base,
       issue ? `#${issue}` : undefined,
       record.wipActive != null && record.wipLimit != null ? `${record.wipActive}/${record.wipLimit} WIP` : undefined,
