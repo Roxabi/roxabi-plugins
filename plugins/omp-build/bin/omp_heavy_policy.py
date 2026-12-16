@@ -132,11 +132,22 @@ def light_push(git_exe, repository, tail):
         return False
     base_repo = None
     try:
-        common = subprocess.run([git_exe, 'rev-parse', '--git-common-dir'], capture_output=True, timeout=2, check=True)
-        raw_common = os.fsdecode(common.stdout).removesuffix('\n')
-        if raw_common and '\n' not in raw_common:
-            common_path = (Path.cwd() / raw_common).resolve()
-            base_repo = common_path.parent.name if common_path.name == '.git' else common_path.name
+        dirs = subprocess.run([git_exe, 'rev-parse', '--git-dir', '--git-common-dir'],
+                              capture_output=True, timeout=2, check=True)
+        lines = os.fsdecode(dirs.stdout).splitlines()
+        if len(lines) == 2 and lines[0] and lines[1]:
+            git_dir = (Path.cwd() / lines[0]).resolve()
+            common_path = (Path.cwd() / lines[1]).resolve()
+            dot_git = Path(toplevel) / '.git'
+            if common_path.name == '.git' and not dot_git.is_symlink():
+                if dot_git.is_dir() and dot_git.resolve() == common_path:
+                    base_repo = common_path.parent.name
+                elif dot_git.is_file() and git_dir.parent == common_path / 'worktrees':
+                    backlink = git_dir / 'gitdir'
+                    if backlink.is_file():
+                        target = os.fsdecode(backlink.read_bytes()).strip()
+                        if target and (git_dir / target).resolve() == dot_git.resolve():
+                            base_repo = common_path.parent.name
     except (OSError, subprocess.SubprocessError, ValueError):
         pass
     config = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')

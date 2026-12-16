@@ -61,9 +61,9 @@ Comments start with `#`. The file must be owned by the current user, regular,
 not a symlink, at most 65536 bytes, and not group- or world-writable. Any
 `GIT_*` environment variables other than author/committer identity and date,
 `GIT_TERMINAL_PROMPT`, `GIT_PAGER`, `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR`, or `GIT_ASKPASS`,
-bare repositories, repositories
-with `.gitmodules` in the worktree, index or HEAD, and recursive submodule
-settings remain heavy, including when allowlisted. Only direct `git push` with
+bare repositories, checkouts using `--separate-git-dir` or a symlinked `.git`,
+repositories with `.gitmodules` in the worktree, index or HEAD, and recursive
+submodule settings remain heavy, including when allowlisted. Only direct `git push` with
 positional arguments and these flags
 can be light: `-u`, `--set-upstream`, `--force-with-lease[=...]`,
 `--force-if-includes`, `--no-force-if-includes`, `--tags`, `--follow-tags`,
@@ -84,10 +84,13 @@ Let the wrapper schedule work; do not reserve slots between agents and do not
 narrow its CPUs with `taskset`. It ignores `OMP_HEAVY_SECOND_SLOT_MIN_AVAILABLE_GIB`.
 `omp-heavy --help` prints usage without queuing. Optional `--wait-timeout SECONDS`
 limits queue waiting and returns 124 on expiry; `--exec-timeout SECONDS` starts
-after admission, sends `SIGTERM` then `SIGKILL` after 2s (ignoring duplicate
-`SIGTERM` to the wrapper during that grace window while still forwarding other
-signals), and returns 124 when the timeout signal terminates the command
-(preserving the command's own exit status if it exits on its own). Both accept positive finite numbers up to one
+after admission, sends `SIGTERM` (unless an external `SIGTERM` was already
+forwarded, in which case it waits the same 2s grace without sending a second
+`SIGTERM`) then `SIGKILL` after 2s (ignoring duplicate `SIGTERM` to the wrapper
+during the timeout's own `SIGTERM` grace window while still forwarding other
+signals), and returns 124 only when the timeout's own `SIGTERM` or `SIGKILL`
+terminates the command (preserving the command's own exit status or external
+cancellation otherwise). Both accept positive finite numbers up to one
 year and record the cancellation reason in the timing journal. Use `--` before a command that
 begins with a dash. The first heavy command always
 runs. Further commands start in FIFO order, at least ten seconds after the most

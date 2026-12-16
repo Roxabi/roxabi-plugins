@@ -165,6 +165,7 @@ def supervise(child, job, peaks, stop, timeout, cancel_signals, state):
     started = time.monotonic()
     deadline = None if timeout is None else started + timeout
     kill_deadline = timeout_signal = None
+    forwarded_sigterm = False
 
     def reap():
         pid, status, usage = os.wait4(child, os.WNOHANG)
@@ -191,22 +192,26 @@ def supervise(child, job, peaks, stop, timeout, cancel_signals, state):
             # Do not send a second SIGTERM while the timeout's own SIGTERM grace is in flight.
             if timeout_signal == signal.SIGTERM and info.si_signo == signal.SIGTERM:
                 continue
+            if info.si_signo == signal.SIGTERM:
+                forwarded_sigterm = True
             send(info.si_signo)
-        next_deadline = kill_deadline if timeout_signal == signal.SIGTERM else (
-            deadline if timeout_signal is None else None)
+        next_deadline = kill_deadline if kill_deadline is not None else deadline
         now = time.monotonic()
         if next_deadline is not None and now >= next_deadline:
             result = reap()
             if result is not None:
                 break
-            if timeout_signal is None:
-                if send(signal.SIGTERM):
-                    timeout_signal = signal.SIGTERM
-                    kill_deadline = time.monotonic() + 2
-            elif timeout_signal == signal.SIGTERM:
+            if kill_deadline is not None:
                 if send(signal.SIGKILL):
                     timeout_signal = signal.SIGKILL
                 kill_deadline = None
+            elif deadline is not None:
+                deadline = None
+                if forwarded_sigterm:
+                    kill_deadline = time.monotonic() + 2
+                elif send(signal.SIGTERM):
+                    timeout_signal = signal.SIGTERM
+                    kill_deadline = time.monotonic() + 2
             continue
         step = 0.01 if now - started < 0.2 else 0.05
         if next_deadline is not None:

@@ -255,7 +255,7 @@ it.skipIf(process.platform !== 'linux')(
       process.kill(oneshot.child.pid, 'SIGTERM')
       await oneshot.waitFor('stdout', 'handled\n')
       expect((await oneshot.closed).code).toBe(124)
-      expect(events(root).at(-1).cancel).toEqual({ phase: 'running', signal: 'SIGTERM', reason: 'exec_timeout' })
+      expect(events(root).at(-1).cancel).toEqual({ phase: 'running', signal: 'SIGKILL', reason: 'exec_timeout' })
       // External SIGKILL during the 2s SIGTERM grace period must not be attributed to exec_timeout.
       const killedInGrace = start(
         root,
@@ -295,6 +295,37 @@ it.skipIf(process.platform !== 'linux')(
       process.kill(graceOnce.child.pid, 'SIGTERM')
       expect((await graceOnce.closed).code).toBe(124)
       expect(events(root).at(-1).cancel).toEqual({ phase: 'running', signal: 'SIGKILL', reason: 'exec_timeout' })
+
+      // A child stopped when an external SIGTERM arrives and resumed after deadline (before SIGKILL)
+      // dies from the external SIGTERM, not a coalesced timeout SIGTERM.
+      const pause = (ms: number) => {
+        const { promise, resolve } = Promise.withResolvers<void>()
+        setTimeout(resolve, ms)
+        return promise
+      }
+      const stoppedTerm = start(
+        root,
+        root,
+        [
+          '--exec-timeout',
+          '0.15',
+          process.execPath,
+          '-e',
+          "console.log('pid=' + process.pid + ' ready'); process.stdin.resume()",
+        ],
+        oneSlot,
+      )
+      children.push(stoppedTerm)
+      await stoppedTerm.waitFor('stdout', ' ready\n')
+      const stoppedChildPid = Number(stoppedTerm.stdout.match(/pid=(\d+)/)?.[1])
+      process.kill(stoppedChildPid, 'SIGSTOP')
+      if (stoppedTerm.child.pid === undefined) throw new Error('missing stoppedTerm supervisor PID')
+      process.kill(stoppedTerm.child.pid, 'SIGTERM')
+      await pause(250)
+      process.kill(stoppedChildPid, 'SIGCONT')
+      const stoppedExit = await stoppedTerm.closed
+      expect(stoppedExit.signal).toBe('SIGTERM')
+      expect(events(root).at(-1).cancel?.reason).toBeUndefined()
     } finally {
       await settle(children, root)
     }
