@@ -89,8 +89,13 @@ def take_ticket(runtime, queue, job, deadline, state):
         state['ticket'] = open_lock(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
         fcntl.flock(state['ticket'], fcntl.LOCK_EX)
         os.write(state['ticket'], (json.dumps(job, separators=(',', ':')) + '\n').encode())
-        state['name'] = f'{TICKET_PREFIX}{time.monotonic_ns():020d}.{os.getpid()}'
-        pending.rename(runtime / state['name'])
+        name = f'{TICKET_PREFIX}{time.monotonic_ns():020d}.{os.getpid()}'
+        pending.rename(runtime / name)
+        state['name'] = name
+    except BaseException:
+        if state['name'] is None:
+            pending.unlink(missing_ok=True)
+        raise
     finally:
         fcntl.flock(queue, fcntl.LOCK_UN)
     return announced

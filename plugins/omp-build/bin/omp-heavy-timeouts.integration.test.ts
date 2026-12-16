@@ -256,6 +256,25 @@ it.skipIf(process.platform !== 'linux')(
       await oneshot.waitFor('stdout', 'handled\n')
       expect((await oneshot.closed).code).toBe(124)
       expect(events(root).at(-1).cancel).toEqual({ phase: 'running', signal: 'SIGTERM', reason: 'exec_timeout' })
+      // External SIGKILL during the 2s SIGTERM grace period must not be attributed to exec_timeout.
+      const killedInGrace = start(
+        root,
+        root,
+        [
+          '--exec-timeout',
+          '0.15',
+          process.execPath,
+          '-e',
+          "console.log('pid=' + process.pid); process.on('SIGTERM', () => console.log('got-term')); process.stdin.resume()",
+        ],
+        oneSlot,
+      )
+      children.push(killedInGrace)
+      await killedInGrace.waitFor('stdout', 'got-term\n')
+      const childPid = Number(killedInGrace.stdout.match(/pid=(\d+)/)?.[1])
+      process.kill(childPid, 'SIGKILL')
+      expect((await killedInGrace.closed).signal).toBe('SIGKILL')
+      expect(events(root).at(-1).cancel).toEqual({ phase: 'running', signal: 'SIGKILL' })
     } finally {
       await settle(children, root)
     }
@@ -323,13 +342,16 @@ it.skipIf(process.platform !== 'linux')(
       expect(r2.stderr).not.toContain('Cancelled')
       expect(events(root).at(-1).exit_code).toBe(0)
       // 3. SIGINT during journal write must not escape as a Python KeyboardInterrupt traceback.
+      const beforeSigint = events(root).length
       const sigintScript = journalScript.replace('signal.SIGTERM', 'signal.SIGINT')
       const r3 = spawnSync('python3', ['-I', '-c', sigintScript, wrapper, process.execPath], {
         env: { ...process.env, XDG_RUNTIME_DIR: root },
         encoding: 'utf8',
       })
+      expect(r3.signal).toBe('SIGINT')
       expect(r3.stderr).not.toContain('Traceback')
       expect(r3.stderr).not.toContain('KeyboardInterrupt')
+      expect(events(root).length).toBe(beforeSigint + 1)
       expect(events(root).at(-1).exit_code).toBe(0)
     } finally {
       rmSync(root, { recursive: true, force: true })
