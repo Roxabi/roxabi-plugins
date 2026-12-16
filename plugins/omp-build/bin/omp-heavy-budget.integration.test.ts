@@ -6,6 +6,56 @@ import { holdSlot, type Resources, type Running, settle, start, waiting, wrapper
 
 const healthy: Resources = [20, 24, 0, 24]
 
+it.skipIf(process.platform !== 'linux')('admits the sole survivor if expiry and cancellation coincide', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'omp-heavy-expiry-'))
+  const children: Running[] = []
+  // A locked older ticket disappears during the younger waiter's resource
+  // sample. That waiter loses priority but is still first. One extra poll
+  // would cost the remaining deadline, even with ample capacity.
+  const script = `
+import fcntl, json, runpy, subprocess, sys, time
+from pathlib import Path
+runtime = Path.cwd()
+subprocess.run(['git', 'init', '-q'], check=True)
+state = runpy.run_path(sys.argv[1])
+clock = [100.0]
+time.monotonic = lambda: clock[0]
+sys.argv = [sys.argv[1], 'priority', 'repo', '.', '1']
+assert state['main']() == 0
+older = runtime / (state['TICKET_PREFIX'] + '00000000000000000001.1')
+with older.open('w') as stream:
+    fcntl.flock(stream, fcntl.LOCK_EX)
+    json.dump({'priority_v': 1, 'pid': 1}, stream)
+    stream.flush()
+    def sample():
+        older.unlink()
+        clock[0] = 101.1
+        return 20, 24, 0, set(range(24)), 24
+    state['main'].__globals__['resources'] = sample
+    state['main'].__globals__['bind_cpus'] = sorted
+    state['command']['pause'] = lambda delay: clock.__setitem__(0, clock[0] + delay)
+    sys.argv = [sys.argv[0], '--wait-timeout', '1.2', 'echo', 'admitted']
+    sys.exit(state['main']())
+`
+  try {
+    const env = {
+      PI_TERMINAL_OWNER_PID: '',
+      PI_SESSION_ID: '',
+      OMP_REVIEW_DISPATCH_INSTANCE: '',
+      OMP_REVIEW_COORDINATOR: '',
+      OMP_REVIEW_COORDINATOR_SESSION: '',
+      OMP_REVIEW_COORDINATOR_INSTANCE: '',
+    }
+    const child = start(root, root, ['-I', '-c', script, wrapper], { env }, 'python3')
+    children.push(child)
+    expect((await child.closed).code, child.stderr).toBe(0)
+    expect(child.stdout).toMatch(/^admitted$/m)
+    expect(child.stderr).not.toContain(waiting)
+  } finally {
+    await settle(children, root)
+  }
+})
+
 function mask(root: string, holder: Running): number[] {
   const slot = /ready (omp-heavy\.lock(?:\.\d+)?)\n/.exec(holder.stdout)?.[1]
   expect(slot).toBeDefined()

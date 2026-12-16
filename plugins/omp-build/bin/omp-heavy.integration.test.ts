@@ -32,6 +32,60 @@ import {
 
 const invalidRuntime = 'omp-heavy: XDG_RUNTIME_DIR must be an absolute existing directory owned by the current user\n'
 
+it.skipIf(process.platform !== 'linux')('keeps Git subprocess latency out of ordinary queue deadlines', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'omp-heavy-discovery-'))
+  const children: Running[] = []
+  try {
+    writeFileSync(join(root, 'git'), '#!/bin/sh\nprintf lookup > invoked\nexit 1\n', { mode: 0o700 })
+    const child = start(root, root, ['--wait-timeout', '5', 'echo', 'done'], {
+      ...oneSlot,
+      env: { PATH: `${root}:${process.env.PATH}` },
+    })
+    children.push(child)
+    expect((await child.closed).code, child.stderr).toBe(0)
+    expect(child.stdout).toBe('done\n')
+    expect(readdirSync(root)).not.toContain('invoked')
+  } finally {
+    await settle(children, root)
+  }
+})
+
+it.skipIf(process.platform !== 'linux')('keeps status passive even after the explicit separator', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'omp-heavy-query-'))
+  const children: Running[] = []
+  try {
+    writeFileSync(join(root, 'status'), '#!/bin/sh\nexit 42\n', { mode: 0o700 })
+    const child = start(root, root, ['--', 'status'], {
+      ...oneSlot,
+      env: { PATH: `${root}:${process.env.PATH}` },
+    })
+    children.push(child)
+    expect((await child.closed).code, child.stderr).toBe(0)
+    expect(child.stdout).toContain('0 running, 0 waiting')
+    expect(readdirSync(root)).toEqual(['status'])
+  } finally {
+    await settle(children, root)
+  }
+})
+
+it.skipIf(process.platform !== 'linux')('executes a command named priority after the explicit separator', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'omp-heavy-command-'))
+  const children: Running[] = []
+  try {
+    writeFileSync(join(root, 'priority'), '#!/bin/sh\nprintf "command: %s\\n" "$*"\n', { mode: 0o700 })
+    const child = start(root, root, ['--wait-timeout', '5', '--', 'priority', 'repo', '.', '90'], {
+      ...oneSlot,
+      env: { PATH: `${root}:${process.env.PATH}` },
+    })
+    children.push(child)
+    expect((await child.closed).code, child.stderr).toBe(0)
+    expect(child.stdout).toBe('command: repo . 90\n')
+    expect(readdirSync(root)).not.toContain('omp-heavy.priority.json')
+  } finally {
+    await settle(children, root)
+  }
+})
+
 it.skipIf(process.platform !== 'linux')(
   'runs a second command beside the first and queues a cancellable third until a slot frees',
   async () => {

@@ -36,10 +36,21 @@ On Linux with Python 3.9 or newer, install the wrapper from the `roxabi-plugins`
 checkout and opt in to one shared queue across OMP sessions and worktrees:
 
 ```bash
-install -D -m 644 plugins/omp-build/bin/omp_heavy_usage.py "$HOME/.local/bin/omp_heavy_usage.py"
-install -D -m 644 plugins/omp-build/bin/omp_heavy_policy.py "$HOME/.local/bin/omp_heavy_policy.py"
-install -D -m 644 plugins/omp-build/bin/omp_heavy_command.py "$HOME/.local/bin/omp_heavy_command.py"
-install -D -m 755 plugins/omp-build/bin/omp-heavy "$HOME/.local/bin/omp-heavy"
+# Stage next to the destination and atomically replace dependencies first.
+(
+  set -e
+  bin="$HOME/.local/bin"
+  mkdir -p "$bin"
+  stage=$(mktemp -d "$bin/.omp-heavy.XXXXXXXX")
+  trap 'rm -rf "$stage"' EXIT
+  for component in usage priority queue policy command; do
+    file="omp_heavy_$component.py"
+    install -m 644 "plugins/omp-build/bin/$file" "$stage/$file"
+    mv -Tf "$stage/$file" "$bin/$file"
+  done
+  install -m 755 plugins/omp-build/bin/omp-heavy "$stage/omp-heavy"
+  mv -Tf "$stage/omp-heavy" "$bin/omp-heavy"
+)
 mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/omp"
 touch "${XDG_CONFIG_HOME:-$HOME/.config}/omp/omp-heavy.enabled"
 ```
@@ -97,7 +108,7 @@ timeout signal has been sent and cannot be distinguished by `wait4`). Both
 accept positive finite numbers up to one
 year and record the cancellation reason in the timing journal. Use `--` before a command that
 begins with a dash. The first heavy command always
-runs. Further commands start in FIFO order, at least ten seconds after the most
+runs. Further commands start in queue order, at least ten seconds after the most
 recent still-running launch. Memory comes first: running out of it harms every
 session, while CPU contention only slows commands down. Each further command
 needs memory pressure below 1%, at least two idle logical CPUs and the following:
@@ -130,6 +141,49 @@ other validation holds come first, then the least shared ones: a caller whose
 allowed CPUs are all held shares them instead of waiting. On an idle 24-CPU
 machine, three successive admissions get 12 CPUs each, the third sharing those of
 the others. The wrapper never resizes running jobs.
+
+#### Priority without preemption
+
+Default order is FIFO. Priority waiters go first, in original ticket order,
+then normal waiters in original order. A continuous stream of priorities can
+starve normal work. Priority never interrupts a running job, reserves capacity,
+changes deadlines or admission limits, or skips hooks. Light commands stay light.
+On a live upgrade, waiters through the last `legacy` ticket drain in arrival
+order first. A legacy ticket cannot be promoted individually.
+
+In an operator shell outside OMP:
+
+```bash
+omp-heavy priority repo . 900               # this clone, all worktrees, for 15 minutes
+omp-heavy priority repo . off               # end the window early
+omp-heavy --priority -- git push            # one new invocation
+omp-heavy status                            # copy the exact ticket= value from WAIT
+omp-heavy priority ticket "$ticket" on       # promote an existing waiter, never its PID or rank
+omp-heavy priority ticket "$ticket" off
+```
+
+The repository is identified by the Git common directory of the working directory,
+not its name or path. Moving a clone on the same filesystem preserves the grant.
+Replacing it at the old path does not transfer the grant. A positive
+finite duration applies to existing and future tickets, not other clones with
+the same name. Separate promotions can overlap: removing a repository window
+does not remove an individual choice and vice versa. A ticket's `off` removes
+only the caller's own promotion. Use `--` to run a command named `priority`.
+
+To delegate ticket priority, ask the orchestrator to run `omp-heavy priority whoami`
+and return its handle. In the operator shell run `omp-heavy priority delegate "$handle" on`.
+The orchestrator can now use `priority ticket ID on|off` only on waiters of its
+own Tern blocks, not `--priority`, `priority repo` or `priority delegate`. It cannot
+cancel an operator promotion. Neither a review mandate nor `bounded` grants this
+permission. `omp-heavy priority delegate "$handle" off` removes the grant and its
+pending promotions; regranting does not restore them. A restarted orchestrator
+needs new consent. `status` lists active grants, repository windows and each
+ticket's effective priority. This is a cooperative same-user policy relying on
+the OMP and Tern launch environment, not isolation from other code running as
+the same OS user. State is private to the runtime directory
+(`$XDG_RUNTIME_DIR/omp-heavy.priority.json`), not stored in Git or the timing log.
+
+#### Reading the queue
 
 `omp-heavy status` shows available RAM, the machine's logical and idle CPUs,
 memory pressure, running commands and waiters in order, with repository, PID,
