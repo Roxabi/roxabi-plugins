@@ -131,8 +131,10 @@ it.skipIf(process.platform !== 'linux')(
       const holder = start(root, root, [process.execPath, '-e', holdSlot(0)], oneSlot)
       children.push(holder)
       await holder.waitFor('stdout', 'ready omp-heavy.lock\n')
-      const expectHeavy = async (args: string[], extra: Record<string, string> = {}, gitExe = 'git') => {
-        const child = start(repo, root, ['--wait-timeout', '0.4', gitExe, 'push', ...args], {
+      const nested = join(repo, 'nested')
+      mkdirSync(nested)
+      const expectHeavy = async (args: string[], extra: Record<string, string> = {}, gitExe = 'git', cwd = repo) => {
+        const child = start(cwd, root, ['--wait-timeout', '0.4', gitExe, 'push', ...args], {
           ...oneSlot,
           env: {
             HOME: root,
@@ -176,9 +178,11 @@ it.skipIf(process.platform !== 'linux')(
       git('add', '.gitmodules')
       unlinkSync(join(repo, '.gitmodules'))
       await expectHeavy([])
+      await expectHeavy([], {}, 'git', nested)
       git('-c', 'user.name=Test User', '-c', 'user.email=test@example.test', 'commit', '-qm', 'modules')
       git('rm', '--cached', '.gitmodules')
       await expectHeavy([])
+      await expectHeavy([], {}, 'git', nested)
       git('-c', 'user.name=Test User', '-c', 'user.email=test@example.test', 'commit', '-qm', 'remove modules')
       unlinkSync(allow)
       const hookList = spawnSync('git', ['hook', 'list', 'pre-push'], { cwd: repo, encoding: 'utf8' })

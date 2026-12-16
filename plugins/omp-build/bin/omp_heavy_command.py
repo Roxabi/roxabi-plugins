@@ -212,6 +212,8 @@ def run(args, slot, job, exec_timeout):
                 os.wait4(child, 0)
             except (ProcessLookupError, ChildProcessError):
                 pass
+        for sig in CANCEL_SIGNALS:
+            signal.signal(sig, signal.SIG_DFL)
         while signal.sigtimedwait(CANCEL_SIGNALS, 0) is not None:
             pass
         signal.pthread_sigmask(signal.SIG_SETMASK, mask)
@@ -226,6 +228,8 @@ class WaitTimeout(Exception):
 
 
 def cancel(signum, frame):
+    for sig in CANCEL_SIGNALS:
+        signal.signal(sig, signal.SIG_DFL)
     raise Cancelled(signum)
 
 
@@ -249,15 +253,15 @@ def execute(args, runtime, acquire, append, wait_timeout=None, exec_timeout=None
     label, light = describe(args)
     job = dict(pid=os.getpid(), repo=display_label(repository()), command=display_label(label),
                kind='light' if light else 'heavy', queued=time.monotonic())
-    slot = None
+    held = {'slot': None}
     try:
         if light:
             job['started'] = job['queued']
         else:
             for sig in CANCEL_SIGNALS:
                 signal.signal(sig, cancel)
-            slot = acquire(runtime, job, wait_timeout)
-        code = run(args, slot, job, exec_timeout)
+            acquire(runtime, job, wait_timeout, held)
+        code = run(args, held['slot'], job, exec_timeout)
     except WaitTimeout:
         code = 124
         job['cancel'] = dict(phase='waiting', reason='wait_timeout')
@@ -268,12 +272,20 @@ def execute(args, runtime, acquire, append, wait_timeout=None, exec_timeout=None
         if code < 0:
             job['cancel'] = usage['cancellation']('running', -code)
     finished = time.monotonic()
-    if slot is not None:
-        # A surviving descendant may still hold this slot. Never advertise the
-        # finished command's PID as a cancellation target.
-        os.ftruncate(slot, 0)
-        os.close(slot)
-    usage['record'](runtime, job, code, finished, append)
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, CANCEL_SIGNALS)
+    try:
+        for sig in CANCEL_SIGNALS:
+            signal.signal(sig, signal.SIG_DFL)
+        slot = held['slot']
+        held['slot'] = None
+        if slot is not None:
+            # A surviving descendant may still hold this slot. Never advertise the
+            # finished command's PID as a cancellation target.
+            os.ftruncate(slot, 0)
+            os.close(slot)
+        usage['record'](runtime, job, code, finished, append)
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
     if code < 0:
         if -code not in (signal.SIGKILL, signal.SIGSTOP):
             signal.signal(-code, signal.SIG_DFL)

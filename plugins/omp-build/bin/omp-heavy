@@ -161,7 +161,7 @@ def admit(slots, job, deadline):
     return free, ''
 
 
-def acquire(runtime, job, wait_timeout):
+def acquire(runtime, job, wait_timeout, held=None):
     waits = {}
     reason = ['registration', time.monotonic()]
 
@@ -216,12 +216,19 @@ def acquire(runtime, job, wait_timeout):
                     os.ftruncate(slot, 0)
                     os.close(slot)
                     slot = None
+                    for sig in command['CANCEL_SIGNALS']:
+                        signal.signal(sig, signal.SIG_DFL)
                     raise command['Cancelled'](pending.si_signo, usage['sender'](pending.si_pid))
+                if held is not None:
+                    held['slot'] = slot
+            else:
+                for sig in command['CANCEL_SIGNALS']:
+                    signal.signal(sig, signal.SIG_DFL)
         finally:
             try:
                 signal.pthread_sigmask(signal.SIG_SETMASK, cleanup_mask)
             except command['Cancelled']:
-                if slot is not None:
+                if slot is not None and held is None:
                     os.ftruncate(slot, 0)
                     os.close(slot)
                 raise

@@ -198,11 +198,95 @@ it.skipIf(process.platform !== 'linux')(
       process.kill(child.child.pid, 'SIGTERM')
       expect((await child.closed).signal).toBe('SIGTERM')
       expect(events(root).at(-1).cancel).toEqual({ phase: 'running', signal: 'SIGTERM' })
+      // External SIGTERM before expiry must not disable SIGKILL escalation on a stubborn child.
+      const stubborn = start(
+        root,
+        root,
+        [
+          '--exec-timeout',
+          '0.35',
+          process.execPath,
+          '-e',
+          "process.on('SIGTERM', () => {}); console.log('ready'); process.stdin.resume()",
+        ],
+        oneSlot,
+      )
+      children.push(stubborn)
+      await stubborn.waitFor('stdout', 'ready\n')
+      if (stubborn.child.pid === undefined) throw new Error('missing stubborn supervisor PID')
+      process.kill(stubborn.child.pid, 'SIGTERM')
+      expect((await stubborn.closed).code).toBe(124)
+      expect(events(root).at(-1).cancel).toEqual({ phase: 'running', signal: 'SIGKILL', reason: 'exec_timeout' })
     } finally {
       await settle(children, root)
     }
   },
-  10_000,
+  15_000,
+)
+
+it.skipIf(process.platform !== 'linux')(
+  'releases slot and keeps default signals across handoff and journal write',
+  () => {
+    const root = mkdtempSync(join(tmpdir(), 'omp-heavy-handoff-'))
+    try {
+      // 1. SIGTERM arriving right after acquire() unmasks must still release the acquired slot before logging.
+      const handoffScript = [
+        'import os, runpy, signal, sys',
+        "main = runpy.run_path(sys.argv[1])['main']",
+        "main.__globals__['resources'] = lambda: (20, 16, 0, {0}, 16)",
+        "main.__globals__['bind_cpus'] = lambda cpus: list(cpus)",
+        'orig_acquire = main.__globals__["acquire"]',
+        'orig_append = main.__globals__["append_timing"]',
+        'def wrapped_acquire(runtime, job, wait_timeout, held=None):',
+        '    slot = orig_acquire(runtime, job, wait_timeout, held)',
+        '    os.kill(os.getpid(), signal.SIGTERM)',
+        '    return slot',
+        'def checked_append(runtime, line):',
+        '    import fcntl',
+        '    fd = os.open(runtime / "omp-heavy.lock", os.O_RDONLY)',
+        '    try:',
+        '        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)',
+        '        fcntl.flock(fd, fcntl.LOCK_UN)',
+        '    finally:',
+        '        os.close(fd)',
+        '    return orig_append(runtime, line)',
+        'main.__globals__["acquire"] = wrapped_acquire',
+        'main.__globals__["append_timing"] = checked_append',
+        "sys.argv = [sys.argv[1], sys.argv[2], '-e', \"process.stdout.write('unexpected')\"]",
+        'sys.exit(main())',
+      ].join('\n')
+      const r1 = spawnSync('python3', ['-I', '-c', handoffScript, wrapper, process.execPath], {
+        env: { ...process.env, XDG_RUNTIME_DIR: root },
+        encoding: 'utf8',
+      })
+      expect(r1.signal).toBe('SIGTERM')
+      expect(r1.stdout).toBe('')
+      expect(events(root)[0].cancel).toMatchObject({ phase: 'waiting', signal: 'SIGTERM' })
+      // 2. SIGTERM during journal write after a completed heavy command must not raise an uncaught Cancelled traceback.
+      const journalScript = [
+        'import os, runpy, signal, sys',
+        "main = runpy.run_path(sys.argv[1])['main']",
+        "main.__globals__['resources'] = lambda: (20, 16, 0, {0}, 16)",
+        "main.__globals__['bind_cpus'] = lambda cpus: list(cpus)",
+        'orig_append = main.__globals__["append_timing"]',
+        'def wrapped_append(runtime, line):',
+        '    os.kill(os.getpid(), signal.SIGTERM)',
+        '    return orig_append(runtime, line)',
+        'main.__globals__["append_timing"] = wrapped_append',
+        "sys.argv = [sys.argv[1], sys.argv[2], '-e', 'process.exit(0)']",
+        'sys.exit(main())',
+      ].join('\n')
+      const r2 = spawnSync('python3', ['-I', '-c', journalScript, wrapper, process.execPath], {
+        env: { ...process.env, XDG_RUNTIME_DIR: root },
+        encoding: 'utf8',
+      })
+      expect(r2.stderr).not.toContain('Traceback')
+      expect(r2.stderr).not.toContain('Cancelled')
+      expect(events(root).at(-1).exit_code).toBe(0)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  },
 )
 
 it.skipIf(process.platform !== 'linux')('finishes ticket cleanup before logging a cancellation', () => {

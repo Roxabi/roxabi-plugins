@@ -82,9 +82,11 @@ or `sh`, without arguments) bypass the queue. Unknown commands stay queued.
 Let the wrapper schedule work; do not reserve slots between agents and do not
 narrow its CPUs with `taskset`. It ignores `OMP_HEAVY_SECOND_SLOT_MIN_AVAILABLE_GIB`.
 `omp-heavy --help` prints usage without queuing. Optional `--wait-timeout SECONDS`
-limits queue waiting; `--exec-timeout SECONDS` starts after admission and limits
-execution. Both accept positive finite numbers up to one year, return 124 on expiry and record
-the cancellation reason in the timing journal. Use `--` before a command that
+limits queue waiting and returns 124 on expiry; `--exec-timeout SECONDS` starts
+after admission, sends `SIGTERM` then `SIGKILL` after 2s, and returns 124 when
+the timeout signal terminates the command (preserving the command's own exit
+status if it exits on its own). Both accept positive finite numbers up to one
+year and record the cancellation reason in the timing journal. Use `--` before a command that
 begins with a dash. The first heavy command always
 runs. Further commands start in FIFO order, at least ten seconds after the most
 recent still-running launch. Memory comes first: running out of it harms every

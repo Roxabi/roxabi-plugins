@@ -188,17 +188,17 @@ def supervise(child, job, peaks, stop, timeout, cancel_signals, state):
             info = signal.sigtimedwait(cancel_signals, 0)
             if info is None:
                 break
-            if external is None:
+            if external is None and timeout_signal is None:
                 external = info.si_signo
             send(info.si_signo)
         next_deadline = kill_deadline if timeout_signal == 'SIGTERM' else (
-            deadline if timeout_signal is None and external is None else None)
+            deadline if timeout_signal is None else None)
         now = time.monotonic()
         if next_deadline is not None and now >= next_deadline:
             result = reap()
             if result is not None:
                 break
-            if timeout_signal is None and external is None:
+            if timeout_signal is None:
                 if send(signal.SIGTERM):
                     timeout_signal = 'SIGTERM'
                     kill_deadline = time.monotonic() + 2
@@ -220,7 +220,13 @@ def supervise(child, job, peaks, stop, timeout, cancel_signals, state):
     if peaks['lowest'] is not None:
         job['min_mem_available_gib'] = round(peaks['lowest'], 1)
     code = os.waitstatus_to_exitcode(status)
-    if timeout_signal and os.WIFSIGNALED(status) and os.WTERMSIG(status) in (signal.SIGTERM, signal.SIGKILL):
+    timed_out = (
+        timeout_signal == 'SIGKILL' and os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGKILL
+    ) or (
+        timeout_signal == 'SIGTERM' and external is None
+        and os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGTERM
+    )
+    if timed_out:
         job['cancel'] = dict(phase='running', signal=timeout_signal, reason='exec_timeout')
         return 124
     return code
