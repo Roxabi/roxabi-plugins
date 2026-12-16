@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -35,7 +35,7 @@ it.skipIf(process.platform !== 'linux')(
       )
       git('init', '-q', '--bare', join(root, 'origin.git'))
       git('remote', 'add', 'origin', join(root, 'origin.git'))
-      const env = { XDG_CONFIG_HOME: config }
+      const env = { HOME: root, XDG_CONFIG_HOME: config, GIT_CONFIG_GLOBAL: undefined, GIT_CONFIG_COUNT: undefined }
       const holder = start(root, root, [process.execPath, '-e', holdSlot(0)], oneSlot)
       children.push(holder)
       await holder.waitFor('stdout', 'ready omp-heavy.lock\n')
@@ -66,6 +66,13 @@ it.skipIf(process.platform !== 'linux')(
       const allowed = push()
       expect((await allowed.closed).code).toBe(0)
       expect(readFileSync(marker, 'utf8')).toBe('hook\n')
+      const redirected = start(repo, root, ['--wait-timeout', '0.5', 'git', 'push', 'origin', 'main'], {
+        ...oneSlot,
+        env: { ...env, GIT_DIR: join(other, '.git') },
+      })
+      children.push(redirected)
+      await redirected.waitFor('stderr', waiting)
+      expect((await redirected.closed).code).toBe(124)
       chmodSync(allow, 0o666)
       const unsafe = push()
       await unsafe.waitFor('stderr', waiting)
@@ -92,7 +99,59 @@ it.skipIf(process.platform !== 'linux')(
         'light',
         'heavy',
         'heavy',
+        'heavy',
       ])
+    } finally {
+      await settle(children, root)
+    }
+  },
+  15_000,
+)
+
+it.skipIf(process.platform !== 'linux')(
+  'keeps recursive and configured-hook pushes in the heavy lane',
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), 'omp-heavy-git-policy-'))
+    const repo = join(root, 'example')
+    const config = join(root, 'config')
+    const children: Running[] = []
+    try {
+      mkdirSync(repo)
+      mkdirSync(join(config, 'omp-heavy'), { recursive: true })
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' })
+      git('init', '-q', '--initial-branch=main')
+      const holder = start(root, root, [process.execPath, '-e', holdSlot(0)], oneSlot)
+      children.push(holder)
+      await holder.waitFor('stdout', 'ready omp-heavy.lock\n')
+      const expectHeavy = async (args: string[]) => {
+        const child = start(repo, root, ['--wait-timeout', '0.4', 'git', 'push', ...args], {
+          ...oneSlot,
+          env: { HOME: root, XDG_CONFIG_HOME: config, GIT_CONFIG_GLOBAL: undefined, GIT_CONFIG_COUNT: undefined },
+        })
+        children.push(child)
+        await child.waitFor('stderr', waiting)
+        expect((await child.closed).code).toBe(124)
+      }
+      const allow = join(config, 'omp-heavy', 'light-push-repos')
+      writeFileSync(allow, 'example\n', { mode: 0o600 })
+      await expectHeavy(['--recurse-submodules=on-demand'])
+      git('config', 'push.recurseSubmodules', 'on-demand')
+      await expectHeavy([])
+      git('config', '--unset', 'push.recurseSubmodules')
+      unlinkSync(allow)
+      const hookList = spawnSync('git', ['hook', 'list', 'pre-push'], { cwd: repo, encoding: 'utf8' })
+      if (hookList.status !== 129) {
+        expect([0, 1]).toContain(hookList.status)
+        git('config', 'hook.example.event', 'pre-push')
+        git('config', 'hook.example.command', 'true')
+        await expectHeavy([])
+      }
+      writeFileSync(allow, `example\n${'x'.repeat(65536)}`, { mode: 0o600 })
+      // An oversized allowlist must not let an executable hook skip the queue.
+      writeFileSync(join(repo, '.git', 'hooks', 'pre-push'), '#!/bin/sh\nexit 0\n', { mode: 0o700 })
+      await expectHeavy([])
+      holder.child.stdin.end('release\n')
+      expect((await holder.closed).code).toBe(0)
     } finally {
       await settle(children, root)
     }

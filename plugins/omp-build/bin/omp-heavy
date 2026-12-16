@@ -63,10 +63,6 @@ def bind_cpus(cpus):
     return sorted(os.sched_getaffinity(0))
 
 
-def encode(data):
-    return (json.dumps(data, separators=(',', ':')) + '\n').encode()
-
-
 def metadata(fd):
     # Locks, not the metadata, are authoritative. Old clients leave an empty file.
     try:
@@ -90,7 +86,7 @@ def take_ticket(runtime, queue, job, deadline):
         pending.unlink(missing_ok=True)
         ticket = open_lock(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
         fcntl.flock(ticket, fcntl.LOCK_EX)
-        os.write(ticket, encode(job))
+        os.write(ticket, (json.dumps(job, separators=(',', ':')) + '\n').encode())
         name = f'{TICKET_PREFIX}{time.monotonic_ns():020d}.{os.getpid()}'
         pending.rename(runtime / name)
     finally:
@@ -121,7 +117,7 @@ def first_in_line(runtime, ticket_name):
     return True
 
 
-def admit(slots, job):
+def admit(slots, job, deadline):
     """Return (slot, '') once admitted, or (None, wait reason key)."""
     # Only the FIFO head can contend for slots. Keep one free descriptor locked
     # while counting the others, including inherited locks whose owner has exited.
@@ -137,6 +133,9 @@ def admit(slots, job):
     if free is None:
         return None, 'slots'
     sample = resources()
+    if deadline is not None and time.monotonic() >= deadline:
+        fcntl.flock(free, fcntl.LOCK_UN)
+        raise command['WaitTimeout']()
     key, _, cpus = allocation(active, sample, time.monotonic(), RAMP_SECONDS)
     if key:
         fcntl.flock(free, fcntl.LOCK_UN)
@@ -175,7 +174,7 @@ def acquire(runtime, job, wait_timeout):
             if deadline is not None and time.monotonic() >= deadline:
                 raise command['WaitTimeout']()
             if first_in_line(runtime, name):
-                slot, key = admit(slots, job)
+                slot, key = admit(slots, job, deadline)
                 if slot is not None:
                     remove_ticket = True
                     break

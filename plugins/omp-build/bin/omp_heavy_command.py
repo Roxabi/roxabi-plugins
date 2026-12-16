@@ -6,7 +6,6 @@ import os
 import re
 import signal
 import sys
-import threading
 import time
 from collections import Counter
 from pathlib import Path
@@ -119,7 +118,7 @@ def describe(args):
     label = exe
     tail = args[1:]
     if exe == 'git' and 'push' in tail:
-        return 'git push', tail[:1] == ['push'] and policy['light_push'](repository)
+        return 'git push', tail[:1] == ['push'] and policy['light_push'](repository, tail)
     if exe == 'bun' and os.environ.get('OMP_BUILD_HEAVY_PUSH') == '1':
         return 'feature push', False
     if exe in ('bash', 'sh') and tail in (['scripts/product/validate.sh'], ['./scripts/product/validate.sh']):
@@ -211,25 +210,11 @@ def run(args, slot, job, exec_timeout):
     for sig in CANCEL_SIGNALS:
         signal.signal(sig, forward)
     signal.pthread_sigmask(signal.SIG_SETMASK, mask)
-    timed_out = threading.Event()
-    killed = threading.Event()
-
-    done = threading.Event()
-    timer = (threading.Timer(exec_timeout, policy['expire'], args=(child, timed_out, killed, done))
-             if exec_timeout is not None else None)
-    if timer:
-        timer.start()
-    try:
-        code = usage['supervise'](child, job, peaks, stop)
-    finally:
-        done.set()
-        if timer:
-            timer.cancel()
-            timer.join()
+    expired = policy['watchdog'](child, exec_timeout) if exec_timeout is not None else None
+    code = usage['supervise'](child, job, peaks, stop)
     child = 0
-    if timed_out.is_set():
-        job['cancel'] = dict(phase='running', signal='SIGKILL' if killed.is_set() else 'SIGTERM',
-                             reason='exec_timeout')
+    if expired:
+        job['cancel'] = dict(phase='running', signal=expired, reason='exec_timeout')
         return 124
     return code
 

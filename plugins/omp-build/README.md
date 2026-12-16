@@ -58,8 +58,11 @@ executable regular file. To allow a repository with an inexpensive hook to skip
 the queue, list its base repository name in
 `${XDG_CONFIG_HOME:-$HOME/.config}/omp-heavy/light-push-repos`, one per line.
 Comments start with `#`. The file must be owned by the current user, regular,
-not a symlink, and not group- or world-writable. Hooks always run normally;
-`/feature` pushes remain heavy.
+not a symlink, at most 65536 bytes, and not group- or world-writable. Git
+repository or configuration environment redirects and recursive submodule pushes
+remain heavy, including when allowlisted. Configured pre-push hooks also remain
+heavy unless explicitly allowlisted. Hooks always run normally; `/feature` pushes
+remain heavy.
 
 Run targeted tests, lint, typecheck and lightweight product checks directly.
 If wrapped, explicit test/spec files (without runner options), standalone package
@@ -70,7 +73,7 @@ Let the wrapper schedule work; do not reserve slots between agents and do not
 narrow its CPUs with `taskset`. It ignores `OMP_HEAVY_SECOND_SLOT_MIN_AVAILABLE_GIB`.
 `omp-heavy --help` prints usage without queuing. Optional `--wait-timeout SECONDS`
 limits queue waiting; `--exec-timeout SECONDS` starts after admission and limits
-execution. Both accept positive finite numbers, return 124 on expiry and record
+execution. Both accept positive finite numbers up to one year, return 124 on expiry and record
 the cancellation reason in the timing journal. Use `--` before a command that
 begins with a dash. The first heavy command always
 runs. Further commands start in FIFO order, at least ten seconds after the most

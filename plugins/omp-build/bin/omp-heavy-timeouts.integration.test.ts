@@ -49,18 +49,73 @@ it.skipIf(process.platform !== 'linux')(
   15_000,
 )
 
+it.skipIf(process.platform !== 'linux')(
+  'escalates an execution timeout when the child ignores SIGTERM',
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), 'omp-heavy-kill-'))
+    const children: Running[] = []
+    try {
+      const child = start(
+        root,
+        root,
+        [
+          '--exec-timeout',
+          '0.5',
+          process.execPath,
+          '-e',
+          "process.on('SIGTERM', () => {}); console.log('ready'); setInterval(() => {}, 1000)",
+        ],
+        oneSlot,
+      )
+      children.push(child)
+      await child.waitFor('stdout', 'ready\n')
+      expect((await child.closed).code).toBe(124)
+      expect(events(root).at(-1).cancel).toEqual({ phase: 'running', signal: 'SIGKILL', reason: 'exec_timeout' })
+    } finally {
+      await settle(children, root)
+    }
+  },
+  10_000,
+)
+
+it.skipIf(process.platform !== 'linux')('expires during admission sampling without launching', () => {
+  const root = mkdtempSync(join(tmpdir(), 'omp-heavy-sampling-'))
+  try {
+    const script = [
+      'import runpy, sys, time',
+      "main = runpy.run_path(sys.argv[1])['main']",
+      'def slow(): time.sleep(0.1); return (20, 16, 0, {0}, 16)',
+      "main.__globals__['resources'] = slow",
+      "sys.argv = [sys.argv[1], '--wait-timeout', '0.05', sys.argv[2], '-e', \"process.stdout.write('started')\"]",
+      'sys.exit(main())',
+    ].join('\n')
+    const result = spawnSync('python3', ['-I', '-c', script, wrapper, process.execPath], {
+      env: { ...process.env, XDG_RUNTIME_DIR: root },
+      encoding: 'utf8',
+    })
+    expect(result.status, result.stderr).toBe(124)
+    expect(result.stdout).toBe('')
+    expect(events(root)[0].cancel).toEqual({ phase: 'waiting', reason: 'wait_timeout' })
+    expect(readdirSync(root).filter((name) => name.startsWith('omp-heavy.ticket.'))).toEqual([])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 it.skipIf(process.platform !== 'linux')('does not mark an already exited child as timed out', () => {
   const script = [
-    'import runpy, sys, threading',
+    'import runpy, sys',
     'policy = runpy.run_path(sys.argv[1])',
-    'timed_out, killed, done = threading.Event(), threading.Event(), threading.Event()',
-    'def missing(pid, sig): raise ProcessLookupError()',
-    "policy['expire'].__globals__['os'].kill = missing",
-    "policy['expire'](123, timed_out, killed, done)",
-    'assert not timed_out.is_set()',
-    'done.set()',
-    "policy['expire'](123, timed_out, killed, done)",
-    'assert not timed_out.is_set()',
+    'def missing(fd, sig): raise ProcessLookupError()',
+    "scope = policy['watchdog'].__globals__",
+    "scope['os'].pidfd_open = lambda child: 10",
+    "scope['os'].close = lambda fd: None",
+    "scope['signal'].pidfd_send_signal = missing",
+    'class Poll:',
+    '    def register(self, *args): pass',
+    '    def poll(self, timeout): return []',
+    "scope['select'].poll = Poll",
+    "assert policy['watchdog'](123, 0) is None",
   ].join('\n')
   const result = spawnSync('python3', ['-I', '-c', script, join(import.meta.dirname, 'omp_heavy_policy.py')], {
     encoding: 'utf8',
@@ -77,6 +132,7 @@ it.skipIf(process.platform !== 'linux')('rejects invalid flags without creating 
       ['--exec-timeout', '-1', 'true'],
       ['--wait-timeout', 'nan', 'true'],
       ['--exec-timeout', 'inf', 'true'],
+      ['--wait-timeout', '31536001', 'true'],
       ['--unknown', 'true'],
       ['--exec-timeout', '1', 'status'],
       ['--wait-timeout', '1', 'status'],
