@@ -199,10 +199,11 @@ it.skipIf(process.platform !== 'linux')(
       writeFileSync(join(colonRepo, '.git', 'hooks', 'pre-push'), '#!/bin/sh\nexit 0\n', { mode: 0o700 })
       writeFileSync(allow, 'example\n', { mode: 0o600 })
       await expectHeavy([], {}, 'git', colonRepo)
-      // A checkout using --separate-git-dir pointing to an allowlisted metadata dir must stay heavy.
+      // A checkout using --separate-git-dir must stay heavy both without and with a pre-push hook.
       const sepCheckout = join(root, 'large-unlisted')
       const sepMeta = join(root, 'example')
       execFileSync('git', ['init', '-q', `--separate-git-dir=${sepMeta}`, sepCheckout])
+      await expectHeavy([], {}, 'git', sepCheckout)
       writeFileSync(join(sepMeta, 'hooks', 'pre-push'), '#!/bin/sh\nexit 0\n', { mode: 0o700 })
       await expectHeavy([], {}, 'git', sepCheckout)
       writeFileSync(allow, `example\n${'x'.repeat(65536)}`, { mode: 0o600 })

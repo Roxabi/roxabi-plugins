@@ -84,13 +84,17 @@ Let the wrapper schedule work; do not reserve slots between agents and do not
 narrow its CPUs with `taskset`. It ignores `OMP_HEAVY_SECOND_SLOT_MIN_AVAILABLE_GIB`.
 `omp-heavy --help` prints usage without queuing. Optional `--wait-timeout SECONDS`
 limits queue waiting and returns 124 on expiry; `--exec-timeout SECONDS` starts
-after admission, sends `SIGTERM` (unless an external `SIGTERM` was already
-forwarded, in which case it waits the same 2s grace without sending a second
+after admission, sends `SIGTERM` (unless the wrapper already forwarded
+`SIGTERM`, in which case it waits the same 2s grace without sending a second
 `SIGTERM`) then `SIGKILL` after 2s (ignoring duplicate `SIGTERM` to the wrapper
 during the timeout's own `SIGTERM` grace window while still forwarding other
-signals), and returns 124 only when the timeout's own `SIGTERM` or `SIGKILL`
-terminates the command (preserving the command's own exit status or external
-cancellation otherwise). Both accept positive finite numbers up to one
+signals). If the command terminates from the signal the timeout sent (`SIGTERM`
+during its `SIGTERM` grace, or `SIGKILL` after escalation), `omp-heavy` returns
+124 and records `exec_timeout`; natural exits, other signals, and cancellations
+forwarded through the wrapper keep their own status (a signal sent directly to
+the child PID outside the wrapper shares the same signal number once that
+timeout signal has been sent and cannot be distinguished by `wait4`). Both
+accept positive finite numbers up to one
 year and record the cancellation reason in the timing journal. Use `--` before a command that
 begins with a dash. The first heavy command always
 runs. Further commands start in FIFO order, at least ten seconds after the most
