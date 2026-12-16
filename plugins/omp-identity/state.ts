@@ -58,6 +58,8 @@ export type PaneState = {
   wipPanes?: string[]
   wipDonePanes?: string[]
   wipLimit?: number | null
+  pendingDecisions?: number
+  pendingDecisionIds?: string[]
   updatedAt: number
 }
 
@@ -298,6 +300,347 @@ export function detectReviewLoopPr(
   }
 }
 
+type ReviewDispatcher = { pid: number; session: string; owner?: string }
+type ReviewGrant = { id: number; target?: ReviewDispatcher }
+
+function readReviewOrchestrators(dir: string) {
+  const blocks = new Map<string, ReviewGrant>()
+  const byInstance = new Map<string, string>()
+  const offline = new Set<string>()
+  const file = join(dir, 'orchestrators.sqlite')
+  if (!existsSync(file)) return { blocks, byInstance, offline }
+  let db: Database | undefined
+  try {
+    db = new Database(file, { readonly: true })
+    db.run('PRAGMA busy_timeout = 500')
+    if (!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'").get()) {
+      return { blocks, byInstance, offline }
+    }
+    const rows = db
+      .query<{ id: number; kind: string; owner: string; pid: number; session: string }, []>(
+        'SELECT id, kind, owner, pid, session FROM events ORDER BY id',
+      )
+      .all()
+    for (const row of rows) {
+      if (row.kind === 'offline') offline.add(row.session)
+      else if (row.kind === 'online') offline.delete(row.session)
+      else if (row.kind === 'delegate-blocks' || row.kind === 'revoke-blocks') {
+        if (row.kind === 'delegate-blocks') byInstance.set(row.session, row.owner)
+        blocks.set(row.owner, {
+          id: row.id,
+          target: row.kind === 'delegate-blocks' ? { owner: row.owner, pid: row.pid, session: row.session } : undefined,
+        })
+      }
+    }
+  } catch {
+    return { blocks, byInstance, offline }
+  } finally {
+    db?.close()
+  }
+  return { blocks, byInstance, offline }
+}
+
+function decisionChangesMandate(decision: unknown): boolean {
+  if (!decision || typeof decision !== 'object') return false
+  if ('impact' in decision && decision.impact && typeof decision.impact === 'object' && 'kind' in decision.impact) {
+    return !['technical', 'integration'].includes(String(decision.impact.kind))
+  }
+  return 'changesScope' in decision && Boolean(decision.changesScope)
+}
+
+function validReviewDispatcher(target: ReviewDispatcher | undefined): target is ReviewDispatcher {
+  return (
+    target !== undefined &&
+    positive(target.pid) !== undefined &&
+    typeof target.session === 'string' &&
+    target.session.trim().length > 0 &&
+    (target.owner === undefined || (typeof target.owner === 'string' && target.owner.trim().length > 0))
+  )
+}
+
+function validReviewBlockGrant(launch: ReviewDispatcher | undefined, grant: ReviewGrant | undefined): boolean {
+  if (!validReviewDispatcher(launch) || !grant || !positive(grant.id)) return false
+  if (!grant.target) return true
+  if (!validReviewDispatcher(grant.target)) return false
+  return launch.owner !== undefined
+    ? launch.owner === grant.target.owner
+    : launch.pid === grant.target.pid && launch.session === grant.target.session
+}
+
+// Matches omp-review-loop/orchestrators.ts reachable(): any signal error (including EPERM on PID reuse
+// by another OS user) makes the delegated coordinator unreachable so authority returns to the operator.
+export function reviewDispatcherReachable(
+  target: Pick<ReviewDispatcher, 'pid' | 'session'>,
+  offline: ReadonlySet<string>,
+  probe: (pid: number) => void = (pid) => {
+    process.kill(pid, 0)
+  },
+): boolean {
+  if (offline.has(target.session) || !positive(target.pid)) return false
+  try {
+    probe(target.pid)
+    return true
+  } catch {
+    return false
+  }
+}
+
+const REVIEW_LIMITS: Record<string, number> = { S: 1, M: 2, L: 3 }
+
+export function detectPendingOperatorDecisionIds(
+  repoKeys: string[],
+  treeFilter?: string,
+  env: Env = process.env,
+  probe?: (pid: number) => void,
+): string[] {
+  const uniqueRepos = [
+    ...new Set(
+      repoKeys.filter(Boolean).map((k) => {
+        try {
+          return realpathSync(k)
+        } catch {
+          return k
+        }
+      }),
+    ),
+  ]
+  if (uniqueRepos.length === 0) return []
+  const dir = env.OMP_REVIEW_LOOP_DIR || join(homedir(), '.local', 'state', 'omp-review-loop')
+  if (!existsSync(dir)) return []
+
+  const registry = readReviewOrchestrators(dir)
+  const resolveBlocks = (launch: ReviewDispatcher): ReviewGrant | undefined => {
+    const owner = launch.owner ?? registry.byInstance.get(launch.session)
+    return owner ? registry.blocks.get(owner) : undefined
+  }
+  const reachable = (target: ReviewDispatcher): boolean => reviewDispatcherReachable(target, registry.offline, probe)
+
+  const ids = new Set<string>()
+  for (const repoKey of uniqueRepos) {
+    const hash = createHash('sha256').update(repoKey).digest('hex')
+    const path = join(dir, `${hash}.sqlite`)
+    if (!existsSync(path)) continue
+    let db: Database | undefined
+    try {
+      db = new Database(path, { readonly: true })
+      db.run('PRAGMA busy_timeout = 500')
+      if (!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='entries'").get()) continue
+      const rows = db
+        .query<{ id: number; tree: string; payload: string }, []>('SELECT id, tree, payload FROM entries ORDER BY id')
+        .all()
+      type LiteReview = {
+        id: number
+        tree: string
+        pr: number
+        stream: string
+        tier: string
+        budget: 'strict' | 'bounded'
+        coordinator?: number
+        coordinatorSession?: string
+        launch?: ReviewDispatcher
+        binding: { delegation?: ReviewGrant }
+        verdict?: 'approve' | 'block'
+        matches?: unknown[]
+        blocks: number
+        delegatedConfirms: number
+        decision?: unknown
+        decisionId?: number
+        withdrawn?: number
+        operator?: string
+        coordinatorConfirmed?: boolean
+        coordinatorAction?: string
+        rejected?: boolean
+      }
+      const reviews = new Map<number, LiteReview>()
+      const reviewPhase = (r: LiteReview): string => {
+        if (r.operator === 'stop' || r.coordinatorAction === 'stop') return 'stopped'
+        if (!r.verdict) return 'reviewing'
+        if (r.verdict === 'approve') return 'approved'
+        if (!r.matches) return 'comparing'
+        if (r.operator === 'confirm' || r.coordinatorConfirmed) return 'correction'
+        const lim = REVIEW_LIMITS[r.tier] ?? 2
+        if (
+          !r.decision &&
+          (r.matches.length > 0 ||
+            r.blocks >= lim ||
+            r.operator === 'keep' ||
+            r.coordinatorAction === 'revise' ||
+            r.coordinatorAction === 'analyze' ||
+            r.withdrawn !== undefined)
+        ) {
+          return 'diagnosis'
+        }
+        if (r.decision && decisionChangesMandate(r.decision)) return 'operator'
+        if (r.decision && r.blocks > lim) {
+          const extra = r.budget === 'bounded' && r.blocks === lim + 1 && !r.rejected
+          if (!extra || r.coordinator !== undefined) return 'operator'
+        }
+        return 'correction'
+      }
+      const setStreamConfirms = (stream: string, count: number) => {
+        for (const item of reviews.values()) {
+          if (item.stream === stream) item.delegatedConfirms = count
+        }
+      }
+
+      for (const row of rows) {
+        const event = JSON.parse(row.payload)
+        if (event.kind === 'begin') {
+          let latest: LiteReview | undefined
+          for (const prior of reviews.values()) {
+            if (prior.pr === event.pr) latest = prior
+          }
+          const budget: 'strict' | 'bounded' = latest?.budget ?? (event.budget === 'bounded' ? 'bounded' : 'strict')
+          const coordinator = latest ? latest.coordinator : positive(event.coordinator)
+          const coordinatorSession = latest
+            ? latest.coordinatorSession
+            : typeof event.coordinatorSession === 'string'
+              ? event.coordinatorSession
+              : undefined
+          const launch: ReviewDispatcher | undefined = latest
+            ? latest.launch
+            : (event.launch ??
+              (budget === 'bounded' && coordinator !== undefined && coordinatorSession
+                ? { pid: coordinator, session: coordinatorSession }
+                : undefined))
+          const streamConfirms =
+            [...reviews.values()].findLast((item) => item.stream === event.stream)?.delegatedConfirms ?? 0
+          reviews.set(row.id, {
+            id: row.id,
+            tree: row.tree,
+            pr: Number(event.pr),
+            stream: String(event.stream || ''),
+            tier: String(event.tier || 'M'),
+            budget,
+            coordinator,
+            coordinatorSession,
+            launch,
+            binding: latest?.binding ?? {},
+            blocks: 0,
+            delegatedConfirms: streamConfirms,
+          })
+          continue
+        }
+        const r = reviews.get(event.review)
+        if (!r || r.tree !== row.tree) continue
+        switch (event.kind) {
+          case 'verdict':
+            r.verdict = event.verdict
+            if (event.verdict === 'block') {
+              r.blocks = [...reviews.values()].filter((x) => x.pr === r.pr && x.verdict === 'block').length
+            } else {
+              setStreamConfirms(r.stream, 0)
+            }
+            break
+          case 'compared':
+            r.matches = Array.isArray(event.matches) ? event.matches : []
+            break
+          case 'decision':
+            r.decision = event.decision
+            r.decisionId = row.id
+            r.withdrawn = undefined
+            r.operator = undefined
+            r.coordinatorConfirmed = false
+            r.coordinatorAction = undefined
+            break
+          case 'withdraw':
+            r.withdrawn = event.decisionId
+            r.decision = undefined
+            r.decisionId = undefined
+            break
+          case 'operator':
+            r.operator = event.action
+            if (event.action === 'keep') {
+              r.rejected = true
+              r.decision = undefined
+              r.decisionId = undefined
+            }
+            if (event.action === 'stop') setStreamConfirms(r.stream, 0)
+            break
+          case 'delegation':
+            r.binding.delegation = { id: row.id, target: event.target }
+            break
+          case 'coordinator':
+            if (event.delegationId !== undefined) {
+              r.coordinatorAction = event.action
+              if (event.action === 'revise') {
+                r.rejected = true
+                r.decision = undefined
+                r.decisionId = undefined
+              } else if (event.action === 'analyze') {
+                r.decision = undefined
+                r.decisionId = undefined
+              }
+              r.coordinatorConfirmed = event.action === 'confirm'
+            } else if (event.action === 'analyze') {
+              r.coordinatorAction = 'analyze'
+              r.decision = undefined
+              r.decisionId = undefined
+            } else {
+              r.coordinatorConfirmed = true
+            }
+            if (event.action === 'stop') setStreamConfirms(r.stream, 0)
+            else if (event.action === 'confirm' || (event.delegationId === undefined && event.action === undefined)) {
+              setStreamConfirms(r.stream, r.delegatedConfirms + 1)
+            }
+            break
+        }
+      }
+
+      for (const r of reviews.values()) {
+        if (treeFilter && r.tree !== treeFilter) continue
+        if (reviewPhase(r) !== 'operator' || !r.decision || r.decisionId === undefined) continue
+        const grant =
+          r.binding.delegation ??
+          (r.launch && validReviewBlockGrant(r.launch, resolveBlocks(r.launch)) ? resolveBlocks(r.launch) : undefined)
+        const changes = decisionChangesMandate(r.decision)
+        const capReached = !changes && r.delegatedConfirms >= 1
+        const lim = REVIEW_LIMITS[r.tier] ?? 2
+        let auth: 'operator' | 'coordinator'
+        if (capReached) auth = 'operator'
+        else if (grant !== undefined) auth = grant.target && !changes ? 'coordinator' : 'operator'
+        else {
+          auth =
+            r.budget === 'bounded' &&
+            r.blocks === lim + 1 &&
+            r.coordinator !== undefined &&
+            r.coordinatorSession !== undefined &&
+            !r.rejected &&
+            !changes
+              ? 'coordinator'
+              : 'operator'
+        }
+        const riskOnly = Boolean(
+          grant?.target &&
+            typeof r.decision === 'object' &&
+            r.decision !== null &&
+            'impact' in r.decision &&
+            typeof (r.decision as { impact?: { kind?: unknown } }).impact === 'object' &&
+            (r.decision as { impact?: { kind?: unknown } }).impact?.kind === 'risk',
+        )
+        const stale =
+          grant?.target !== undefined && (auth === 'coordinator' || riskOnly || capReached) && !reachable(grant.target)
+        if (stale) auth = 'operator'
+        if (auth === 'operator') ids.add(`${hash.slice(0, 12)}:${r.id}:${r.decisionId}`)
+      }
+    } catch {
+      // Ignore unreadable or busy journals.
+    } finally {
+      db?.close()
+    }
+  }
+  return [...ids].sort()
+}
+
+export function detectPendingOperatorDecisions(
+  repoKeys: string[],
+  treeFilter?: string,
+  env: Env = process.env,
+  probe?: (pid: number) => void,
+): number {
+  return detectPendingOperatorDecisionIds(repoKeys, treeFilter, env, probe).length
+}
+
 function matchesOwner(claim: Claim, pid: number, sessionId: string | undefined, pane: string | undefined): boolean {
   const claimPid = positive(claim.pid)
   if (!claimPid || !processAlive(claimPid, claim.proc_start)) return false
@@ -381,6 +724,7 @@ export function resolveRole(
       role: 'orchestrator' as const,
       claimedRepo: fallbackRepo,
       claimedRepoKey: primaryClaim.repo,
+      claimedRepoKeys: [...seenRepos],
       claimCount: ownedClaims.length,
       matchesCwdRepo,
       wipActive: wip ? wip.active : null,
@@ -409,6 +753,10 @@ export function resolveRole(
 export function formatOmpStatus(record: Omit<PaneState, 'updatedAt'>): string | undefined {
   const base = [record.repo, record.branch].filter(Boolean).join(' · ')
   const issue = record.pr || record.issue
+  const decisionPart =
+    record.pendingDecisions && record.pendingDecisions > 0
+      ? `⚠ ${record.pendingDecisions} ${record.pendingDecisions === 1 ? 'decision' : 'decisions'}`
+      : undefined
   if (record.role === 'orchestrator') {
     const donePart = record.wipDone && record.wipDone > 0 ? ` (${record.wipDone} done)` : ''
     const wipPart =
@@ -417,15 +765,15 @@ export function formatOmpStatus(record: Omit<PaneState, 'updatedAt'>): string | 
         : record.wipActive != null
           ? `${record.wipActive} WIP${donePart}`
           : undefined
-    return ['★ ORCH', base, issue ? `#${issue}` : undefined, wipPart].filter(Boolean).join(' · ')
+    return ['★ ORCH', base, issue ? `#${issue}` : undefined, wipPart, decisionPart].filter(Boolean).join(' · ')
   }
   if (record.role === 'solo' && !record.repo) return undefined
   const identity = [base, issue ? `#${issue}` : undefined].filter(Boolean).join(' · ')
-  if (record.role === 'solo') return identity
+  if (record.role === 'solo') return [identity, decisionPart].filter(Boolean).join(' · ')
   const suffix = record.orchestratorAlive
     ? `bound → ORCH (pid ${record.orchestratorPid}${record.budget ? ` · ${record.budget}` : ''})`
     : `ORCH offline (pid ${record.orchestratorPid})`
-  return `↳ ${[identity, record.dispatchState, suffix].filter(Boolean).join(' · ')}`
+  return `↳ ${[identity, record.dispatchState, decisionPart, suffix].filter(Boolean).join(' · ')}`
 }
 
 export function detectGitIdentity(
