@@ -5,6 +5,7 @@
 
 local MAX_REGISTRY_BYTES = 65536
 local MAX_CARD_ROWS = 32
+local MAX_WIP_PANES = 64
 local POLL_INTERVAL_MS = 2500
 
 type PaneRecord = {
@@ -25,9 +26,15 @@ type PaneRecord = {
 	orchestratorAlive: boolean?,
 	budget: string?,
 	subject: string?,
+	dispatchState: string?,
 	wipActive: number?,
+	wipDone: number?,
+	wipPanes: { string }?,
+	wipDonePanes: { string }?,
 	wipLimit: number?,
 	synthetic: boolean?,
+	baseRepo: string?,
+	claimCount: number?,
 }
 
 local stateByPane: { [string]: PaneRecord } = {}
@@ -171,7 +178,32 @@ local function parsePaneRecord(raw: any, expectedKey: string): PaneRecord?
 	local wipActive = if type(raw.wipActive) == "number" and raw.wipActive >= 0
 		then math.floor(raw.wipActive)
 		else nil
+	local wipDone = if type(raw.wipDone) == "number" and raw.wipDone >= 0
+		then math.floor(raw.wipDone)
+		else nil
 	local wipLimit = positiveInt(raw.wipLimit)
+	local dispatchState = trimStr(raw.dispatchState)
+	if dispatchState and (#dispatchState > 32 or not string.match(dispatchState, "^[a-z0-9_-]+$")) then
+		dispatchState = nil
+	end
+	local function parsePaneIdList(value: any): { string }?
+		if type(value) ~= "table" then
+			return nil
+		end
+		local list: { string } = {}
+		local seen: { [string]: boolean } = {}
+		for _, item in ipairs(value) do
+			if #list >= MAX_WIP_PANES then
+				break
+			end
+			local id = paneKey(item)
+			if id and not seen[id] then
+				seen[id] = true
+				table.insert(list, id)
+			end
+		end
+		return list
+	end
 	return {
 		pane = pKey,
 		pid = positiveInt(raw.pid),
@@ -190,7 +222,11 @@ local function parsePaneRecord(raw: any, expectedKey: string): PaneRecord?
 		orchestratorAlive = if type(raw.orchestratorAlive) == "boolean" then raw.orchestratorAlive else nil,
 		budget = budget,
 		subject = trimStr(raw.subject),
+		dispatchState = dispatchState,
 		wipActive = wipActive,
+		wipDone = wipDone,
+		wipPanes = parsePaneIdList(raw.wipPanes),
+		wipDonePanes = parsePaneIdList(raw.wipDonePanes),
 		wipLimit = wipLimit,
 	}
 end
@@ -282,24 +318,98 @@ local function activeIssueOrPr(rec: PaneRecord): number?
 	return rec.pr or rec.issue
 end
 
-local function wipSuffix(rec: PaneRecord): string
-	if rec.wipActive ~= nil and rec.wipLimit ~= nil then
-		return string.format(" · %d/%d WIP", rec.wipActive, rec.wipLimit)
-	end
-	if rec.wipActive ~= nil then
-		return string.format(" · %d WIP", rec.wipActive)
-	end
-	return ""
-end
-
-local function isOrchestratorReachable(rec: PaneRecord): boolean
-	local parent = if rec.orchestratorPane then stateByPane[rec.orchestratorPane] else nil
+local function isOrchestratorReachable(rec: PaneRecord, records: { [string]: PaneRecord }?): boolean
+	local map = records or stateByPane
+	local parent = if rec.orchestratorPane then map[rec.orchestratorPane] else nil
 	return rec.orchestratorAlive == true and parent ~= nil
 		and parent.role == "orchestrator"
 		and parent.pid ~= nil and parent.pid == rec.orchestratorPid
 		and parent.procStart ~= nil and parent.procStart == rec.orchestratorProcStart
 		and parent.sessionId ~= nil and parent.sessionId == rec.orchestratorSessionId
 		and isOmpPaneAlive(parent.pane)
+end
+
+local function liveWip(orch: PaneRecord, records: { [string]: PaneRecord }?): (number?, number?, number)
+	if orch.role ~= "orchestrator" then
+		return nil, nil, 0
+	end
+	local map = records or stateByPane
+	local openSet: { [string]: boolean } = {}
+	local doneSet: { [string]: boolean } = {}
+	for _, child in pairs(map) do
+		if child.role == "bound" and child.orchestratorPane == orch.pane
+			and isOrchestratorReachable(child, map) and isOmpPaneAlive(child.pane) then
+			openSet[child.pane] = true
+			if child.dispatchState == "done" then
+				doneSet[child.pane] = true
+			end
+		end
+	end
+	if orch.wipPanes ~= nil then
+		for _, pKey in ipairs(orch.wipPanes) do
+			local openInTern = (not hasLivePaneSnapshot) or (livePaneHandles[pKey] ~= nil)
+			local notExited = (not hasAgentSnapshot) or (agentStateByPane[pKey] ~= "exited")
+			if openInTern and notExited then
+				openSet[pKey] = true
+			end
+		end
+		if orch.wipDonePanes ~= nil then
+			for _, pKey in ipairs(orch.wipDonePanes) do
+				if openSet[pKey] then
+					doneSet[pKey] = true
+				end
+			end
+		end
+	end
+	local unionCount = 0
+	for _ in pairs(openSet) do
+		unionCount += 1
+	end
+	local doneCount = 0
+	for _ in pairs(doneSet) do
+		doneCount += 1
+	end
+	if orch.wipPanes ~= nil then
+		return unionCount, orch.wipLimit, doneCount
+	end
+	if orch.wipActive ~= nil then
+		local active = math.max(orch.wipActive, unionCount)
+		local done = math.min(active, math.max(orch.wipDone or 0, doneCount))
+		return active, orch.wipLimit, done
+	end
+	if unionCount > 0 then
+		return unionCount, orch.wipLimit, doneCount
+	end
+	return nil, orch.wipLimit, 0
+end
+
+local function wipSuffix(rec: PaneRecord, records: { [string]: PaneRecord }?): string
+	local active, limit, done = liveWip(rec, records)
+	local donePart = if done > 0 then string.format(" (%d done)", done) else ""
+	if active ~= nil and limit ~= nil then
+		return string.format(" · %d/%d WIP%s", active, limit, donePart)
+	end
+	if active ~= nil then
+		return string.format(" · %d WIP%s", active, donePart)
+	end
+	return ""
+end
+
+local function paneStateBadge(rec: PaneRecord): string?
+	if rec.dispatchState then
+		return rec.dispatchState
+	end
+	local st = agentStateByPane[rec.pane]
+	if st == "working" then
+		return "working"
+	end
+	if st == "waiting_input" then
+		return "waiting"
+	end
+	if st == "idle" then
+		return "idle"
+	end
+	return nil
 end
 
 local function computeSignature(records: { [string]: PaneRecord }): string
@@ -330,24 +440,42 @@ local function computeSignature(records: { [string]: PaneRecord }): string
 				tostring(r.orchestratorAlive),
 				r.budget or "",
 				r.subject or "",
-				tostring(r.wipActive or ""),
-				tostring(r.wipLimit or ""),
-				tostring(isOrchestratorReachable(r)),
+				r.dispatchState or "",
+				wipSuffix(r, records),
+				agentStateByPane[k] or "",
+				tostring(isOmpPaneAlive(k)),
+				tostring(isOrchestratorReachable(r, records)),
 			}, "|")
 		)
 	end
 	return table.concat(parts, "\n") .. "\n@" .. (focusedPaneKey or "")
 end
 
+local function refreshIfChanged(records: { [string]: PaneRecord })
+	local sig = computeSignature(records)
+	if sig ~= lastSignature then
+		lastSignature = sig
+		pcall(tern.chrome.refresh)
+	end
+end
+
 -- The helper validates and reads from a held physical cwd; the path is argv[1].
 
-local pollGeneration = 0
+local readerInFlight = false
+local resyncPending = false
 
 local function syncState(cx: any)
 	if unloaded then return end
-	if cx ~= nil then captureWindowState(cx) end
-	pollGeneration += 1
-	local generation = pollGeneration
+	if cx ~= nil then
+		captureWindowState(cx)
+		refreshIfChanged(stateByPane)
+	end
+	if readerInFlight then
+		resyncPending = true
+		return
+	end
+	readerInFlight = true
+	resyncPending = false
 	local registry = readJsonFile(registryFilePath(), MAX_REGISTRY_BYTES)
 	local argv = { "sh", tern.plugin.dir .. "/reader.sh", panesDirectory() or "" }
 	if type(registry) == "table" then
@@ -358,7 +486,8 @@ local function syncState(cx: any)
 	end
 	local ok = pcall(function()
 		tern.process.run(argv, { timeout_ms = 2000 }, function(result, freshCx)
-			if unloaded or generation ~= pollGeneration then return end
+			readerInFlight = false
+			if unloaded then return end
 			if freshCx ~= nil then captureWindowState(freshCx) end
 			local records: { [string]: PaneRecord } = {}
 			local processes: { [string]: string } = {}
@@ -388,28 +517,44 @@ local function syncState(cx: any)
 							local key = paneKey(entry.tern_pane)
 							local pid = positiveInt(entry.pid)
 							local start = if pid then processes[tostring(pid)] else nil
-							if key and pid and start and isOmpPaneAlive(key) and records[key] == nil
+							if key and pid and start and isOmpPaneAlive(key)
 								and not retiredIdentities[key .. ":" .. tostring(pid) .. ":" .. start]
 								and (entry.proc_start == nil or entry.proc_start == start) then
-								records[key] = {
-									pane = key, pid = pid, procStart = start,
-									repo = repoNameFromKey(trimStr(entry.slug) or trimStr(entry.repo)),
-									role = "orchestrator", wipLimit = positiveInt(entry.wip_limit), synthetic = true,
-								}
+								local existing = records[key]
+								local limit = positiveInt(entry.wip_limit)
+								if existing == nil then
+									local base = repoNameFromKey(trimStr(entry.slug) or trimStr(entry.repo))
+									records[key] = {
+										pane = key, pid = pid, procStart = start,
+										repo = base, baseRepo = base, claimCount = 1,
+										role = "orchestrator", wipLimit = limit, synthetic = true,
+									}
+								elseif existing.synthetic and existing.pid == pid and existing.procStart == start then
+									local count = (existing.claimCount or 1) + 1
+									existing.claimCount = count
+									if existing.baseRepo then
+										existing.repo = existing.baseRepo .. " +" .. tostring(count - 1)
+									end
+									if limit then
+										existing.wipLimit = (existing.wipLimit or 0) + limit
+									end
+								end
 							end
 						end
 					end
 				end
 			end
 			stateByPane = records
-			local sig = computeSignature(records)
-			if sig ~= lastSignature then
-				lastSignature = sig
-				pcall(tern.chrome.refresh)
+			refreshIfChanged(records)
+			if resyncPending then
+				resyncPending = false
+				syncState(freshCx)
 			end
 		end)
 	end)
 	if not ok then
+		readerInFlight = false
+		resyncPending = false
 		stateByPane = {}
 		lastSignature = ""
 		pcall(tern.chrome.refresh)
@@ -524,11 +669,12 @@ tern.chrome.status(function(pane)
 				tone = "error",
 			})
 		else
+			local statePart = if rec.dispatchState then (" · " .. rec.dispatchState) else ""
 			local budgetPart = if rec.budget then (" · " .. rec.budget) else ""
 			local arrow = if canFocus then " ↗" else ""
 			table.insert(segments, {
-				text = "↳ ORCH" .. budgetPart .. arrow,
-				tone = "warn",
+				text = "↳ ORCH" .. statePart .. budgetPart .. arrow,
+				tone = if rec.dispatchState == "done" then "muted" else "warn",
 				command = if canFocus then "plugin.omp-identity.focus-orchestrator" else nil,
 			})
 		end
@@ -613,7 +759,7 @@ local function buildWidgetRows(activeKey: string?): ({ any }, number, number, nu
 	local solos: { PaneRecord } = {}
 
 	for _, rec in pairs(stateByPane) do
-		if rec.role == "orchestrator" then
+		if rec.role == "orchestrator" and isOmpPaneAlive(rec.pane) then
 			table.insert(orchestrators, rec)
 			orchByPane[rec.pane] = rec
 			if rec.pid then
@@ -624,22 +770,24 @@ local function buildWidgetRows(activeKey: string?): ({ any }, number, number, nu
 
 	local boundCount = 0
 	for _, rec in pairs(stateByPane) do
-		if rec.role == "bound" then
-			boundCount += 1
-			local parentKey = rec.orchestratorPane
-			if (not parentKey or orchByPane[parentKey] == nil) and rec.orchestratorPid then
-				parentKey = orchByPid[rec.orchestratorPid]
-			end
-			if parentKey and orchByPane[parentKey] ~= nil and isOrchestratorReachable(rec) then
-				if boundByParent[parentKey] == nil then
-					boundByParent[parentKey] = {}
+		if isOmpPaneAlive(rec.pane) then
+			if rec.role == "bound" then
+				boundCount += 1
+				local parentKey = rec.orchestratorPane
+				if (not parentKey or orchByPane[parentKey] == nil) and rec.orchestratorPid then
+					parentKey = orchByPid[rec.orchestratorPid]
 				end
-				table.insert(boundByParent[parentKey], rec)
-			else
-				table.insert(orphanBound, rec)
+				if parentKey and orchByPane[parentKey] ~= nil and isOrchestratorReachable(rec) then
+					if boundByParent[parentKey] == nil then
+						boundByParent[parentKey] = {}
+					end
+					table.insert(boundByParent[parentKey], rec)
+				else
+					table.insert(orphanBound, rec)
+				end
+			elseif rec.role == "solo" then
+				table.insert(solos, rec)
 			end
-		elseif rec.role == "solo" then
-			table.insert(solos, rec)
 		end
 	end
 
@@ -685,14 +833,28 @@ local function buildWidgetRows(activeKey: string?): ({ any }, number, number, nu
 				if child.budget then
 					table.insert(childParts, child.budget)
 				end
+				local badge = paneStateBadge(child)
+				if badge then
+					table.insert(childParts, badge)
+				end
 				if child.pane == activeKey then
 					table.insert(childParts, "active")
+				end
+				local childTone = "ok"
+				if child.pane == activeKey then
+					childTone = "warn"
+				elseif child.dispatchState == "blocked" or child.dispatchState == "needs-decision" then
+					childTone = "warn"
+				elseif child.dispatchState == "done" then
+					childTone = "muted"
+				elseif badge == "working" or badge == "waiting" then
+					childTone = "accent"
 				end
 				pushRow({
 					id = "pane:" .. child.pane,
 					label = clampText("↳ " .. head, 200),
 					text = clampText(if #childParts > 0 then table.concat(childParts, " · ") else "bound", 200),
-					tone = if child.pane == activeKey then "warn" else "ok",
+					tone = childTone,
 					actions = { { id = "focus", label = "Focus" } },
 				})
 			end
@@ -730,12 +892,17 @@ local function buildWidgetRows(activeKey: string?): ({ any }, number, number, nu
 		if solo.branch then
 			table.insert(textParts, solo.branch)
 		end
-		table.insert(textParts, "solo")
+		local soloBadge = paneStateBadge(solo)
+		if soloBadge == "working" or soloBadge == "waiting" then
+			table.insert(textParts, soloBadge)
+		else
+			table.insert(textParts, "solo")
+		end
 		pushRow({
 			id = "pane:" .. solo.pane,
 			label = clampText(label, 200),
 			text = clampText(table.concat(textParts, " · "), 200),
-			tone = "muted",
+			tone = if soloBadge == "working" or soloBadge == "waiting" then "accent" else "muted",
 			actions = { { id = "focus", label = "Focus" } },
 		})
 	end

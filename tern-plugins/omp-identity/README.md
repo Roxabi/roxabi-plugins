@@ -7,8 +7,8 @@ Pairs with the [`omp-identity`](../../plugins/omp-identity/README.md) OMP plugin
 ## What it shows
 
 - **Tab titles (`tern.chrome.tab_title`)**: `★ <repo> · <branch> · ORCH`, `↳ <repo> · #<num> · <branch>`, or `<repo> · #<num> · <branch>` (respects user-renamed tabs and leaves non-OMP tabs untouched).
-- **Focused pane status segments (`tern.chrome.status`)**: `[<repo>]`, `[#<num>]`, and `[★ ORCH · N/M WIP]` or `[↳ ORCH · bounded ↗]` (clicking a bound segment focuses the parent orchestrator pane; shows `↳ ORCH offline` in error tone when the parent is gone).
-- **Overview widget (`tern.chrome.widget` → `omp-identity/orchestrators`)**: footer bar button with a clickable popover card grouping active orchestrators, their bound panes, orphan bound panes, and standalone OMP sessions, with a **Focus** action on every row.
+- **Focused pane status segments (`tern.chrome.status`)**: `[<repo>]`, `[#<num>]`, and `[★ ORCH · N/M WIP]` (plus `(K done)` when open blocks are marked `done`, recomputed live from open Tern panes and bound children) or `[↳ ORCH · bounded ↗]` (clicking a bound segment focuses the parent orchestrator pane; shows `↳ ORCH offline` in error tone when the parent is gone).
+- **Overview widget (`tern.chrome.widget` → `omp-identity/orchestrators`)**: footer bar button with a clickable popover card grouping active orchestrators, their bound panes (with live `working`/`waiting`/`idle`/`done` status), orphan bound panes, and standalone OMP sessions, with a **Focus** action on every row. Reader polls coalesce single-flight while window events refresh chrome synchronously.
 
 ## Install
 

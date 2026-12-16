@@ -5,13 +5,16 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   captureParentBinding,
   countActiveWip,
+  countClaimsWip,
   extractIssueFromBranch,
   formatOmpStatus,
+  isNestedPaneProcess,
   type PaneState,
   paneDirectory,
   processAlive,
   processStart,
   pruneStalePaneStates,
+  readBoundDispatchState,
   registryPath,
   removePaneState,
   repoNameFromCommonDir,
@@ -59,6 +62,12 @@ describe('identity state', () => {
     expect(formatOmpStatus({ ...base, role: 'orchestrator', wipActive: 2, wipLimit: 4 })).toBe(
       '★ ORCH · example-app · feat/42-auth · #42 · 2/4 WIP',
     )
+    expect(formatOmpStatus({ ...base, role: 'orchestrator', wipActive: 2, wipDone: 2, wipLimit: 5 })).toBe(
+      '★ ORCH · example-app · feat/42-auth · #42 · 2/5 WIP (2 done)',
+    )
+    expect(formatOmpStatus({ ...base, role: 'orchestrator', wipActive: 2, wipDone: 1 })).toBe(
+      '★ ORCH · example-app · feat/42-auth · #42 · 2 WIP (1 done)',
+    )
     expect(formatOmpStatus({ ...base, role: 'orchestrator', orchestratorPane: '9', pr: 55 })).toBe(
       '★ ORCH · example-app · feat/42-auth · #55',
     )
@@ -75,6 +84,16 @@ describe('identity state', () => {
         budget: 'bounded',
       }),
     ).toBe('↳ example-app · feat/42-auth · #55 · bound → ORCH (pid 20 · bounded)')
+    expect(
+      formatOmpStatus({
+        ...base,
+        role: 'bound',
+        dispatchState: 'done',
+        orchestratorAlive: true,
+        orchestratorPid: 20,
+        budget: 'bounded',
+      }),
+    ).toBe('↳ example-app · feat/42-auth · #42 · done · bound → ORCH (pid 20 · bounded)')
     expect(formatOmpStatus({ ...base, role: 'bound', orchestratorAlive: false, orchestratorPid: 20 })).toContain(
       'ORCH offline (pid 20)',
     )
@@ -252,32 +271,147 @@ describe('identity state', () => {
     }
   })
 
-  it('counts open panes for the repository regardless of process or declared state', () => {
+  it('counts open non-exited panes, tracks done marks, and aggregates multi-claim runs in one inspect call', () => {
     const dir = mkdtempSync(join(tmpdir(), 'omp-identity-wip-'))
+    const runA = join(dir, 'run-a')
+    const runB = join(dir, 'run-b')
     try {
+      mkdirSync(join(runA, 'state'), { recursive: true })
+      mkdirSync(join(runB, 'state'), { recursive: true })
       writeFileSync(
-        join(dir, 'blocks.tsv'),
+        join(runA, 'blocks.tsv'),
         [
-          'restored\t10\t999999\t/repo\tbrief',
-          'done\t11\t0\t/repo\tbrief',
-          'closed\t12\t1\t/repo\tbrief',
+          'restored\t10\t999999\t/repo-a\tbrief',
+          'done\t11\t0\t/repo-a\tbrief',
+          'exited\t15\t0\t/repo-a\tbrief',
+          'closed\t12\t1\t/repo-a\tbrief',
           'other\t13\t1\t/other\tbrief',
-          '#ignored\t14\t1\t/repo\tbrief',
+          '#ignored\t14\t1\t/repo-a\tbrief',
         ].join('\n'),
       )
-      mkdirSync(join(dir, 'state'))
-      writeFileSync(join(dir, 'state', 'done'), 'done')
-      const inspect = vi.fn(() => ({ panes: [{ pane: 10 }, { pane: 11 }, { pane: 13 }, { pane: 14 }] }))
-      expect(countActiveWip(dir, 'repo', inspect, (cwd) => (cwd === '/repo' ? 'repo' : 'other'))).toBe(2)
+      writeFileSync(join(runA, 'state', 'done'), 'done (2026-12-16T21:45:21+01:00)\n')
+      writeFileSync(join(runB, 'blocks.tsv'), 'second\t16\t2\t/repo-b\tbrief\n')
+      writeFileSync(join(runB, 'state', 'second'), 'blocked\n')
+      const inspect = vi.fn(() => ({
+        panes: [
+          { pane: 10, exited: null },
+          { pane: 11 },
+          { pane: 13 },
+          { pane: 14 },
+          { pane: 15, exited: 0 },
+          { pane: 16, exited: null },
+        ],
+      }))
+      const repoOf = (cwd: string) => (cwd === '/repo-a' ? 'repo-a' : cwd === '/repo-b' ? 'repo-b' : 'other')
+      expect(countActiveWip(runA, 'repo-a', inspect, repoOf)).toBe(2)
       expect(inspect).toHaveBeenCalledOnce()
+
+      const multi = countClaimsWip(
+        [
+          { run_dir: runA, repo: 'repo-a' },
+          { run_dir: runB, repo: 'repo-b' },
+        ],
+        inspect,
+        repoOf,
+      )
+      expect(inspect).toHaveBeenCalledTimes(2)
+      expect(multi).toEqual({
+        active: 3,
+        done: 1,
+        panes: ['10', '11', '16'],
+        donePanes: ['11'],
+      })
+
+      expect(readBoundDispatchState(runA, '11')).toBe('done')
+      expect(readBoundDispatchState(runB, '16')).toBe('blocked')
+      expect(readBoundDispatchState(runA, '10')).toBeUndefined()
+
+      // Reject symlinked state files and path traversal names.
+      const secret = join(dir, 'outside')
+      writeFileSync(secret, 'done\n')
+      symlinkSync(secret, join(runA, 'state', 'restored'))
+      expect(readBoundDispatchState(runA, '10')).toBeUndefined()
+
+      const reg = join(dir, 'orchestrators.json')
+      writeFileSync(
+        reg,
+        JSON.stringify([
+          {
+            repo: 'repo-a',
+            slug: 'alpha',
+            pid: process.pid,
+            proc_start: processStart(process.pid),
+            session_id: 'multi',
+            tern_pane: '9001',
+            run_dir: runA,
+            wip_limit: 5,
+          },
+          {
+            repo: 'repo-b',
+            slug: 'beta',
+            pid: process.pid,
+            proc_start: processStart(process.pid),
+            session_id: 'multi',
+            tern_pane: '9001',
+            run_dir: runB,
+            wip_limit: 3,
+          },
+        ]),
+      )
+      const orch = resolveRole(
+        'parent-meta',
+        'multi',
+        '9001',
+        { OMP_ORCHESTRATORS_REGISTRY: reg },
+        process.pid,
+        null,
+        inspect,
+        repoOf,
+      )
+      expect(orch).toMatchObject({
+        role: 'orchestrator',
+        claimedRepo: 'alpha +1',
+        claimCount: 2,
+        matchesCwdRepo: false,
+        wipActive: 3,
+        wipDone: 1,
+        wipPanes: ['10', '11', '16'],
+        wipDonePanes: ['11'],
+        wipLimit: 8,
+      })
+
+      const bound = resolveRole(
+        'repo-a',
+        'child-sess',
+        '11',
+        {
+          OMP_ORCHESTRATORS_REGISTRY: reg,
+          OMP_REVIEW_COORDINATOR: String(process.pid),
+          OMP_REVIEW_COORDINATOR_SESSION: 'multi',
+          OMP_DISPATCH_RUN: runA,
+        },
+        process.pid + 1,
+      )
+      expect(bound).toMatchObject({ role: 'bound', dispatchState: 'done' })
+
       expect(
-        countActiveWip(dir, 'repo', () => {
+        countActiveWip(runA, 'repo-a', () => {
           throw new Error('unavailable')
         }),
       ).toBeNull()
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  it('detects nested child processes inheriting the same TERN_PANE owner', () => {
+    const start = processStart(process.pid) ?? '100'
+    const env = { OMP_IDENTITY_PANE_OWNER: `123:${process.pid}:${start}` }
+    expect(isNestedPaneProcess('123', env, process.pid + 1)).toBe(true)
+    expect(isNestedPaneProcess('123', env, process.pid)).toBe(false)
+    expect(isNestedPaneProcess('456', env, process.pid + 1)).toBe(false)
+    expect(isNestedPaneProcess('123', { OMP_IDENTITY_PANE_OWNER: '123:2147483647:1' }, process.pid)).toBe(false)
+    expect(isNestedPaneProcess('123', { OMP_IDENTITY_PANE_OWNER: 'malformed' }, process.pid)).toBe(false)
   })
 
   it('uses exact owners to heal, remove and prune without a shared lock', () => {
