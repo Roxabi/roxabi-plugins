@@ -326,6 +326,37 @@ it.skipIf(process.platform !== 'linux')(
       const stoppedExit = await stoppedTerm.closed
       expect(stoppedExit.signal).toBe('SIGTERM')
       expect(events(root).at(-1).cancel?.reason).toBeUndefined()
+
+      // Escalating to SIGKILL against a child that already died from the timeout's SIGTERM
+      // between reap() and send(SIGKILL) must still report 124 + exec_timeout: SIGTERM.
+      const raceScript = [
+        'import os, runpy, signal, sys',
+        'orig_kill = os.kill',
+        'orig_wait4 = os.wait4',
+        'killed = [False]',
+        'def patched_kill(pid, sig):',
+        '  if sig == signal.SIGKILL:',
+        '    killed[0] = True',
+        '  return orig_kill(pid, sig)',
+        'def patched_wait4(pid, opts):',
+        '  p, st, r = orig_wait4(pid, opts)',
+        '  if p and killed[0] and os.WIFSIGNALED(st) and os.WTERMSIG(st) == signal.SIGKILL:',
+        '    return p, signal.SIGTERM, r',
+        '  return p, st, r',
+        'os.kill = patched_kill',
+        'os.wait4 = patched_wait4',
+        'sys.argv = [sys.argv[1], "--exec-timeout", "0.15", sys.argv[2], "-e", "process.on(\\"SIGTERM\\", () => {}); setInterval(() => {}, 1000)"]',
+        'try:',
+        '  runpy.run_path(sys.argv[0], run_name="__main__")',
+        'except SystemExit as exc:',
+        '  sys.exit(exc.code)',
+      ].join('\n')
+      const raceRes = spawnSync('python3', ['-I', '-c', raceScript, wrapper, process.execPath], {
+        env: { ...process.env, XDG_RUNTIME_DIR: root },
+        encoding: 'utf8',
+      })
+      expect(raceRes.status).toBe(124)
+      expect(events(root).at(-1).cancel).toEqual({ phase: 'running', signal: 'SIGTERM', reason: 'exec_timeout' })
     } finally {
       await settle(children, root)
     }

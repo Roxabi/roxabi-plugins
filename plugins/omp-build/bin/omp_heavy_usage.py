@@ -164,7 +164,8 @@ def supervise(child, job, peaks, stop, timeout, cancel_signals, state):
     """Own all signaling and reaping, with cancellation taking priority over deadlines."""
     started = time.monotonic()
     deadline = None if timeout is None else started + timeout
-    kill_deadline = timeout_signal = None
+    kill_deadline = None
+    timeout_signals = set()
     forwarded_sigterm = False
 
     def reap():
@@ -190,7 +191,7 @@ def supervise(child, job, peaks, stop, timeout, cancel_signals, state):
             if info is None:
                 break
             # Do not send a second SIGTERM while the timeout's own SIGTERM grace is in flight.
-            if timeout_signal == signal.SIGTERM and info.si_signo == signal.SIGTERM:
+            if signal.SIGTERM in timeout_signals and info.si_signo == signal.SIGTERM:
                 continue
             if info.si_signo == signal.SIGTERM:
                 forwarded_sigterm = True
@@ -203,14 +204,14 @@ def supervise(child, job, peaks, stop, timeout, cancel_signals, state):
                 break
             if kill_deadline is not None:
                 if send(signal.SIGKILL):
-                    timeout_signal = signal.SIGKILL
+                    timeout_signals.add(signal.SIGKILL)
                 kill_deadline = None
             elif deadline is not None:
                 deadline = None
                 if forwarded_sigterm:
                     kill_deadline = time.monotonic() + 2
                 elif send(signal.SIGTERM):
-                    timeout_signal = signal.SIGTERM
+                    timeout_signals.add(signal.SIGTERM)
                     kill_deadline = time.monotonic() + 2
             continue
         step = 0.01 if now - started < 0.2 else 0.05
@@ -226,8 +227,8 @@ def supervise(child, job, peaks, stop, timeout, cancel_signals, state):
     if peaks['lowest'] is not None:
         job['min_mem_available_gib'] = round(peaks['lowest'], 1)
     code = os.waitstatus_to_exitcode(status)
-    if timeout_signal is not None and os.WIFSIGNALED(status) and os.WTERMSIG(status) == timeout_signal:
-        job['cancel'] = dict(phase='running', signal=timeout_signal.name, reason='exec_timeout')
+    if os.WIFSIGNALED(status) and os.WTERMSIG(status) in timeout_signals:
+        job['cancel'] = dict(phase='running', signal=signal.Signals(os.WTERMSIG(status)).name, reason='exec_timeout')
         return 124
     return code
 
