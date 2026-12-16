@@ -285,12 +285,12 @@ return function(source, json)
 	callbacks.focus({ pane = 5 }, context)
 	while #requests > 0 do reply(tabSnap) end
 
-	-- Forked children & second orchestrator sharing `sharedProposal` MUST NOT double-count (decisions=2: waiting_input + 1 distinct proposal).
+	-- Forked children & second orchestrator sharing `sharedProposal` MUST NOT double-count (decisions=2: waiting_input + 1 distinct proposal) and omits WIP limit from tab title.
 	local namedTitle = chrome.title({ id = 100, pane = 5, name = 'Ether · Demandes', panes = 2 })
-	assert(namedTitle == 'Ether · Demandes · 3/5 (⚠2 1⚡ 1? 1✓ ⇄2)', 'named orchestrator tab deduplicates forked proposals: ' .. tostring(namedTitle))
-	-- Unnamed orchestrator tab stays anchored on orchestrator even while bound child pane 5 is focused.
+	assert(namedTitle == 'Ether · Demandes · 3 (⚠2 1⚡ 1? 1✓ ⇄2)', 'named orchestrator tab shows block count + badges without limit: ' .. tostring(namedTitle))
+	-- Unnamed orchestrator tab stays anchored on orchestrator even while bound child pane 5 is focused, without WIP limit.
 	local unnamedTitle = chrome.title({ id = 100, pane = 5, name = nil, panes = 2 })
-	assert(unnamedTitle == '★ etherOs · 3/5 (⚠2 1⚡ 1? 1✓ ⇄2)', 'unnamed orchestrator tab stays anchored on orchestrator: ' .. tostring(unnamedTitle))
+	assert(unnamedTitle == '★ etherOs · 3 (⚠2 1⚡ 1? 1✓ ⇄2)', 'unnamed orchestrator tab stays anchored on orchestrator without limit: ' .. tostring(unnamedTitle))
 	-- Overflow bound tab deduplicates sharedProposal across panes 6 & 10 (1 distinct proposal, not 2).
 	local overflowTitle = chrome.title({ id = 200, pane = 6, name = '↳ Ether · Demandes', panes = 2 })
 	assert(overflowTitle == '↳ Ether · Demandes · 2 (⚠ 1⚡ 1?)', 'overflow bound tab deduplicates shared proposal: ' .. tostring(overflowTitle))
@@ -328,7 +328,7 @@ return function(source, json)
 	callbacks.focus({ pane = 5 }, context)
 	while #requests > 0 do reply(singleTabSnap) end
 	local singleUnnamedOverflow = chrome.title({ id = 200, pane = 6, name = nil, panes = 1 })
-	assert(singleUnnamedOverflow == '↳ etherOs · ⚠ 1⚡', 'unnamed single-block overflow tab preserves badges: ' .. tostring(singleUnnamedOverflow))
+	assert(singleUnnamedOverflow == '↳ etherOs · 1 (⚠ 1⚡)', 'unnamed single-block overflow tab shows count + badges: ' .. tostring(singleUnnamedOverflow))
 
 	-- Clicking a row link via tern.route.link jumps to the pane after verifying live identity.
 	target = nil
