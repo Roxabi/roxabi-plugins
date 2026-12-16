@@ -958,10 +958,9 @@ tern.chrome.tab_title(function(tab)
 			local parentName = if parent and parent.repo then parent.repo else "ORCH"
 			return "↳ " .. parentName .. " · " .. subBadge
 		end
-		local baseLabel = formatTabLabel(tabBounds[1], tab.panes or 1)
-		local activityBadge = formatLiveCounts(nil, working, waiting, done, 0, decisions)
-		if baseLabel and activityBadge then
-			return baseLabel .. " · " .. activityBadge
+		local baseLabel = formatTabLabel(tabBounds[1], 1)
+		if baseLabel and subBadge then
+			return baseLabel .. " · " .. subBadge
 		end
 		return baseLabel
 	end

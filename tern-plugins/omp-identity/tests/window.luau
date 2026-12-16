@@ -328,7 +328,7 @@ return function(source, json)
 	callbacks.focus({ pane = 5 }, context)
 	while #requests > 0 do reply(singleTabSnap) end
 	local singleUnnamedOverflow = chrome.title({ id = 200, pane = 6, name = nil, panes = 1 })
-	assert(singleUnnamedOverflow == '↳ etherOs · ⚠ 1⚡', 'unnamed single-block overflow tab preserves badges: ' .. tostring(singleUnnamedOverflow))
+	assert(singleUnnamedOverflow == '↳ etherOs · 1 (⚠ 1⚡)', 'unnamed single-block overflow tab shows count + badges: ' .. tostring(singleUnnamedOverflow))
 
 	-- Clicking a row link via tern.route.link jumps to the pane after verifying live identity.
 	target = nil
