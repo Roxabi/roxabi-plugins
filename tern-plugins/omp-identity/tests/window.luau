@@ -5,11 +5,14 @@ return function(source, json)
 	local callbacks, chrome, reads, requests = {}, {}, {}, {}
 	local command, focused, target
 	local agents = { { pane = 1, state = 'idle' }, { pane = 2, state = 'idle' }, { pane = 3, state = 'idle' } }
+	local panes = { { pane = 1 }, { pane = 2 }, { pane = 3 } }
+	local refreshes = 0
+	local registryJson = '[{"tern_pane":3,"pid":33,"proc_start":"33","slug":"registry-only","wip_limit":5}]'
 	focused = 2
 	local context = {
 		agents = { list = function() return agents end },
 		session = {
-			panes = function() return { { pane = 1 }, { pane = 2 }, { pane = 3 } } end,
+			panes = function() return panes end,
 			tabs = function() return {} end,
 			focused = function() return focused end,
 		},
@@ -23,7 +26,7 @@ return function(source, json)
 			exists = function(path) return path == '/tmp/omp-orchestrators.json' end,
 			read = function(path)
 				table.insert(reads, path)
-				return '[{"tern_pane":3,"pid":33,"proc_start":"33","slug":"registry-only"}]'
+				return registryJson
 			end,
 		},
 		process = { run = function(argv, _, reply) table.insert(requests, { argv = argv, reply = reply }) end },
@@ -31,7 +34,7 @@ return function(source, json)
 		on = function(name, callback) callbacks[name] = callback end,
 		command = function(spec) command = spec end,
 		chrome = {
-			refresh = function() end,
+			refresh = function() refreshes = refreshes + 1 end,
 			tab_title = function(render) chrome.title = render end,
 			status = function(render) chrome.status = render end,
 			widget = function(_, spec) chrome.widget = spec.render end,
@@ -47,11 +50,14 @@ return function(source, json)
 		data.schema, data.pane, data.pid, data.procStart = 1, tostring(pane), pid, tostring(start)
 		return 'R ' .. pane .. '-' .. pid .. '-' .. start .. '.json ' .. json.encode(data) .. '\n'
 	end
-	local function statusHas(text)
-		for _, segment in ipairs(chrome.status({ pane = 2 }) or {}) do
+	local function statusHasFor(paneId, text)
+		for _, segment in ipairs(chrome.status({ pane = paneId }) or {}) do
 			if string.find(segment.text, text, 1, true) then return true end
 		end
 		return false
+	end
+	local function statusHas(text)
+		return statusHasFor(2, text)
 	end
 	assert(loadstring('return function(tern)\n' .. source .. '\nend'))()(host)
 	callbacks.window_start(context)
@@ -114,5 +120,92 @@ return function(source, json)
 	callbacks.agent_state({ pane = 1, old = 'idle', new = 'closed' }, context)
 	while #requests > 0 do reply(replacement .. snapshot) end
 	assert(not string.find(chrome.title({ pane = 1 }) or '', 'replacement', 1, true), 'closed retires the current agent')
+
+	-- Live WIP union, instant pane_closed drop, done/working badges, multi-claim registry, and single-flight coalescing.
+	panes = { { pane = 4 }, { pane = 5 }, { pane = 6 }, { pane = 7 }, { pane = 8 } }
+	agents = {
+		{ pane = 4, state = 'working' },
+		{ pane = 5, state = 'idle' },
+		{ pane = 6, state = 'working' },
+		{ pane = 7, state = 'idle' },
+		{ pane = 8, state = 'idle' },
+	}
+	registryJson = '[{"tern_pane":8,"pid":88,"proc_start":"88","slug":"alpha","wip_limit":5},{"tern_pane":8,"pid":88,"proc_start":"88","slug":"beta","wip_limit":3}]'
+	local liveOrch = record(4, 40, 40, {
+		role = 'orchestrator', repo = 'alpha +1', updatedAt = 50, sessionId = 'live-orch',
+		wipActive = 2, wipDone = 1, wipPanes = { '5', '7' }, wipDonePanes = { '5' }, wipLimit = 8,
+	})
+	local doneChild = record(5, 50, 50, {
+		role = 'bound', repo = 'alpha', updatedAt = 51, sessionId = 'done-child', dispatchState = 'done',
+		orchestratorPane = '4', orchestratorPid = 40, orchestratorSessionId = 'live-orch',
+		orchestratorProcStart = '40', orchestratorAlive = true,
+	})
+	-- Pane 6 is a live bound child launched outside tracked run_dirs (absent from wipPanes)
+	-- and carries a persisted 'working' dispatch mark that must yield to live agent states.
+	local extraChild = record(6, 60, 60, {
+		role = 'bound', repo = 'gamma', updatedAt = 52, sessionId = 'extra-child', dispatchState = 'working',
+		orchestratorPane = '4', orchestratorPid = 40, orchestratorSessionId = 'live-orch',
+		orchestratorProcStart = '40', orchestratorAlive = true,
+	})
+	local liveSnapshot = liveOrch .. doneChild .. extraChild .. 'P 88 88\n'
+	-- Burst of events while one reader is in flight must coalesce to at most 1 trailing read without discarding results.
+	callbacks.agent_state({ pane = 6, old = 'idle', new = 'working' }, context)
+	callbacks.agent_state({ pane = 5, old = 'working', new = 'idle' }, context)
+	callbacks.cwd({ pane = 4, path = '/repo' }, context)
+	assert(#requests == 1, 'rapid events coalesce behind single in-flight reader')
+	reply(liveSnapshot)
+	-- First reply is applied immediately (not discarded), while scheduling one trailing refresh.
+	assert(statusHasFor(4, '3/8 WIP (1 done)'), 'first in-flight reply updates rendered state immediately')
+	assert(#requests == 1, 'coalesced events schedule exactly one trailing refresh')
+	reply(liveSnapshot)
+	assert(#requests == 0, 'trailing refresh completes cleanly')
+	-- Union of wipPanes {5,7} and extra bound child {6} = 3/8 WIP (1 done).
+	assert(statusHasFor(5, 'done'), 'bound status shows done dispatchState while idle')
+	assert(not statusHasFor(6, 'working'), 'bound status hides stale working dispatch mark')
+	local function rowById(cardView, id)
+		for _, row in ipairs(cardView.card or {}) do
+			if row.id == id then return row end
+		end
+		return nil
+	end
+	local card = chrome.widget({ pane = 4 })
+	local r4, r5, r6, r8 = rowById(card, 'pane:4'), rowById(card, 'pane:5'), rowById(card, 'pane:6'), rowById(card, 'pane:8')
+	assert(r4 and string.find(r4.text, '3/8 WIP (1 done)', 1, true), 'orchestrator card row shows live WIP and done count')
+	assert(r5 and string.find(r5.text, 'done', 1, true) and r5.tone == 'muted', 'done idle child shows muted done badge')
+	assert(r6 and string.find(r6.text, 'working', 1, true) and r6.tone == 'accent', 'working child shows accent working badge')
+	assert(r8 and string.find(r8.label, 'alpha +1', 1, true), 'multi-claim registry fallback aggregates label')
+
+	-- Persisted 'working' dispatch mark must NOT hide live waiting_input or idle transitions.
+	agents[3] = { pane = 6, state = 'waiting_input' }
+	callbacks.agent_state({ pane = 6, old = 'working', new = 'waiting_input' }, context)
+	r6 = rowById(chrome.widget({ pane = 4 }), 'pane:6')
+	assert(r6 and string.find(r6.text, 'waiting', 1, true) and r6.tone == 'warn', 'live waiting_input overrides working mark immediately')
+	while #requests > 0 do reply(liveSnapshot) end
+
+	agents[3] = { pane = 6, state = 'idle' }
+	callbacks.agent_state({ pane = 6, old = 'waiting_input', new = 'idle' }, context)
+	r6 = rowById(chrome.widget({ pane = 4 }), 'pane:6')
+	assert(r6 and string.find(r6.text, 'idle', 1, true) and not string.find(r6.text, 'working', 1, true) and r6.tone == 'ok', 'live idle overrides working mark')
+	while #requests > 0 do reply(liveSnapshot) end
+
+	-- Done block still shows done when idle, and shows live working if a follow-up turn starts.
+	agents[2] = { pane = 5, state = 'working' }
+	callbacks.agent_state({ pane = 5, old = 'idle', new = 'working' }, context)
+	r5 = rowById(chrome.widget({ pane = 4 }), 'pane:5')
+	assert(r5 and string.find(r5.text, 'working', 1, true) and r5.tone == 'accent', 'live working overrides done mark during active follow-up')
+	while #requests > 0 do reply(liveSnapshot) end
+	agents[2] = { pane = 5, state = 'idle' }
+	callbacks.agent_state({ pane = 5, old = 'working', new = 'idle' }, context)
+	r5 = rowById(chrome.widget({ pane = 4 }), 'pane:5')
+	assert(r5 and string.find(r5.text, 'done', 1, true) and r5.tone == 'muted', 'done mark returns once follow-up turn goes idle')
+	while #requests > 0 do reply(liveSnapshot) end
+
+	-- Closing pane 7 drops live WIP immediately BEFORE reader.sh responds.
+	panes = { { pane = 4 }, { pane = 5 }, { pane = 6 }, { pane = 8 } }
+	local beforeRefresh = refreshes
+	callbacks.pane_closed({ pane = 7 }, context)
+	assert(refreshes > beforeRefresh, 'closing a tracked pane triggers an immediate synchronous refresh')
+	assert(statusHasFor(4, '2/8 WIP (1 done)'), 'closing a tracked pane drops live WIP before reader completes')
+	while #requests > 0 do reply(liveSnapshot) end
 	return 'identity behavior verified'
 end

@@ -6,6 +6,7 @@ import {
   detectReviewLoopPr,
   extractIssueFromBranch,
   formatOmpStatus,
+  isNestedPaneProcess,
   type PaneState,
   type ParentBinding,
   paneDirectory,
@@ -28,22 +29,33 @@ export default function ompIdentityExtension(pi: ExtensionAPI) {
   let published: typeof last
   let status: string | undefined
   let ui: ExtensionContext['ui'] | undefined
+  let claimedOwnerEnv: string | undefined
 
   function sync(ctx: ExtensionContext) {
-    if (ctx.agent.kind === 'sub' || binding === undefined) return
+    if (ctx.agent.kind === 'sub' || binding === undefined || ctx.hasUI === false) return
     current = ctx
     const git = detectGitIdentity(ctx.cwd)
     const sessionId = ctx.sessionManager.getSessionId()
     const resolved = resolveRole(git?.repoKey, sessionId, pane, process.env, process.pid, binding)
-    const { claimedRepo, claimedRepoKey, ...roleFields } =
-      resolved.role === 'orchestrator' ? resolved : { claimedRepo: undefined, claimedRepoKey: undefined, ...resolved }
+    const { claimedRepo, claimedRepoKey, claimCount, matchesCwdRepo, ...roleFields } =
+      resolved.role === 'orchestrator'
+        ? resolved
+        : {
+            claimedRepo: undefined,
+            claimedRepoKey: undefined,
+            claimCount: 0,
+            matchesCwdRepo: false,
+            ...resolved,
+          }
+    const preferClaimedRepo =
+      resolved.role === 'orchestrator' && Boolean(claimedRepo) && (!git || !matchesCwdRepo || claimCount > 1)
     const record: Omit<PaneState, 'updatedAt'> = {
       schema: 1,
       pane,
       pid: process.pid,
       procStart,
       sessionId,
-      repo: git?.repo ?? claimedRepo,
+      repo: preferClaimedRepo ? claimedRepo : (git?.repo ?? claimedRepo),
       repoKey: git?.repoKey ?? claimedRepoKey,
       branch: git?.branch,
       issue: git ? extractIssueFromBranch(git.branch) : undefined,
@@ -60,7 +72,11 @@ export default function ompIdentityExtension(pi: ExtensionAPI) {
       ui = ctx.ui
       ui.setStatus('omp-identity', status)
     }
-    if (dir && published !== last) {
+    if (dir && published !== last && !isNestedPaneProcess(pane, process.env, process.pid)) {
+      if (!claimedOwnerEnv && procStart) {
+        claimedOwnerEnv = `${pane}:${process.pid}:${procStart}`
+        process.env.OMP_IDENTITY_PANE_OWNER = claimedOwnerEnv
+      }
       try {
         writePaneState(dir, { ...record, updatedAt: Date.now() })
         published = last
@@ -70,19 +86,19 @@ export default function ompIdentityExtension(pi: ExtensionAPI) {
     }
   }
   pi.on('session_start', (_event, ctx) => {
-    if (ctx.agent.kind === 'sub') return
+    if (ctx.agent.kind === 'sub' || ctx.hasUI === false) return
     if (binding === undefined) binding = captureParentBinding() ?? null
-    if (dir) pruneStalePaneStates(dir)
+    if (dir && !isNestedPaneProcess(pane, process.env, process.pid)) pruneStalePaneStates(dir)
     sync(ctx)
     timer ??= setInterval(() => {
-      if (current?.isIdle()) sync(current)
+      if (current) sync(current)
     }, 3_000).unref()
   })
   pi.on('before_agent_start', (_event, ctx) => sync(ctx))
   pi.on('turn_end', (_event, ctx) => sync(ctx))
   pi.on('session_switch', (_event, ctx) => sync(ctx))
   pi.on('tool_execution_end', (event, ctx) => {
-    if (event.toolName === 'bash' || event.toolName === 'review_loop') sync(ctx)
+    if (event.toolName === 'bash' || event.toolName === 'review_loop' || event.toolName === 'eval') sync(ctx)
   })
   pi.on('session_shutdown', (_event, ctx) => {
     if (ctx.agent.kind === 'sub') return
@@ -91,6 +107,10 @@ export default function ompIdentityExtension(pi: ExtensionAPI) {
     current = undefined
     if (dir && published) removePaneState(dir, published)
     published = undefined
+    if (claimedOwnerEnv && process.env.OMP_IDENTITY_PANE_OWNER === claimedOwnerEnv) {
+      delete process.env.OMP_IDENTITY_PANE_OWNER
+    }
+    claimedOwnerEnv = undefined
   })
   pi.registerCommand('omp-identity', {
     description: 'Show the current OMP session identity',

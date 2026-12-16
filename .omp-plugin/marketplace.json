@@ -37,7 +37,7 @@
     },
     {
       "name": "omp-identity",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "description": "Show repository, branch, issue/PR, and orchestrator binding in OMP statusLine and export local per-pane state for Tern.",
       "source": "./plugins/omp-identity",
       "category": "development"

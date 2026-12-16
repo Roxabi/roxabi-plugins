@@ -52,7 +52,11 @@ export type PaneState = {
   orchestratorAlive?: boolean
   budget?: 'strict' | 'bounded'
   subject?: string
+  dispatchState?: string
   wipActive?: number | null
+  wipDone?: number
+  wipPanes?: string[]
+  wipDonePanes?: string[]
   wipLimit?: number | null
   updatedAt: number
 }
@@ -121,32 +125,133 @@ export function readOrchestratorRegistry(path: string): Claim[] {
   }
 }
 
-export function countActiveWip(
-  runDir: string,
-  repoKey: string,
-  inspect: () => unknown = () =>
-    JSON.parse(execFileSync('tern', ['inspect', '--json'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })),
-  repoOf: (cwd: string) => string | undefined = (cwd) => detectGitIdentity(cwd)?.repoKey,
-): number | null {
+const MAX_WIP_PANES = 64
+
+export type WipSummary = {
+  active: number
+  done: number
+  panes: string[]
+  donePanes: string[]
+}
+
+function defaultTernInspect(): unknown {
+  return JSON.parse(
+    execFileSync('tern', ['inspect', '--json'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }),
+  )
+}
+
+function liveInspectPanes(data: unknown): Set<number> | null {
+  if (!data || typeof data !== 'object' || !('panes' in data) || !Array.isArray(data.panes)) return null
+  const panes = new Set<number>()
+  for (const entry of data.panes) {
+    if (!entry || typeof entry !== 'object' || !('pane' in entry)) continue
+    if ('exited' in entry && entry.exited !== undefined && entry.exited !== null) continue
+    const id = positive(entry.pane)
+    if (id !== undefined) panes.add(id)
+  }
+  return panes
+}
+
+function readBlockDispatchMark(runDir: string, blockName: string): string | undefined {
+  if (!/^[A-Za-z0-9._-]+$/.test(blockName)) return undefined
   try {
-    const lines = readFileSync(join(runDir, 'blocks.tsv'), 'utf8').split(/\r?\n/)
-    const data = inspect()
-    if (!data || typeof data !== 'object' || !('panes' in data) || !Array.isArray(data.panes)) return null
-    const panes = new Set(
-      data.panes.map((entry: unknown) =>
-        entry && typeof entry === 'object' && 'pane' in entry ? entry.pane : undefined,
-      ),
-    )
-    let count = 0
+    const stateDir = join(runDir, 'state')
+    const dirStat = lstatSync(stateDir)
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return undefined
+    const filePath = join(stateDir, blockName)
+    if (!regular(filePath)) return undefined
+    const raw = readFileSync(filePath, 'utf8').trim()
+    const token = raw.split(/\s+/)[0]?.toLowerCase()
+    return token && token.length <= 32 && /^[a-z0-9_-]+$/.test(token) ? token : undefined
+  } catch {
+    return undefined
+  }
+}
+
+export function readBoundDispatchState(runDir: string | undefined, pane: string | undefined): string | undefined {
+  if (!runDir || !pane || !validPane(pane)) return undefined
+  try {
+    const tsvPath = join(runDir, 'blocks.tsv')
+    if (!regular(tsvPath)) return undefined
+    const lines = readFileSync(tsvPath, 'utf8').split(/\r?\n/)
+    let matchedName: string | undefined
     for (const line of lines) {
-      const [name, block, , cwd] = line.split('\t')
-      if (!name || name.startsWith('#') || !cwd || !positive(block)) continue
-      if (panes.has(Number(block)) && repoOf(cwd) === repoKey) count++
+      const [name, block] = line.split('\t')
+      if (!name || name.startsWith('#') || !positive(block)) continue
+      if (String(Number(block)) === pane) matchedName = name
     }
-    return count
+    return matchedName ? readBlockDispatchMark(runDir, matchedName) : undefined
+  } catch {
+    return undefined
+  }
+}
+
+export function countClaimsWip(
+  claims: Claim[],
+  inspect: () => unknown = defaultTernInspect,
+  repoOf: (cwd: string) => string | undefined = (cwd) => detectGitIdentity(cwd)?.repoKey,
+): WipSummary | null {
+  const tracked = claims.filter((claim): claim is Claim & { run_dir: string; repo: string } =>
+    Boolean(claim.run_dir && claim.repo),
+  )
+  if (tracked.length === 0) return null
+  try {
+    const livePanes = liveInspectPanes(inspect())
+    if (!livePanes) return null
+    const repoCache = new Map<string, string | undefined>()
+    const resolveRepo = (cwd: string) => {
+      if (!repoCache.has(cwd)) repoCache.set(cwd, repoOf(cwd))
+      return repoCache.get(cwd)
+    }
+    const openPanes = new Set<string>()
+    const donePanes = new Set<string>()
+    let readableRuns = 0
+    for (const claim of tracked) {
+      let lines: string[]
+      try {
+        lines = readFileSync(join(claim.run_dir, 'blocks.tsv'), 'utf8').split(/\r?\n/)
+        readableRuns++
+      } catch {
+        continue
+      }
+      for (const line of lines) {
+        const [name, block, , cwd] = line.split('\t')
+        if (!name || name.startsWith('#') || !cwd || !positive(block)) continue
+        const blockNum = Number(block)
+        if (!livePanes.has(blockNum) || resolveRepo(cwd) !== claim.repo) continue
+        const paneStr = String(blockNum)
+        openPanes.add(paneStr)
+        if (readBlockDispatchMark(claim.run_dir, name) === 'done') donePanes.add(paneStr)
+      }
+    }
+    if (readableRuns === 0) return null
+    const panes = [...openPanes].sort().slice(0, MAX_WIP_PANES)
+    const done = [...donePanes].sort().slice(0, MAX_WIP_PANES)
+    return { active: openPanes.size, done: donePanes.size, panes, donePanes: done }
   } catch {
     return null
   }
+}
+
+export function countActiveWip(
+  runDir: string,
+  repoKey: string,
+  inspect: () => unknown = defaultTernInspect,
+  repoOf: (cwd: string) => string | undefined = (cwd) => detectGitIdentity(cwd)?.repoKey,
+): number | null {
+  const summary = countClaimsWip([{ run_dir: runDir, repo: repoKey }], inspect, repoOf)
+  return summary ? summary.active : null
+}
+
+export function isNestedPaneProcess(pane: string, env: Env = process.env, pid = process.pid): boolean {
+  if (!validPane(pane)) return false
+  const owner = env.OMP_IDENTITY_PANE_OWNER
+  if (!owner) return false
+  const match = /^([1-9]\d*):([1-9]\d*):(\d+)$/.exec(owner)
+  if (!match) return false
+  const [, ownerPane, ownerPidRaw, ownerStart] = match
+  const ownerPid = Number(ownerPidRaw)
+  return ownerPane === pane && ownerPid !== pid && processAlive(ownerPid, ownerStart)
 }
 
 export function detectReviewLoopPr(
@@ -246,6 +351,8 @@ export function resolveRole(
   env: Env = process.env,
   pid = process.pid,
   binding: ParentBinding | null = captureParentBinding(env, pid) ?? null,
+  inspect: () => unknown = defaultTernInspect,
+  repoOf: (cwd: string) => string | undefined = (cwd) => detectGitIdentity(cwd)?.repoKey,
 ) {
   const claims = readOrchestratorRegistry(registryPath(env))
   const ownedClaims = claims.filter((claim) => matchesOwner(claim, pid, sessionId, pane))
@@ -254,13 +361,33 @@ export function resolveRole(
     const primaryRepo = primaryClaim.slug || (primaryClaim.repo ? repoNameFromCommonDir(primaryClaim.repo) : undefined)
     const fallbackRepo =
       primaryRepo && ownedClaims.length > 1 ? `${primaryRepo} +${ownedClaims.length - 1}` : primaryRepo
+    const matchesCwdRepo = Boolean(repoKey && ownedClaims.some((claim) => claim.repo === repoKey))
+    const wip = countClaimsWip(ownedClaims, inspect, repoOf)
+    const seenRepos = new Set<string>()
+    let limitTotal = 0
+    let hasLimit = false
+    for (const claim of ownedClaims) {
+      if (claim.repo) {
+        if (seenRepos.has(claim.repo)) continue
+        seenRepos.add(claim.repo)
+      }
+      const limit = positive(claim.wip_limit)
+      if (limit !== undefined) {
+        limitTotal += limit
+        hasLimit = true
+      }
+    }
     return {
       role: 'orchestrator' as const,
       claimedRepo: fallbackRepo,
       claimedRepoKey: primaryClaim.repo,
-      wipActive:
-        primaryClaim.run_dir && primaryClaim.repo ? countActiveWip(primaryClaim.run_dir, primaryClaim.repo) : null,
-      wipLimit: positive(primaryClaim.wip_limit) ?? null,
+      claimCount: ownedClaims.length,
+      matchesCwdRepo,
+      wipActive: wip ? wip.active : null,
+      wipDone: wip && wip.done > 0 ? wip.done : undefined,
+      wipPanes: wip ? wip.panes : undefined,
+      wipDonePanes: wip && wip.donePanes.length > 0 ? wip.donePanes : undefined,
+      wipLimit: hasLimit ? limitTotal : null,
     }
   }
 
@@ -274,6 +401,7 @@ export function resolveRole(
       orchestratorAlive: binding.valid && processAlive(binding.pid, binding.procStart),
       budget: binding.budget,
       subject: binding.subject,
+      dispatchState: readBoundDispatchState(env.OMP_DISPATCH_RUN, pane),
     }
   return { role: 'solo' as const }
 }
@@ -281,22 +409,23 @@ export function resolveRole(
 export function formatOmpStatus(record: Omit<PaneState, 'updatedAt'>): string | undefined {
   const base = [record.repo, record.branch].filter(Boolean).join(' · ')
   const issue = record.pr || record.issue
-  if (record.role === 'orchestrator')
-    return [
-      '★ ORCH',
-      base,
-      issue ? `#${issue}` : undefined,
-      record.wipActive != null && record.wipLimit != null ? `${record.wipActive}/${record.wipLimit} WIP` : undefined,
-    ]
-      .filter(Boolean)
-      .join(' · ')
+  if (record.role === 'orchestrator') {
+    const donePart = record.wipDone && record.wipDone > 0 ? ` (${record.wipDone} done)` : ''
+    const wipPart =
+      record.wipActive != null && record.wipLimit != null
+        ? `${record.wipActive}/${record.wipLimit} WIP${donePart}`
+        : record.wipActive != null
+          ? `${record.wipActive} WIP${donePart}`
+          : undefined
+    return ['★ ORCH', base, issue ? `#${issue}` : undefined, wipPart].filter(Boolean).join(' · ')
+  }
   if (record.role === 'solo' && !record.repo) return undefined
   const identity = [base, issue ? `#${issue}` : undefined].filter(Boolean).join(' · ')
   if (record.role === 'solo') return identity
   const suffix = record.orchestratorAlive
     ? `bound → ORCH (pid ${record.orchestratorPid}${record.budget ? ` · ${record.budget}` : ''})`
     : `ORCH offline (pid ${record.orchestratorPid})`
-  return `↳ ${[identity, suffix].filter(Boolean).join(' · ')}`
+  return `↳ ${[identity, record.dispatchState, suffix].filter(Boolean).join(' · ')}`
 }
 
 export function detectGitIdentity(
