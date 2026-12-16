@@ -28,7 +28,7 @@ it('keeps a confirmed blocks mandate scoped to its launcher and requires grouped
       `
 import assert from 'node:assert/strict'
 import {createInterface} from 'node:readline'
-import {readFileSync,truncateSync} from 'node:fs'
+import {readFileSync,renameSync,truncateSync} from 'node:fs'
 import * as zod from '@oh-my-pi/omptype/zod'
 import {installLegacyPiSpecifierShim,loadLegacyPiModule} from '@oh-my-pi/pi-coding-agent/extensibility/plugins/legacy-pi-compat'
 import {journalPath,prepareJournal} from ${JSON.stringify(join(plugin, 'journal.ts'))}
@@ -41,8 +41,8 @@ const {default:extension}=await loadLegacyPiModule(plugin+'/index.ts')
 if (process.env.TEST_ROLE === 'instance') {
   const cwd=process.env.TEST_CWD
   const sessionId=process.env.TEST_SESSION
-  let ui=true, confirmation=true, confirmations=0, entries=[], timers, hooks, wakes
-  const open=()=>{
+  let ui=true, confirmation=process.env.TEST_CONFIRM!=='no', confirmations=0, entries=[], timers, hooks, wakes
+  const open=async()=>{
     timers=new Set(); hooks={}; wakes=[]
     const ctx={cwd,agent:{kind:'main'},hasUI:ui,
       ui:{confirm:async()=>{confirmations++;return confirmation},notify:()=>{},formDialog:async()=>undefined},
@@ -52,24 +52,28 @@ if (process.env.TEST_ROLE === 'instance') {
       registerTool:t=>hooks[t.name]=t,registerCommand:(key,c)=>hooks[key]=c,
       appendEntry:(customType,data)=>entries.push({type:'custom',customType,data}),
       sendMessage:(message,options)=>wakes.push({message,options})})
-    hooks.session_start?.({},ctx)
+    await hooks.session_start?.({},ctx)
     return ctx
   }
-  let ctx=open()
+  let ctx=await open()
   console.log(JSON.stringify({pid:process.pid,instance:process.env.OMP_REVIEW_DISPATCH_INSTANCE}))
   for await (const line of createInterface({input:process.stdin})) {
     try {
       const req=JSON.parse(line)
       let value
       if(req.op==='call') value=(await hooks.review_loop.execute('test',{action:req.action},undefined,undefined,ctx)).details
+      else if(req.op==='removeAtConfirmation') ctx.ui.confirm=async()=>{
+        renameSync(req.tree,req.tree+'-away')
+        return true
+      }
       else if(req.op==='command') value=await hooks['review-loop'].handler(req.args,ctx)
       else if(req.op==='ui') {ui=req.enabled;ctx.hasUI=ui;confirmation=req.confirm;value=confirmations}
       else if(req.op==='tick') {for(const fn of [...timers])fn();value=wakes}
       else if(req.op==='check') value=hooks.tool_call({toolName:'edit'},ctx)
-      else if(req.op==='hot') {hooks.session_shutdown();ctx=open();value=process.env.OMP_REVIEW_DISPATCH_INSTANCE}
+      else if(req.op==='hot') {hooks.session_shutdown();ctx=await open();value=process.env.OMP_REVIEW_DISPATCH_INSTANCE}
       else if(req.op==='switchBack') {
-        hooks.session_switch({}, {...ctx,sessionManager:{...ctx.sessionManager,getSessionId:()=>sessionId+'-away'}})
-        hooks.session_switch({},ctx)
+        await hooks.session_switch({}, {...ctx,sessionManager:{...ctx.sessionManager,getSessionId:()=>sessionId+'-away'}})
+        await hooks.session_switch({},ctx)
       }
       else if(req.op==='inbox') {
         const result=Bun.spawnSync([process.execPath,'--no-install',plugin+'/inbox.ts'],{env:{...process.env}})
@@ -81,8 +85,13 @@ if (process.env.TEST_ROLE === 'instance') {
   }
 } else {
   const decoder=new TextDecoder()
-  async function instance(repo,session,dispatcher,budget) {
+  async function instance(repo,session,dispatcher,budget,ternConfirm) {
     const env={...process.env,TEST_ROLE:'instance',TEST_CWD:repo.cwd,TEST_SESSION:session}
+    delete env.TERN_PANE
+    if(ternConfirm!==undefined) {
+      env.TERN_PANE='1'
+      env.TEST_CONFIRM=ternConfirm?'yes':'no'
+    }
     delete env.OMP_REVIEW_BUDGET
     if(budget) env.OMP_REVIEW_BUDGET=budget
     delete env.OMP_REVIEW_COORDINATOR
@@ -135,7 +144,15 @@ if (process.env.TEST_ROLE === 'instance') {
     assert.equal(pending.phase,'operator')
     return {kind:'coordinate',tree:repo.cwd,sha:repo.next,review:second.review,decisionId:pending.decisionId}
   }
-  const coord=await instance(repos[2],'orchestrator')
+  const preflight={kind:'prepare-dispatch'}
+  const declined=await instance(repos[2],'declined',undefined,undefined,false)
+  assert.equal((await declined.call(preflight)).state,'cancelled')
+  await declined.request({op:'switchBack'})
+  assert.equal((await declined.call(preflight)).state,'already-offered')
+  assert.equal(await declined.ui(true,true),1)
+  await assert.rejects(declined.call({kind:'revoke-blocks'}),/Aucun mandat/)
+  await declined.close()
+  const coord=await instance(repos[2],'orchestrator',undefined,undefined,true)
   const old=await instance(repos[0],'before-grant',coord)
   const oldKey=await queue(old,repos[0],80,'strict','before-grant')
   const original=await instance(repos[2],'unindexed')
@@ -150,20 +167,46 @@ if (process.env.TEST_ROLE === 'instance') {
   // the live watcher must ignore it now and pick up the first decision once it is ready.
   prepareJournal(journalPath(repos[1].cwd+'/.git'))
   assert.ok((await coord.request({op:'inbox'})).some(x=>x.pr===80 && x.tree===oldKey.tree))
-  const unindexed=await instance(repos[2],'unindexed')
+  const unindexed=await instance(repos[2],'unindexed',undefined,undefined,true)
+  assert.equal(await unindexed.ui(true,true),1)
   const partial=await unindexed.call({kind:'delegated'})
-  assert.deepEqual(partial.reactivation.prs,[{tree:repos[2].cwd,pr:89}])
-  assert.equal((await unindexed.call({kind:'resume-delegations'})).state,'resumed')
+  assert.deepEqual(partial.reactivation.prs,[])
+  await assert.rejects(unindexed.call({kind:'revoke-blocks'}),/Aucun mandat/)
+  // Restoring just a PR does not answer the first launch's separate consent question.
+  await unindexed.ui(true,false)
+  assert.equal((await unindexed.call(preflight)).state,'cancelled')
+  assert.equal((await unindexed.call(preflight)).state,'already-offered')
+  assert.equal(await unindexed.ui(true,true),2)
   await unindexed.close()
+  // The PR journal outlives its checkout. It cannot be offered for recovery while absent.
+  const removed=repos[2].cwd
+  renameSync(removed,removed+'-away')
+  const missing=await instance(repos[0],'unindexed',undefined,undefined,true)
+  assert.equal(await missing.ui(true,true),0)
+  assert.deepEqual((await missing.call({kind:'delegated'})).reactivation.prs,[])
+  await missing.close()
+  // An existing directory need not be a checkout. Git cannot resolve a tree in a bare repo.
+  assert.equal(Bun.spawnSync(['git','init','--bare','-q',removed]).exitCode,0)
+  const bare=await instance(repos[0],'unindexed',undefined,undefined,true)
+  assert.equal(await bare.ui(true,true),0)
+  assert.deepEqual((await bare.call({kind:'delegated'})).reactivation.prs,[])
+  await bare.close()
+  renameSync(removed,removed+'-bare')
+  renameSync(removed+'-away',removed)
   assert.equal((await coord.ui(true,false)),0)
   assert.equal((await coord.call({kind:'delegate-blocks'})).state,'cancelled')
   await coord.ui(false,true)
   await assert.rejects(coord.call({kind:'delegate-blocks'}))
-  await coord.ui(true,true)
-  assert.equal((await coord.call({kind:'delegate-blocks'})).state,'delegated')
+  assert.equal((await coord.call(preflight)).state,'unavailable')
+  const beforeLaunch=await coord.ui(true,true)
+  assert.equal((await coord.call(preflight)).state,'delegated')
+  assert.equal((await coord.call(preflight)).state,'active')
+  assert.equal(await coord.ui(true,true),beforeLaunch+1)
   let listing=await coord.call({kind:'delegated'})
   assert.ok(listing.delegated.some(x=>x.decisionId===oldKey.decisionId && x.tree===oldKey.tree))
   assert.equal((await coord.request({op:'hot'})),coord.instance)
+  assert.equal((await coord.call(preflight)).state,'active')
+  assert.equal(await coord.ui(true,true),beforeLaunch+1)
   listing=await coord.call({kind:'delegated'})
   assert.ok(listing.delegated.some(x=>x.tree===oldKey.tree && x.decisionId===oldKey.decisionId))
 
@@ -223,8 +266,16 @@ if (process.env.TEST_ROLE === 'instance') {
   await automatic.command('stop '+strictKey.review)
   await automatic.close()
   const noLaunch=await instance(repos[2],'no-launch',undefined,'bounded')
-  await assert.rejects(noLaunch.call({kind:'begin',pr:85,tier:'S',stream:'no-launch',sha:repos[2].sha}),/dispatcher identity/)
+  const strictStart={kind:'begin',pr:85,tier:'S',stream:'no-launch',sha:repos[2].sha}
+  await assert.rejects(noLaunch.call(strictStart),/dispatcher identity/)
+  await assert.rejects(noLaunch.call({...strictStart,budget:'bounded'}),/dispatcher identity/)
   await noLaunch.close()
+  const strictWorker=await instance(repos[2],'strict-worker',stranger,'strict')
+  await assert.rejects(strictWorker.call({...strictStart,budget:'bounded'}),/strict dispatch/)
+  const pinned=await strictWorker.call(strictStart)
+  assert.equal(pinned.budget,'strict')
+  await strictWorker.call({kind:'verdict',review:pinned.review,sha:strictStart.sha,verdict:'approve',findings:[]})
+  await strictWorker.close()
   const outsider=await instance(repos[2],'foreign-worker',stranger)
   const outsiderKey=await queue(outsider,repos[2],81,'strict','unrelated')
   listing=await coord.call({kind:'delegated'})
@@ -243,7 +294,11 @@ if (process.env.TEST_ROLE === 'instance') {
   assert.ok(listing.delegated.some(x=>x.tree===outsiderKey.tree && x.delegationScope==='pr'))
   await coord.close()
 
-  const restored=await instance(repos[2],'orchestrator')
+  const restored=await instance(repos[2],'orchestrator',undefined,undefined,false)
+  assert.equal(await restored.ui(true,false),1)
+  assert.equal((await restored.call(preflight)).state,'already-offered')
+  await restored.request({op:'switchBack'})
+  assert.equal(await restored.ui(true,false),1)
   assert.notEqual(restored.instance,coord.instance)
   const stale=await restored.call({kind:'delegated'})
   assert.deepEqual(stale.delegated,[])
@@ -268,54 +323,84 @@ if (process.env.TEST_ROLE === 'instance') {
   assert.equal((await restored.call({kind:'resume-delegations'})).state,'cancelled')
   await restored.ui(false,true)
   await assert.rejects(restored.call({kind:'resume-delegations'}))
-  const before=await restored.ui(true,true)
-  assert.equal((await restored.call({kind:'resume-delegations'})).state,'resumed')
-  assert.equal(await restored.ui(true,true),before+1)
-  listing=await restored.call({kind:'delegated'})
+  await restored.close()
+  const resumed=await instance(repos[2],'orchestrator',undefined,undefined,true)
+  assert.equal(await resumed.ui(true,true),1)
+  assert.equal((await resumed.call(preflight)).state,'active')
+  assert.equal(await resumed.ui(true,true),1)
+  listing=await resumed.call({kind:'delegated'})
   assert.ok(listing.delegated.some(x=>x.tree===futureKey.tree && x.delegationScope==='blocks'))
   assert.ok(listing.delegated.some(x=>x.tree===outsiderKey.tree && x.delegationScope==='pr'))
   assert.ok(!listing.delegated.some(x=>x.tree===oldKey.tree))
-  await assert.rejects(restored.call({...oldKey,feedback:'Still excluded'}))
-  await restored.call({...futureKey,action:'confirm',feedback:'Keep the correction within the mandate'})
-  await assert.rejects(restored.call({...futureKey,action:'confirm',feedback:'No double answer'}))
+  await assert.rejects(resumed.call({...oldKey,feedback:'Still excluded'}))
+  await resumed.call({...futureKey,action:'confirm',feedback:'Keep the correction within the mandate'})
+  await assert.rejects(resumed.call({...futureKey,action:'confirm',feedback:'No double answer'}))
   await future.tick()
   await future.tick()
   assert.equal((await future.call({kind:'status'})).phase,'correction')
-  assert.equal((await restored.call({kind:'revoke-blocks'})).state,'revoked')
-  listing=await restored.call({kind:'delegated'})
+  assert.equal((await resumed.call({kind:'revoke-blocks'})).state,'revoked')
+  assert.equal((await resumed.call(preflight)).state,'revoked')
+  listing=await resumed.call({kind:'delegated'})
   assert.ok(listing.delegated.some(x=>x.tree===outsiderKey.tree && x.delegationScope==='pr'))
-  await restored.tick()
-  await restored.call({...outsiderKey,action:'revise',feedback:'Reconsider the plan'})
+  await resumed.tick()
+  await resumed.call({...outsiderKey,action:'revise',feedback:'Reconsider the plan'})
   const revised=await outsider.call({kind:'decision',review:outsiderKey.review,decision:{...decision,
     plan:'Retain the draft with the common session owner'}})
   const revisedKey={...outsiderKey,decisionId:revised.decisionId}
-  const chain=(await restored.call({kind:'delegated'})).delegated.find(x=>x.tree===revisedKey.tree && x.decisionId===revisedKey.decisionId)
+  const chain=(await resumed.call({kind:'delegated'})).delegated.find(x=>x.tree===revisedKey.tree && x.decisionId===revisedKey.decisionId)
   assert.equal(chain.arbitrationCount,2)
   assert.equal(chain.arbitrationChain,true)
-  const chainNotices=await restored.tick()
-  assert.ok(chainNotices.some(x=>x.message.content.includes('Arbitrages en chaîne')))
-  await restored.call({...revisedKey,action:'confirm',feedback:'The common owner stays in scope'})
+  assert.equal(chain.analysisRequired,true)
+  const chainNotices=await resumed.tick()
+  assert.ok(chainNotices.some(x=>x.message.content.includes('Arbitrages en chaîne') && x.message.content.includes('analyze')))
+  for(const action of [undefined,'confirm','revise'])
+    await assert.rejects(resumed.call({...revisedKey,action,feedback:'Decide without analysis'}),/Analyze/)
+  await resumed.call({...revisedKey,action:'analyze',feedback:'Check both draft consumers and the previous plan'})
+  assert.equal((await outsider.request({op:'check'})).block,true)
+  const reply=await outsider.call({kind:'decision',review:revisedKey.review,decision:examined})
+  assert.equal(reply.arbitrationCount,2)
+  assert.equal(reply.analysisRequired,false)
+  const replyKey={...revisedKey,decisionId:reply.decisionId}
+  await assert.rejects(resumed.call({...revisedKey,action:'confirm',feedback:'Stale decision'}))
+  await resumed.call({...replyKey,action:'confirm',feedback:'The common owner stays in scope'})
   const risk=await outsider.call({kind:'decision',review:outsiderKey.review,decision:{...decision,
     plan:'Add a safeguard for a hypothetical caller',
     impact:{...decision.impact,kind:'risk',after:'Accept a hypothetical failure',why:'A future caller may behave differently'}}})
   assert.equal(risk.authority,'operator')
   const riskKey={...outsiderKey,decisionId:risk.decisionId}
-  await assert.rejects(restored.call({...riskKey,action:'confirm',feedback:'Accept risk'}))
-  await assert.rejects(restored.call({...riskKey,action:'stop',feedback:'Stop on speculative risk'}))
-  await restored.call({...riskKey,action:'revise',feedback:'No current caller reaches this risk'})
-  const afterRevoke=await instance(repos[1],'after-revoke',restored)
+  await assert.rejects(resumed.call({...riskKey,action:'confirm',feedback:'Accept risk'}))
+  await assert.rejects(resumed.call({...riskKey,action:'stop',feedback:'Stop on speculative risk'}))
+  await assert.rejects(resumed.call({...riskKey,action:'analyze',feedback:'Technical questions only'}))
+  await resumed.call({...riskKey,action:'revise',feedback:'No current caller reaches this risk'})
+  const afterRevoke=await instance(repos[1],'after-revoke',resumed)
   const revokedKey=await queue(afterRevoke,repos[1],82,'strict','after-revoke')
-  assert.ok(!(await restored.call({kind:'delegated'})).delegated.some(x=>x.tree===revokedKey.tree && x.pr===82))
-  await assert.rejects(restored.call({...revokedKey,feedback:'Grant was revoked'}))
-  await restored.command('delegate blocks')
-  await restored.command('revoke blocks')
-  await restored.command('delegate blocks')
-  await restored.close()
+  assert.ok(!(await resumed.call({kind:'delegated'})).delegated.some(x=>x.tree===revokedKey.tree && x.pr===82))
+  await assert.rejects(resumed.call({...revokedKey,feedback:'Grant was revoked'}))
+  await resumed.command('delegate blocks')
+  await resumed.command('revoke blocks')
+  await resumed.command('delegate blocks')
+  await resumed.close()
   const commandResume=await instance(repos[2],'orchestrator')
   await commandResume.ui(true,true)
   await commandResume.command('resume')
   assert.ok((await commandResume.call({kind:'delegated'})).delegated.some(x=>x.pr===82))
-  for(const p of [old,future,outsider,stranger,other,afterRevoke,commandResume]) await p.close()
+  await commandResume.call({kind:'delegate',pr:82,tree:repos[1].cwd})
+  await commandResume.close()
+  // One checkout disappears while the grouped prompt is open. The other PR
+  // remains actionable, while the missing grant must still require consent.
+  const interrupted=await instance(repos[0],'orchestrator')
+  await interrupted.request({op:'removeAtConfirmation',tree:removed})
+  const result=await interrupted.call({kind:'resume-delegations'})
+  assert.equal(result.state,'incomplete')
+  assert.equal(result.prs,1)
+  assert.deepEqual(result.failed.map(x=>x.pr),[81])
+  const available=await interrupted.call({kind:'delegated'})
+  assert.ok(available.delegated.some(x=>x.pr===82 && x.delegationScope==='pr'))
+  assert.deepEqual(available.reactivation.prs,[])
+  renameSync(removed+'-away',removed)
+  const back=await interrupted.call({kind:'delegated'})
+  assert.deepEqual(back.reactivation.prs,[{tree:removed,pr:81}])
+  for(const p of [old,future,outsider,stranger,other,afterRevoke,interrupted]) await p.close()
 }
 `,
     )
