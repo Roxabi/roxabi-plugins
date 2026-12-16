@@ -85,8 +85,8 @@ def common_identity(gitdir):
         common = gitdir
     else:
         common = gitdir / relative
-    if not ((common / 'HEAD').is_file() and (common / 'config').is_file()
-            and (common / 'objects').is_dir() and (common / 'refs').is_dir()):
+    if not ((common / 'HEAD').is_file() and (common / 'objects').is_dir()
+            and (common / 'refs').is_dir()):
         return None
     info = common.stat()
     if not stat.S_ISDIR(info.st_mode):
@@ -99,7 +99,8 @@ def clone_identity(path):
         root = Path(path).resolve(strict=True)
         if not root.is_dir():
             return None
-        for _ in range(128):
+        device = root.stat().st_dev
+        while True:
             dotgit = root / '.git'
             try:
                 info = dotgit.stat()
@@ -115,9 +116,10 @@ def clone_identity(path):
                     if text.startswith('gitdir: ') and text[8:]:
                         return common_identity(root / text[8:])
                 return None
-            if root.parent == root:
+            parent = root.parent
+            if parent == root or parent.stat().st_dev != device:
                 break
-            root = root.parent
+            root = parent
     except (OSError, ValueError):
         pass
     return None

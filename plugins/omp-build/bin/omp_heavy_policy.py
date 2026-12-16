@@ -93,11 +93,15 @@ def parse(args):
         timeouts[flag] = value
     if not args:
         raise ValueError()
+    # `status` has always been a passive query even after `--`. Only the new
+    # administration command needs escaping to preserve existing executables.
     control = None
-    if not explicit and (args == ['status'] or args[0] == 'priority'):
-        if urgent or any(timeouts.values()):
-            raise ValueError()
-        control = args[0]
+    if args == ['status']:
+        control = 'status'
+    elif args[0] == 'priority' and not explicit:
+        control = 'priority'
+    if control and (urgent or any(timeouts.values())):
+        raise ValueError()
     timeouts['control'] = control
     timeouts['--priority'] = urgent
     return timeouts

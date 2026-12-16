@@ -50,6 +50,24 @@ it.skipIf(process.platform !== 'linux')('keeps Git subprocess latency out of ord
   }
 })
 
+it.skipIf(process.platform !== 'linux')('keeps status passive even after the explicit separator', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'omp-heavy-query-'))
+  const children: Running[] = []
+  try {
+    writeFileSync(join(root, 'status'), '#!/bin/sh\nexit 42\n', { mode: 0o700 })
+    const child = start(root, root, ['--', 'status'], {
+      ...oneSlot,
+      env: { PATH: `${root}:${process.env.PATH}` },
+    })
+    children.push(child)
+    expect((await child.closed).code, child.stderr).toBe(0)
+    expect(child.stdout).toContain('0 running, 0 waiting')
+    expect(readdirSync(root)).toEqual(['status'])
+  } finally {
+    await settle(children, root)
+  }
+})
+
 it.skipIf(process.platform !== 'linux')('executes a command named priority after the explicit separator', async () => {
   const root = mkdtempSync(join(tmpdir(), 'omp-heavy-command-'))
   const children: Running[] = []

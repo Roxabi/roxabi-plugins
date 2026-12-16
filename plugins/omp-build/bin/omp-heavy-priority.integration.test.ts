@@ -48,8 +48,27 @@ function fixture() {
     'sys.exit(main())',
   ].join('\n')
   const children: Running[] = []
-  const launch = (cwd: string, args: string[]) => {
-    const running = start(cwd, runtime, ['-I', '-c', script, wrapper, clock, ...args], config, 'python3')
+  const launch = (cwd: string, args: string[], mounted = false) => {
+    const device = [
+      'import os',
+      'from pathlib import Path',
+      'original_stat = Path.stat',
+      'def mounted_stat(self, *args, **kwargs):',
+      '    result = original_stat(self, *args, **kwargs)',
+      '    if str(self) == os.getcwd():',
+      '        values = list(result)',
+      '        values[2] += 1',
+      '        return os.stat_result(values)',
+      '    return result',
+      'Path.stat = mounted_stat',
+    ].join('\n')
+    const running = start(
+      cwd,
+      runtime,
+      ['-I', '-c', mounted ? `${device}\n${script}` : script, wrapper, clock, ...args],
+      config,
+      'python3',
+    )
     children.push(running)
     return running
   }
@@ -68,8 +87,12 @@ function fixture() {
     await running.waitFor('stdout', 'ready omp-heavy.lock\n')
     return running
   }
-  const queue = async (name: string, cwd = root, priority = false): Promise<Job> => {
-    const running = launch(cwd, [...(priority ? ['--priority', '--'] : []), processExec, '-e', record, log, name])
+  const queue = async (name: string, cwd = root, priority = false, mounted = false): Promise<Job> => {
+    const running = launch(
+      cwd,
+      [...(priority ? ['--priority', '--'] : []), processExec, '-e', record, log, name],
+      mounted,
+    )
     await running.waitFor('stderr', waiting)
     let id: string | undefined
     for (let attempt = 0; attempt < 10 && !id; attempt++) {
@@ -332,6 +355,44 @@ it.skipIf(process.platform !== 'linux')(
         [existing, replacement, relocated, subdir],
         ['existing', 'replacement', 'relocated', 'subdir'],
       )
+    } finally {
+      await settle(f.children, f.root)
+    }
+  },
+  30_000,
+)
+
+it.skipIf(process.platform !== 'linux')(
+  'retains a clone grant without local config but not across a filesystem boundary',
+  async () => {
+    const f = fixture()
+    try {
+      const origin = join(f.root, 'origin')
+      const clone = join(f.root, 'clone')
+      const mounted = join(clone, 'mounted')
+      mkdirSync(origin)
+      git(origin, 'init')
+      git(f.root, 'clone', origin, clone)
+      mkdirSync(mounted)
+      const active = await f.holder()
+      const existing = await f.queue('existing', clone)
+      await f.priority('repo', clone, '60')
+      await f.check([[existing, 'repo']])
+      renameSync(join(clone, '.git', 'config'), join(f.root, 'saved-config'))
+      const acrossDevice = await f.queue('mounted', mounted, false, true)
+      const future = await f.queue('future', clone)
+      await f.check([
+        [existing, 'repo'],
+        [future, 'repo'],
+        [acrossDevice, 'normal'],
+      ])
+      await f.priority('repo', clone, 'off')
+      await f.check([
+        [existing, 'normal'],
+        [acrossDevice, 'normal'],
+        [future, 'normal'],
+      ])
+      await f.drain(active, [existing, acrossDevice, future], ['existing', 'mounted', 'future'])
     } finally {
       await settle(f.children, f.root)
     }
