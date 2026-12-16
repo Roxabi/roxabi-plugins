@@ -60,7 +60,7 @@ the queue, list its base repository name in
 Comments start with `#`. The file must be owned by the current user, regular,
 not a symlink, at most 65536 bytes, and not group- or world-writable. Any
 `GIT_*` environment variables other than author/committer identity and date,
-`GIT_TERMINAL_PROMPT`, `GIT_PAGER`, `GIT_EDITOR`, or `GIT_ASKPASS`, repositories
+`GIT_TERMINAL_PROMPT`, `GIT_PAGER`, `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR`, or `GIT_ASKPASS`, repositories
 with `.gitmodules` in the worktree, index or HEAD, and recursive submodule
 settings remain heavy, including when allowlisted. Only direct `git push` with
 positional arguments and these flags

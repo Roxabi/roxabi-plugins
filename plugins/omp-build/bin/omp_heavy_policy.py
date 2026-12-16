@@ -91,7 +91,7 @@ SAFE_PUSH_FLAGS = frozenset((
 
 SAFE_GIT_ENV = frozenset((
     'GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_AUTHOR_DATE', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL',
-    'GIT_COMMITTER_DATE', 'GIT_TERMINAL_PROMPT', 'GIT_PAGER', 'GIT_EDITOR', 'GIT_ASKPASS',
+    'GIT_COMMITTER_DATE', 'GIT_TERMINAL_PROMPT', 'GIT_PAGER', 'GIT_EDITOR', 'GIT_SEQUENCE_EDITOR', 'GIT_ASKPASS',
 ))
 
 
@@ -120,7 +120,7 @@ def light_push(git_exe, repository, tail):
             if tree.returncode != 0 or tree.stdout:
                 return False
         setting = subprocess.run([git_exe, 'config', '--get', 'push.recurseSubmodules'], capture_output=True, timeout=2)
-        if setting.returncode not in (0, 1) or setting.stdout.strip().lower() not in (b'', b'no', b'false', b'0'):
+        if setting.returncode != 1 and not (setting.returncode == 0 and setting.stdout.strip().lower() in (b'no', b'false', b'0')):
             return False
         setting = subprocess.run([git_exe, 'config', '--type=bool', '--get', 'submodule.recurse'],
                                  capture_output=True, timeout=2)
