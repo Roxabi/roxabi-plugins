@@ -34,6 +34,13 @@
       "description": "Frame a request, check a breakdown or resume an epic with design-loop. Check proposed changes against current GitHub observations without writing.",
       "source": "./plugins/omp-dev-gates",
       "category": "development"
+    },
+    {
+      "name": "omp-identity",
+      "version": "0.1.0",
+      "description": "Show repository, branch, issue/PR, and orchestrator binding in OMP statusLine and export local per-pane state for Tern.",
+      "source": "./plugins/omp-identity",
+      "category": "development"
     }
   ]
 }
