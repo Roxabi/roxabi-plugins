@@ -406,6 +406,46 @@ it.skipIf(process.platform !== 'linux')(
 )
 
 it.skipIf(process.platform !== 'linux')(
+  'withdraws priority from the same clone Git discovers for each HEAD separator',
+  async () => {
+    const f = fixture()
+    try {
+      const parent = join(f.root, 'parent')
+      const nested = join(parent, 'nested')
+      git(f.root, 'init', parent)
+      git(parent, 'init', '--bare', nested)
+      const common = (dir: string) => git(dir, 'rev-parse', '--path-format=absolute', '--git-common-dir')
+      const parentId = common(parent)
+      const nestedId = common(nested)
+      expect(nestedId).not.toBe(parentId)
+      const active = await f.holder()
+      const outer = await f.queue('outer', parent)
+      const inner = await f.queue('inner', nested)
+      for (const separator of [' ', '\t', '\r', '\n', '\v', '\f']) {
+        await f.priority('repo', parent, '60')
+        writeFileSync(join(nested, 'HEAD'), 'ref: refs/heads/main\n')
+        await f.priority('repo', nested, '60')
+        writeFileSync(join(nested, 'HEAD'), `ref:${separator}refs/heads/main\n`)
+        const target = common(nested)
+        expect([parentId, nestedId]).toContain(target)
+        await f.priority('repo', nested, 'off')
+        const [withdrawn, retained] = target === parentId ? [outer, inner] : [inner, outer]
+        await f.check([
+          [retained, 'repo'],
+          [withdrawn, 'normal'],
+        ])
+      }
+      writeFileSync(join(nested, 'HEAD'), 'ref: refs/heads/main\n')
+      await f.priority('repo', nested, 'off')
+      await f.drain(active, [outer, inner], ['outer', 'inner'])
+    } finally {
+      await settle(f.children, f.root)
+    }
+  },
+  30_000,
+)
+
+it.skipIf(process.platform !== 'linux')(
   'retains a clone grant without local config but not across a filesystem boundary',
   async () => {
     const f = fixture()

@@ -87,7 +87,8 @@ def valid_head(path):
             return False
         with path.open('rb', buffering=0) as source:
             prefix = source.read(255)
-        return re.match(rb'(?:ref:\s*refs/|[0-9a-fA-F]{40})', prefix) is not None
+        # Git's whitespace table excludes vertical tab and form feed.
+        return re.match(rb'(?:ref:[ \t\r\n]*refs/|[0-9a-fA-F]{40})', prefix) is not None
     except OSError:
         return False
 
