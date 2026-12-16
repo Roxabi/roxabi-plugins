@@ -42,6 +42,7 @@ it.skipIf(process.platform !== 'linux')(
         GIT_CONFIG_COUNT: undefined,
         GIT_CONFIG_KEY_0: undefined,
         GIT_CONFIG_VALUE_0: undefined,
+        GIT_SEQUENCE_EDITOR: undefined,
       }
       const holder = start(root, root, [process.execPath, '-e', holdSlot(0)], oneSlot)
       children.push(holder)
@@ -140,6 +141,7 @@ it.skipIf(process.platform !== 'linux')(
             GIT_CONFIG_COUNT: undefined,
             GIT_CONFIG_KEY_0: undefined,
             GIT_CONFIG_VALUE_0: undefined,
+            GIT_SEQUENCE_EDITOR: undefined,
             ...extra,
           },
         })
@@ -153,6 +155,7 @@ it.skipIf(process.platform !== 'linux')(
       await expectHeavy(['--rec'])
       await expectHeavy(['--recurs'])
       await expectHeavy([], { GIT_CONFIG: join(repo, '.git', 'config') })
+      await expectHeavy([], { GIT_GRAFT_FILE: join(root, 'grafts') })
       const fakeDir = join(root, 'bin')
       mkdirSync(fakeDir)
       const fakeGit = join(fakeDir, 'git')
@@ -161,12 +164,22 @@ it.skipIf(process.platform !== 'linux')(
       git('config', 'submodule.recurse', 'true')
       await expectHeavy([])
       git('config', '--unset', 'submodule.recurse')
-      writeFileSync(join(repo, '.gitmodules'), '')
+      const gitConfig = join(repo, '.git', 'config')
+      writeFileSync(gitConfig, `${readFileSync(gitConfig, 'utf8')}\n[submodule]\n\trecurse\n`)
       await expectHeavy([])
-      unlinkSync(join(repo, '.gitmodules'))
+      git('config', '--unset', 'submodule.recurse')
       git('config', 'push.recurseSubmodules', 'on-demand')
       await expectHeavy([])
       git('config', '--unset', 'push.recurseSubmodules')
+      writeFileSync(join(repo, '.gitmodules'), '')
+      await expectHeavy([])
+      git('add', '.gitmodules')
+      unlinkSync(join(repo, '.gitmodules'))
+      await expectHeavy([])
+      git('-c', 'user.name=Test User', '-c', 'user.email=test@example.test', 'commit', '-qm', 'modules')
+      git('rm', '--cached', '.gitmodules')
+      await expectHeavy([])
+      git('-c', 'user.name=Test User', '-c', 'user.email=test@example.test', 'commit', '-qm', 'remove modules')
       unlinkSync(allow)
       const hookList = spawnSync('git', ['hook', 'list', 'pre-push'], { cwd: repo, encoding: 'utf8' })
       if (hookList.status !== 129) {

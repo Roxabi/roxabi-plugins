@@ -198,16 +198,33 @@ def acquire(runtime, job, wait_timeout):
         remove_ticket = True
         raise
     finally:
-        note(None)
-        job['waits'] = waits
-        os.close(queue)
-        if state['name'] is not None and remove_ticket:
-            (runtime / state['name']).unlink(missing_ok=True)
-        if state['ticket'] is not None:
-            os.close(state['ticket'])
-        for fd in slots:
-            if fd != slot:
-                os.close(fd)
+        cleanup_mask = signal.pthread_sigmask(signal.SIG_BLOCK, command['CANCEL_SIGNALS'])
+        try:
+            note(None)
+            job['waits'] = waits
+            if state['name'] is not None and remove_ticket:
+                (runtime / state['name']).unlink(missing_ok=True)
+            if state['ticket'] is not None:
+                os.close(state['ticket'])
+            os.close(queue)
+            for fd in slots:
+                if fd != slot:
+                    os.close(fd)
+            if slot is not None:
+                pending = signal.sigtimedwait(command['CANCEL_SIGNALS'], 0)
+                if pending is not None:
+                    os.ftruncate(slot, 0)
+                    os.close(slot)
+                    slot = None
+                    raise command['Cancelled'](pending.si_signo, usage['sender'](pending.si_pid))
+        finally:
+            try:
+                signal.pthread_sigmask(signal.SIG_SETMASK, cleanup_mask)
+            except command['Cancelled']:
+                if slot is not None:
+                    os.ftruncate(slot, 0)
+                    os.close(slot)
+                raise
     return slot
 
 

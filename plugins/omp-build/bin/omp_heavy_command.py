@@ -177,7 +177,7 @@ def launch(args, slot, job, mask):
     # Execute in the process advertised by status. execvp preserves the caller's
     # inheritable descriptors as well as the slot passed through to Git hooks.
     try:
-        for sig in (*CANCEL_SIGNALS, signal.SIGCHLD):
+        for sig in CANCEL_SIGNALS:
             signal.signal(sig, signal.SIG_DFL)
         signal.pthread_sigmask(signal.SIG_SETMASK, mask)
         if slot is not None:
@@ -193,13 +193,10 @@ def launch(args, slot, job, mask):
 
 
 def run(args, slot, job, exec_timeout):
-    signals = (*CANCEL_SIGNALS, signal.SIGCHLD)
-    mask = signal.pthread_sigmask(signal.SIG_BLOCK, signals)
-    previous = signal.getsignal(signal.SIGCHLD)
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, CANCEL_SIGNALS)
     child = stop = None
     state = {'reaped': False}
     try:
-        signal.signal(signal.SIGCHLD, lambda signum, frame: None)
         peaks = usage['launch_reading']()
         child = os.fork()
         if child == 0:
@@ -215,9 +212,8 @@ def run(args, slot, job, exec_timeout):
                 os.wait4(child, 0)
             except (ProcessLookupError, ChildProcessError):
                 pass
-        while signal.sigtimedwait(signals, 0) is not None:
+        while signal.sigtimedwait(CANCEL_SIGNALS, 0) is not None:
             pass
-        signal.signal(signal.SIGCHLD, previous)
         signal.pthread_sigmask(signal.SIG_SETMASK, mask)
 
 

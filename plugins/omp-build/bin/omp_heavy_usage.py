@@ -162,8 +162,8 @@ def sample(child, peaks):
 
 def supervise(child, job, peaks, stop, timeout, cancel_signals, state):
     """Own all signaling and reaping, with cancellation taking priority over deadlines."""
-    signals = (*cancel_signals, signal.SIGCHLD)
-    deadline = None if timeout is None else time.monotonic() + timeout
+    started = time.monotonic()
+    deadline = None if timeout is None else started + timeout
     kill_deadline = timeout_signal = external = None
 
     def reap():
@@ -184,27 +184,17 @@ def supervise(child, job, peaks, stop, timeout, cancel_signals, state):
         result = reap()
         if result is not None:
             break
-        next_deadline = None if external is not None else (kill_deadline if timeout_signal else deadline)
-        wait = 3600 if next_deadline is None else max(0, min(3600, next_deadline - time.monotonic()))
-        try:
-            info = signal.sigtimedwait(signals, wait)
-        except InterruptedError:
-            continue
-        result = reap()
-        if result is not None:
-            break
-        if info is not None and info.si_signo in cancel_signals:
+        while True:
+            info = signal.sigtimedwait(cancel_signals, 0)
+            if info is None:
+                break
             if external is None:
                 external = info.si_signo
             send(info.si_signo)
-            continue
-        if next_deadline is not None and time.monotonic() >= next_deadline:
-            pending = signal.sigtimedwait(cancel_signals, 0)
-            if pending is not None:
-                if external is None:
-                    external = pending.si_signo
-                send(pending.si_signo)
-                continue
+        next_deadline = kill_deadline if timeout_signal == 'SIGTERM' else (
+            deadline if timeout_signal is None and external is None else None)
+        now = time.monotonic()
+        if next_deadline is not None and now >= next_deadline:
             result = reap()
             if result is not None:
                 break
@@ -216,6 +206,11 @@ def supervise(child, job, peaks, stop, timeout, cancel_signals, state):
                 if send(signal.SIGKILL):
                     timeout_signal = 'SIGKILL'
                 kill_deadline = None
+            continue
+        step = 0.01 if now - started < 0.2 else 0.05
+        if next_deadline is not None:
+            step = min(step, max(0, next_deadline - now))
+        time.sleep(step)
     status, reaped = result
     stop.set()
     # wait4 covers reaped processes only; a sampled worker that outlives the command still counts.
@@ -225,7 +220,7 @@ def supervise(child, job, peaks, stop, timeout, cancel_signals, state):
     if peaks['lowest'] is not None:
         job['min_mem_available_gib'] = round(peaks['lowest'], 1)
     code = os.waitstatus_to_exitcode(status)
-    if timeout_signal and (not os.WIFSIGNALED(status) or os.WTERMSIG(status) in (signal.SIGTERM, signal.SIGKILL)):
+    if timeout_signal and os.WIFSIGNALED(status) and os.WTERMSIG(status) in (signal.SIGTERM, signal.SIGKILL):
         job['cancel'] = dict(phase='running', signal=timeout_signal, reason='exec_timeout')
         return 124
     return code

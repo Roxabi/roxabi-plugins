@@ -63,14 +63,68 @@ it.skipIf(process.platform !== 'linux')(
           '0.5',
           process.execPath,
           '-e',
-          "process.on('SIGTERM', () => {}); console.log('ready'); setInterval(() => {}, 1000)",
+          "process.on('SIGTERM', () => console.log('term')); console.log('ready'); setInterval(() => {}, 1000)",
         ],
         oneSlot,
       )
       children.push(child)
       await child.waitFor('stdout', 'ready\n')
+      await child.waitFor('stdout', 'term\n')
+      if (child.child.pid === undefined) throw new Error('missing supervisor PID')
+      process.kill(child.child.pid, 'SIGTERM')
       expect((await child.closed).code).toBe(124)
       expect(events(root).at(-1).cancel).toEqual({ phase: 'running', signal: 'SIGKILL', reason: 'exec_timeout' })
+    } finally {
+      await settle(children, root)
+    }
+  },
+  10_000,
+)
+
+it.skipIf(process.platform !== 'linux')(
+  'preserves a normal exit after the timeout signal',
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), 'omp-heavy-exit-'))
+    const children: Running[] = []
+    try {
+      const child = start(
+        root,
+        root,
+        [
+          '--exec-timeout',
+          '0.5',
+          process.execPath,
+          '-e',
+          "process.on('SIGTERM', () => process.exit(23)); console.log('ready'); setInterval(() => {}, 1000)",
+        ],
+        oneSlot,
+      )
+      children.push(child)
+      await child.waitFor('stdout', 'ready\n')
+      expect((await child.closed).code).toBe(23)
+      expect(events(root).at(-1).cancel).toBeUndefined()
+    } finally {
+      await settle(children, root)
+    }
+  },
+  10_000,
+)
+
+it.skipIf(process.platform !== 'linux')(
+  'survives stop and continue while supervising',
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), 'omp-heavy-stop-'))
+    const children: Running[] = []
+    try {
+      const child = start(root, root, ['--exec-timeout', '5', process.execPath, '-e', holdSlot(23)], oneSlot)
+      children.push(child)
+      await child.waitFor('stdout', 'ready omp-heavy.lock\n')
+      if (child.child.pid === undefined) throw new Error('missing supervisor PID')
+      process.kill(child.child.pid, 'SIGSTOP')
+      process.kill(child.child.pid, 'SIGCONT')
+      child.child.stdin.end('release\n')
+      expect((await child.closed).code).toBe(23)
+      expect(events(root).at(-1).cancel).toBeUndefined()
     } finally {
       await settle(children, root)
     }
@@ -150,6 +204,37 @@ it.skipIf(process.platform !== 'linux')(
   },
   10_000,
 )
+
+it.skipIf(process.platform !== 'linux')('finishes ticket cleanup before logging a cancellation', () => {
+  const root = mkdtempSync(join(tmpdir(), 'omp-heavy-cleanup-'))
+  try {
+    const script = [
+      'import os, runpy, signal, sys',
+      "main = runpy.run_path(sys.argv[1])['main']",
+      "main.__globals__['resources'] = lambda: (20, 16, 0, {0}, 16)",
+      "main.__globals__['bind_cpus'] = lambda cpus: list(cpus)",
+      'original = os.close',
+      'def close(fd):',
+      '    try: name = os.readlink(f"/proc/self/fd/{fd}")',
+      '    except OSError: name = ""',
+      '    original(fd)',
+      '    if "omp-heavy.ticket." in name: os.kill(os.getpid(), signal.SIGTERM)',
+      'os.close = close',
+      "sys.argv = [sys.argv[1], sys.argv[2], '-e', \"process.stdout.write('unexpected')\"]",
+      'sys.exit(main())',
+    ].join('\n')
+    const result = spawnSync('python3', ['-I', '-c', script, wrapper, process.execPath], {
+      env: { ...process.env, XDG_RUNTIME_DIR: root },
+      encoding: 'utf8',
+    })
+    expect(result.signal).toBe('SIGTERM')
+    expect(result.stdout).toBe('')
+    expect(readdirSync(root).filter((name) => name.startsWith('omp-heavy.ticket.'))).toEqual([])
+    expect(events(root)[0].cancel).toMatchObject({ phase: 'waiting', signal: 'SIGTERM' })
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
 
 it.skipIf(process.platform !== 'linux')('cleans a ticket interrupted during registration before logging', () => {
   const root = mkdtempSync(join(tmpdir(), 'omp-heavy-registration-'))

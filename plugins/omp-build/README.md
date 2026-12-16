@@ -58,10 +58,12 @@ executable regular file. To allow a repository with an inexpensive hook to skip
 the queue, list its base repository name in
 `${XDG_CONFIG_HOME:-$HOME/.config}/omp-heavy/light-push-repos`, one per line.
 Comments start with `#`. The file must be owned by the current user, regular,
-not a symlink, at most 65536 bytes, and not group- or world-writable. Git
-repository, object or configuration environment redirects, repositories with
-`.gitmodules`, and recursive submodule settings remain heavy, including when
-allowlisted. Only direct `git push` with positional arguments and these flags
+not a symlink, at most 65536 bytes, and not group- or world-writable. Any
+`GIT_*` environment variables other than author/committer identity and date,
+`GIT_TERMINAL_PROMPT`, `GIT_PAGER`, `GIT_EDITOR`, or `GIT_ASKPASS`, repositories
+with `.gitmodules` in the worktree, index or HEAD, and recursive submodule
+settings remain heavy, including when allowlisted. Only direct `git push` with
+positional arguments and these flags
 can be light: `-u`, `--set-upstream`, `--force-with-lease[=...]`,
 `--force-if-includes`, `--no-force-if-includes`, `--tags`, `--follow-tags`,
 `--delete`, `-d`, `--dry-run`, `-n`, `--atomic`, `--no-atomic`, `--porcelain`,
