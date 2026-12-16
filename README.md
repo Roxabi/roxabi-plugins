@@ -15,6 +15,10 @@ omp plugin install issue-triage@roxabi-marketplace
 omp plugin install omp-build@roxabi-marketplace
 omp plugin install omp-review-loop@roxabi-marketplace
 omp plugin install omp-dev-gates@roxabi-marketplace
+omp plugin install omp-identity@roxabi-marketplace
+
+# Tern: optional companion plugins
+tern plugin install github.com/Roxabi/roxabi-plugins/tern-plugins/omp-identity
 ```
 
 Restart OMP after installing or upgrading a plugin; do not use `/reload-plugins`.
@@ -27,10 +31,19 @@ GitHub drafts require semantic confidentiality review; existing-tool scanning is
 |--------|------|-------------|
 | [issue-triage](plugins/issue-triage/README.md) | Claude Code, OMP | Autonomous GitHub triage CLI plus an importable complete-observation writer, guarded native close/reopen effects and κ tier calculator; labels and native relations, no Projects V2. |
 | [omp-dev-gates](plugins/omp-dev-gates/README.md) | OMP | `/skill:design-loop` drafts criteria, maps outcomes and resumes partial epics. Read-only proposals keep decision-dependent criteria out of full coverage while preserving independent checks and separating plans from reported results. |
+| [omp-identity](plugins/omp-identity/README.md) (`0.1.0`) | OMP | Displays repository, branch, issue/PR, and session role in OMP's status line and publishes private instance records for Tern. Worktree paths are never displayed. |
 | [omp-review-loop](plugins/omp-review-loop/README.md) (`0.8.0`) | OMP | Delegate technical arbitration per PR or across blocks, with one delegated technical confirmation per stream cycle before escalation to the operator. No GitHub writes. |
 | [omp-build](plugins/omp-build/README.md) | OMP | `/feature` frames leaf work, prepares its mandate and worktree, and resumes from the observed state of its bound PR. A fully specified Leaf needs no clarification; only the operator confirms framing publication. The session implements, reviews and corrects. The delivery CLI verifies the merge and closes only with proof. `/uw` manages Specs and reads historical records. Parent delivery is suspended until [#1031, slice 6](https://github.com/Roxabi/roxabi-plugins/issues/1031). [Local validation slots, light pushes, timeouts and timing logs](plugins/omp-build/README.md#local-validation-slots-linux) · [Distribution contract](plugins/omp-build/README.md#owned-distribution). |
 
-`issue-triage` is in both host catalogs. `omp-build`, `omp-dev-gates` and `omp-review-loop` appear only in the [OMP catalog](.omp-plugin/marketplace.json).
+`issue-triage` is in both host catalogs. `omp-build`, `omp-dev-gates`, `omp-identity` and `omp-review-loop` appear only in the [OMP catalog](.omp-plugin/marketplace.json).
+
+### Tern plugins
+
+Native [Tern](https://docs.stencil.so/tern/) Luau plugins live under `tern-plugins/` (separate from OMP/Claude `plugins/`):
+
+| Plugin | Description |
+|--------|-------------|
+| [omp-identity](tern-plugins/omp-identity/README.md) (`0.1.0`) | Renders repository, branch, issue/PR, and orchestrator binding in Tern tabs, footer status segments (click-to-focus parent orchestrator), and an orchestrator overview popover card. |
 
 OMP workstations can opt in to adaptive local validation slots for `/feature` pushes and manual commands. Admission depends on available memory first, then on idle CPUs. Each heavy command and its children share a CPU budget assigned at launch. Run `omp-heavy status` to see the budgets and why commands are waiting. The local timing journal records waits and resource use, rotates at 5 MB and keeps one archive.
 
