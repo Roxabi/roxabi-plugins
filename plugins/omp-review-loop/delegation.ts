@@ -103,8 +103,15 @@ function prepare(request: Request, who: Identity, owns: (item: ProposalKey, deci
       },
     }
   }
-  const { blocks, prs } = mandates(who, view)
-  if (!blocks && !prs.length) throw new Error('Aucune délégation à réactiver pour cette session.')
+  const plan = recoveryPlan(who, mandates(who, view))
+  if (!plan) throw new Error('Aucune délégation à réactiver pour cette session.')
+  return plan
+}
+
+function recoveryPlan(who: Identity, inventory: ReturnType<typeof mandates>) {
+  const { blocks } = inventory
+  const prs = inventory.recoverable()
+  if (!blocks && !prs.length) return
   const list = prs.map(({ pr, tree }) => `PR #${pr} · ${tree}`)
   if (blocks) list.unshift(scope)
   return {
@@ -112,7 +119,9 @@ function prepare(request: Request, who: Identity, owns: (item: ProposalKey, deci
     description: `Session ${who.pid} · Les anciens titulaires sont remplacés. Aucune décision ne sera prise.\n${list.join('\n')}\n${rights}`,
     apply(current: Registry) {
       const latest = mandates(who, current)
-      if (latest.blocks !== blocks || !isDeepStrictEqual(latest.prs, prs))
+      // Only a change of mandate invalidates consent for the whole group.
+      // A checkout removed while the dialog was open fails its own write below.
+      if (latest.blocks !== blocks || !isDeepStrictEqual(latest.prs, inventory.prs))
         throw new Error('Delegations changed during confirmation; check delegated')
       const failed = []
       for (const { path, tree, pr, review, delegationId } of prs) {
@@ -153,9 +162,9 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
     // Returning to this exact instance restores presence even without explicit grants:
     // it may still be responsible for a separate bounded launch.
     if (initial.offline.has(who.session)) withRegistry((_, record) => record('online', who))
-    const { activePaths, blocks, prs } = mandates(who, initial)
-    const pending = blocks || prs.length
-    if (!activePaths.size && !sameInstance(initial.blocks.get(who.owner)?.target, who)) return pending
+    const inventory = mandates(who, initial)
+    const { activePaths } = inventory
+    if (!activePaths.size && !sameInstance(initial.blocks.get(who.owner)?.target, who)) return inventory
     holder = who
     const readers = new Map<string, JournalObserver>()
     const sessionId = ctx.sessionManager.getSessionId()
@@ -199,20 +208,31 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
       stop = undefined
     }
     check()
-    return pending
+    return inventory
   }
 
   async function change(ctx: ExtensionContext, request: Request, fromCommand: boolean, signal?: AbortSignal) {
     if (!ctx.hasUI || !ctx.ui.confirm) throw new Error('Delegation requires interactive operator confirmation')
-    const sessionId = ctx.sessionManager.getSessionId()
-    const who = dispatcher(sessionId)
+    const who = dispatcher(ctx.sessionManager.getSessionId())
     const plan = prepare(request, who, (item, decision) => owns(ctx, item, decision))
+    return confirm(ctx, who, request.kind, plan, fromCommand, signal)
+  }
+
+  async function confirm(
+    ctx: ExtensionContext,
+    who: Identity,
+    kind: Request['kind'],
+    plan: ReturnType<typeof prepare>,
+    fromCommand: boolean,
+    signal?: AbortSignal,
+  ) {
+    const sessionId = ctx.sessionManager.getSessionId()
     const confirmed = await ctx.ui.confirm(plan.title, plan.description, { signal })
     if (confirmed !== true || signal?.aborted || sessionId !== ctx.sessionManager.getSessionId())
       return { state: 'cancelled' as const }
     const result = withRegistry((view, record) => {
       const applied = plan.apply(view)
-      if (request.kind === 'delegate-blocks' || request.kind === 'revoke-blocks') record(request.kind, who)
+      if (kind === 'delegate-blocks' || kind === 'revoke-blocks') record(kind, who)
       else if ('blocks' in applied && applied.blocks) record('delegate-blocks', who)
       return applied
     })
@@ -235,14 +255,17 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
   async function restore(ctx: ExtensionContext) {
     if (ctx.agent.kind !== 'main') return
     const who = dispatcher(ctx.sessionManager.getSessionId())
-    if (!watch(ctx, who, true) || !ctx.hasUI) return
+    const inventory = watch(ctx, who, true)
+    if (!ctx.hasUI) return
+    const plan = recoveryPlan(who, inventory)
+    if (!plan) return
     if (!process.env.TERN_PANE || !ctx.ui.confirm || recoveryOffers.has(who.session)) {
       ctx.ui.notify('Délégation à réactiver · /review-loop resume', 'warning')
       return
     }
     // A restart offers only the existing set, never a new blanket grant for a PR-only holder.
     recoveryOffers.add(who.session)
-    const result = await change(ctx, { kind: 'resume-delegations' }, true)
+    const result = await confirm(ctx, who, 'resume-delegations', plan, true)
     if (result.state === 'resumed') ctx.ui.notify('Délégations réactivées', 'info')
     else if (result.state === 'incomplete') {
       const missing = result.failed.map((item) => `${item.tree} #${item.pr}`).join(' · ')

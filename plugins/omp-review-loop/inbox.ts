@@ -49,13 +49,13 @@ export function* targets(view: Registry, delegatedOwner?: string) {
 
 export function mandates(who: Required<Dispatcher>, view: Registry) {
   const blocks = view.blocks.get(who.owner)
-  const prs = []
+  const prs: { path: string; tree: string; pr: number; review: number; delegationId?: number }[] = []
   const activePaths = new Set<string>()
   // Per-PR grants commit to the clone journal, independently of the block registry.
   for (const item of targets(view, who.owner)) {
     if (item.delegationScope !== 'pr' || item.delegateOwner !== who.owner) continue
     if (item.delegateSession === who.session && item.delegate === who.pid) activePaths.add(item.path)
-    else if (reviewedRepo(item.tree, item.path))
+    else
       prs.push({
         path: item.path,
         tree: item.tree,
@@ -64,7 +64,12 @@ export function mandates(who: Required<Dispatcher>, view: Registry) {
         delegationId: item.delegationId,
       })
   }
-  return { blocks: blocks?.target && !sameInstance(blocks.target, who) ? blocks.id : undefined, prs, activePaths }
+  return {
+    blocks: blocks?.target && !sameInstance(blocks.target, who) ? blocks.id : undefined,
+    prs,
+    activePaths,
+    recoverable: () => prs.filter(({ tree, path }) => typeof reviewedRepo(tree, path) === 'string'),
+  }
 }
 
 // Observing a held proposal, including one in a different clone, never grants a right to answer it.
@@ -87,7 +92,8 @@ export function delegated(sessionId: string, owns?: (proposal: PendingReview) =>
       actionable.push(item)
     }
   }
-  const { blocks, prs } = mandates(who, view)
+  const { blocks, recoverable } = mandates(who, view)
+  const prs = recoverable()
   return {
     delegated: actionable,
     arbitrationAlerts,

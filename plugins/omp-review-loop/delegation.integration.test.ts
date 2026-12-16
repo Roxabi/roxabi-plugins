@@ -62,6 +62,10 @@ if (process.env.TEST_ROLE === 'instance') {
       const req=JSON.parse(line)
       let value
       if(req.op==='call') value=(await hooks.review_loop.execute('test',{action:req.action},undefined,undefined,ctx)).details
+      else if(req.op==='removeAtConfirmation') ctx.ui.confirm=async()=>{
+        renameSync(req.tree,req.tree+'-away')
+        return true
+      }
       else if(req.op==='command') value=await hooks['review-loop'].handler(req.args,ctx)
       else if(req.op==='ui') {ui=req.enabled;ctx.hasUI=ui;confirmation=req.confirm;value=confirmations}
       else if(req.op==='tick') {for(const fn of [...timers])fn();value=wakes}
@@ -181,6 +185,13 @@ if (process.env.TEST_ROLE === 'instance') {
   assert.equal(await missing.ui(true,true),0)
   assert.deepEqual((await missing.call({kind:'delegated'})).reactivation.prs,[])
   await missing.close()
+  // An existing directory need not be a checkout. Git cannot resolve a tree in a bare repo.
+  assert.equal(Bun.spawnSync(['git','init','--bare','-q',removed]).exitCode,0)
+  const bare=await instance(repos[0],'unindexed',undefined,undefined,true)
+  assert.equal(await bare.ui(true,true),0)
+  assert.deepEqual((await bare.call({kind:'delegated'})).reactivation.prs,[])
+  await bare.close()
+  renameSync(removed,removed+'-bare')
   renameSync(removed+'-away',removed)
   assert.equal((await coord.ui(true,false)),0)
   assert.equal((await coord.call({kind:'delegate-blocks'})).state,'cancelled')
@@ -373,7 +384,23 @@ if (process.env.TEST_ROLE === 'instance') {
   await commandResume.ui(true,true)
   await commandResume.command('resume')
   assert.ok((await commandResume.call({kind:'delegated'})).delegated.some(x=>x.pr===82))
-  for(const p of [old,future,outsider,stranger,other,afterRevoke,commandResume]) await p.close()
+  await commandResume.call({kind:'delegate',pr:82,tree:repos[1].cwd})
+  await commandResume.close()
+  // One checkout disappears while the grouped prompt is open. The other PR
+  // remains actionable, while the missing grant must still require consent.
+  const interrupted=await instance(repos[0],'orchestrator')
+  await interrupted.request({op:'removeAtConfirmation',tree:removed})
+  const result=await interrupted.call({kind:'resume-delegations'})
+  assert.equal(result.state,'incomplete')
+  assert.equal(result.prs,1)
+  assert.deepEqual(result.failed.map(x=>x.pr),[81])
+  const available=await interrupted.call({kind:'delegated'})
+  assert.ok(available.delegated.some(x=>x.pr===82 && x.delegationScope==='pr'))
+  assert.deepEqual(available.reactivation.prs,[])
+  renameSync(removed+'-away',removed)
+  const back=await interrupted.call({kind:'delegated'})
+  assert.deepEqual(back.reactivation.prs,[{tree:removed,pr:81}])
+  for(const p of [old,future,outsider,stranger,other,afterRevoke,interrupted]) await p.close()
 }
 `,
     )
