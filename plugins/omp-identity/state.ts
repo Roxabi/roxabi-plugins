@@ -2,7 +2,6 @@ import { Database } from 'bun:sqlite'
 import { execFileSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import {
-  chmodSync,
   closeSync,
   constants,
   existsSync,
@@ -17,7 +16,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, parse, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 
 export type Claim = {
@@ -48,6 +47,8 @@ export type PaneState = {
   role: 'orchestrator' | 'bound' | 'solo'
   orchestratorPid?: number
   orchestratorPane?: string
+  orchestratorProcStart?: string
+  orchestratorSessionId?: string
   orchestratorAlive?: boolean
   budget?: 'strict' | 'bounded'
   subject?: string
@@ -57,44 +58,29 @@ export type PaneState = {
 }
 
 type Env = NodeJS.ProcessEnv
-type LockMeta = { pid?: number; procStart?: string; token?: string; at?: number }
-
-const LOCK_WAIT_STEP_MS = 5
-const LOCK_MAX_ATTEMPTS = 40
-const LOCK_STALE_AGE_MS = 10_000
-const SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4))
-
-function sleepMs(ms: number) {
-  Atomics.wait(SLEEP_BUFFER, 0, 0, ms)
-}
-
 const positive = (value: unknown): number | undefined => {
   const n = typeof value === 'string' && !/^[1-9]\d*$/.test(value) ? NaN : Number(value)
   return Number.isSafeInteger(n) && n > 0 ? n : undefined
 }
 
-function userFallbackToken(env: Env): string {
-  const raw = env.USER || env.LOGNAME
-  if (raw && /^[A-Za-z0-9._-]+$/.test(raw)) return raw
-  if (typeof process.getuid === 'function') return String(process.getuid())
-  return 'user'
-}
-
-export function paneDirectory(env: Env = process.env) {
+export function paneDirectory(env: Env = process.env): string | undefined {
   if (env.OMP_IDENTITY_DIR) return env.OMP_IDENTITY_DIR
   if (env.XDG_RUNTIME_DIR) return join(env.XDG_RUNTIME_DIR, 'omp-panes')
-  return join(env.TMPDIR || '/tmp', `omp-panes-${userFallbackToken(env)}`)
+  if (env.XDG_STATE_HOME) return join(env.XDG_STATE_HOME, 'omp-identity', 'panes')
+  if (env.HOME) return join(env.HOME, '.local', 'state', 'omp-identity', 'panes')
+  return undefined
 }
 
 export function registryPath(env: Env = process.env) {
-  return env.OMP_ORCHESTRATORS_REGISTRY || join(env.XDG_RUNTIME_DIR || env.TMPDIR || '/tmp', 'omp-orchestrators.json')
+  return env.OMP_ORCHESTRATORS_REGISTRY || join(env.XDG_RUNTIME_DIR || '/tmp', 'omp-orchestrators.json')
 }
 
 export function processStart(pid: number): string | undefined {
   if (process.platform !== 'linux') return undefined
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
-    return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19] || undefined
+    const start = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]
+    return start && /^\d+$/.test(start) ? start : undefined
   } catch {
     return undefined
   }
@@ -108,7 +94,7 @@ export function processAlive(pid: number, start?: string): boolean {
     if ((error as NodeJS.ErrnoException).code !== 'EPERM') return false
   }
   const actual = processStart(pid)
-  return !start || !actual || actual === String(start)
+  return !start || (actual !== undefined && actual === String(start))
 }
 
 export function repoNameFromCommonDir(commonDir: string): string {
@@ -135,12 +121,12 @@ export function readOrchestratorRegistry(path: string): Claim[] {
   }
 }
 
-export function countActiveWip(runDir: string): number | null {
+export function countActiveWip(runDir: string, repoKey: string): number | null {
   try {
     const lines = readFileSync(join(runDir, 'blocks.tsv'), 'utf8').split(/\r?\n/)
     let count = 0
     for (const line of lines) {
-      const name = line.split('\t')[0]
+      const [name, , pid, cwd] = line.split('\t')
       if (
         !name ||
         name === 'NAME' ||
@@ -150,11 +136,12 @@ export function countActiveWip(runDir: string): number | null {
         name === '..'
       )
         continue
+      if (!cwd || !positive(pid) || !processAlive(Number(pid))) continue
+      if (detectGitIdentity(cwd)?.repoKey !== repoKey) continue
       try {
-        if (readFileSync(join(runDir, 'state', name), 'utf8').split(/\s/)[0] !== 'done') count++
-      } catch {
-        count++
-      }
+        if (readFileSync(join(runDir, 'state', name), 'utf8').split(/\s/)[0] === 'done') continue
+      } catch {}
+      count++
     }
     return count
   } catch {
@@ -235,18 +222,19 @@ export function resolveRole(
       role: 'orchestrator' as const,
       claimedRepo: fallbackRepo,
       claimedRepoKey: primaryClaim.repo,
-      wipActive: primaryClaim.run_dir ? countActiveWip(primaryClaim.run_dir) : null,
+      orchestratorPane: positive(primaryClaim.tern_pane) ? String(primaryClaim.tern_pane) : undefined,
+      wipActive:
+        primaryClaim.run_dir && primaryClaim.repo ? countActiveWip(primaryClaim.run_dir, primaryClaim.repo) : null,
       wipLimit: positive(primaryClaim.wip_limit) ?? null,
     }
   }
 
   const coordinator = positive(env.OMP_REVIEW_COORDINATOR)
   if (!coordinator || coordinator === pid) return { role: 'solo' as const }
-  const parent = claims.find(
-    (claim) =>
-      positive(claim.pid) === coordinator ||
-      (!!env.OMP_REVIEW_COORDINATOR_SESSION && claim.session_id === env.OMP_REVIEW_COORDINATOR_SESSION),
-  )
+  const parent =
+    (env.OMP_REVIEW_COORDINATOR_SESSION
+      ? claims.find((claim) => claim.session_id === env.OMP_REVIEW_COORDINATOR_SESSION)
+      : undefined) ?? claims.find((claim) => positive(claim.pid) === coordinator)
   const parentPane = positive(env.OMP_DISPATCH_ORCH_PANE) ?? positive(parent?.tern_pane)
   const budget: 'strict' | 'bounded' | undefined =
     env.OMP_REVIEW_BUDGET === 'strict' || env.OMP_REVIEW_BUDGET === 'bounded' ? env.OMP_REVIEW_BUDGET : undefined
@@ -254,20 +242,20 @@ export function resolveRole(
     role: 'bound' as const,
     orchestratorPid: coordinator,
     orchestratorPane: parentPane ? String(parentPane) : undefined,
-    orchestratorAlive: processAlive(
-      coordinator,
-      positive(parent?.pid) === coordinator ? parent?.proc_start : undefined,
-    ),
+    orchestratorProcStart: positive(parent?.pid) === coordinator ? parent?.proc_start : undefined,
+    orchestratorSessionId: env.OMP_REVIEW_COORDINATOR_SESSION || parent?.session_id,
+    orchestratorAlive:
+      parent && positive(parent.pid) !== coordinator ? false : processAlive(coordinator, parent?.proc_start),
     budget,
     subject: env.OMP_DISPATCH_SUBJECT || undefined,
   }
 }
 
-export function formatOmpStatus(record: PaneState): string | undefined {
+export function formatOmpStatus(record: Omit<PaneState, 'updatedAt'>): string | undefined {
   const base = [record.repo, record.branch].filter(Boolean).join(' · ')
   if (record.role === 'orchestrator')
     return [
-      '★ ORCH',
+      `★ ORCH${record.orchestratorPane ? ` #${record.orchestratorPane}` : ''}`,
       base,
       record.wipActive != null && record.wipLimit != null ? `${record.wipActive}/${record.wipLimit} WIP` : undefined,
     ]
@@ -335,162 +323,106 @@ function regular(path: string): boolean {
 }
 
 function assertPrivateDir(dir: string) {
-  const stat = lstatSync(dir)
+  const absolute = resolve(dir)
+  let current = parse(absolute).root
+  for (const component of absolute.slice(current.length).split('/').filter(Boolean)) {
+    current = join(current, component)
+    if (lstatSync(current).isSymbolicLink()) throw new Error('Pane directory contains a symlink')
+  }
+  const stat = lstatSync(absolute)
   if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error('Pane directory is not a regular directory')
   if (typeof process.getuid === 'function') {
     if (stat.uid !== process.getuid()) throw new Error('Pane directory is not owned by the current user')
-    if ((stat.mode & 0o077) !== 0) throw new Error('Pane directory permissions are too permissive')
+    if ((stat.mode & 0o7777) !== 0o700) throw new Error('Pane directory permissions must be 0700')
   }
 }
 
 export function safeDirectory(dir: string) {
+  const absolute = resolve(dir)
+  let current = parse(absolute).root
+  for (const component of absolute.slice(current.length).split('/').filter(Boolean)) {
+    current = join(current, component)
+    try {
+      const stat = lstatSync(current)
+      if (stat.isSymbolicLink() || !stat.isDirectory())
+        throw new Error('Pane directory contains a symlink or non-directory')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      try {
+        mkdirSync(current, { mode: 0o700 })
+      } catch (mkdirError) {
+        if ((mkdirError as NodeJS.ErrnoException).code !== 'EEXIST') throw mkdirError
+      }
+      const stat = lstatSync(current)
+      if (stat.isSymbolicLink() || !stat.isDirectory())
+        throw new Error('Pane directory contains a symlink or non-directory')
+    }
+  }
+  assertPrivateDir(absolute)
+}
+
+function ownerFilename(owner: Pick<PaneState, 'pane' | 'pid' | 'procStart'>): string | undefined {
+  if (!validPane(owner.pane) || !positive(owner.pid) || !owner.procStart || !/^\d+$/.test(owner.procStart))
+    return undefined
+  return `${owner.pane}-${owner.pid}-${owner.procStart}.json`
+}
+
+export function writePaneState(dir: string, record: PaneState): void {
+  const name = ownerFilename(record)
+  if (!name) throw new Error('Invalid pane owner')
+  safeDirectory(dir)
+  const path = join(dir, name)
   try {
-    assertPrivateDir(dir)
-    return
+    if (!lstatSync(path).isFile()) throw new Error('Pane state is not a regular file')
+    try {
+      const previous = JSON.parse(readFileSync(path, 'utf8'))
+      const { updatedAt: _old, ...before } = previous as Record<string, unknown>
+      const { updatedAt: _new, ...after } = record
+      if (isDeepStrictEqual(before, JSON.parse(JSON.stringify(after)))) return
+    } catch {
+      // Replace malformed records atomically.
+    }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
   }
-  mkdirSync(dir, { recursive: true, mode: 0o700 })
-  chmodSync(dir, 0o700)
-  assertPrivateDir(dir)
-}
-
-function staleLockToken(lockPath: string): string | null | undefined {
+  const tmp = join(dir, `.${name}.${randomBytes(12).toString('hex')}.tmp`)
+  let fd: number | undefined
   try {
-    const stat = lstatSync(lockPath)
-    if (!stat.isFile()) return undefined
-    const raw = readFileSync(lockPath, 'utf8')
-    const meta = JSON.parse(raw) as LockMeta
-    if (meta && typeof meta === 'object' && positive(meta.pid)) {
-      if (processAlive(meta.pid as number, typeof meta.procStart === 'string' ? meta.procStart : undefined))
-        return undefined
-      return typeof meta.token === 'string' ? meta.token : null
-    }
-    return Date.now() - stat.mtimeMs < LOCK_STALE_AGE_MS ? undefined : null
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
-    try {
-      const stat = lstatSync(lockPath)
-      return Date.now() - stat.mtimeMs < LOCK_STALE_AGE_MS ? undefined : null
-    } catch {
-      return null
-    }
-  }
-}
-
-function withPaneLock<T>(dir: string, fn: () => T): T {
-  safeDirectory(dir)
-  const lockPath = join(dir, '.lock')
-  const token = randomBytes(12).toString('hex')
-  const meta: LockMeta = { pid: process.pid, procStart: processStart(process.pid), token, at: Date.now() }
-  let acquired = false
-
-  for (let attempt = 0; attempt < LOCK_MAX_ATTEMPTS; attempt++) {
-    let fd: number | undefined
-    try {
-      fd = openSync(lockPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600)
-      writeFileSync(fd, JSON.stringify(meta))
-      closeSync(fd)
-      fd = undefined
-      acquired = true
-      break
-    } catch (error) {
-      if (fd !== undefined) closeSync(fd)
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-      const deadToken = staleLockToken(lockPath)
-      if (deadToken !== undefined) {
-        try {
-          if (regular(lockPath)) {
-            if (deadToken === null) {
-              unlinkSync(lockPath)
-            } else {
-              const current = JSON.parse(readFileSync(lockPath, 'utf8')) as LockMeta
-              if (current.token === deadToken) unlinkSync(lockPath)
-            }
-          }
-        } catch {}
-        continue
-      }
-      sleepMs(LOCK_WAIT_STEP_MS)
-    }
-  }
-
-  if (!acquired) throw new Error('Pane cache lock is held by another live process')
-  try {
-    return fn()
+    fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600)
+    writeFileSync(fd, JSON.stringify(record))
+    closeSync(fd)
+    fd = undefined
+    renameSync(tmp, path)
   } finally {
+    if (fd !== undefined) closeSync(fd)
     try {
-      if (regular(lockPath)) {
-        const current = JSON.parse(readFileSync(lockPath, 'utf8')) as LockMeta
-        if (current.token === token) unlinkSync(lockPath)
-      }
+      unlinkSync(tmp)
     } catch {}
   }
 }
 
-export function writePaneState(dir: string, record: PaneState): void {
-  if (!validPane(record.pane)) throw new Error('Invalid pane ID')
-  withPaneLock(dir, () => {
-    const path = join(dir, `${record.pane}.json`)
-    try {
-      const stat = lstatSync(path)
-      if (!stat.isFile()) throw new Error('Pane state is not a regular file')
-      try {
-        const previous = JSON.parse(readFileSync(path, 'utf8'))
-        if (previous && typeof previous === 'object') {
-          const { updatedAt: _old, ...before } = previous as Record<string, unknown>
-          const { updatedAt: _new, ...after } = record
-          if (isDeepStrictEqual(before, JSON.parse(JSON.stringify(after)))) return
-        }
-      } catch {
-        /* Heal malformed JSON by overwriting atomically below. */
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-    }
-    const tmp = join(dir, `.${record.pane}.${randomBytes(12).toString('hex')}.tmp`)
-    let fd: number | undefined
-    try {
-      fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600)
-      writeFileSync(fd, JSON.stringify(record))
-      closeSync(fd)
-      fd = undefined
-      renameSync(tmp, path)
-    } finally {
-      if (fd !== undefined) closeSync(fd)
-      try {
-        unlinkSync(tmp)
-      } catch {}
-    }
-  })
-}
-
-export function removePaneState(dir: string, pane: string, pid = process.pid, start = processStart(pid)): void {
-  if (!validPane(pane)) return
+export function removePaneState(dir: string, owner: Pick<PaneState, 'pane' | 'pid' | 'procStart'>): void {
+  const name = ownerFilename(owner)
+  if (!name) return
   try {
-    withPaneLock(dir, () => {
-      const path = join(dir, `${pane}.json`)
-      if (!regular(path)) return
-      const data = JSON.parse(readFileSync(path, 'utf8')) as Partial<PaneState>
-      if (data.pid !== pid) return
-      if (data.procStart && start && data.procStart !== start) return
-      unlinkSync(path)
-    })
+    safeDirectory(dir)
+    const path = join(dir, name)
+    if (regular(path)) unlinkSync(path)
   } catch {}
 }
 
 export function pruneStalePaneStates(dir: string): void {
   try {
-    withPaneLock(dir, () => {
-      for (const name of readdirSync(dir)) {
-        if (!/^[1-9][0-9]*\.json$/.test(name)) continue
-        const path = join(dir, name)
-        if (!regular(path)) continue
+    safeDirectory(dir)
+    for (const name of readdirSync(dir)) {
+      const match = /^([1-9]\d*)-([1-9]\d*)-(\d+)\.json$/.exec(name)
+      if (!match || !positive(match[2]) || processAlive(Number(match[2]), match[3])) continue
+      const path = join(dir, name)
+      if (regular(path)) {
         try {
-          const data = JSON.parse(readFileSync(path, 'utf8')) as Partial<PaneState>
-          if (!positive(data.pid) || !processAlive(data.pid as number, data.procStart)) unlinkSync(path)
+          unlinkSync(path)
         } catch {}
       }
-    })
+    }
   } catch {}
 }

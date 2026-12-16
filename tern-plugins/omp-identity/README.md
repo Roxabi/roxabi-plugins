@@ -34,7 +34,13 @@ Status segments appear automatically when `{ "id": "status" }` is in Tern's `set
 
 ## Local state contract
 
-Reads read-only JSON files (capped at 16 KiB per file, symlinks rejected by `tern.fs.read` bounds) from:
+The OMP extension writes pane records to the first configured location:
 
-- `${OMP_IDENTITY_DIR}`, else `${XDG_RUNTIME_DIR}/omp-panes/<paneId>.json`, else per-user `${TMPDIR:-/tmp}/omp-panes-<user>/<paneId>.json`
-- `${OMP_ORCHESTRATORS_REGISTRY}` or `${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/omp-orchestrators.json` (JSON array with `tern_pane`/`slug`/`repo`/`pid`/`wip_limit`, optional fallback for live orchestrators)
+1. `OMP_IDENTITY_DIR`
+2. `$XDG_RUNTIME_DIR/omp-panes`
+3. `$XDG_STATE_HOME/omp-identity/panes`
+4. `$HOME/.local/state/omp-identity/panes`
+
+If none is configured, pane caching is disabled. The directory must be owned by the current user, private (mode `0700`), and not a symlink. The reader validates it in an asynchronous subprocess and reads relative to that validated directory. Each bounded record is named `<pane>-<pid>-<procStart>.json`; its pane, PID and Linux process-start time must match the filename and the running process. Records also carry `sessionId`, `role` and `updatedAt`; bound records include their orchestrator's PID, pane, process-start time, session ID and liveness. Focus on the parent requires an exact live identity match. Linux `/proc`, `sh`, `stat`, `id`, `head` and `tr` are required for these checks; failure disables the affected display rather than trusting stale state.
+
+The optional registry is `OMP_ORCHESTRATORS_REGISTRY`, otherwise `${XDG_RUNTIME_DIR:-/tmp}/omp-orchestrators.json`. It is a JSON array with `tern_pane`, `slug` or `repo`, `pid`, and optionally `proc_start` and `wip_limit`. Registry-only rows require a currently running process and a live Tern agent; paths are not displayed. The registry cannot establish a parent session identity, so it alone does not enable parent Focus.

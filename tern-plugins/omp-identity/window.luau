@@ -3,7 +3,6 @@
 -- and optionally merges live entries from omp-orchestrators.json.
 -- Displays only repository, branch, issue/PR, and orchestrator binding (never worktree paths).
 
-local MAX_STATE_BYTES = 16384
 local MAX_REGISTRY_BYTES = 65536
 local MAX_CARD_ROWS = 32
 local POLL_INTERVAL_MS = 2500
@@ -11,6 +10,9 @@ local POLL_INTERVAL_MS = 2500
 type PaneRecord = {
 	pane: string,
 	pid: number?,
+	procStart: string?,
+	sessionId: string?,
+	updatedAt: number?,
 	repo: string?,
 	branch: string?,
 	issue: number?,
@@ -18,6 +20,8 @@ type PaneRecord = {
 	role: string, -- "orchestrator" | "bound" | "solo"
 	orchestratorPid: number?,
 	orchestratorPane: string?,
+	orchestratorProcStart: string?,
+	orchestratorSessionId: string?,
 	orchestratorAlive: boolean?,
 	budget: string?,
 	subject: string?,
@@ -29,6 +33,7 @@ type PaneRecord = {
 local stateByPane: { [string]: PaneRecord } = {}
 local livePaneHandles: { [string]: number } = {}
 local agentStateByPane: { [string]: string } = {}
+local retiredIdentities: { [string]: boolean } = {}
 local hasLivePaneSnapshot = false
 local hasAgentSnapshot = false
 local tabToPane: { [string]: string } = {}
@@ -84,15 +89,7 @@ local function clampText(text: string, limit: number): string
 	return string.sub(text, 1, limit - 1) .. "…"
 end
 
-local function userFallbackToken(): string
-	local raw = trimStr(tern.getenv("USER")) or trimStr(tern.getenv("LOGNAME"))
-	if raw and string.match(raw, "^[A-Za-z0-9._-]+$") then
-		return raw
-	end
-	return "user"
-end
-
-local function panesDirectory(): string
+local function panesDirectory(): string?
 	local explicit = trimStr(tern.getenv("OMP_IDENTITY_DIR"))
 	if explicit then
 		return explicit
@@ -101,8 +98,12 @@ local function panesDirectory(): string
 	if xdg then
 		return xdg .. "/omp-panes"
 	end
-	local tmp = trimStr(tern.getenv("TMPDIR")) or "/tmp"
-	return tmp .. "/omp-panes-" .. userFallbackToken()
+	local state = trimStr(tern.getenv("XDG_STATE_HOME"))
+	if state then
+		return state .. "/omp-identity/panes"
+	end
+	local home = trimStr(tern.getenv("HOME"))
+	return if home then home .. "/.local/state/omp-identity/panes" else nil
 end
 
 local function registryFilePath(): string
@@ -110,7 +111,7 @@ local function registryFilePath(): string
 	if explicit then
 		return explicit
 	end
-	local base = trimStr(tern.getenv("XDG_RUNTIME_DIR")) or trimStr(tern.getenv("TMPDIR")) or "/tmp"
+	local base = trimStr(tern.getenv("XDG_RUNTIME_DIR")) or "/tmp"
 	return base .. "/omp-orchestrators.json"
 end
 
@@ -155,7 +156,7 @@ local function parsePaneRecord(raw: any, expectedKey: string): PaneRecord?
 	if raw.schema ~= 1 then
 		return nil
 	end
-	local pKey = paneKey(raw.pane) or expectedKey
+	local pKey = paneKey(raw.pane)
 	if pKey ~= expectedKey then
 		return nil
 	end
@@ -174,13 +175,18 @@ local function parsePaneRecord(raw: any, expectedKey: string): PaneRecord?
 	return {
 		pane = pKey,
 		pid = positiveInt(raw.pid),
-		repo = trimStr(raw.repo),
+		procStart = trimStr(raw.procStart),
+		sessionId = trimStr(raw.sessionId),
+		updatedAt = if type(raw.updatedAt) == "number" then raw.updatedAt else nil,
+		repo = repoNameFromKey(trimStr(raw.repo)),
 		branch = trimStr(raw.branch),
 		issue = positiveInt(raw.issue),
 		pr = positiveInt(raw.pr),
 		role = role,
 		orchestratorPid = positiveInt(raw.orchestratorPid),
 		orchestratorPane = paneKey(raw.orchestratorPane),
+		orchestratorProcStart = trimStr(raw.orchestratorProcStart),
+		orchestratorSessionId = trimStr(raw.orchestratorSessionId),
 		orchestratorAlive = if type(raw.orchestratorAlive) == "boolean" then raw.orchestratorAlive else nil,
 		budget = budget,
 		subject = trimStr(raw.subject),
@@ -259,10 +265,7 @@ local function isAgentAlive(key: string?): boolean
 		local st = agentStateByPane[key]
 		return st ~= nil and st ~= "exited"
 	end
-	if hasLivePaneSnapshot then
-		return livePaneHandles[key] ~= nil
-	end
-	return true
+	return false
 end
 
 local function isOmpPaneAlive(key: string?): boolean
@@ -290,15 +293,13 @@ local function wipSuffix(rec: PaneRecord): string
 end
 
 local function isOrchestratorReachable(rec: PaneRecord): boolean
-	if rec.orchestratorAlive == false then
-		return false
-	end
-	if rec.orchestratorPane then
-		if not isAgentAlive(rec.orchestratorPane) then
-			return false
-		end
-	end
-	return true
+	local parent = if rec.orchestratorPane then stateByPane[rec.orchestratorPane] else nil
+	return rec.orchestratorAlive == true and parent ~= nil
+		and parent.role == "orchestrator"
+		and parent.pid ~= nil and parent.pid == rec.orchestratorPid
+		and parent.procStart ~= nil and parent.procStart == rec.orchestratorProcStart
+		and parent.sessionId ~= nil and parent.sessionId == rec.orchestratorSessionId
+		and isOmpPaneAlive(parent.pane)
 end
 
 local function computeSignature(records: { [string]: PaneRecord }): string
@@ -315,12 +316,17 @@ local function computeSignature(records: { [string]: PaneRecord }): string
 			table.concat({
 				k,
 				r.role,
+				tostring(r.pid or ""),
+				r.procStart or "",
+				r.sessionId or "",
 				r.repo or "",
 				r.branch or "",
 				tostring(r.issue or ""),
 				tostring(r.pr or ""),
 				tostring(r.orchestratorPid or ""),
 				r.orchestratorPane or "",
+				r.orchestratorProcStart or "",
+				r.orchestratorSessionId or "",
 				tostring(r.orchestratorAlive),
 				r.budget or "",
 				r.subject or "",
@@ -333,77 +339,80 @@ local function computeSignature(records: { [string]: PaneRecord }): string
 	return table.concat(parts, "\n") .. "\n@" .. (focusedPaneKey or "")
 end
 
-local function loadRecords(): { [string]: PaneRecord }
-	local records: { [string]: PaneRecord } = {}
-	local dir = panesDirectory()
-	if tern.fs.exists(dir) then
-		local okList, entries = pcall(tern.fs.list, dir)
-		if okList and type(entries) == "table" then
-			for _, name in ipairs(entries) do
-				local key = string.match(name, "^([1-9]%d*)%.json$")
-				if key and isOmpPaneAlive(key) then
-					local raw = readJsonFile(dir .. "/" .. name, MAX_STATE_BYTES)
-					local rec = parsePaneRecord(raw, key)
-					if rec then
-						records[key] = rec
-					end
-				end
-			end
-		end
-	end
+-- The helper validates and reads from a held physical cwd; the path is argv[1].
 
-	-- Fallback: surface live orchestrators from omp-orchestrators.json (JSON array written by
-	-- tern-dispatch.sh with tern_pane, slug, repo, pid, wip_limit) even before an existing
-	-- OMP session loads omp-identity.
-	local registry = readJsonFile(registryFilePath(), MAX_REGISTRY_BYTES)
-	if type(registry) == "table" then
-		for _, entry in ipairs(registry) do
-			if type(entry) == "table" then
-				local pKey = paneKey(entry.tern_pane)
-				if pKey and isOmpPaneAlive(pKey) then
-					local existing = records[pKey]
-					local repo = trimStr(entry.slug) or repoNameFromKey(trimStr(entry.repo))
-					local limit = positiveInt(entry.wip_limit)
-					if existing == nil then
-						records[pKey] = {
-							pane = pKey,
-							pid = positiveInt(entry.pid),
-							repo = repo,
-							branch = nil,
-							issue = nil,
-							pr = nil,
-							role = "orchestrator",
-							wipLimit = limit,
-							synthetic = true,
-						}
-					elseif existing.role == "solo" then
-						existing.role = "orchestrator"
-						existing.wipLimit = existing.wipLimit or limit
-						existing.repo = existing.repo or repo
-					end
-				end
-			end
-		end
-	end
-
-	return records
-end
+local pollGeneration = 0
 
 local function syncState(cx: any)
-	if unloaded then
-		return
+	if unloaded then return end
+	if cx ~= nil then captureWindowState(cx) end
+	pollGeneration += 1
+	local generation = pollGeneration
+	local registry = readJsonFile(registryFilePath(), MAX_REGISTRY_BYTES)
+	local argv = { "sh", tern.plugin.dir .. "/reader.sh", panesDirectory() or "" }
+	if type(registry) == "table" then
+		for _, entry in ipairs(registry) do
+			local pid = if type(entry) == "table" then positiveInt(entry.pid) else nil
+			if pid then table.insert(argv, tostring(pid)) end
+		end
 	end
-	if cx ~= nil then
-		captureWindowState(cx)
-	end
-	local records = loadRecords()
-	local sig = computeSignature(records)
-	if sig ~= lastSignature then
-		stateByPane = records
-		lastSignature = sig
+	local ok = pcall(function()
+		tern.process.run(argv, { timeout_ms = 2000 }, function(result, freshCx)
+			if unloaded or generation ~= pollGeneration then return end
+			if freshCx ~= nil then captureWindowState(freshCx) end
+			local records: { [string]: PaneRecord } = {}
+			local processes: { [string]: string } = {}
+			if result.status == 0 and not result.timed_out then
+				for line in string.gmatch(result.stdout, "[^\n]+") do
+					local pid, start = string.match(line, "^P (%d+) (%d+)$")
+					if pid and start then processes[pid] = start end
+					local name, json = string.match(line, "^R ([^ ]+) (.*)$")
+					if name and json then
+						local key, filePid, fileStart = string.match(name, "^([1-9]%d*)%-([1-9]%d*)%-(%d+)%.json$")
+						if key and filePid and fileStart and isOmpPaneAlive(key) then
+							local decoded, raw = pcall(tern.json.decode, json)
+							local rec = if decoded then parsePaneRecord(raw, key) else nil
+							if rec and tostring(rec.pid) == filePid and rec.procStart == fileStart
+								and rec.sessionId and rec.updatedAt and not retiredIdentities[key .. ":" .. filePid .. ":" .. fileStart] then
+								local previous = records[key]
+								if not previous or (rec.updatedAt :: number) > (previous.updatedAt or 0) then
+									records[key] = rec
+								end
+							end
+						end
+					end
+				end
+				if type(registry) == "table" then
+					for _, entry in ipairs(registry) do
+						if type(entry) == "table" then
+							local key = paneKey(entry.tern_pane)
+							local pid = positiveInt(entry.pid)
+							local start = if pid then processes[tostring(pid)] else nil
+							if key and pid and start and isOmpPaneAlive(key) and records[key] == nil
+								and not retiredIdentities[key .. ":" .. tostring(pid) .. ":" .. start]
+								and (entry.proc_start == nil or entry.proc_start == start) then
+								records[key] = {
+									pane = key, pid = pid, procStart = start,
+									repo = repoNameFromKey(trimStr(entry.slug) or trimStr(entry.repo)),
+									role = "orchestrator", wipLimit = positiveInt(entry.wip_limit), synthetic = true,
+								}
+							end
+						end
+					end
+				end
+			end
+			stateByPane = records
+			local sig = computeSignature(records)
+			if sig ~= lastSignature then
+				lastSignature = sig
+				pcall(tern.chrome.refresh)
+			end
+		end)
+	end)
+	if not ok then
+		stateByPane = {}
+		lastSignature = ""
 		pcall(tern.chrome.refresh)
-	else
-		stateByPane = records
 	end
 end
 
@@ -531,6 +540,27 @@ tern.chrome.status(function(pane)
 	return segments
 end)
 
+local function focusVerified(key: string, boundKey: string?)
+	local target = stateByPane[key]
+	if not target or not target.pid or not target.procStart then return end
+	local pid, start = target.pid, target.procStart
+	pcall(function()
+		tern.process.run({ "sh", tern.plugin.dir .. "/reader.sh", "", tostring(pid) }, { timeout_ms = 2000 }, function(result, freshCx)
+			if unloaded or result.status ~= 0 or result.timed_out or freshCx == nil then return end
+			if result.stdout ~= "P " .. tostring(pid) .. " " .. start .. "\n" then return end
+			captureWindowState(freshCx)
+			local current = stateByPane[key]
+			if current ~= target or not isOmpPaneAlive(key) then return end
+			if boundKey then
+				local bound = stateByPane[boundKey]
+				if not bound or bound.orchestratorPane ~= key or not isOrchestratorReachable(bound) then return end
+			end
+			local handle = livePaneHandles[key]
+			if handle then freshCx.layout:focus(handle) end
+		end)
+	end)
+end
+
 tern.command({
 	id = "focus-orchestrator",
 	title = "Focus parent orchestrator pane",
@@ -561,10 +591,7 @@ tern.command({
 		if not isOrchestratorReachable(rec) or not isOmpPaneAlive(rec.orchestratorPane) then
 			return
 		end
-		local handle = livePaneHandles[rec.orchestratorPane]
-		if handle ~= nil then
-			cx.layout:focus(handle)
-		end
+		focusVerified(rec.orchestratorPane, focused)
 	end,
 })
 
@@ -759,11 +786,10 @@ tern.on("widget_action", function(ev, cx)
 		return false
 	end
 	captureWindowState(cx)
-	local handle = livePaneHandles[targetKey]
-	if handle == nil or not isOmpPaneAlive(targetKey) then
+	if livePaneHandles[targetKey] == nil or not isOmpPaneAlive(targetKey) or not stateByPane[targetKey] then
 		return false
 	end
-	cx.layout:focus(handle)
+	focusVerified(targetKey, nil)
 	return true
 end)
 
@@ -773,7 +799,19 @@ tern.on("window_start", function(cx)
 end)
 
 for _, eventName in ipairs({ "focus", "pane_created", "pane_closed", "cwd", "agent_state", "agent_finished" }) do
-	tern.on(eventName, function(_ev, cx)
+	tern.on(eventName, function(ev, cx)
+		local ended = eventName == "pane_closed"
+			or (eventName == "agent_state" and (ev.new == "exited" or ev.old == nil))
+			or (eventName == "agent_finished" and (ev.result == "exited" or ev.result == "closed"))
+		if ended then
+			local key = paneKey(ev.pane)
+			local rec = if key then stateByPane[key] else nil
+			if key and rec and rec.pid and rec.procStart then
+				retiredIdentities[key .. ":" .. tostring(rec.pid) .. ":" .. rec.procStart] = true
+				stateByPane[key] = nil
+				pcall(tern.chrome.refresh)
+			end
+		end
 		syncState(cx)
 	end)
 end

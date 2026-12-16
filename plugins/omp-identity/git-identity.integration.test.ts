@@ -5,7 +5,15 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, expect, it, vi } from 'vitest'
-import { detectGitIdentity, detectReviewLoopPr, type PaneState, pruneStalePaneStates, writePaneState } from './state.ts'
+import {
+  countActiveWip,
+  detectGitIdentity,
+  detectReviewLoopPr,
+  type PaneState,
+  processStart,
+  pruneStalePaneStates,
+  writePaneState,
+} from './state.ts'
 
 vi.mock('bun:sqlite', async () => {
   // Vitest hoists mock factories, so this runtime-specific adapter loads inside the factory.
@@ -44,7 +52,7 @@ it('tracks Git worktrees, branches, detached HEAD, and keeps approved PR visible
     execFileSync('git', args, { cwd, stdio: 'pipe', encoding: 'utf8' }).trim()
   git(repo, 'init', '-b', 'main')
   git(repo, 'config', 'user.name', 'Example')
-  git(repo, 'config', 'user.email', 'example@example.com')
+  git(repo, 'config', 'user.email', 'example@example.org')
   git(repo, 'commit', '--allow-empty', '-m', 'Initial')
   git(repo, 'branch', 'feat/unnumbered-branch')
   const tree = join(root, 'other-tree')
@@ -54,6 +62,23 @@ it('tracks Git worktrees, branches, detached HEAD, and keeps approved PR visible
   if (!identity?.headSha) throw new Error('Expected Git identity with headSha')
   expect(identity.repo).toBe('example-app')
   expect(identity.branch).toBe('feat/unnumbered-branch')
+
+  const otherRepo = join(root, 'other-repo')
+  mkdirSync(otherRepo)
+  git(otherRepo, 'init', '-b', 'main')
+  const run = join(root, 'run')
+  mkdirSync(join(run, 'state'), { recursive: true })
+  writeFileSync(
+    join(run, 'blocks.tsv'),
+    [
+      `ACTIVE\t1\t${process.pid}\t${tree}\t/brief`,
+      `DONE\t2\t${process.pid}\t${repo}\t/brief`,
+      `OTHER\t3\t${process.pid}\t${otherRepo}\t/brief`,
+      `DEAD\t4\t2147483647\t${repo}\t/brief`,
+    ].join('\n'),
+  )
+  writeFileSync(join(run, 'state', 'DONE'), 'done\tmerged\n')
+  expect(countActiveWip(run, identity.repoKey)).toBe(1)
 
   const journal = join(root, 'journals')
   mkdirSync(journal)
@@ -115,14 +140,23 @@ it('refuses symlinks, preserves unchanged timestamps and prunes dead owners', ()
   roots.push(root)
   const dir = join(root, 'panes')
   mkdirSync(dir, { mode: 0o700 })
-  const record: PaneState = { schema: 1, pane: '123', pid: process.pid, role: 'solo', updatedAt: 1 }
+  const record: PaneState = {
+    schema: 1,
+    pane: '123',
+    pid: process.pid,
+    procStart: processStart(process.pid),
+    role: 'solo',
+    updatedAt: 1,
+  }
+  const name = `123-${record.pid}-${record.procStart}.json`
+  const link = `125-${record.pid}-${record.procStart}.json`
   writePaneState(dir, record)
   writePaneState(dir, { ...record, updatedAt: 2 })
-  expect(JSON.parse(readFileSync(join(dir, '123.json'), 'utf8')).updatedAt).toBe(1)
-  writeFileSync(join(dir, '124.json'), JSON.stringify({ ...record, pane: '124', pid: 2147483647 }))
-  symlinkSync(join(dir, '123.json'), join(dir, '125.json'))
+  expect(JSON.parse(readFileSync(join(dir, name), 'utf8')).updatedAt).toBe(1)
+  writeFileSync(join(dir, '124-2147483647-1.json'), '{invalid')
+  symlinkSync(join(dir, name), join(dir, link))
   expect(() => writePaneState(dir, { ...record, pane: '125' })).toThrow()
   pruneStalePaneStates(dir)
-  expect(() => readFileSync(join(dir, '124.json'))).toThrow()
-  expect(readFileSync(join(dir, '125.json'), 'utf8')).toContain('"pane":"123"')
+  expect(() => readFileSync(join(dir, '124-2147483647-1.json'))).toThrow()
+  expect(readFileSync(join(dir, link), 'utf8')).toContain('"pane":"123"')
 })

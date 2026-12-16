@@ -18,7 +18,7 @@ Run `/omp-identity` for the current identity. Set `OMP_IDENTITY=0` to disable th
 | `TERN_PANE` | Numeric Tern pane ID; absent outside Tern. |
 | `OMP_IDENTITY_DIR` | Override the pane cache directory. |
 | `OMP_ORCHESTRATORS_REGISTRY` | Override the read-only orchestrator registry. |
-| `XDG_RUNTIME_DIR`, `TMPDIR` | Private runtime directory (`$XDG_RUNTIME_DIR/omp-panes`, else per-user `${TMPDIR:-/tmp}/omp-panes-<user>` with owner-only `0700` verification). |
+| `XDG_RUNTIME_DIR`, `XDG_STATE_HOME`, `HOME` | Cache fallback: `$XDG_RUNTIME_DIR/omp-panes`, then `$XDG_STATE_HOME/omp-identity/panes`, then `$HOME/.local/state/omp-identity/panes`. Without any, the cache is disabled; the OMP status remains available. |
 | `OMP_REVIEW_LOOP_DIR` | Override the read-only review journal directory. |
 | `OMP_REVIEW_COORDINATOR`, `OMP_REVIEW_COORDINATOR_SESSION` | Parent process and session for a bound pane. |
 | `OMP_DISPATCH_ORCH_PANE`, `OMP_DISPATCH_SUBJECT`, `OMP_DISPATCH_RUN` | Dispatch metadata. |
@@ -26,4 +26,4 @@ Run `/omp-identity` for the current identity. Set `OMP_IDENTITY=0` to disable th
 
 ## Pane state
 
-The default cache is `omp-panes` in the runtime directory. Each `<pane>.json` is atomically replaced, private to the user, and removed on shutdown only by its owner. Stale process records are pruned on startup. The version 1 JSON object includes `schema`, `pane`, `pid`, `procStart`, `sessionId`, `repo`, `repoKey`, `branch`, `issue`, `pr`, `role`, `orchestratorPid`, `orchestratorPane`, `orchestratorAlive`, `budget`, `subject`, `wipActive`, `wipLimit` and `updatedAt`; unavailable fields may be omitted. `repoKey` identifies the common Git directory for correlation and is never displayed. The orchestrator registry and review journal are read-only.
+The cache directory must be owned by the current user, have mode `0700`, and contain no symlink in its path. Each `<pane>-<pid>-<procStart>.json` is atomically replaced without a shared lock; shutdown removes only that exact owner. Stale owners are pruned on startup using the filename's process identity, even when JSON is malformed. Publishing requires a numeric Linux process start time. The version 1 JSON includes `schema`, `pane`, `pid`, `procStart`, `sessionId`, `repo`, `repoKey`, `branch`, `issue`, `pr`, `role`, `orchestratorPid`, `orchestratorPane`, `orchestratorProcStart`, `orchestratorSessionId`, `orchestratorAlive`, `budget`, `subject`, `wipActive`, `wipLimit` and `updatedAt`; unavailable fields may be omitted. `repoKey` identifies the common Git directory and is never displayed. WIP counts live, unfinished blocks belonging to that repository. The read-only orchestrator registry defaults to `$XDG_RUNTIME_DIR/omp-orchestrators.json`, or `/tmp/omp-orchestrators.json` without a runtime directory. The review journal is also read-only.

@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -73,10 +73,14 @@ describe('identity state', () => {
     expect(formatOmpStatus({ ...base, repo: undefined })).toBeUndefined()
   })
 
-  it('scopes fallback cache directories per user and rejects overly permissive directories', () => {
+  it('selects cache paths and rejects overly permissive directories', () => {
+    expect(paneDirectory({ OMP_IDENTITY_DIR: '/override', XDG_RUNTIME_DIR: '/runtime' })).toBe('/override')
     expect(paneDirectory({ XDG_RUNTIME_DIR: '/runtime' })).toBe('/runtime/omp-panes')
-    expect(paneDirectory({ TMPDIR: '/var/tmp', USER: 'alice' })).toBe('/var/tmp/omp-panes-alice')
+    expect(paneDirectory({ XDG_STATE_HOME: '/state' })).toBe('/state/omp-identity/panes')
+    expect(paneDirectory({ HOME: '/home/example' })).toBe('/home/example/.local/state/omp-identity/panes')
+    expect(paneDirectory({ TMPDIR: '/var/tmp' })).toBeUndefined()
     expect(registryPath({ OMP_ORCHESTRATORS_REGISTRY: '/registry' })).toBe('/registry')
+    expect(registryPath({ TMPDIR: '/var/tmp' })).toBe('/tmp/omp-orchestrators.json')
     expect(processAlive(process.pid, processStart(process.pid))).toBe(true)
     if (process.platform === 'linux') expect(processAlive(process.pid, '0')).toBe(false)
     expect(resolveRole(undefined, undefined, undefined, { OMP_REVIEW_COORDINATOR: String(process.pid) }).role).toBe(
@@ -92,6 +96,9 @@ describe('identity state', () => {
         expect(() => safeDirectory(loose)).toThrow(/permissions/i)
         chmodSync(loose, 0o700)
         expect(() => safeDirectory(loose)).not.toThrow()
+        const link = join(root, 'link')
+        symlinkSync(loose, link)
+        expect(() => safeDirectory(join(link, 'panes'))).toThrow(/symlink/i)
       } finally {
         rmSync(root, { recursive: true, force: true })
       }
@@ -101,12 +108,6 @@ describe('identity state', () => {
   it('reads array orchestrator claims (session_id / tern_pane / slug) for both orchestrator and bound roles', () => {
     const dir = mkdtempSync(join(tmpdir(), 'omp-identity-unit-'))
     try {
-      const runDir = join(dir, 'run')
-      mkdirSync(join(runDir, 'state'), { recursive: true })
-      writeFileSync(join(runDir, 'blocks.tsv'), 'LOT-A\t10\t111\t/wt/a\t/b\nLOT-B\t11\t222\t/wt/b\t/b\n')
-      writeFileSync(join(runDir, 'state', 'LOT-A'), 'working\tok\n')
-      writeFileSync(join(runDir, 'state', 'LOT-B'), 'done\tmerged\n')
-
       const reg = join(dir, 'orchestrators.json')
       writeFileSync(
         reg,
@@ -120,7 +121,6 @@ describe('identity state', () => {
             session_id: 'orch-sess',
             instance_id: 'inst-1',
             tern_pane: '9001',
-            run_dir: runDir,
             wip_limit: 5,
             claimed_at: '2026-01-01T00:00:00Z',
           },
@@ -131,7 +131,8 @@ describe('identity state', () => {
       expect(orch.role).toBe('orchestrator')
       if (orch.role === 'orchestrator') {
         expect(orch.claimedRepo).toBe('alpha')
-        expect(orch.wipActive).toBe(1)
+        expect(orch.wipActive).toBeNull()
+        expect(orch.orchestratorPane).toBe('9001')
         expect(orch.wipLimit).toBe(5)
       }
 
@@ -151,33 +152,67 @@ describe('identity state', () => {
       if (bound.role === 'bound') {
         expect(bound.orchestratorPane).toBe('9001')
         expect(bound.orchestratorAlive).toBe(true)
+        expect(bound.orchestratorProcStart).toBe(processStart(process.pid))
+        expect(bound.orchestratorSessionId).toBe('orch-sess')
         expect(bound.budget).toBe('bounded')
+      }
+      writeFileSync(
+        reg,
+        JSON.stringify([
+          {
+            repo: '/repos/alpha/.git',
+            pid: process.pid,
+            proc_start: '0',
+            session_id: 'orch-sess',
+            tern_pane: '9001',
+          },
+        ]),
+      )
+      const reused = resolveRole(
+        '/repos/alpha/.git',
+        'child',
+        '9002',
+        {
+          OMP_ORCHESTRATORS_REGISTRY: reg,
+          OMP_REVIEW_COORDINATOR: String(process.pid),
+          OMP_REVIEW_COORDINATOR_SESSION: 'orch-sess',
+        },
+        process.pid + 1,
+      )
+      expect(reused.role).toBe('bound')
+      if (reused.role === 'bound') {
+        expect(reused.orchestratorProcStart).toBe('0')
+        expect(reused.orchestratorAlive).toBe(false)
       }
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
   })
 
-  it('heals malformed JSON, preserves republished records on remove, and recovers stale locks', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'omp-identity-lock-'))
+  it('uses exact owners to heal, remove and prune without a shared lock', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'omp-identity-owner-'))
     try {
       const panesDir = join(dir, 'panes')
-      writePaneState(panesDir, { ...base, pid: process.pid, procStart: processStart(process.pid) })
-      writeFileSync(join(panesDir, '123.json'), '{corrupt')
-      writePaneState(panesDir, { ...base, pid: process.pid, procStart: processStart(process.pid), branch: 'fix/99' })
-      const healed = JSON.parse(readFileSync(join(panesDir, '123.json'), 'utf8')) as PaneState
-      expect(healed.branch).toBe('fix/99')
-
-      // Removing with a different owner PID does not delete a freshly republished file.
-      removePaneState(panesDir, '123', process.pid + 1, 'other-start')
-      expect(JSON.parse(readFileSync(join(panesDir, '123.json'), 'utf8')).branch).toBe('fix/99')
-
-      // Stale lock left by a dead PID is reclaimed during prune.
-      writeFileSync(join(panesDir, '.lock'), JSON.stringify({ pid: 2147483647, token: 'dead', at: 1 }))
-      writeFileSync(join(panesDir, '124.json'), JSON.stringify({ ...base, pane: '124', pid: 2147483647 }))
+      const owner = { ...base, pid: process.pid, procStart: processStart(process.pid) }
+      const path = join(panesDir, `123-${owner.pid}-${owner.procStart}.json`)
+      writePaneState(panesDir, owner)
+      writeFileSync(path, '{corrupt')
+      writePaneState(panesDir, { ...owner, branch: 'fix/99' })
+      expect(JSON.parse(readFileSync(path, 'utf8')).branch).toBe('fix/99')
+      const other = { ...owner, procStart: '0' }
+      writePaneState(panesDir, other)
+      removePaneState(panesDir, other)
+      expect(readFileSync(path, 'utf8')).toContain('fix/99')
+      writeFileSync(path, '{corrupt')
+      removePaneState(panesDir, owner)
+      expect(() => readFileSync(path)).toThrow()
+      writePaneState(panesDir, owner)
+      const dead = join(panesDir, '124-2147483647-1.json')
+      writeFileSync(dead, '{invalid')
       pruneStalePaneStates(panesDir)
-      expect(() => readFileSync(join(panesDir, '124.json'))).toThrow()
-      expect(JSON.parse(readFileSync(join(panesDir, '123.json'), 'utf8')).branch).toBe('fix/99')
+      expect(() => readFileSync(dead)).toThrow()
+      expect(readFileSync(path, 'utf8')).toContain('example-app')
+      expect(() => writePaneState(panesDir, { ...owner, procStart: undefined })).toThrow()
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
