@@ -160,9 +160,65 @@ def sample(child, peaks):
     return stop
 
 
-def supervise(child, job, peaks, stop):
-    """Reap the command as soon as it exits and record what it used; a sample in progress is left behind."""
-    _, status, reaped = os.wait4(child, 0)
+def supervise(child, job, peaks, stop, timeout, cancel_signals, state):
+    """Own all signaling and reaping, with cancellation taking priority over deadlines."""
+    started = time.monotonic()
+    deadline = None if timeout is None else started + timeout
+    kill_deadline = None
+    timeout_signals = set()
+    forwarded_sigterm = False
+
+    def reap():
+        pid, status, usage = os.wait4(child, os.WNOHANG)
+        if pid:
+            state['reaped'] = True
+            return status, usage
+        return None
+
+    def send(signum):
+        try:
+            os.kill(child, signum)
+            return True
+        except ProcessLookupError:
+            return False
+
+    while True:
+        result = reap()
+        if result is not None:
+            break
+        while True:
+            info = signal.sigtimedwait(cancel_signals, 0)
+            if info is None:
+                break
+            # Do not send a second SIGTERM while the timeout's own SIGTERM grace is in flight.
+            if signal.SIGTERM in timeout_signals and info.si_signo == signal.SIGTERM:
+                continue
+            if info.si_signo == signal.SIGTERM:
+                forwarded_sigterm = True
+            send(info.si_signo)
+        next_deadline = kill_deadline if kill_deadline is not None else deadline
+        now = time.monotonic()
+        if next_deadline is not None and now >= next_deadline:
+            result = reap()
+            if result is not None:
+                break
+            if kill_deadline is not None:
+                if send(signal.SIGKILL):
+                    timeout_signals.add(signal.SIGKILL)
+                kill_deadline = None
+            elif deadline is not None:
+                deadline = None
+                if forwarded_sigterm:
+                    kill_deadline = time.monotonic() + 2
+                elif send(signal.SIGTERM):
+                    timeout_signals.add(signal.SIGTERM)
+                    kill_deadline = time.monotonic() + 2
+            continue
+        step = 0.01 if now - started < 0.2 else 0.05
+        if next_deadline is not None:
+            step = min(step, max(0, next_deadline - now))
+        time.sleep(step)
+    status, reaped = result
     stop.set()
     # wait4 covers reaped processes only; a sampled worker that outlives the command still counts.
     largest = max(reaped.ru_maxrss, peaks['largest'])
@@ -170,12 +226,16 @@ def supervise(child, job, peaks, stop):
                peak_anon_mib=round(peaks['anonymous'] / 1024))
     if peaks['lowest'] is not None:
         job['min_mem_available_gib'] = round(peaks['lowest'], 1)
-    return os.waitstatus_to_exitcode(status)
+    code = os.waitstatus_to_exitcode(status)
+    if os.WIFSIGNALED(status) and os.WTERMSIG(status) in timeout_signals:
+        job['cancel'] = dict(phase='running', signal=signal.Signals(os.WTERMSIG(status)).name, reason='exec_timeout')
+        return 124
+    return code
 
 
 def sender(pid):
     try:
-        with open(f'/proc/{pid}/comm') as source:
+        with open(f'/proc/{pid}/comm', encoding='utf-8', errors='replace') as source:
             return ''.join(c if c.isprintable() else '?' for c in source.read().strip()[:128]) or None
     except OSError:
         return None

@@ -37,6 +37,7 @@ checkout and opt in to one shared queue across OMP sessions and worktrees:
 
 ```bash
 install -D -m 644 plugins/omp-build/bin/omp_heavy_usage.py "$HOME/.local/bin/omp_heavy_usage.py"
+install -D -m 644 plugins/omp-build/bin/omp_heavy_policy.py "$HOME/.local/bin/omp_heavy_policy.py"
 install -D -m 644 plugins/omp-build/bin/omp_heavy_command.py "$HOME/.local/bin/omp_heavy_command.py"
 install -D -m 755 plugins/omp-build/bin/omp-heavy "$HOME/.local/bin/omp-heavy"
 mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/omp"
@@ -52,6 +53,28 @@ Run `omp-heavy git push` for manual pushes. Also prefix full suites, coverage,
 full E2E, `validate:full` and full replays. Use finite foreground commands.
 A surviving Git hook that inherits the lock keeps its slot. Do not wrap it again.
 
+A direct `git push` skips the queue when its pre-push hook is absent or not an
+executable regular file. To allow a repository with an inexpensive hook to skip
+the queue, list its base repository name in
+`${XDG_CONFIG_HOME:-$HOME/.config}/omp-heavy/light-push-repos`, one per line.
+Comments start with `#`. The file must be owned by the current user, regular,
+not a symlink, at most 65536 bytes, and not group- or world-writable. Any
+`GIT_*` environment variables other than author/committer identity and date,
+`GIT_TERMINAL_PROMPT`, `GIT_PAGER`, `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR`, or `GIT_ASKPASS`,
+bare repositories, checkouts using `--separate-git-dir` or a symlinked `.git`,
+repositories with `.gitmodules` in the worktree, index or HEAD, and recursive
+submodule settings remain heavy, including when allowlisted. Only direct `git push` with
+positional arguments and these flags
+can be light: `-u`, `--set-upstream`, `--force-with-lease[=...]`,
+`--force-if-includes`, `--no-force-if-includes`, `--tags`, `--follow-tags`,
+`--delete`, `-d`, `--dry-run`, `-n`, `--atomic`, `--no-atomic`, `--porcelain`,
+`--quiet`, `-q`, `--verbose`, `-v`, `--progress`, `--no-progress`, `--all`,
+`--prune`, `--mirror`, `--ipv4`, `-4`, `--ipv6`, `-6`, `--no-signed`,
+`--signed=false`, `--no-recurse-submodules`, `--recurse-submodules=no`, and
+`--verify`. Other options stay heavy. Configured pre-push hooks also remain
+heavy unless explicitly allowlisted. Hooks always run normally; `/feature` pushes
+remain heavy.
+
 Run targeted tests, lint, typecheck and lightweight product checks directly.
 If wrapped, explicit test/spec files (without runner options), standalone package
 `lint` and `typecheck`, and `scripts/product/validate.sh` (direct or via `bash`
@@ -59,7 +82,21 @@ or `sh`, without arguments) bypass the queue. Unknown commands stay queued.
 
 Let the wrapper schedule work; do not reserve slots between agents and do not
 narrow its CPUs with `taskset`. It ignores `OMP_HEAVY_SECOND_SLOT_MIN_AVAILABLE_GIB`.
-`omp-heavy --help` prints usage without queuing. The first heavy command always
+`omp-heavy --help` prints usage without queuing. Optional `--wait-timeout SECONDS`
+limits queue waiting and returns 124 on expiry; `--exec-timeout SECONDS` starts
+after admission, sends `SIGTERM` (unless the wrapper already forwarded
+`SIGTERM`, in which case it waits the same 2s grace without sending a second
+`SIGTERM`) then `SIGKILL` after 2s (ignoring duplicate `SIGTERM` to the wrapper
+during the timeout's own `SIGTERM` grace window while still forwarding other
+signals). If the command terminates from the signal the timeout sent (`SIGTERM`
+during its `SIGTERM` grace, or `SIGKILL` after escalation), `omp-heavy` returns
+124 and records `exec_timeout`; natural exits, other signals, and cancellations
+forwarded through the wrapper keep their own status (a signal sent directly to
+the child PID outside the wrapper shares the same signal number once that
+timeout signal has been sent and cannot be distinguished by `wait4`). Both
+accept positive finite numbers up to one
+year and record the cancellation reason in the timing journal. Use `--` before a command that
+begins with a dash. The first heavy command always
 runs. Further commands start in FIFO order, at least ten seconds after the most
 recent still-running launch. Memory comes first: running out of it harms every
 session, while CPU contention only slows commands down. Each further command
@@ -127,7 +164,7 @@ kill of the wrapper leaves no record. Records also carry, when they apply:
 | `cpu_count`, `admission` | Admitted heavy commands: CPUs granted; available GiB, memory pressure, idle CPUs and running commands at admission |
 | `cpu_ms`, `max_rss_mib` | User and system time of the command and its reaped descendants; peak resident size of its largest process, reaped or read in its live tree |
 | `peak_anon_mib`, `min_mem_available_gib` | Largest anonymous memory of the command's live process tree and lowest available memory, read at launch and then every two seconds by a separate thread. The result never waits for a sample in progress. Daemons that leave the tree are not counted |
-| `cancel` | A command ended by a signal or a cancelled waiter: `phase` (`waiting` or `running`), `signal`, and for a waiter the sending process name when known |
+| `cancel` | A command ended by a signal or a cancelled waiter: `phase`, `signal` when applicable, the sender when known, and `reason` for timeouts |
 
 Before a new line would take the journal over 5 MB (5,000,000 bytes), the
 wrapper moves it to `omp-heavy.timings.jsonl.1`, replacing the previous archive.

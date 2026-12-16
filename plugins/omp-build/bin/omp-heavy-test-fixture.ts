@@ -8,7 +8,7 @@ export type Resources = [number, number, number, number]
 export type TestConfig = {
   resources?: Resources
   ramp?: boolean
-  env?: Record<string, string>
+  env?: Record<string, string | undefined>
   peer?: { pid: number; cores: number }
   signalReady?: boolean
 }

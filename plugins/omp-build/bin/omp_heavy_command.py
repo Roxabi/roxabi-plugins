@@ -13,6 +13,7 @@ from runpy import run_path
 
 # Load the readings companion without adding the whole bin directory to sys.path.
 usage = run_path(str(Path(__file__).resolve().with_name('omp_heavy_usage.py')))
+policy = run_path(str(Path(__file__).resolve().with_name('omp_heavy_policy.py')))
 
 CANCEL_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
 # Each additional slot: minimum logical CPUs on the machine, minimum available GiB.
@@ -117,7 +118,7 @@ def describe(args):
     label = exe
     tail = args[1:]
     if exe == 'git' and 'push' in tail:
-        return 'git push', False
+        return 'git push', tail[:1] == ['push'] and policy['light_push'](args[0], repository, tail)
     if exe == 'bun' and os.environ.get('OMP_BUILD_HEAVY_PUSH') == '1':
         return 'feature push', False
     if exe in ('bash', 'sh') and tail in (['scripts/product/validate.sh'], ['./scripts/product/validate.sh']):
@@ -191,79 +192,100 @@ def launch(args, slot, job, mask):
         os._exit(127 if error.errno == errno.ENOENT else 126)
 
 
-def run(args, slot, job):
-    def forward(signum, frame):
-        if child:
+def run(args, slot, job, exec_timeout, child_mask):
+    child = stop = None
+    state = {'reaped': False}
+    try:
+        peaks = usage['launch_reading']()
+        child = os.fork()
+        if child == 0:
+            launch(args, slot, job, child_mask)
+        stop = usage['sample'](child, peaks)
+        return usage['supervise'](child, job, peaks, stop, exec_timeout, CANCEL_SIGNALS, state)
+    finally:
+        if stop is not None:
+            stop.set()
+        if child and not state['reaped']:
             try:
-                os.kill(child, signum)
-            except ProcessLookupError:
-                pass  # The foreground process has already exited.
-
-    # A cancellation during fork must reach the command, not the waiter's handler.
-    mask = signal.pthread_sigmask(signal.SIG_BLOCK, CANCEL_SIGNALS)
-    peaks = usage['launch_reading']()
-    child = os.fork()
-    if child == 0:
-        launch(args, slot, job, mask)
-    stop = usage['sample'](child, peaks)
-    for sig in CANCEL_SIGNALS:
-        signal.signal(sig, forward)
-    signal.pthread_sigmask(signal.SIG_SETMASK, mask)
-    code = usage['supervise'](child, job, peaks, stop)
-    child = 0
-    return code
+                os.kill(child, signal.SIGKILL)
+                os.wait4(child, 0)
+            except (ProcessLookupError, ChildProcessError):
+                pass
+        while signal.sigtimedwait(CANCEL_SIGNALS, 0) is not None:
+            pass
 
 
 class Cancelled(Exception):
     pass
 
 
-def cancel(signum, frame):
-    raise Cancelled(signum)
+class WaitTimeout(Exception):
+    pass
 
 
-def pause(seconds):
-    """Sleep between admission checks and name the process that cancels a waiting command."""
-    previous = signal.pthread_sigmask(signal.SIG_BLOCK, CANCEL_SIGNALS)
-    try:
-        # A cancellation stays pending until the sleep ends. Only a zero-timeout poll
-        # collects it: a blocking sigtimedwait interrupted past its deadline (for
-        # example by SIGSTOP then SIGCONT) returns an unset siginfo in CPython.
-        time.sleep(seconds)
-        info = signal.sigtimedwait(CANCEL_SIGNALS, 0)
-    finally:
-        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+def check_cancel():
+    """Collect a pending blocked cancellation deterministically without async handlers."""
+    info = signal.sigtimedwait(CANCEL_SIGNALS, 0)
     if info is not None:
         raise Cancelled(info.si_signo, usage['sender'](info.si_pid))
 
 
-def execute(args, runtime, acquire, append):
+def pause(seconds):
+    """Sleep between admission checks and name the process that cancels a waiting command."""
+    # Signals stay blocked throughout waiting. Only a zero-timeout poll collects
+    # them: a blocking sigtimedwait interrupted past its deadline (for example
+    # by SIGSTOP then SIGCONT) returns an unset siginfo in CPython.
+    end = time.monotonic() + max(0.0, seconds)
+    check_cancel()
+    while True:
+        remaining = end - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(0.05, remaining))
+        check_cancel()
+
+
+def execute(args, runtime, acquire, append, wait_timeout=None, exec_timeout=None):
     os.environ.pop('OMP_HEAVY_SECOND_SLOT_MIN_AVAILABLE_GIB', None)
     label, light = describe(args)
     job = dict(pid=os.getpid(), repo=display_label(repository()), command=display_label(label),
                kind='light' if light else 'heavy', queued=time.monotonic())
+    # Keep cancellation signals blocked across waiting, admission, supervision, slot
+    # release, and journaling so no async exception can tear ownership or cleanup.
+    initial_mask = signal.pthread_sigmask(signal.SIG_BLOCK, CANCEL_SIGNALS)
     slot = None
     try:
-        if light:
-            job['started'] = job['queued']
+        try:
+            if light:
+                job['started'] = job['queued']
+            else:
+                slot = acquire(runtime, job, wait_timeout)
+                check_cancel()
+            code = run(args, slot, job, exec_timeout, initial_mask)
+        except WaitTimeout:
+            code = 124
+            job['cancel'] = dict(phase='waiting', reason='wait_timeout')
+        except Cancelled as error:
+            code = -error.args[0]
+            job['cancel'] = usage['cancellation']('waiting', *error.args)
         else:
-            for sig in CANCEL_SIGNALS:
-                signal.signal(sig, cancel)
-            slot = acquire(runtime, job)
-        code = run(args, slot, job)
-    except Cancelled as error:
-        code = -error.args[0]
-        job['cancel'] = usage['cancellation']('waiting', *error.args)
-    else:
-        if code < 0:
-            job['cancel'] = usage['cancellation']('running', -code)
-    finished = time.monotonic()
-    if slot is not None:
-        # A surviving descendant may still hold this slot. Never advertise the
-        # finished command's PID as a cancellation target.
-        os.ftruncate(slot, 0)
-        os.close(slot)
-    usage['record'](runtime, job, code, finished, append)
+            if code < 0:
+                job['cancel'] = usage['cancellation']('running', -code)
+        finished = time.monotonic()
+        if slot is not None:
+            # A surviving descendant may still hold this slot. Never advertise the
+            # finished command's PID as a cancellation target.
+            os.ftruncate(slot, 0)
+            os.close(slot)
+            slot = None
+        usage['record'](runtime, job, code, finished, append)
+    finally:
+        if slot is not None:
+            os.ftruncate(slot, 0)
+            os.close(slot)
+        for sig in CANCEL_SIGNALS:
+            signal.signal(sig, signal.SIG_DFL)
+        signal.pthread_sigmask(signal.SIG_SETMASK, initial_mask)
     if code < 0:
         if -code not in (signal.SIGKILL, signal.SIGSTOP):
             signal.signal(-code, signal.SIG_DFL)
