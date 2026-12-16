@@ -50,7 +50,7 @@ def status(runtime, command, usage, resources, allocation, ramp, slots, ticket_n
         sample = resources()
         reason = 'CPU: first waiter affinity unavailable'
     else:
-        if (active, waiting) != snapshot()[:2] or (waiting and not all(active.values())):
+        if (active, waiting) != snapshot()[:2] or (waiting and any('started' not in job for job in active.values())):
             reason = 'preview unavailable: queue changed or slot not published'
         else:
             _, reason, cpus = allocation(active.values(), sample, now, ramp)

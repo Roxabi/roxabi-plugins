@@ -109,8 +109,7 @@ def admit(slots, job, deadline, still_first):
     if not ok:
         fcntl.flock(free, fcntl.LOCK_UN)
         return None, wait_reason
-    # The ticket stays locked until binding succeeds. Subsequent waiters
-    # see an untimed slot until the child publishes the granted CPUs and PID.
+    # The ticket stays locked until binding succeeds.
     os.ftruncate(free, 0)
     job['cpus'] = bind_cpus(cpus)
     if deadline is not None and time.monotonic() >= deadline:
@@ -124,6 +123,9 @@ def admit(slots, job, deadline, still_first):
     job['admission'] = dict(available_gib=rounded(available, 1), memory_pressure=rounded(memory, 2),
                             idle_cpus=rounded(idle, 1), active=len(active))
     job['started'] = time.monotonic()
+    # Publish ownership before releasing the queue, but keep the CPU budget
+    # unpublished until the child advertises its real start and PID.
+    os.pwrite(free, json.dumps({'clone': job['clone']}).encode(), 0)
     return free, ''
 
 
@@ -144,16 +146,15 @@ def acquire(runtime, job, wait_timeout, *, urgent):
     try:
         command['check_cancel']()
         fields = priority['job_fields'](urgent)
-        if fields['clone'] is not None:
-            job['clone'] = fields['clone']
-        ticket = {**job, **fields}
+        job['clone'] = fields['clone']
+        ticket = {**job, **fields, 'fairness_v': 1}
         waiting = take_ticket(runtime, queue, ticket, deadline, state)
         offer = partial(admit, slots, job, deadline)
         while True:
             command['check_cancel']()
             if deadline is not None and time.monotonic() >= deadline:
                 raise command['WaitTimeout']()
-            slot, key = ordering['attempt'](runtime, queue, slots, state['name'], offer)
+            slot, key = ordering['attempt'](runtime, queue, state['name'], offer, slots=slots)
             if slot is not None:
                 break
             note(key)

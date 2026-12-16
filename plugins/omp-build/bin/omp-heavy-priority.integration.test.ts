@@ -472,8 +472,8 @@ it.skipIf(process.platform !== 'linux')(
       await f.priority('repo', clone, 'off')
       await f.check([
         [existing, 'normal'],
-        [acrossDevice, 'normal'],
         [future, 'normal'],
+        [acrossDevice, 'normal'],
       ])
       await f.drain(active, [existing, acrossDevice, future], ['existing', 'mounted', 'future'])
     } finally {
@@ -512,7 +512,7 @@ it.skipIf(process.platform !== 'linux')(
 )
 
 it.skipIf(process.platform !== 'linux')(
-  'expires a repository promotion and restores original FIFO order',
+  'expires a repository promotion and restores normal fairness ordering',
   async () => {
     const f = fixture()
     try {
@@ -532,9 +532,10 @@ it.skipIf(process.platform !== 'linux')(
       ])
       f.advanceClock(120)
       await f.check([
-        [normal, 'normal'],
         [promoted, 'normal'],
+        [normal, 'normal'],
       ])
+      // The non-Git incumbent has released its slot by admission time.
       await f.drain(active, [normal, promoted], ['normal', 'promoted'])
     } finally {
       await settle(f.children, f.root)

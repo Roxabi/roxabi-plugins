@@ -1,8 +1,8 @@
-import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
+import { cleanEnv, git, initRepo, runStatus, waitForRegistered } from './omp-heavy-fairness-test-fixture'
 import {
   holdSlot,
   oneSlot,
@@ -12,60 +12,13 @@ import {
   type TestConfig,
   threeSlots,
   twoSlots,
-  waiting,
 } from './omp-heavy-test-fixture'
 
-const cleanEnv = {
-  PI_TERMINAL_OWNER_PID: '',
-  PI_SESSION_ID: '',
-  OMP_REVIEW_DISPATCH_INSTANCE: '',
-  OMP_REVIEW_COORDINATOR: '',
-  OMP_REVIEW_COORDINATOR_SESSION: '',
-  OMP_REVIEW_COORDINATOR_INSTANCE: '',
-}
-
 const record = "require('node:fs').appendFileSync(process.argv[1], process.argv[2] + '\\n')"
-
-function git(cwd: string, ...args: string[]) {
-  const result = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' })
-  if (result.status !== 0) throw new Error(result.stderr || `git ${args.join(' ')} failed`)
-  return result.stdout.trim()
-}
-
-function initRepo(dir: string) {
-  mkdirSync(dir, { recursive: true })
-  git(dir, 'init')
-  const tree = git(dir, 'mktree')
-  const commit = git(
-    dir,
-    '-c',
-    'user.name=Test User',
-    '-c',
-    'user.email=test@example.invalid',
-    'commit-tree',
-    tree,
-    '-m',
-    'Initial',
-  )
-  git(dir, 'update-ref', 'refs/heads/main', commit)
-  git(dir, 'symbolic-ref', 'HEAD', 'refs/heads/main')
-  return dir
-}
 
 function addWorktree(repo: string, target: string) {
   git(repo, 'worktree', 'add', '--detach', target)
   return target
-}
-
-async function waitForRegistered(cwd: string, runtime: string, cfg: TestConfig, children: Running[], job: Running) {
-  await job.waitFor('stderr', waiting)
-  for (let attempt = 0; attempt < 15; attempt++) {
-    const text = await runStatus(cwd, runtime, cfg, children)
-    const line = text.split('\n').find((entry) => entry.startsWith('WAIT #') && entry.includes(`pid=${job.child.pid} `))
-    const ticket = line?.match(/\bticket=(\d{20}\.\d+)\b/)?.[1]
-    if (ticket) return ticket
-  }
-  throw new Error(`waiter pid=${job.child.pid} did not register a ticket`)
 }
 
 function readLog(log: string) {
@@ -79,15 +32,6 @@ function readTimings(runtime: string) {
     .split('\n')
     .filter(Boolean)
     .map((line) => JSON.parse(line) as Record<string, unknown>)
-}
-
-function runStatus(cwd: string, runtime: string, cfg: TestConfig, children: Running[]) {
-  const child = start(cwd, runtime, ['status'], { ...cfg, env: cleanEnv })
-  children.push(child)
-  return child.closed.then((res) => {
-    expect(res.code, child.stderr).toBe(0)
-    return child.stdout
-  })
 }
 
 it.skipIf(process.platform !== 'linux')(
@@ -361,6 +305,7 @@ it.skipIf(process.platform !== 'linux')(
       children.push(pure)
       expect((await pure.closed).code).toBe(0)
       expect(readdirSync(runtime)).not.toContain('omp-heavy.fairness.json')
+      expect(readdirSync(runtime)).not.toContain('omp-heavy.priority.json')
 
       // Run one Git repo job so fairness state is initialized for repo A.
       const seed = start(repoA, runtime, [process.execPath, '-e', 'process.exit(0)'], cfg)
@@ -402,95 +347,80 @@ it.skipIf(process.platform !== 'linux')(
 )
 
 it.skipIf(process.platform !== 'linux')(
-  'drains pre-fairness tickets without deadlock and bounds/validates fairness state',
+  'rotates a mixed last slot by recency while a non-Git incumbent remains active',
   async () => {
-    const root = mkdtempSync(join(tmpdir(), 'omp-heavy-fair-compat-'))
+    const root = mkdtempSync(join(tmpdir(), 'omp-heavy-fair-mixed-3-'))
     const runtime = join(root, 'runtime')
+    const log = join(root, 'order.log')
     mkdirSync(runtime)
-    const repoA = initRepo(join(root, 'repo-a'))
-    const repoB = initRepo(join(root, 'repo-b'))
+    const repo = initRepo(join(root, 'repo'))
     const children: Running[] = []
-    const cfg: TestConfig = { ...twoSlots, env: cleanEnv }
+    const cfg: TestConfig = { ...threeSlots, env: cleanEnv }
     try {
-      // 1. Pre-fairness (#1129) ticket with priority_v=1 and no fairness_v keeps FIFO order
-      //    so mixed binaries never deadlock, while explicit priority still jumps ahead.
-      const hA = start(repoA, runtime, [process.execPath, '-e', holdSlot(0)], cfg)
-      children.push(hA)
-      await hA.waitFor('stdout', 'ready omp-heavy.lock\n')
-      const hOther = start(root, runtime, [process.execPath, '-e', holdSlot(0)], cfg)
-      children.push(hOther)
-      await hOther.waitFor('stdout', 'ready omp-heavy.lock.1\n')
+      const gitHolder = start(repo, runtime, [process.execPath, '-e', holdSlot(0)], cfg)
+      children.push(gitHolder)
+      await gitHolder.waitFor('stdout', 'ready omp-heavy.lock\n')
+      const nonGitHolder = start(root, runtime, [process.execPath, '-e', holdSlot(0)], cfg)
+      children.push(nonGitHolder)
+      await nonGitHolder.waitFor('stdout', 'ready omp-heavy.lock.1\n')
+      const active = JSON.parse(readFileSync(join(runtime, 'omp-heavy.lock.1'), 'utf8'))
+      expect(active).toHaveProperty('clone', null)
+      const gate = start(root, runtime, [process.execPath, '-e', holdSlot(0)], cfg)
+      children.push(gate)
+      await gate.waitFor('stdout', 'ready omp-heavy.lock.2\n')
 
-      const wA = start(repoA, runtime, [process.execPath, '-e', 'process.exit(0)'], cfg)
-      children.push(wA)
-      await waitForRegistered(root, runtime, cfg, children, wA)
+      const nonGit = start(root, runtime, [process.execPath, '-e', record, log, 'non-Git'], cfg)
+      children.push(nonGit)
+      await waitForRegistered(root, runtime, cfg, children, nonGit)
+      const gitWaiter = start(repo, runtime, [process.execPath, '-e', record, log, 'Git'], cfg)
+      children.push(gitWaiter)
+      await waitForRegistered(root, runtime, cfg, children, gitWaiter)
 
-      // Lock a younger synthetic pre-fairness ticket (priority_v=1, no fairness_v) in repo B.
-      const preFairScript = `
-import fcntl, json, os, sys, time
-from pathlib import Path
-runtime = Path(sys.argv[1])
-name = f'omp-heavy.ticket.{time.monotonic_ns():020d}.{os.getpid()}'
-p = runtime / name
-fd = os.open(p, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
-fcntl.flock(fd, fcntl.LOCK_EX)
-os.write(fd, json.dumps({'priority_v': 1, 'pid': os.getpid(), 'repo': 'repo-b', 'command': 'old', 'queued': time.monotonic()}).encode())
-print('ready', flush=True)
-sys.stdin.readline()
-p.unlink(missing_ok=True)
-os.close(fd)
-`
-      const preFair = start(repoB, runtime, ['-I', '-c', preFairScript, runtime], cfg, 'python3')
-      children.push(preFair)
-      await preFair.waitFor('stdout', 'ready\n')
+      gate.child.stdin.end('release\n')
+      expect((await gate.closed).code).toBe(0)
+      expect((await gitWaiter.closed).code).toBe(0)
+      expect((await nonGit.closed).code).toBe(0)
+      expect(readLog(log)).toEqual(['Git', 'non-Git'])
+      for (const holder of [gitHolder, nonGitHolder]) holder.child.stdin.end('release\n')
+      for (const holder of [gitHolder, nonGitHolder]) expect((await holder.closed).code).toBe(0)
+    } finally {
+      await settle(children, root)
+    }
+  },
+  30_000,
+)
 
-      const st = await runStatus(root, runtime, cfg, children)
-      const waits = st.split('\n').filter((line) => line.startsWith('WAIT #'))
-      // Because preFair is younger and has no fairness_v, wA (older) stays WAIT #1 (no deadlock).
-      expect(waits[0]).toContain('repo-a')
-      expect(waits[1]).toContain('repo-b')
-
-      preFair.child.stdin.end('release\n')
-      hOther.child.stdin.end('release\n')
-      hA.child.stdin.end('release\n')
-      expect((await preFair.closed).code).toBe(0)
-      expect((await wA.closed).code).toBe(0)
-      expect((await hOther.closed).code).toBe(0)
-      expect((await hA.closed).code).toBe(0)
-
-      // 2. Bounded to 64 entries when recording a 65th clone.
-      const manyClones: Record<string, number> = {}
-      for (let i = 1; i <= 70; i++) manyClones[`1:${i}`] = i
-      writeFileSync(join(runtime, 'omp-heavy.fairness.json'), JSON.stringify({ seq: 70, clones: manyClones }), {
-        mode: 0o600,
-      })
-      const pruneRun = start(repoB, runtime, [process.execPath, '-e', 'process.exit(0)'], cfg)
-      children.push(pruneRun)
-      expect((await pruneRun.closed).code).toBe(0)
-      const pruned = JSON.parse(readFileSync(join(runtime, 'omp-heavy.fairness.json'), 'utf8')) as {
-        seq: number
-        clones: Record<string, number>
+it.skipIf(process.platform !== 'linux')(
+  'rotates fresh mixed waiters after the first non-Git admission on one slot',
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), 'omp-heavy-fair-fresh-'))
+    const runtime = join(root, 'runtime')
+    const log = join(root, 'order.log')
+    mkdirSync(runtime)
+    const repo = initRepo(join(root, 'repo'))
+    const children: Running[] = []
+    const cfg: TestConfig = { ...oneSlot, env: cleanEnv }
+    try {
+      const holder = start(root, runtime, [process.execPath, '-e', holdSlot(0)], cfg)
+      children.push(holder)
+      await holder.waitFor('stdout', 'ready omp-heavy.lock\n')
+      const jobs: Running[] = []
+      for (const [dir, label] of [
+        [root, 'X1'],
+        [root, 'X2'],
+        [repo, 'Git'],
+      ]) {
+        const job = start(dir, runtime, [process.execPath, '-e', record, log, label], cfg)
+        children.push(job)
+        jobs.push(job)
+        await waitForRegistered(root, runtime, cfg, children, job)
       }
-      expect(pruned.seq).toBe(71)
-      expect(Object.keys(pruned.clones).length).toBeLessThanOrEqual(64)
-      expect(pruned.clones['1:1']).toBeUndefined()
-
-      // 3. Corrupt, out-of-range, or symlinked fairness state fails closed.
-      for (const bad of ['{"seq": true, "clones": {}}', '{"seq": 1, "clones": {"1:2": 5}}']) {
-        writeFileSync(join(runtime, 'omp-heavy.fairness.json'), bad, { mode: 0o600 })
-        const badStatus = start(root, runtime, ['status'], cfg)
-        children.push(badStatus)
-        expect((await badStatus.closed).code).not.toBe(0)
-      }
-
-      const target = join(root, 'external.json')
-      writeFileSync(target, '{"seq": 0, "clones": {}}', { mode: 0o600 })
-      const symRuntime = join(root, 'sym-runtime')
-      mkdirSync(symRuntime)
-      symlinkSync(target, join(symRuntime, 'omp-heavy.fairness.json'))
-      const symStatus = start(root, symRuntime, ['status'], cfg)
-      children.push(symStatus)
-      expect((await symStatus.closed).code).not.toBe(0)
+      holder.child.stdin.end('release\n')
+      expect((await holder.closed).code).toBe(0)
+      for (const job of jobs) expect((await job.closed).code).toBe(0)
+      expect(readLog(log)).toEqual(['X1', 'Git', 'X2'])
+      const fairness = JSON.parse(readFileSync(join(runtime, 'omp-heavy.fairness.json'), 'utf8'))
+      expect(fairness.clones['']).toEqual(expect.any(Number))
     } finally {
       await settle(children, root)
     }

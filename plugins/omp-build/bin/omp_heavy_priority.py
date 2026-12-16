@@ -147,7 +147,7 @@ def validate_flags(urgent):
 
 
 def job_fields(urgent):
-    return {'priority_v': 1, 'fairness_v': 1, 'clone': clone_identity(Path.cwd()),
+    return {'priority_v': 1, 'clone': clone_identity(Path.cwd()),
             'launcher': identity([os.environ.get(key, '') for key in LAUNCHER]),
             'urgent': bool(urgent)}
 

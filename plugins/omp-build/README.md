@@ -149,9 +149,10 @@ slots across Git clones (identified by Git common directory across all worktrees
 so a busy repository cannot monopolize every slot while another repository waits:
 waiters from clones holding fewer active slots go first, ties rotate round-robin
 by last admission (`$XDG_RUNTIME_DIR/omp-heavy.fairness.json`, bounded to 64
-recent entries), and within the same clone order stays FIFO. When only one
-repository is waiting, it still uses all available slots. A continuous stream of
-priorities can starve normal work. Priority and fairness never interrupt a
+recent entries), and within the same clone order stays FIFO. Non-Git commands
+share a single group; a purely non-Git queue does not create fairness state.
+When only one group is waiting, it still uses all available slots. A continuous
+stream of priorities can starve normal work. Priority and fairness never interrupt a
 running job, reserve capacity, change deadlines or admission limits, or skip
 hooks. Light commands stay light. On a live upgrade, waiters through the last
 `legacy` ticket drain in arrival order first, and normal waiters through the last

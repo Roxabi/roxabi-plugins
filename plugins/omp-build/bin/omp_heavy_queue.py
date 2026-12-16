@@ -17,13 +17,18 @@ FAIRNESS_STATE = 'omp-heavy.fairness.json'
 FAIRNESS_MAX_CLONES = 64
 
 
-def open_lock(path, flags=os.O_RDWR | os.O_CREAT):
-    fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
-    info = os.fstat(fd)
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink > 1:
+def open_lock(path, flags=os.O_RDWR | os.O_CREAT, *, exact_private=False):
+    while True:
+        fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink > 1
+                or (exact_private and stat.S_IMODE(info.st_mode) != 0o600)):
+            os.close(fd)
+            raise OSError(errno.EINVAL, 'expected a private regular file', path)
+        if not exact_private or info.st_nlink == 1:
+            return fd
+        # A passive reader can open the old inode just before os.replace().
         os.close(fd)
-        raise OSError(errno.EINVAL, 'expected a private regular file', path)
-    return fd
 
 
 def try_lock(fd, mode=fcntl.LOCK_EX):
@@ -87,7 +92,7 @@ def _non_negative_int(value):
 def read_fairness(runtime):
     """Read bounded per-clone admission recency for round-robin tie-breaking."""
     try:
-        fd = open_lock(Path(runtime) / FAIRNESS_STATE, os.O_RDONLY)
+        fd = open_lock(Path(runtime) / FAIRNESS_STATE, os.O_RDONLY, exact_private=True)
     except FileNotFoundError:
         return {'seq': 0, 'clones': {}, 'exists': False}
     try:
@@ -96,26 +101,22 @@ def read_fairness(runtime):
         if (not isinstance(state, dict)
                 or not _non_negative_int(state.get('seq'))
                 or not isinstance(state.get('clones'), dict)
-                or any(not isinstance(key, str) or not _non_negative_int(val) or val > state['seq']
-                       for key, val in state['clones'].items())):
+                or len(state['clones']) > FAIRNESS_MAX_CLONES
+                or any(not _non_negative_int(val) or val > state['seq'] for val in state['clones'].values())):
             raise ValueError('invalid fairness state')
-        return {'seq': state['seq'], 'clones': dict(state['clones']), 'exists': True}
+        return {'seq': state['seq'], 'clones': state['clones'], 'exists': True}
     except (ValueError, UnicodeError) as error:
         raise OSError('invalid fairness state') from error
 
 
-def record_fairness(runtime, job):
+def bucket(job):
+    return job.get('clone') or ''
+
+
+def record_fairness(runtime, state, key):
     """Persist per-clone admission recency atomically under the queue lock."""
-    clone = job.get('clone') if isinstance(job, dict) else None
-    state = read_fairness(runtime)
-    if not isinstance(clone, str):
-        if not state['exists']:
-            return
-        key = ''
-    else:
-        key = clone
     seq = state['seq'] + 1
-    clones = dict(state['clones'])
+    clones = state['clones']
     clones[key] = seq
     if len(clones) > FAIRNESS_MAX_CLONES:
         clones = dict(sorted(clones.items(), key=lambda item: item[1])[-FAIRNESS_MAX_CLONES:])
@@ -124,6 +125,7 @@ def record_fairness(runtime, job):
     fd = open_lock(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
     try:
         with os.fdopen(fd, 'w') as stream:
+            os.fchmod(fd, 0o600)
             json.dump({'seq': seq, 'clones': clones}, stream, separators=(',', ':'))
             stream.write('\n')
         os.replace(temp, path)
@@ -135,26 +137,27 @@ def order(jobs, rules, active=(), fairness=None):
     # An already waiting older binary still uses lexical FIFO. Drain through
     # the last such ticket in arrival order, even during a rolling upgrade.
     legacy = max((name for name, job in jobs.items() if not job.get('priority_v')), default='')
-    # A waiting pre-fairness (#1129) binary still uses strict priority-FIFO.
-    # Drain normal waiters through the last such ticket in arrival order so
-    # mixed binaries never deadlock waiting on each other.
-    pre_fair = max(
-        (name for name, job in jobs.items() if job.get('priority_v') and not job.get('fairness_v')),
-        default='',
-    )
     for name, job in jobs.items():
         job['priority'] = rules.label(name, job) if job.get('priority_v') else 'legacy'
-
-    active_counts = Counter(
-        job['clone'] for job in active
-        if isinstance(job, dict) and isinstance(job.get('clone'), str)
-    )
-    clones = fairness.get('clones', {}) if isinstance(fairness, dict) else {}
 
     def plain_rank(name):
         if name <= legacy:
             return 0, name
         return (2 if jobs[name]['priority'] == 'normal' else 1), name
+
+    # An old policy or wrapper can load this companion before its own replacement.
+    plain = sorted(jobs, key=plain_rank)
+    if fairness is None:
+        return plain
+
+    # A waiting pre-fairness (#1129) binary still uses strict priority-FIFO.
+    # Drain normal waiters through its last ticket so both versions agree on the head.
+    pre_fair = max(
+        (name for name, job in jobs.items() if job.get('priority_v') and not job.get('fairness_v')),
+        default='',
+    )
+    active_counts = Counter(bucket(job) for job in active if 'clone' in job)
+    clones = fairness['clones']
 
     def fair_rank(name):
         if name <= legacy:
@@ -164,17 +167,11 @@ def order(jobs, rules, active=(), fairness=None):
             return 1, 0, 0, 0, name
         if name <= pre_fair:
             return 2, 0, 0, 0, name
-        clone = job.get('clone')
-        if isinstance(clone, str):
-            share = active_counts[clone]
-            recent = clones.get(clone, 0)
-        else:
-            share = 0
-            recent = clones.get('', 0)
-        return 2, 1, share, recent, name
+        key = bucket(job)
+        return 2, 1, active_counts[key], clones.get(key, 0), name
 
     ordered = sorted(jobs, key=fair_rank)
-    plain_normal = [name for name in sorted(jobs, key=plain_rank) if jobs[name]['priority'] == 'normal']
+    plain_normal = [name for name in plain if jobs[name]['priority'] == 'normal']
     if plain_normal:
         rank_in_plain = {name: idx for idx, name in enumerate(plain_normal)}
         max_plain_seen = -1
@@ -196,38 +193,41 @@ def rules_for(runtime):
     return priority['Policy'](runtime, open_lock)
 
 
-def attempt(runtime, queue, slots, name, admit):
+def attempt(runtime, queue, name, admit, *, slots=None):
     # Serialize selection through admission with registrations and promotions.
     # Never hold the guard while waiting for capacity or sleeping between attempts.
     if not try_lock(queue):
         return None, 'fifo'
     try:
-        admitted_job = [None]
+        recency = None
 
         def selected(exclude_slot=None):
             # Cancellation, expiry and process exit do not acquire this lock.
             # A pre-sample selection is only permission to measure capacity.
+            nonlocal recency
             jobs = waiting(runtime)
             rules = rules_for(runtime)
-            fairness = read_fairness(runtime)
-            active = active_jobs(slots, exclude=exclude_slot)
+            fairness = None if slots is None else read_fairness(runtime)
+            active = () if slots is None else active_jobs(slots, exclude=exclude_slot)
             names = order(jobs, rules, active, fairness)
             if not names or names[0] != name:
                 reason = 'fairness' if jobs.get(name, {}).get('fairness_deferred') else 'fifo'
                 return False, reason
-            admitted_job[0] = jobs[name]
+            if exclude_slot is not None:
+                key = bucket(jobs[name])
+                if key or fairness['exists'] or any(bucket(job) for job in jobs.values()):
+                    recency = fairness, key
             return True, ''
 
         ok, wait_reason = selected()
         if not ok:
             return None, wait_reason
-        slot, reason = admit(selected)
+        # The old wrapper passes no slots and expects a no-argument boolean callback.
+        slot, reason = admit((lambda: selected()[0]) if slots is None else selected)
         if slot is not None:
+            if recency is not None:
+                record_fairness(runtime, *recency)
             (runtime / name).unlink()
-            try:
-                record_fairness(runtime, admitted_job[0])
-            except OSError:
-                pass
         return slot, reason
     finally:
         fcntl.flock(queue, fcntl.LOCK_UN)
