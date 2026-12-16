@@ -543,14 +543,15 @@ end)
 local function focusVerified(key: string, boundKey: string?)
 	local target = stateByPane[key]
 	if not target or not target.pid or not target.procStart then return end
-	local pid, start = target.pid, target.procStart
+	local pid, start, session = target.pid, target.procStart, target.sessionId
 	pcall(function()
 		tern.process.run({ "sh", tern.plugin.dir .. "/reader.sh", "", tostring(pid) }, { timeout_ms = 2000 }, function(result, freshCx)
 			if unloaded or result.status ~= 0 or result.timed_out or freshCx == nil then return end
 			if result.stdout ~= "P " .. tostring(pid) .. " " .. start .. "\n" then return end
 			captureWindowState(freshCx)
 			local current = stateByPane[key]
-			if current ~= target or not isOmpPaneAlive(key) then return end
+			if not current or current.pane ~= key or current.pid ~= pid
+				or current.procStart ~= start or current.sessionId ~= session or not isOmpPaneAlive(key) then return end
 			if boundKey then
 				local bound = stateByPane[boundKey]
 				if not bound or bound.orchestratorPane ~= key or not isOrchestratorReachable(bound) then return end
@@ -801,7 +802,7 @@ end)
 for _, eventName in ipairs({ "focus", "pane_created", "pane_closed", "cwd", "agent_state", "agent_finished" }) do
 	tern.on(eventName, function(ev, cx)
 		local ended = eventName == "pane_closed"
-			or (eventName == "agent_state" and (ev.new == "exited" or ev.old == nil))
+			or (eventName == "agent_state" and (ev.new == "exited" or ev.new == "closed"))
 			or (eventName == "agent_finished" and (ev.result == "exited" or ev.result == "closed"))
 		if ended then
 			local key = paneKey(ev.pane)

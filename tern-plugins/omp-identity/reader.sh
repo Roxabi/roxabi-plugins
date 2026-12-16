@@ -17,8 +17,24 @@ for pid do
   printf 'P %s %s\n' "$pid" "$value"
 done
 test -n "$dir" || exit 0
-test ! -L "$dir" || exit 0
-cd -P -- "$dir" 2>/dev/null || exit 0
+case "$dir" in
+  /*) cd -P / || exit 0; dir=${dir#/} ;;
+  *) cd -P . || exit 0 ;;
+esac
+while test -n "$dir"; do
+  component=${dir%%/*}
+  if test "$component" = "$dir"; then
+    dir=
+  else
+    dir=${dir#*/}
+  fi
+  case "$component" in
+    '') continue ;;
+    .|..) exit 0 ;;
+  esac
+  test ! -L "$component" || exit 0
+  cd -P -- "$component" 2>/dev/null || exit 0
+done
 owner=$(stat -c '%u' . 2>/dev/null) || exit 0
 mode=$(stat -c '%a' . 2>/dev/null) || exit 0
 test "$owner" = "$(id -u)" || exit 0

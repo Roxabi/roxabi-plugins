@@ -65,9 +65,9 @@ const positive = (value: unknown): number | undefined => {
 
 export function paneDirectory(env: Env = process.env): string | undefined {
   if (env.OMP_IDENTITY_DIR) return env.OMP_IDENTITY_DIR
-  if (env.XDG_RUNTIME_DIR) return join(env.XDG_RUNTIME_DIR, 'omp-panes')
-  if (env.XDG_STATE_HOME) return join(env.XDG_STATE_HOME, 'omp-identity', 'panes')
-  if (env.HOME) return join(env.HOME, '.local', 'state', 'omp-identity', 'panes')
+  if (env.XDG_RUNTIME_DIR) return `${env.XDG_RUNTIME_DIR}/omp-panes`
+  if (env.XDG_STATE_HOME) return `${env.XDG_STATE_HOME}/omp-identity/panes`
+  if (env.HOME) return `${env.HOME}/.local/state/omp-identity/panes`
   return undefined
 }
 
@@ -121,27 +121,27 @@ export function readOrchestratorRegistry(path: string): Claim[] {
   }
 }
 
-export function countActiveWip(runDir: string, repoKey: string): number | null {
+export function countActiveWip(
+  runDir: string,
+  repoKey: string,
+  inspect: () => unknown = () =>
+    JSON.parse(execFileSync('tern', ['inspect', '--json'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })),
+  repoOf: (cwd: string) => string | undefined = (cwd) => detectGitIdentity(cwd)?.repoKey,
+): number | null {
   try {
     const lines = readFileSync(join(runDir, 'blocks.tsv'), 'utf8').split(/\r?\n/)
+    const data = inspect()
+    if (!data || typeof data !== 'object' || !('panes' in data) || !Array.isArray(data.panes)) return null
+    const panes = new Set(
+      data.panes.map((entry: unknown) =>
+        entry && typeof entry === 'object' && 'pane' in entry ? entry.pane : undefined,
+      ),
+    )
     let count = 0
     for (const line of lines) {
-      const [name, , pid, cwd] = line.split('\t')
-      if (
-        !name ||
-        name === 'NAME' ||
-        name === 'name' ||
-        !/^[A-Za-z0-9._-]+$/.test(name) ||
-        name === '.' ||
-        name === '..'
-      )
-        continue
-      if (!cwd || !positive(pid) || !processAlive(Number(pid))) continue
-      if (detectGitIdentity(cwd)?.repoKey !== repoKey) continue
-      try {
-        if (readFileSync(join(runDir, 'state', name), 'utf8').split(/\s/)[0] === 'done') continue
-      } catch {}
-      count++
+      const [name, block, , cwd] = line.split('\t')
+      if (!name || name.startsWith('#') || !cwd || !positive(block)) continue
+      if (panes.has(Number(block)) && repoOf(cwd) === repoKey) count++
     }
     return count
   } catch {
@@ -204,13 +204,60 @@ function matchesOwner(claim: Claim, pid: number, sessionId: string | undefined, 
   )
 }
 
+export type ParentBinding = {
+  pid: number
+  procStart?: string
+  sessionId?: string
+  pane?: string
+  budget?: 'strict' | 'bounded'
+  subject?: string
+  valid: boolean
+}
+
+export function captureParentBinding(env: Env = process.env, pid = process.pid): ParentBinding | undefined {
+  const coordinator = positive(env.OMP_REVIEW_COORDINATOR)
+  if (!coordinator || coordinator === pid) return undefined
+  const sessionId = env.OMP_REVIEW_COORDINATOR_SESSION || undefined
+  const instance = env.OMP_REVIEW_COORDINATOR_INSTANCE || undefined
+  const parent = readOrchestratorRegistry(registryPath(env)).find(
+    (claim) =>
+      positive(claim.pid) === coordinator &&
+      (!sessionId || claim.session_id === sessionId) &&
+      (!instance || claim.instance_id === instance),
+  )
+  const procStart = parent?.proc_start
+  const pane = positive(env.OMP_DISPATCH_ORCH_PANE) ?? positive(parent?.tern_pane)
+  return {
+    pid: coordinator,
+    procStart,
+    sessionId: sessionId || parent?.session_id,
+    pane: pane ? String(pane) : undefined,
+    budget:
+      env.OMP_REVIEW_BUDGET === 'strict' || env.OMP_REVIEW_BUDGET === 'bounded' ? env.OMP_REVIEW_BUDGET : undefined,
+    subject: env.OMP_DISPATCH_SUBJECT || undefined,
+    valid: !!procStart && processAlive(coordinator, procStart),
+  }
+}
+
 export function resolveRole(
   repoKey: string | undefined,
   sessionId: string | undefined,
   pane: string | undefined,
   env: Env = process.env,
   pid = process.pid,
+  binding: ParentBinding | null = captureParentBinding(env, pid) ?? null,
 ) {
+  if (binding)
+    return {
+      role: 'bound' as const,
+      orchestratorPid: binding.pid,
+      orchestratorPane: binding.pane,
+      orchestratorProcStart: binding.procStart,
+      orchestratorSessionId: binding.sessionId,
+      orchestratorAlive: binding.valid && processAlive(binding.pid, binding.procStart),
+      budget: binding.budget,
+      subject: binding.subject,
+    }
   const claims = readOrchestratorRegistry(registryPath(env))
   const ownedClaims = claims.filter((claim) => matchesOwner(claim, pid, sessionId, pane))
   const primaryClaim = (repoKey ? ownedClaims.find((claim) => claim.repo === repoKey) : undefined) ?? ownedClaims[0]
@@ -229,40 +276,22 @@ export function resolveRole(
     }
   }
 
-  const coordinator = positive(env.OMP_REVIEW_COORDINATOR)
-  if (!coordinator || coordinator === pid) return { role: 'solo' as const }
-  const parent =
-    (env.OMP_REVIEW_COORDINATOR_SESSION
-      ? claims.find((claim) => claim.session_id === env.OMP_REVIEW_COORDINATOR_SESSION)
-      : undefined) ?? claims.find((claim) => positive(claim.pid) === coordinator)
-  const parentPane = positive(env.OMP_DISPATCH_ORCH_PANE) ?? positive(parent?.tern_pane)
-  const budget: 'strict' | 'bounded' | undefined =
-    env.OMP_REVIEW_BUDGET === 'strict' || env.OMP_REVIEW_BUDGET === 'bounded' ? env.OMP_REVIEW_BUDGET : undefined
-  return {
-    role: 'bound' as const,
-    orchestratorPid: coordinator,
-    orchestratorPane: parentPane ? String(parentPane) : undefined,
-    orchestratorProcStart: positive(parent?.pid) === coordinator ? parent?.proc_start : undefined,
-    orchestratorSessionId: env.OMP_REVIEW_COORDINATOR_SESSION || parent?.session_id,
-    orchestratorAlive:
-      parent && positive(parent.pid) !== coordinator ? false : processAlive(coordinator, parent?.proc_start),
-    budget,
-    subject: env.OMP_DISPATCH_SUBJECT || undefined,
-  }
+  return { role: 'solo' as const }
 }
 
 export function formatOmpStatus(record: Omit<PaneState, 'updatedAt'>): string | undefined {
   const base = [record.repo, record.branch].filter(Boolean).join(' · ')
+  const issue = record.pr || record.issue
   if (record.role === 'orchestrator')
     return [
       `★ ORCH${record.orchestratorPane ? ` #${record.orchestratorPane}` : ''}`,
       base,
+      issue ? `#${issue}` : undefined,
       record.wipActive != null && record.wipLimit != null ? `${record.wipActive}/${record.wipLimit} WIP` : undefined,
     ]
       .filter(Boolean)
       .join(' · ')
   if (record.role === 'solo' && !record.repo) return undefined
-  const issue = record.pr || record.issue
   const identity = [base, issue ? `#${issue}` : undefined].filter(Boolean).join(' · ')
   if (record.role === 'solo') return identity
   const suffix = record.orchestratorAlive
@@ -338,6 +367,8 @@ function assertPrivateDir(dir: string) {
 }
 
 export function safeDirectory(dir: string) {
+  if (dir.split('/').some((component) => component === '.' || component === '..'))
+    throw new Error('Pane directory contains dot traversal')
   const absolute = resolve(dir)
   let current = parse(absolute).root
   for (const component of absolute.slice(current.length).split('/').filter(Boolean)) {

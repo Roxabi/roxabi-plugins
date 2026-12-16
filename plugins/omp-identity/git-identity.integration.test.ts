@@ -78,7 +78,7 @@ it('tracks Git worktrees, branches, detached HEAD, and keeps approved PR visible
     ].join('\n'),
   )
   writeFileSync(join(run, 'state', 'DONE'), 'done\tmerged\n')
-  expect(countActiveWip(run, identity.repoKey)).toBe(1)
+  expect(countActiveWip(run, identity.repoKey, () => ({ panes: [{ pane: 1 }, { pane: 2 }, { pane: 3 }] }))).toBe(2)
 
   const journal = join(root, 'journals')
   mkdirSync(journal)

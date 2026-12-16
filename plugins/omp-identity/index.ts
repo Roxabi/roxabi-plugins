@@ -1,11 +1,13 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { ExtensionAPI, ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import {
+  captureParentBinding,
   detectGitIdentity,
   detectReviewLoopPr,
   extractIssueFromBranch,
   formatOmpStatus,
   type PaneState,
+  type ParentBinding,
   paneDirectory,
   processStart,
   pruneStalePaneStates,
@@ -19,6 +21,7 @@ export default function ompIdentityExtension(pi: ExtensionAPI) {
   const pane = process.env.TERN_PANE || ''
   const procStart = /^[1-9][0-9]*$/.test(pane) ? processStart(process.pid) : undefined
   const dir = procStart ? paneDirectory() : undefined
+  let binding: ParentBinding | null | undefined
   let current: ExtensionContext | undefined
   let timer: NodeJS.Timeout | undefined
   let last: Omit<PaneState, 'updatedAt'> | undefined
@@ -27,11 +30,11 @@ export default function ompIdentityExtension(pi: ExtensionAPI) {
   let ui: ExtensionContext['ui'] | undefined
 
   function sync(ctx: ExtensionContext) {
-    if (ctx.agent.kind === 'sub') return
+    if (ctx.agent.kind === 'sub' || binding === undefined) return
     current = ctx
     const git = detectGitIdentity(ctx.cwd)
     const sessionId = ctx.sessionManager.getSessionId()
-    const resolved = resolveRole(git?.repoKey, sessionId, pane)
+    const resolved = resolveRole(git?.repoKey, sessionId, pane, process.env, process.pid, binding)
     const { claimedRepo, claimedRepoKey, ...roleFields } =
       resolved.role === 'orchestrator' ? resolved : { claimedRepo: undefined, claimedRepoKey: undefined, ...resolved }
     const record: Omit<PaneState, 'updatedAt'> = {
@@ -68,6 +71,7 @@ export default function ompIdentityExtension(pi: ExtensionAPI) {
   }
   pi.on('session_start', (_event, ctx) => {
     if (ctx.agent.kind === 'sub') return
+    if (binding === undefined) binding = captureParentBinding() ?? null
     if (dir) pruneStalePaneStates(dir)
     sync(ctx)
     timer ??= setInterval(() => {

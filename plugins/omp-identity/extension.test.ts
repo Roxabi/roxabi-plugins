@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import extension from './index.ts'
 
 vi.mock('./state.ts', () => ({
+  captureParentBinding: vi.fn(),
   detectGitIdentity: vi.fn(() => ({
     repo: 'example-app',
     repoKey: '/repo/.git',
@@ -22,6 +23,7 @@ vi.mock('./state.ts', () => ({
 }))
 
 import {
+  captureParentBinding,
   detectGitIdentity,
   detectReviewLoopPr,
   pruneStalePaneStates,
@@ -59,7 +61,10 @@ it('refreshes an idle session after an external commit or stop without republish
   const sub = { ...ctx, agent: { kind: 'sub' } } as ExtensionContext
   handlers.session_start({}, sub)
   expect(writePaneState).not.toHaveBeenCalled()
+  expect(captureParentBinding).not.toHaveBeenCalled()
   handlers.session_start({}, ctx)
+  handlers.session_start({}, ctx)
+  expect(captureParentBinding).toHaveBeenCalledOnce()
   expect(pruneStalePaneStates).toHaveBeenCalledWith('/cache')
   expect(detectReviewLoopPr).toHaveBeenCalledWith('/repo/.git', '/repo', 'a'.repeat(40))
   expect(ctx.ui.setStatus).toHaveBeenLastCalledWith('omp-identity', 'example-app · feat/42-auth · #88')

@@ -71,9 +71,38 @@ return function(source, json)
 	assert(string.find(chrome.title({ pane = 3 }), 'registry-only', 1, true), 'real registry fallback renders')
 	assert(string.find(chrome.title({ pane = 2 }), 'example-app', 1, true), 'newer owner wins for a pane')
 	assert(command.available(context) and not statusHas('offline'), 'matching parent is reachable')
+	callbacks.agent_state({ pane = 1, old = nil, new = 'idle' }, context)
+	while #requests > 0 do reply(snapshot) end
+	assert(command.available(context), 'first agent observation does not retire the agent')
+
 	command.run(context)
+	callbacks.focus({ pane = 2 }, context)
+	local refresh = table.remove(requests, 2)
+	assert(refresh, 'expected refresh while Focus is pending')
+	refresh.reply({ stdout = snapshot, status = 0, timed_out = false }, context)
 	reply('P 10 10\n')
-	assert(target == 1, 'Focus selects the verified original parent')
+	assert(target == 1, 'Focus survives a refresh with the same parent identity')
+
+	target = nil
+	command.run(context)
+	callbacks.focus({ pane = 2 }, context)
+	refresh = table.remove(requests, 2)
+	local changedSession = record(1, 10, 10, { role = 'orchestrator', repo = 'original', updatedAt = 10, sessionId = 'other' })
+	refresh.reply({ stdout = changedSession .. child, status = 0, timed_out = false }, context)
+	reply('P 10 10\n')
+	assert(target == nil, 'Focus rejects a changed parent session')
+	callbacks.focus({ pane = 2 }, context)
+	while #requests > 0 do reply(snapshot) end
+
+	command.run(context)
+	callbacks.focus({ pane = 2 }, context)
+	refresh = table.remove(requests, 2)
+	local changedChild = record(2, 20, 20, { role = 'solo', repo = 'example-app', updatedAt = 20, sessionId = 'child' })
+	refresh.reply({ stdout = oldParent .. changedChild, status = 0, timed_out = false }, context)
+	reply('P 10 10\n')
+	assert(target == nil, 'Focus rejects a lost caller relationship')
+	callbacks.focus({ pane = 2 }, context)
+	while #requests > 0 do reply(snapshot) end
 
 	callbacks.agent_finished({ pane = 1, result = 'done' }, context)
 	while #requests > 0 do reply(snapshot) end
@@ -82,5 +111,8 @@ return function(source, json)
 	local replacement = record(1, 11, 11, { role = 'orchestrator', repo = 'replacement', updatedAt = 100, sessionId = 'new' })
 	while #requests > 0 do reply(replacement .. snapshot) end
 	assert(statusHas('offline') and not command.available(context), 'reusing a pane does not transfer parent Focus')
+	callbacks.agent_state({ pane = 1, old = 'idle', new = 'closed' }, context)
+	while #requests > 0 do reply(replacement .. snapshot) end
+	assert(not string.find(chrome.title({ pane = 1 }) or '', 'replacement', 1, true), 'closed retires the current agent')
 	return 'identity behavior verified'
 end

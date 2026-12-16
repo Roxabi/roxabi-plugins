@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import {
+  captureParentBinding,
+  countActiveWip,
   extractIssueFromBranch,
   formatOmpStatus,
   type PaneState,
@@ -55,7 +57,10 @@ describe('identity state', () => {
   it('formats each role without displaying repository keys or worktree paths', () => {
     expect(formatOmpStatus({ ...base, repoKey: '/private/.git' })).toBe('example-app · feat/42-auth · #42')
     expect(formatOmpStatus({ ...base, role: 'orchestrator', wipActive: 2, wipLimit: 4 })).toBe(
-      '★ ORCH · example-app · feat/42-auth · 2/4 WIP',
+      '★ ORCH · example-app · feat/42-auth · #42 · 2/4 WIP',
+    )
+    expect(formatOmpStatus({ ...base, role: 'orchestrator', orchestratorPane: '9', pr: 55 })).toBe(
+      '★ ORCH #9 · example-app · feat/42-auth · #55',
     )
     expect(
       formatOmpStatus({
@@ -99,6 +104,7 @@ describe('identity state', () => {
         const link = join(root, 'link')
         symlinkSync(loose, link)
         expect(() => safeDirectory(join(link, 'panes'))).toThrow(/symlink/i)
+        expect(() => safeDirectory(`${link}/../panes`)).toThrow(/traversal/i)
       } finally {
         rmSync(root, { recursive: true, force: true })
       }
@@ -184,6 +190,76 @@ describe('identity state', () => {
         expect(reused.orchestratorProcStart).toBe('0')
         expect(reused.orchestratorAlive).toBe(false)
       }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('pins the original parent and never adopts a later or mismatched claim', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'omp-identity-parent-'))
+    try {
+      const reg = join(dir, 'registry')
+      const env = {
+        OMP_ORCHESTRATORS_REGISTRY: reg,
+        OMP_REVIEW_COORDINATOR: String(process.pid),
+        OMP_REVIEW_COORDINATOR_SESSION: 'parent',
+        OMP_REVIEW_COORDINATOR_INSTANCE: 'first',
+      }
+      const claim = {
+        pid: process.pid,
+        proc_start: processStart(process.pid),
+        session_id: 'parent',
+        instance_id: 'first',
+      }
+      const missing = captureParentBinding(env, process.pid + 1)
+      if (!missing) throw new Error('Expected the dispatch binding without a registry claim')
+      writeFileSync(reg, JSON.stringify([claim]))
+      const role = () => resolveRole(undefined, 'child', undefined, env, process.pid + 1, missing)
+      expect(role()).toMatchObject({ role: 'bound', orchestratorAlive: false })
+      const captured = captureParentBinding(env, process.pid + 1)
+      if (!captured) throw new Error('Expected the dispatch binding with a registry claim')
+      expect(resolveRole(undefined, 'child', undefined, env, process.pid + 1, captured)).toMatchObject({
+        role: 'bound',
+        orchestratorAlive: true,
+        orchestratorProcStart: claim.proc_start,
+      })
+      writeFileSync(reg, JSON.stringify([{ ...claim, proc_start: '0' }]))
+      expect(resolveRole(undefined, 'child', undefined, env, process.pid + 1, captured)).toMatchObject({
+        orchestratorAlive: true,
+        orchestratorProcStart: claim.proc_start,
+      })
+      writeFileSync(reg, JSON.stringify([{ ...claim, instance_id: 'other' }]))
+      expect(captureParentBinding(env, process.pid + 1)).toMatchObject({ valid: false })
+      writeFileSync(reg, JSON.stringify([{ ...claim, session_id: 'other' }]))
+      expect(captureParentBinding(env, process.pid + 1)).toMatchObject({ valid: false })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('counts open panes for the repository regardless of process or declared state', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'omp-identity-wip-'))
+    try {
+      writeFileSync(
+        join(dir, 'blocks.tsv'),
+        [
+          'restored\t10\t999999\t/repo\tbrief',
+          'done\t11\t0\t/repo\tbrief',
+          'closed\t12\t1\t/repo\tbrief',
+          'other\t13\t1\t/other\tbrief',
+          '#ignored\t14\t1\t/repo\tbrief',
+        ].join('\n'),
+      )
+      mkdirSync(join(dir, 'state'))
+      writeFileSync(join(dir, 'state', 'done'), 'done')
+      const inspect = vi.fn(() => ({ panes: [{ pane: 10 }, { pane: 11 }, { pane: 13 }, { pane: 14 }] }))
+      expect(countActiveWip(dir, 'repo', inspect, (cwd) => (cwd === '/repo' ? 'repo' : 'other'))).toBe(2)
+      expect(inspect).toHaveBeenCalledOnce()
+      expect(
+        countActiveWip(dir, 'repo', () => {
+          throw new Error('unavailable')
+        }),
+      ).toBeNull()
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
