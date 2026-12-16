@@ -32,7 +32,7 @@ POLL_SECONDS = 0.5
 RAMP_SECONDS = 10
 USAGE = 'usage: omp-heavy <command> [args...]\n       omp-heavy status'
 HELP = '''Run a heavy local validation once a shared slot admits it; known light commands run at once.
-Priority waiters first, FIFO within each group. Memory and CPU limits still apply.
+Priority waiters first (FIFO), then normal waiters balanced round-robin across repositories. Memory and CPU limits still apply.
 `omp-heavy status` shows running and waiting commands, ticket IDs and the next admission.
 Before the command, use [--priority] [--exec-timeout <seconds>] [--wait-timeout <seconds>] [--].
 Operator shell: omp-heavy priority repo PATH SECONDS|off
@@ -104,12 +104,12 @@ def admit(slots, job, deadline, still_first):
     if key:
         fcntl.flock(free, fcntl.LOCK_UN)
         return None, key
-    # Resource sampling can span a priority expiry. Commit the order at binding.
-    if not still_first():
+    # Resource sampling can span a priority expiry or active-slot change. Commit the order at binding.
+    ok, wait_reason = still_first(free)
+    if not ok:
         fcntl.flock(free, fcntl.LOCK_UN)
-        return None, 'fifo'
-    # The ticket stays locked until binding succeeds. Subsequent waiters
-    # see an untimed slot until the child publishes the granted CPUs and PID.
+        return None, wait_reason
+    # The ticket stays locked until binding succeeds.
     os.ftruncate(free, 0)
     job['cpus'] = bind_cpus(cpus)
     if deadline is not None and time.monotonic() >= deadline:
@@ -123,6 +123,9 @@ def admit(slots, job, deadline, still_first):
     job['admission'] = dict(available_gib=rounded(available, 1), memory_pressure=rounded(memory, 2),
                             idle_cpus=rounded(idle, 1), active=len(active))
     job['started'] = time.monotonic()
+    # Publish ownership before releasing the queue, but keep the CPU budget
+    # unpublished until the child advertises its real start and PID.
+    os.pwrite(free, json.dumps({'clone': job['clone']}).encode(), 0)
     return free, ''
 
 
@@ -142,14 +145,16 @@ def acquire(runtime, job, wait_timeout, *, urgent):
     slot = None
     try:
         command['check_cancel']()
-        ticket = {**job, **priority['job_fields'](urgent)}
+        fields = priority['job_fields'](urgent)
+        job['clone'] = fields['clone']
+        ticket = {**job, **fields, 'fairness_v': 1}
         waiting = take_ticket(runtime, queue, ticket, deadline, state)
         offer = partial(admit, slots, job, deadline)
         while True:
             command['check_cancel']()
             if deadline is not None and time.monotonic() >= deadline:
                 raise command['WaitTimeout']()
-            slot, key = ordering['attempt'](runtime, queue, state['name'], offer)
+            slot, key = ordering['attempt'](runtime, queue, state['name'], offer, slots=slots)
             if slot is not None:
                 break
             note(key)

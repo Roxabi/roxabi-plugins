@@ -35,9 +35,10 @@ def status(runtime, command, usage, resources, allocation, ramp, slots, ticket_n
     def snapshot():
         locked = command['lock_snapshot']()
         rules = ordering['rules_for'](runtime)
+        fairness = ordering['read_fairness'](runtime)
         active = live_jobs(runtime, slots, locked, open_lock, metadata)
         jobs = live_jobs(runtime, ticket_names(runtime), locked, open_lock, metadata)
-        names = ordering['order'](jobs, rules)
+        names = ordering['order'](jobs, rules, active.values(), fairness)
         return active, [(name, jobs[name]) for name in names], rules
 
     usage['window']()
@@ -49,7 +50,7 @@ def status(runtime, command, usage, resources, allocation, ramp, slots, ticket_n
         sample = resources()
         reason = 'CPU: first waiter affinity unavailable'
     else:
-        if (active, waiting) != snapshot()[:2] or (waiting and not all(active.values())):
+        if (active, waiting) != snapshot()[:2] or (waiting and any('started' not in job for job in active.values())):
             reason = 'preview unavailable: queue changed or slot not published'
         else:
             _, reason, cpus = allocation(active.values(), sample, now, ramp)
@@ -68,7 +69,8 @@ def status(runtime, command, usage, resources, allocation, ramp, slots, ticket_n
     for position, (name, job) in enumerate(waiting, 1):
         ticket = name.removeprefix(ordering['TICKET_PREFIX'])
         detail = f"ticket={ticket} priority={job['priority']}"
-        show_job(f'WAIT #{position}', job, now, 'queued', f"{detail} {reason if position == 1 else 'FIFO'}")
+        tail = reason if position == 1 else ('fairness' if job.get('fairness_deferred') else 'FIFO')
+        show_job(f'WAIT #{position}', job, now, 'queued', f'{detail} {tail}')
     for line in rules.summary():
         print(line)
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.21.39 (unreleased)
+
+- `omp-heavy` balances normal waiters across Git clones so one repository cannot monopolize all validation slots while another waits: repositories with fewer running slots go first, ties rotate round-robin by last admission (`$XDG_RUNTIME_DIR/omp-heavy.fairness.json`), and a lone repository still uses every available slot. Explicit operator, repository and delegated priorities stay first in FIFO order without preemption or limit changes.
+
 ## 0.21.38 (unreleased)
 
 - `omp-heavy` can prioritize a clone for a specified duration, one new command or an exact waiting ticket. A separate operator grant lets a live OMP orchestrator prioritize only tickets from its own blocks. Install the two new companions `omp_heavy_queue.py` and `omp_heavy_priority.py` with the wrapper.
