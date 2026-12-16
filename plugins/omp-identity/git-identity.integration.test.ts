@@ -8,6 +8,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import {
   countActiveWip,
   detectGitIdentity,
+  detectPendingOperatorDecisionIds,
   detectPendingOperatorDecisions,
   detectReviewLoopPr,
   type PaneState,
@@ -139,18 +140,31 @@ it('tracks Git worktrees, branches, detached HEAD, and keeps approved PR visible
   expect(detectGitIdentity(tree)?.branch).toBe('fix/43')
 })
 
-it('detects pending operator decisions in review-loop journals and ignores live coordinator-delegated technical ones', () => {
+it('detects pending operator decision IDs across explicit grants, offline/stale grants, revocations, and caps', () => {
   const root = mkdtempSync(join(tmpdir(), 'identity-decisions-'))
   roots.push(root)
   const journalDir = join(root, 'journals')
   mkdirSync(journalDir)
   const repoKey = join(root, 'repo-a', '.git')
-  const dbPath = join(journalDir, `${createHash('sha256').update(repoKey).digest('hex')}.sqlite`)
+  const hash = createHash('sha256').update(repoKey).digest('hex')
+  const dbPath = join(journalDir, `${hash}.sqlite`)
+  const orchDbPath = join(journalDir, 'orchestrators.sqlite')
+
+  const orchDb = new DatabaseSync(orchDbPath)
+  orchDb.exec(
+    'CREATE TABLE events (id INTEGER PRIMARY KEY, at INTEGER, kind TEXT, owner TEXT, pid INTEGER, session TEXT)',
+  )
+  orchDb
+    .prepare('INSERT INTO events VALUES (?, ?, ?, ?, ?, ?)')
+    .run(1, 100, 'delegate-blocks', 'owner-1', process.pid, 'live-sess')
+  orchDb.close()
+
   const db = new DatabaseSync(dbPath)
   db.exec('CREATE TABLE entries (id INTEGER PRIMARY KEY, tree TEXT, payload TEXT)')
   const insert = db.prepare('INSERT INTO entries VALUES (?, ?, ?)')
 
-  // PR #10: technical decision delegated to live coordinator -> NOT an operator decision.
+  // PR #10: realistic Tier S sequence (round 1 block + design decision -> round 2 block + technical decision)
+  // with an explicit live block grant -> coordinator handles it (NOT an operator decision).
   insert.run(
     1,
     '/wt/pr10',
@@ -163,6 +177,7 @@ it('detects pending operator decisions in review-loop journals and ignores live 
       sha: 'a',
       coordinator: process.pid,
       coordinatorSession: 'live-sess',
+      launch: { pid: process.pid, session: 'live-sess', owner: 'owner-1' },
     }),
   )
   insert.run(2, '/wt/pr10', JSON.stringify({ kind: 'verdict', review: 1, verdict: 'block', findings: [{}] }))
@@ -170,58 +185,97 @@ it('detects pending operator decisions in review-loop journals and ignores live 
   insert.run(
     4,
     '/wt/pr10',
-    JSON.stringify({
-      kind: 'begin',
-      pr: 10,
-      stream: 's10',
-      tier: 'S',
-      budget: 'bounded',
-      sha: 'b',
-    }),
+    JSON.stringify({ kind: 'decision', review: 1, decision: { impact: { kind: 'technical' }, plan: 'fix r1' } }),
   )
-  insert.run(5, '/wt/pr10', JSON.stringify({ kind: 'verdict', review: 4, verdict: 'block', findings: [{}] }))
-  insert.run(6, '/wt/pr10', JSON.stringify({ kind: 'compared', review: 4, matches: [] }))
+  insert.run(5, '/wt/pr10', JSON.stringify({ kind: 'begin', pr: 10, stream: 's10', tier: 'S', sha: 'b' }))
+  insert.run(6, '/wt/pr10', JSON.stringify({ kind: 'verdict', review: 5, verdict: 'block', findings: [{}] }))
+  insert.run(7, '/wt/pr10', JSON.stringify({ kind: 'compared', review: 5, matches: [] }))
   insert.run(
-    7,
+    8,
     '/wt/pr10',
-    JSON.stringify({
-      kind: 'decision',
-      review: 4,
-      decision: { impact: { kind: 'technical' }, plan: 'fix cleanly' },
-    }),
+    JSON.stringify({ kind: 'decision', review: 5, decision: { impact: { kind: 'technical' }, plan: 'fix r2' } }),
   )
 
   // PR #11: scope change -> ALWAYS requires operator decision.
   insert.run(
-    8,
+    9,
     '/wt/pr11',
     JSON.stringify({ kind: 'begin', pr: 11, stream: 's11', tier: 'M', budget: 'bounded', sha: 'c' }),
   )
-  insert.run(9, '/wt/pr11', JSON.stringify({ kind: 'verdict', review: 8, verdict: 'block', findings: [{}] }))
-  insert.run(10, '/wt/pr11', JSON.stringify({ kind: 'compared', review: 8, matches: [] }))
+  insert.run(10, '/wt/pr11', JSON.stringify({ kind: 'verdict', review: 9, verdict: 'block', findings: [{}] }))
+  insert.run(11, '/wt/pr11', JSON.stringify({ kind: 'compared', review: 9, matches: [] }))
   insert.run(
-    11,
+    12,
     '/wt/pr11',
-    JSON.stringify({
-      kind: 'decision',
-      review: 8,
-      decision: { impact: { kind: 'scope' }, plan: 'drop feature' },
-    }),
+    JSON.stringify({ kind: 'decision', review: 9, decision: { impact: { kind: 'scope' }, plan: 'drop feature' } }),
   )
   db.close()
 
   const env = { OMP_REVIEW_LOOP_DIR: journalDir }
-  expect(detectPendingOperatorDecisions([repoKey], undefined, env)).toBe(1)
+  const expectedPr11Id = `${hash.slice(0, 12)}:9:12`
+  const expectedPr10Id = `${hash.slice(0, 12)}:5:8`
+  const ids = detectPendingOperatorDecisionIds([repoKey], undefined, env)
+  expect(ids).toEqual([expectedPr11Id])
+  expect(ids[0]).not.toContain('/')
   expect(detectPendingOperatorDecisions([repoKey], '/wt/pr11', env)).toBe(1)
   expect(detectPendingOperatorDecisions([repoKey], '/wt/pr10', env)).toBe(0)
 
-  // Once the operator confirms PR #11, pending operator decisions drop to 0.
+  // Marking the coordinator offline makes PR #10 stale -> escalates to operator.
+  const orchOffline = new DatabaseSync(orchDbPath)
+  orchOffline
+    .prepare('INSERT INTO events VALUES (?, ?, ?, ?, ?, ?)')
+    .run(2, 101, 'offline', 'owner-1', process.pid, 'live-sess')
+  orchOffline.close()
+  expect(detectPendingOperatorDecisionIds([repoKey], undefined, env)).toEqual([expectedPr10Id, expectedPr11Id].sort())
+
+  // Bringing coordinator back online restores delegation; revoking block grant escalates PR #10 again.
+  const orchOnline = new DatabaseSync(orchDbPath)
+  orchOnline
+    .prepare('INSERT INTO events VALUES (?, ?, ?, ?, ?, ?)')
+    .run(3, 102, 'online', 'owner-1', process.pid, 'live-sess')
+  orchOnline.close()
+  expect(detectPendingOperatorDecisionIds([repoKey], undefined, env)).toEqual([expectedPr11Id])
+
+  const orchRevoke = new DatabaseSync(orchDbPath)
+  orchRevoke
+    .prepare('INSERT INTO events VALUES (?, ?, ?, ?, ?, ?)')
+    .run(4, 103, 'revoke-blocks', 'owner-1', process.pid, 'live-sess')
+  orchRevoke.close()
+  expect(detectPendingOperatorDecisionIds([repoKey], undefined, env)).toEqual([expectedPr10Id, expectedPr11Id].sort())
+
+  // Re-granting live delegation and spending the single delegated confirm escalates the next technical block to operator.
+  const orchRegrant = new DatabaseSync(orchDbPath)
+  orchRegrant
+    .prepare('INSERT INTO events VALUES (?, ?, ?, ?, ?, ?)')
+    .run(5, 104, 'delegate-blocks', 'owner-1', process.pid, 'live-sess')
+  orchRegrant.close()
   const db2 = new DatabaseSync(dbPath)
-  db2
-    .prepare('INSERT INTO entries VALUES (?, ?, ?)')
-    .run(12, '/wt/pr11', JSON.stringify({ kind: 'operator', review: 8, action: 'confirm' }))
+  const ins2 = db2.prepare('INSERT INTO entries VALUES (?, ?, ?)')
+  ins2.run(13, '/wt/pr11', JSON.stringify({ kind: 'operator', review: 9, action: 'confirm' }))
+  ins2.run(
+    14,
+    '/wt/pr10',
+    JSON.stringify({
+      kind: 'coordinator',
+      review: 5,
+      decisionId: 8,
+      coordinator: process.pid,
+      session: 'live-sess',
+      delegationId: 5,
+      action: 'confirm',
+      feedback: 'proceed',
+    }),
+  )
+  ins2.run(15, '/wt/pr10', JSON.stringify({ kind: 'begin', pr: 10, stream: 's10', tier: 'S', sha: 'd' }))
+  ins2.run(16, '/wt/pr10', JSON.stringify({ kind: 'verdict', review: 15, verdict: 'block', findings: [{}] }))
+  ins2.run(17, '/wt/pr10', JSON.stringify({ kind: 'compared', review: 15, matches: [] }))
+  ins2.run(
+    18,
+    '/wt/pr10',
+    JSON.stringify({ kind: 'decision', review: 15, decision: { impact: { kind: 'technical' }, plan: 'fix r3' } }),
+  )
   db2.close()
-  expect(detectPendingOperatorDecisions([repoKey], undefined, env)).toBe(0)
+  expect(detectPendingOperatorDecisionIds([repoKey], undefined, env)).toEqual([`${hash.slice(0, 12)}:15:18`])
 })
 
 it('refuses symlinks, preserves unchanged timestamps and prunes dead owners', () => {

@@ -33,6 +33,7 @@ type PaneRecord = {
 	wipDonePanes: { string }?,
 	wipLimit: number?,
 	pendingDecisions: number?,
+	pendingDecisionIds: { string }?,
 	synthetic: boolean?,
 	baseRepo: string?,
 	claimCount: number?,
@@ -208,6 +209,29 @@ local function parsePaneRecord(raw: any, expectedKey: string): PaneRecord?
 		end
 		return list
 	end
+	local function parseDecisionIdList(value: any): { string }?
+		if type(value) ~= "table" then
+			return nil
+		end
+		local list: { string } = {}
+		local seen: { [string]: boolean } = {}
+		for _, item in ipairs(value) do
+			if #list >= MAX_WIP_PANES then
+				break
+			end
+			local id = trimStr(item)
+			if id and #id <= 64 and string.match(id, "^[a-f0-9]+:[1-9]%d*:[1-9]%d*$") and not seen[id] then
+				seen[id] = true
+				table.insert(list, id)
+			end
+		end
+		return list
+	end
+	local decisionIds = parseDecisionIdList(raw.pendingDecisionIds)
+	local decisionCount = positiveInt(raw.pendingDecisions)
+	if decisionIds ~= nil and #decisionIds > 0 then
+		decisionCount = math.max(decisionCount or 0, #decisionIds)
+	end
 	return {
 		pane = pKey,
 		pid = positiveInt(raw.pid),
@@ -232,7 +256,8 @@ local function parsePaneRecord(raw: any, expectedKey: string): PaneRecord?
 		wipPanes = parsePaneIdList(raw.wipPanes),
 		wipDonePanes = parsePaneIdList(raw.wipDonePanes),
 		wipLimit = wipLimit,
-		pendingDecisions = positiveInt(raw.pendingDecisions),
+		pendingDecisions = decisionCount,
+		pendingDecisionIds = if decisionIds and #decisionIds > 0 then decisionIds else nil,
 	}
 end
 
@@ -413,6 +438,50 @@ type WipDetails = {
 	decisions: number,
 }
 
+local function addRecordDecisions(
+	rec: PaneRecord,
+	seenIds: { [string]: boolean },
+	fallbackMax: number
+): number
+	if rec.pendingDecisionIds ~= nil and #rec.pendingDecisionIds > 0 then
+		for _, id in ipairs(rec.pendingDecisionIds) do
+			seenIds[id] = true
+		end
+		if #rec.pendingDecisionIds >= MAX_WIP_PANES and rec.pendingDecisions ~= nil then
+			return math.max(fallbackMax, rec.pendingDecisions)
+		end
+		return fallbackMax
+	end
+	if rec.pendingDecisions and rec.pendingDecisions > 0 then
+		return math.max(fallbackMax, rec.pendingDecisions)
+	end
+	return fallbackMax
+end
+
+local function countDistinctDecisions(recs: { PaneRecord }, waitingPanes: { string }?): number
+	local seenIds: { [string]: boolean } = {}
+	local fallbackMax = 0
+	for _, r in ipairs(recs) do
+		fallbackMax = addRecordDecisions(r, seenIds, fallbackMax)
+	end
+	local idCount = 0
+	for _ in pairs(seenIds) do
+		idCount += 1
+	end
+	local reviewCount = math.max(idCount, fallbackMax)
+	local waitingCount = 0
+	if waitingPanes then
+		local seenWait: { [string]: boolean } = {}
+		for _, pKey in ipairs(waitingPanes) do
+			if not seenWait[pKey] and agentStateByPane[pKey] == "waiting_input" then
+				seenWait[pKey] = true
+				waitingCount += 1
+			end
+		end
+	end
+	return reviewCount + waitingCount
+end
+
 local function liveWipDetails(orch: PaneRecord, records: { [string]: PaneRecord }?): WipDetails
 	local empty: WipDetails = {
 		active = nil,
@@ -430,17 +499,15 @@ local function liveWipDetails(orch: PaneRecord, records: { [string]: PaneRecord 
 	local openSet: { [string]: boolean } = {}
 	local doneSet: { [string]: boolean } = {}
 	local offTabPanes: { string } = {}
+	local groupRecords: { PaneRecord } = { orch }
 	local orchTab = paneToTab[orch.pane]
-	local childReviewDecisions = 0
 	for _, child in pairs(map) do
 		if child.role == "bound" and child.orchestratorPane == orch.pane
 			and isOrchestratorReachable(child, map) and isOmpPaneAlive(child.pane) then
 			openSet[child.pane] = true
+			table.insert(groupRecords, child)
 			if child.dispatchState == "done" then
 				doneSet[child.pane] = true
-			end
-			if child.pendingDecisions and child.pendingDecisions > 0 then
-				childReviewDecisions += child.pendingDecisions
 			end
 			local childTab = paneToTab[child.pane]
 			if orchTab and childTab and childTab ~= orchTab then
@@ -487,9 +554,7 @@ local function liveWipDetails(orch: PaneRecord, records: { [string]: PaneRecord 
 		end
 	end
 
-	local orchWaiting = if agentStateByPane[orch.pane] == "waiting_input" then 1 else 0
-	local reviewDecisions = math.max(orch.pendingDecisions or 0, childReviewDecisions)
-	local decisions = orchWaiting + reviewDecisions
+	local decisions = countDistinctDecisions(groupRecords, { orch.pane })
 
 	local active: number? = nil
 	if orch.wipPanes ~= nil then
@@ -627,6 +692,7 @@ local function computeSignature(records: { [string]: PaneRecord }): string
 				r.subject or "",
 				r.dispatchState or "",
 				tostring(r.pendingDecisions or 0),
+				if r.pendingDecisionIds then table.concat(r.pendingDecisionIds, ",") else "",
 				detailSig,
 				agentStateByPane[k] or "",
 				tostring(isOmpPaneAlive(k)),
@@ -873,13 +939,10 @@ tern.chrome.tab_title(function(tab)
 
 	-- Case 2: Overflow or stray tab holding supervised bound children of an orchestrator in another tab.
 	if #tabBounds > 0 then
-		local working, waiting, done, decisions = 0, 0, 0, 0
+		local working, waiting, done = 0, 0, 0
 		for _, child in ipairs(tabBounds) do
 			local st = agentStateByPane[child.pane]
 			local mark = effectiveDispatchState(child)
-			if child.pendingDecisions and child.pendingDecisions > 0 then
-				decisions += child.pendingDecisions
-			end
 			if st == "working" then
 				working += 1
 			elseif st == "waiting_input" or mark == "blocked" or mark == "needs-decision" or (child.pendingDecisions or 0) > 0 then
@@ -888,6 +951,7 @@ tern.chrome.tab_title(function(tab)
 				done += 1
 			end
 		end
+		local decisions = countDistinctDecisions(tabBounds, nil)
 		local subBadge = formatLiveCounts(#tabBounds, nil, working, waiting, done, 0, decisions)
 		if hasUserName then
 			if subBadge then
@@ -901,7 +965,12 @@ tern.chrome.tab_title(function(tab)
 			local parentName = if parent and parent.repo then parent.repo else "ORCH"
 			return "↳ " .. parentName .. " · " .. subBadge
 		end
-		return formatTabLabel(tabBounds[1], tab.panes or 1)
+		local baseLabel = formatTabLabel(tabBounds[1], tab.panes or 1)
+		local activityBadge = formatLiveCounts(nil, nil, working, waiting, done, 0, decisions)
+		if baseLabel and activityBadge then
+			return baseLabel .. " · " .. activityBadge
+		end
+		return baseLabel
 	end
 
 	-- Case 3: Solo / non-orchestrator tab -> preserve user-renamed tabs verbatim.
@@ -965,6 +1034,13 @@ tern.chrome.status(function(pane)
 				text = "↳ ORCH offline",
 				tone = "error",
 			})
+			local dLabel = decisionLabel(rec.pendingDecisions or 0)
+			if dLabel then
+				table.insert(segments, {
+					text = dLabel,
+					tone = "warn",
+				})
+			end
 		else
 			local mark = effectiveDispatchState(rec)
 			local dLabel = decisionLabel(rec.pendingDecisions or 0)
@@ -1269,7 +1345,8 @@ local function buildWidgetRows(activeKey: string?): ({ any }, number, number, nu
 	sortedRecords(solos)
 
 	local rows: { any } = {}
-	local totalDecisions = 0
+	local allLiveRecords: { PaneRecord } = {}
+	local waitingOrchPanes: { string } = {}
 	local totalOffTab = 0
 	local function pushRow(row: any)
 		if #rows < MAX_CARD_ROWS then
@@ -1279,7 +1356,8 @@ local function buildWidgetRows(activeKey: string?): ({ any }, number, number, nu
 
 	for _, orch in ipairs(orchestrators) do
 		local info = liveWipDetails(orch)
-		totalDecisions += info.decisions
+		table.insert(allLiveRecords, orch)
+		table.insert(waitingOrchPanes, orch.pane)
 		totalOffTab += #info.offTabPanes
 		local orchTab = paneToTab[orch.pane]
 		local label = clampText("★ " .. (orch.repo or "orchestrator"), 200)
@@ -1312,6 +1390,7 @@ local function buildWidgetRows(activeKey: string?): ({ any }, number, number, nu
 		if children then
 			sortedRecords(children)
 			for _, child in ipairs(children) do
+				table.insert(allLiveRecords, child)
 				local num = activeIssueOrPr(child)
 				local head = if num
 					then ("#" .. tostring(num))
@@ -1362,6 +1441,7 @@ local function buildWidgetRows(activeKey: string?): ({ any }, number, number, nu
 	end
 
 	for _, child in ipairs(orphanBound) do
+		table.insert(allLiveRecords, child)
 		local num = activeIssueOrPr(child)
 		local label = "↳ " .. (child.repo or "bound")
 		if num then
@@ -1388,6 +1468,7 @@ local function buildWidgetRows(activeKey: string?): ({ any }, number, number, nu
 	end
 
 	for _, solo in ipairs(solos) do
+		table.insert(allLiveRecords, solo)
 		local num = activeIssueOrPr(solo)
 		local label = "○ " .. (solo.repo or "omp")
 		if num then
@@ -1419,6 +1500,7 @@ local function buildWidgetRows(activeKey: string?): ({ any }, number, number, nu
 		})
 	end
 
+	local totalDecisions = countDistinctDecisions(allLiveRecords, waitingOrchPanes)
 	return rows, #orchestrators, boundCount, #solos, totalDecisions, totalOffTab
 end
 
@@ -1446,10 +1528,18 @@ tern.chrome.widget("orchestrators", {
 			tone = if totalDecisions > 0 then "warn" else "accent"
 		elseif boundCount > 0 then
 			summary = string.format("↳ %d bound", boundCount)
+			if totalDecisions > 0 then
+				summary = summary .. string.format(" · ⚠ %d", totalDecisions)
+			end
 			tone = "warn"
 		else
 			summary = string.format("omp · %d", soloCount)
-			tone = "muted"
+			if totalDecisions > 0 then
+				summary = summary .. string.format(" · ⚠ %d", totalDecisions)
+				tone = "warn"
+			else
+				tone = "muted"
+			end
 		end
 		return {
 			text = summary,

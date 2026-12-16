@@ -59,6 +59,7 @@ export type PaneState = {
   wipDonePanes?: string[]
   wipLimit?: number | null
   pendingDecisions?: number
+  pendingDecisionIds?: string[]
   updatedAt: number
 }
 
@@ -358,11 +359,11 @@ function validReviewBlockGrant(launch: ReviewDispatcher | undefined, grant: Revi
 
 const REVIEW_LIMITS: Record<string, number> = { S: 1, M: 2, L: 3 }
 
-export function detectPendingOperatorDecisions(
+export function detectPendingOperatorDecisionIds(
   repoKeys: string[],
   treeFilter?: string,
   env: Env = process.env,
-): number {
+): string[] {
   const uniqueRepos = [
     ...new Set(
       repoKeys.filter(Boolean).map((k) => {
@@ -374,9 +375,9 @@ export function detectPendingOperatorDecisions(
       }),
     ),
   ]
-  if (uniqueRepos.length === 0) return 0
+  if (uniqueRepos.length === 0) return []
   const dir = env.OMP_REVIEW_LOOP_DIR || join(homedir(), '.local', 'state', 'omp-review-loop')
-  if (!existsSync(dir)) return 0
+  if (!existsSync(dir)) return []
 
   const registry = readReviewOrchestrators(dir)
   const resolveBlocks = (launch: ReviewDispatcher): ReviewGrant | undefined => {
@@ -388,9 +389,10 @@ export function detectPendingOperatorDecisions(
     return processAlive(target.pid)
   }
 
-  let total = 0
+  const ids = new Set<string>()
   for (const repoKey of uniqueRepos) {
-    const path = join(dir, `${createHash('sha256').update(repoKey).digest('hex')}.sqlite`)
+    const hash = createHash('sha256').update(repoKey).digest('hex')
+    const path = join(dir, `${hash}.sqlite`)
     if (!existsSync(path)) continue
     let db: Database | undefined
     try {
@@ -589,7 +591,7 @@ export function detectPendingOperatorDecisions(
         const stale =
           grant?.target !== undefined && (auth === 'coordinator' || riskOnly || capReached) && !reachable(grant.target)
         if (stale) auth = 'operator'
-        if (auth === 'operator') total++
+        if (auth === 'operator') ids.add(`${hash.slice(0, 12)}:${r.id}:${r.decisionId}`)
       }
     } catch {
       // Ignore unreadable or busy journals.
@@ -597,7 +599,15 @@ export function detectPendingOperatorDecisions(
       db?.close()
     }
   }
-  return total
+  return [...ids].sort()
+}
+
+export function detectPendingOperatorDecisions(
+  repoKeys: string[],
+  treeFilter?: string,
+  env: Env = process.env,
+): number {
+  return detectPendingOperatorDecisionIds(repoKeys, treeFilter, env).length
 }
 
 function matchesOwner(claim: Claim, pid: number, sessionId: string | undefined, pane: string | undefined): boolean {

@@ -11,7 +11,7 @@ vi.mock('./state.ts', () => ({
     branch: 'feat/42-auth',
     headSha: 'a'.repeat(40),
   })),
-  detectPendingOperatorDecisions: vi.fn(() => 0),
+  detectPendingOperatorDecisionIds: vi.fn(() => []),
   detectReviewLoopPr: vi.fn(),
   extractIssueFromBranch: vi.fn(() => 42),
   formatOmpStatus: vi.fn(
@@ -29,6 +29,7 @@ vi.mock('./state.ts', () => ({
 import {
   captureParentBinding,
   detectGitIdentity,
+  detectPendingOperatorDecisionIds,
   detectReviewLoopPr,
   isNestedPaneProcess,
   pruneStalePaneStates,
@@ -108,6 +109,20 @@ it('refreshes an idle session after an external commit or stop without republish
   vi.advanceTimersByTime(3_000)
   handlers.turn_end({}, sub)
   expect(detectReviewLoopPr).toHaveBeenCalledTimes(polls)
+
+  // Publishes nonzero pendingDecisions + opaque pendingDecisionIds and clears them once resolved.
+  vi.mocked(detectPendingOperatorDecisionIds).mockReturnValue(['abcdef012345:8:11'])
+  handlers.tool_execution_end({ toolName: 'review_loop' }, ctx)
+  expect(writePaneState).toHaveBeenLastCalledWith(
+    '/cache',
+    expect.objectContaining({ pendingDecisions: 1, pendingDecisionIds: ['abcdef012345:8:11'] }),
+  )
+  vi.mocked(detectPendingOperatorDecisionIds).mockReturnValue([])
+  handlers.tool_execution_end({ toolName: 'review_loop' }, ctx)
+  expect(writePaneState).toHaveBeenLastCalledWith(
+    '/cache',
+    expect.objectContaining({ pendingDecisions: undefined, pendingDecisionIds: undefined }),
+  )
 })
 it('prefers claimedRepo for multi-claim orchestrators and blocks headless or nested pane publishes', () => {
   vi.useFakeTimers()

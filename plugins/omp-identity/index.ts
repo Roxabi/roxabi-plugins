@@ -3,7 +3,7 @@ import type { ExtensionAPI, ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import {
   captureParentBinding,
   detectGitIdentity,
-  detectPendingOperatorDecisions,
+  detectPendingOperatorDecisionIds,
   detectReviewLoopPr,
   extractIssueFromBranch,
   formatOmpStatus,
@@ -57,10 +57,11 @@ export default function ompIdentityExtension(pi: ExtensionAPI) {
         : git?.repoKey
           ? [git.repoKey]
           : []
-    const pendingDecisions = detectPendingOperatorDecisions(
+    const pendingDecisionIds = detectPendingOperatorDecisionIds(
       decisionRepos,
       resolved.role === 'orchestrator' ? undefined : git?.tree,
     )
+    const pendingDecisions = pendingDecisionIds.length
     const record: Omit<PaneState, 'updatedAt'> = {
       schema: 1,
       pane,
@@ -73,6 +74,7 @@ export default function ompIdentityExtension(pi: ExtensionAPI) {
       issue: git ? extractIssueFromBranch(git.branch) : undefined,
       pr: git ? detectReviewLoopPr(git.repoKey, git.tree, git.headSha) : undefined,
       pendingDecisions: pendingDecisions > 0 ? pendingDecisions : undefined,
+      pendingDecisionIds: pendingDecisions > 0 ? pendingDecisionIds.slice(0, 64) : undefined,
       ...roleFields,
     }
     let nextStatus = status
