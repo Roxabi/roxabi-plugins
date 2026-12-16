@@ -6,9 +6,12 @@ import { dispatcher, type Registry, registry, sameInstance, withRegistry } from 
 import type { Dispatcher } from './types.ts'
 import { inReviewedTree, reviewedRepo } from './workspace.ts'
 
-export function assignedTo(row: PendingReview, who: Dispatcher) {
+export function assignedTo(row: PendingReview & { reactivationRequired?: boolean }, who: Dispatcher) {
   return (
-    (row.authority === 'coordinator' || row.reviewRiskOnly) &&
+    !row.reactivationRequired &&
+    (row.authority === 'coordinator' ||
+      row.reviewRiskOnly ||
+      (row.delegatedCapReached && row.delegationId !== undefined)) &&
     row.coordinator === who.pid &&
     row.coordinatorSession === who.session
   )
@@ -21,7 +24,7 @@ export function inbox(view = registry(), who?: Dispatcher) {
       const { coordinator: pid, coordinatorSession: session, coordinatorOwner: owner } = proposal
       const stale =
         proposal.delegationId !== undefined &&
-        (proposal.authority === 'coordinator' || proposal.reviewRiskOnly) &&
+        (proposal.authority === 'coordinator' || proposal.reviewRiskOnly || proposal.delegatedCapReached) &&
         pid !== undefined &&
         session !== undefined &&
         (!view.reachable({ pid, session }) || (who && owner === who.owner && !sameInstance({ pid, session }, who)))

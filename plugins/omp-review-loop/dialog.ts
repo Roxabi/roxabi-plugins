@@ -6,6 +6,9 @@ export type Proposal = {
   tier: string
   blocks: number
   limit: number
+  delegatedConfirms?: number
+  delegatedConfirmLimit?: number
+  delegatedCapReached?: boolean
   decision: StoredDecision
   tree?: string
   sha?: string
@@ -52,7 +55,20 @@ const grades = { low: 'faible', medium: 'moyenne', high: 'élevée', unknown: 'i
 const causes = { confirmed: 'établie', suspected: 'suspectée', unknown: 'inconnue' }
 const choices = { redesign: 'Refonte', remove: 'Retrait', split: 'Découpage' }
 
-function reason({ decision, authority, delegationId, reactivationRequired, blocks, limit, budget }: Proposal) {
+function reason({
+  decision,
+  authority,
+  delegationId,
+  reactivationRequired,
+  blocks,
+  limit,
+  budget,
+  delegatedCapReached,
+  delegatedConfirms,
+  delegatedConfirmLimit,
+}: Proposal) {
+  if (delegatedCapReached)
+    return `À vous de décider · Plafond de confirmations déléguées atteint (${delegatedConfirms}/${delegatedConfirmLimit})`
   if (reactivationRequired)
     return changesMandate(decision)
       ? 'À vous de décider · Risque supplémentaire · Délégation de révision à réactiver'
