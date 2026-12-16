@@ -348,13 +348,41 @@ function decisionChangesMandate(decision: unknown): boolean {
   return 'changesScope' in decision && Boolean(decision.changesScope)
 }
 
+function validReviewDispatcher(target: ReviewDispatcher | undefined): target is ReviewDispatcher {
+  return (
+    target !== undefined &&
+    positive(target.pid) !== undefined &&
+    typeof target.session === 'string' &&
+    target.session.trim().length > 0 &&
+    (target.owner === undefined || (typeof target.owner === 'string' && target.owner.trim().length > 0))
+  )
+}
+
 function validReviewBlockGrant(launch: ReviewDispatcher | undefined, grant: ReviewGrant | undefined): boolean {
-  if (!launch || !grant || !positive(grant.id)) return false
+  if (!validReviewDispatcher(launch) || !grant || !positive(grant.id)) return false
   if (!grant.target) return true
-  if (!positive(grant.target.pid) || !grant.target.session) return false
+  if (!validReviewDispatcher(grant.target)) return false
   return launch.owner !== undefined
     ? launch.owner === grant.target.owner
     : launch.pid === grant.target.pid && launch.session === grant.target.session
+}
+
+// Matches omp-review-loop/orchestrators.ts reachable(): any signal error (including EPERM on PID reuse
+// by another OS user) makes the delegated coordinator unreachable so authority returns to the operator.
+export function reviewDispatcherReachable(
+  target: Pick<ReviewDispatcher, 'pid' | 'session'>,
+  offline: ReadonlySet<string>,
+  probe: (pid: number) => void = (pid) => {
+    process.kill(pid, 0)
+  },
+): boolean {
+  if (offline.has(target.session) || !positive(target.pid)) return false
+  try {
+    probe(target.pid)
+    return true
+  } catch {
+    return false
+  }
 }
 
 const REVIEW_LIMITS: Record<string, number> = { S: 1, M: 2, L: 3 }
@@ -363,6 +391,7 @@ export function detectPendingOperatorDecisionIds(
   repoKeys: string[],
   treeFilter?: string,
   env: Env = process.env,
+  probe?: (pid: number) => void,
 ): string[] {
   const uniqueRepos = [
     ...new Set(
@@ -384,10 +413,7 @@ export function detectPendingOperatorDecisionIds(
     const owner = launch.owner ?? registry.byInstance.get(launch.session)
     return owner ? registry.blocks.get(owner) : undefined
   }
-  const reachable = (target: ReviewDispatcher): boolean => {
-    if (registry.offline.has(target.session)) return false
-    return processAlive(target.pid)
-  }
+  const reachable = (target: ReviewDispatcher): boolean => reviewDispatcherReachable(target, registry.offline, probe)
 
   const ids = new Set<string>()
   for (const repoKey of uniqueRepos) {
@@ -419,6 +445,7 @@ export function detectPendingOperatorDecisionIds(
         delegatedConfirms: number
         decision?: unknown
         decisionId?: number
+        withdrawn?: number
         operator?: string
         coordinatorConfirmed?: boolean
         coordinatorAction?: string
@@ -438,7 +465,8 @@ export function detectPendingOperatorDecisionIds(
             r.blocks >= lim ||
             r.operator === 'keep' ||
             r.coordinatorAction === 'revise' ||
-            r.coordinatorAction === 'analyze')
+            r.coordinatorAction === 'analyze' ||
+            r.withdrawn !== undefined)
         ) {
           return 'diagnosis'
         }
@@ -510,11 +538,13 @@ export function detectPendingOperatorDecisionIds(
           case 'decision':
             r.decision = event.decision
             r.decisionId = row.id
+            r.withdrawn = undefined
             r.operator = undefined
             r.coordinatorConfirmed = false
             r.coordinatorAction = undefined
             break
           case 'withdraw':
+            r.withdrawn = event.decisionId
             r.decision = undefined
             r.decisionId = undefined
             break
@@ -606,8 +636,9 @@ export function detectPendingOperatorDecisions(
   repoKeys: string[],
   treeFilter?: string,
   env: Env = process.env,
+  probe?: (pid: number) => void,
 ): number {
-  return detectPendingOperatorDecisionIds(repoKeys, treeFilter, env).length
+  return detectPendingOperatorDecisionIds(repoKeys, treeFilter, env, probe).length
 }
 
 function matchesOwner(claim: Claim, pid: number, sessionId: string | undefined, pane: string | undefined): boolean {
