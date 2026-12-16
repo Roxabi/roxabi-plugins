@@ -11,6 +11,7 @@ vi.mock('./state.ts', () => ({
     branch: 'feat/42-auth',
     headSha: 'a'.repeat(40),
   })),
+  detectPendingOperatorDecisions: vi.fn(() => 0),
   detectReviewLoopPr: vi.fn(),
   extractIssueFromBranch: vi.fn(() => 42),
   formatOmpStatus: vi.fn(
@@ -140,6 +141,7 @@ it('prefers claimedRepo for multi-claim orchestrators and blocks headless or nes
     role: 'orchestrator',
     claimedRepo: 'alpha +1',
     claimedRepoKey: '/repos/alpha/.git',
+    claimedRepoKeys: ['/repos/alpha/.git', '/repos/beta/.git'],
     claimCount: 2,
     matchesCwdRepo: false,
     wipActive: 3,

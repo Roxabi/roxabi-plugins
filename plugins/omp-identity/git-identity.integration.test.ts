@@ -8,6 +8,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import {
   countActiveWip,
   detectGitIdentity,
+  detectPendingOperatorDecisions,
   detectReviewLoopPr,
   type PaneState,
   processStart,
@@ -29,7 +30,10 @@ vi.mock('bun:sqlite', async () => {
       }
       query(sql: string) {
         const statement = this.db.prepare(sql)
-        return { all: (value: string) => statement.all(value) }
+        return {
+          all: (...args: string[]) => statement.all(...args),
+          get: (...args: string[]) => statement.get(...args),
+        }
       }
       close() {
         this.db.close()
@@ -133,6 +137,91 @@ it('tracks Git worktrees, branches, detached HEAD, and keeps approved PR visible
   expect(detectGitIdentity(tree)?.branch).toBe(git(tree, 'rev-parse', '--short', 'HEAD'))
   git(tree, 'checkout', '-b', 'fix/43')
   expect(detectGitIdentity(tree)?.branch).toBe('fix/43')
+})
+
+it('detects pending operator decisions in review-loop journals and ignores live coordinator-delegated technical ones', () => {
+  const root = mkdtempSync(join(tmpdir(), 'identity-decisions-'))
+  roots.push(root)
+  const journalDir = join(root, 'journals')
+  mkdirSync(journalDir)
+  const repoKey = join(root, 'repo-a', '.git')
+  const dbPath = join(journalDir, `${createHash('sha256').update(repoKey).digest('hex')}.sqlite`)
+  const db = new DatabaseSync(dbPath)
+  db.exec('CREATE TABLE entries (id INTEGER PRIMARY KEY, tree TEXT, payload TEXT)')
+  const insert = db.prepare('INSERT INTO entries VALUES (?, ?, ?)')
+
+  // PR #10: technical decision delegated to live coordinator -> NOT an operator decision.
+  insert.run(
+    1,
+    '/wt/pr10',
+    JSON.stringify({
+      kind: 'begin',
+      pr: 10,
+      stream: 's10',
+      tier: 'S',
+      budget: 'bounded',
+      sha: 'a',
+      coordinator: process.pid,
+      coordinatorSession: 'live-sess',
+    }),
+  )
+  insert.run(2, '/wt/pr10', JSON.stringify({ kind: 'verdict', review: 1, verdict: 'block', findings: [{}] }))
+  insert.run(3, '/wt/pr10', JSON.stringify({ kind: 'compared', review: 1, matches: [] }))
+  insert.run(
+    4,
+    '/wt/pr10',
+    JSON.stringify({
+      kind: 'begin',
+      pr: 10,
+      stream: 's10',
+      tier: 'S',
+      budget: 'bounded',
+      sha: 'b',
+    }),
+  )
+  insert.run(5, '/wt/pr10', JSON.stringify({ kind: 'verdict', review: 4, verdict: 'block', findings: [{}] }))
+  insert.run(6, '/wt/pr10', JSON.stringify({ kind: 'compared', review: 4, matches: [] }))
+  insert.run(
+    7,
+    '/wt/pr10',
+    JSON.stringify({
+      kind: 'decision',
+      review: 4,
+      decision: { impact: { kind: 'technical' }, plan: 'fix cleanly' },
+    }),
+  )
+
+  // PR #11: scope change -> ALWAYS requires operator decision.
+  insert.run(
+    8,
+    '/wt/pr11',
+    JSON.stringify({ kind: 'begin', pr: 11, stream: 's11', tier: 'M', budget: 'bounded', sha: 'c' }),
+  )
+  insert.run(9, '/wt/pr11', JSON.stringify({ kind: 'verdict', review: 8, verdict: 'block', findings: [{}] }))
+  insert.run(10, '/wt/pr11', JSON.stringify({ kind: 'compared', review: 8, matches: [] }))
+  insert.run(
+    11,
+    '/wt/pr11',
+    JSON.stringify({
+      kind: 'decision',
+      review: 8,
+      decision: { impact: { kind: 'scope' }, plan: 'drop feature' },
+    }),
+  )
+  db.close()
+
+  const env = { OMP_REVIEW_LOOP_DIR: journalDir }
+  expect(detectPendingOperatorDecisions([repoKey], undefined, env)).toBe(1)
+  expect(detectPendingOperatorDecisions([repoKey], '/wt/pr11', env)).toBe(1)
+  expect(detectPendingOperatorDecisions([repoKey], '/wt/pr10', env)).toBe(0)
+
+  // Once the operator confirms PR #11, pending operator decisions drop to 0.
+  const db2 = new DatabaseSync(dbPath)
+  db2
+    .prepare('INSERT INTO entries VALUES (?, ?, ?)')
+    .run(12, '/wt/pr11', JSON.stringify({ kind: 'operator', review: 8, action: 'confirm' }))
+  db2.close()
+  expect(detectPendingOperatorDecisions([repoKey], undefined, env)).toBe(0)
 })
 
 it('refuses symlinks, preserves unchanged timestamps and prunes dead owners', () => {

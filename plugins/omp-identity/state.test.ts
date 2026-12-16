@@ -68,6 +68,12 @@ describe('identity state', () => {
     expect(formatOmpStatus({ ...base, role: 'orchestrator', wipActive: 2, wipDone: 1 })).toBe(
       '★ ORCH · example-app · feat/42-auth · #42 · 2 WIP (1 done)',
     )
+    expect(formatOmpStatus({ ...base, role: 'orchestrator', wipActive: 2, wipLimit: 5, pendingDecisions: 2 })).toBe(
+      '★ ORCH · example-app · feat/42-auth · #42 · 2/5 WIP · ⚠ 2 decisions',
+    )
+    expect(formatOmpStatus({ ...base, role: 'solo', pendingDecisions: 1 })).toBe(
+      'example-app · feat/42-auth · #42 · ⚠ 1 decision',
+    )
     expect(formatOmpStatus({ ...base, role: 'orchestrator', orchestratorPane: '9', pr: 55 })).toBe(
       '★ ORCH · example-app · feat/42-auth · #55',
     )

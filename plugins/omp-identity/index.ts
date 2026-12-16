@@ -3,6 +3,7 @@ import type { ExtensionAPI, ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import {
   captureParentBinding,
   detectGitIdentity,
+  detectPendingOperatorDecisions,
   detectReviewLoopPr,
   extractIssueFromBranch,
   formatOmpStatus,
@@ -37,18 +38,29 @@ export default function ompIdentityExtension(pi: ExtensionAPI) {
     const git = detectGitIdentity(ctx.cwd)
     const sessionId = ctx.sessionManager.getSessionId()
     const resolved = resolveRole(git?.repoKey, sessionId, pane, process.env, process.pid, binding)
-    const { claimedRepo, claimedRepoKey, claimCount, matchesCwdRepo, ...roleFields } =
+    const { claimedRepo, claimedRepoKey, claimedRepoKeys, claimCount, matchesCwdRepo, ...roleFields } =
       resolved.role === 'orchestrator'
         ? resolved
         : {
             claimedRepo: undefined,
             claimedRepoKey: undefined,
+            claimedRepoKeys: [] as string[],
             claimCount: 0,
             matchesCwdRepo: false,
             ...resolved,
           }
     const preferClaimedRepo =
       resolved.role === 'orchestrator' && Boolean(claimedRepo) && (!git || !matchesCwdRepo || claimCount > 1)
+    const decisionRepos =
+      resolved.role === 'orchestrator'
+        ? [...claimedRepoKeys, ...(git?.repoKey ? [git.repoKey] : [])]
+        : git?.repoKey
+          ? [git.repoKey]
+          : []
+    const pendingDecisions = detectPendingOperatorDecisions(
+      decisionRepos,
+      resolved.role === 'orchestrator' ? undefined : git?.tree,
+    )
     const record: Omit<PaneState, 'updatedAt'> = {
       schema: 1,
       pane,
@@ -60,6 +72,7 @@ export default function ompIdentityExtension(pi: ExtensionAPI) {
       branch: git?.branch,
       issue: git ? extractIssueFromBranch(git.branch) : undefined,
       pr: git ? detectReviewLoopPr(git.repoKey, git.tree, git.headSha) : undefined,
+      pendingDecisions: pendingDecisions > 0 ? pendingDecisions : undefined,
       ...roleFields,
     }
     let nextStatus = status

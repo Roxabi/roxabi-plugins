@@ -6,9 +6,10 @@ Pairs with the [`omp-identity`](../../plugins/omp-identity/README.md) OMP plugin
 
 ## What it shows
 
-- **Tab titles (`tern.chrome.tab_title`)**: `★ <repo> · <branch> · ORCH`, `↳ <repo> · #<num> · <branch>`, or `<repo> · #<num> · <branch>` (respects user-renamed tabs and leaves non-OMP tabs untouched).
-- **Focused pane status segments (`tern.chrome.status`)**: `[<repo>]`, `[#<num>]`, and `[★ ORCH · N/M WIP]` (plus `(K done)` when open blocks are marked `done`, recomputed live from open Tern panes and bound children) or `[↳ ORCH · bounded ↗]` (clicking a bound segment focuses the parent orchestrator pane; shows `↳ ORCH offline` in error tone when the parent is gone).
-- **Overview widget (`tern.chrome.widget` → `omp-identity/orchestrators`)**: footer bar button with a clickable popover card grouping active orchestrators, their bound panes (with live `working`/`waiting`/`idle`/`done` status), orphan bound panes, and standalone OMP sessions, with a **Focus** action on every row. Reader polls coalesce single-flight while window events refresh chrome synchronously.
+- **Tab titles (`tern.chrome.tab_title`)**: tabs containing an orchestrator stay anchored on the orchestrator and show compact live counters (`N/M (⚠ X⚡ Y? Z✓ ⇄K)`), appended as a suffix on user-named tabs too; overflow tabs holding bound blocks show their child breakdown; user-named standalone tabs stay untouched.
+- **Focused pane status segments (`tern.chrome.status`)**: `[<repo>]`, `[#<num>]`, `[★ ORCH · N/M WIP]` (plus `(K done)`, `⚠ decision(s)` when waiting on operator input or review-loop arbitration, and clickable `⇄K off-tab` to gather displaced children), or `[↳ ORCH · bounded]` (clicking a bound segment focuses the parent orchestrator pane; shows `↳ ORCH offline` in error tone when the parent is gone).
+- **Overview widget (`tern.chrome.widget` → `omp-identity/orchestrators`)**: footer bar button (highlighting pending operator decisions in warning tone) with a clickable popover card grouping active orchestrators, their bound panes (`working`/`waiting`/`idle`/`done`, `other tab`), orphan bound panes, and standalone OMP sessions. Every row carries a clickable `tern-omp-identity://focus/<pane>` link (`tern.route.link`) plus a **Focus** button; orchestrators with children in other tabs expose **Gather (N)** (and command palette `Gather bound blocks into orchestrator tab`) to pull them back and equalize splits.
+- **Quiet supervised completions**: normal turn completions (`agent_finished` with `result = "done"`) on bound panes whose parent orchestrator is live call `cx.session:clear_alert(pane)` so supervised workers don't spam end-of-turn alerts (failures, input waits, orchestrators, and standalone sessions still alert).
 
 ## Install
 

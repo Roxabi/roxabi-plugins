@@ -2,10 +2,12 @@
 -- and Tern's actual JSON codec; inject only the host I/O and window snapshots.
 return function(source, json)
 	local env = { XDG_STATE_HOME = '/state', HOME = '/home/example', TMPDIR = '/scratch' }
-	local callbacks, chrome, reads, requests = {}, {}, {}, {}
-	local command, focused, target
+	local callbacks, chrome, reads, requests, commands = {}, {}, {}, {}, {}
+	local linkRoute, focused, target
+	local movedOps, evenedTabs, clearedAlerts = {}, {}, {}
 	local agents = { { pane = 1, state = 'idle' }, { pane = 2, state = 'idle' }, { pane = 3, state = 'idle' } }
 	local panes = { { pane = 1 }, { pane = 2 }, { pane = 3 } }
+	local tabs = {}
 	local refreshes = 0
 	local registryJson = '[{"tern_pane":3,"pid":33,"proc_start":"33","slug":"registry-only","wip_limit":5}]'
 	focused = 2
@@ -13,10 +15,24 @@ return function(source, json)
 		agents = { list = function() return agents end },
 		session = {
 			panes = function() return panes end,
-			tabs = function() return {} end,
+			tabs = function() return tabs end,
 			focused = function() return focused end,
+			clear_alert = function(_, pane)
+				table.insert(clearedAlerts, pane)
+				return true
+			end,
 		},
-		layout = { focus = function(_, pane) target = pane end },
+		layout = {
+			focus = function(_, pane) target = pane end,
+			move_to_tab = function(_, pane, tab, reveal)
+				table.insert(movedOps, { pane = pane, tab = tab, focus = reveal and reveal.focus })
+				for _, info in ipairs(panes) do
+					if info.pane == pane then info.tab = tab end
+				end
+				return true
+			end,
+			even = function(_, tab) table.insert(evenedTabs, tab) end,
+		},
 	}
 	local host = {
 		plugin = { dir = '/package' },
@@ -32,7 +48,10 @@ return function(source, json)
 		process = { run = function(argv, _, reply) table.insert(requests, { argv = argv, reply = reply }) end },
 		timer = function() return { cancel = function() end } end,
 		on = function(name, callback) callbacks[name] = callback end,
-		command = function(spec) command = spec end,
+		command = function(spec) commands[spec.id] = spec end,
+		route = {
+			link = function(fn) linkRoute = fn end,
+		},
 		chrome = {
 			refresh = function() refreshes = refreshes + 1 end,
 			tab_title = function(render) chrome.title = render end,
@@ -60,6 +79,9 @@ return function(source, json)
 		return statusHasFor(2, text)
 	end
 	assert(loadstring('return function(tern)\n' .. source .. '\nend'))()(host)
+	local command = commands['focus-orchestrator']
+	local gatherCmd = commands['gather-blocks']
+	assert(command and gatherCmd and linkRoute, 'registers focus, gather, and link route handlers')
 	callbacks.window_start(context)
 	local oldParent = record(1, 10, 10, { role = 'orchestrator', repo = 'original', updatedAt = 10, sessionId = 'orch' })
 	local child = record(2, 20, 20, {
@@ -207,5 +229,94 @@ return function(source, json)
 	assert(refreshes > beforeRefresh, 'closing a tracked pane triggers an immediate synchronous refresh')
 	assert(statusHasFor(4, '2/8 WIP (1 done)'), 'closing a tracked pane drops live WIP before reader completes')
 	while #requests > 0 do reply(liveSnapshot) end
+
+	-- Orchestrator-anchored tab_title (named & unnamed), pending decisions, clickable href rows,
+	-- cross-tab Gather, and end-of-turn alert suppression for supervised blocks.
+	panes = {
+		{ pane = 4, tab = 100 },
+		{ pane = 5, tab = 100 },
+		{ pane = 6, tab = 200 },
+		{ pane = 9, tab = 300 },
+	}
+	tabs = {
+		{ id = 100, pane = 5, name = 'Ether · Demandes' },
+		{ id = 200, pane = 6, name = '↳ Ether · Demandes' },
+		{ id = 300, pane = 9, name = 'Solo Custom' },
+	}
+	agents = {
+		{ pane = 4, state = 'waiting_input' },
+		{ pane = 5, state = 'idle' },
+		{ pane = 6, state = 'working' },
+		{ pane = 9, state = 'idle' },
+	}
+	local decisionOrch = record(4, 40, 40, {
+		role = 'orchestrator', repo = 'etherOs', updatedAt = 60, sessionId = 'live-orch',
+		wipActive = 2, wipDone = 1, wipPanes = { '5', '6' }, wipDonePanes = { '5' }, wipLimit = 5,
+		pendingDecisions = 1,
+	})
+	local decisionChild = record(6, 60, 60, {
+		role = 'bound', repo = 'etherOs', updatedAt = 62, sessionId = 'extra-child',
+		pendingDecisions = 1,
+		orchestratorPane = '4', orchestratorPid = 40, orchestratorSessionId = 'live-orch',
+		orchestratorProcStart = '40', orchestratorAlive = true,
+	})
+	local soloRec = record(9, 90, 90, { role = 'solo', repo = 'misc', updatedAt = 63, sessionId = 'solo-s' })
+	local tabSnap = decisionOrch .. doneChild .. decisionChild .. soloRec
+	focused = 5
+	callbacks.focus({ pane = 5 }, context)
+	while #requests > 0 do reply(tabSnap) end
+
+	-- Named orchestrator tab keeps user name + appends live counters (decisions=2: waiting_input + 1 review decision, no double-count; 1 working; 1 done; 1 off-tab).
+	local namedTitle = chrome.title({ id = 100, pane = 5, name = 'Ether · Demandes', panes = 2 })
+	assert(namedTitle == 'Ether · Demandes · 2/5 (⚠2 1⚡ 1✓ ⇄1)', 'named orchestrator tab appends live breakdown: ' .. tostring(namedTitle))
+	-- Unnamed orchestrator tab stays anchored on orchestrator even while bound child pane 5 is focused.
+	local unnamedTitle = chrome.title({ id = 100, pane = 5, name = nil, panes = 2 })
+	assert(unnamedTitle == '★ etherOs · 2/5 (⚠2 1⚡ 1✓ ⇄1)', 'unnamed orchestrator tab stays anchored on orchestrator: ' .. tostring(unnamedTitle))
+	-- Overflow bound tab appends its live child state.
+	local overflowTitle = chrome.title({ id = 200, pane = 6, name = '↳ Ether · Demandes', panes = 1 })
+	assert(overflowTitle == '↳ Ether · Demandes · 1 (⚠ 1⚡)', 'overflow bound tab shows child live status: ' .. tostring(overflowTitle))
+	-- Named solo tab stays completely untouched.
+	assert(chrome.title({ id = 300, pane = 9, name = 'Solo Custom', panes = 1 }) == nil, 'named solo tab keeps user title verbatim')
+
+	-- Footer widget highlights pending decisions in warn tone + exposes clickable href + Gather (1) action.
+	local w = chrome.widget({ pane = 4 })
+	assert(w and w.tone == 'warn' and string.find(w.text, '⚠ 2', 1, true) and string.find(w.text, '⇄1', 1, true), 'widget footer surfaces decisions and off-tab count: ' .. tostring(w and w.text))
+	local wr4, wr6 = rowById(w, 'pane:4'), rowById(w, 'pane:6')
+	assert(wr4 and wr4.tone == 'warn' and wr4.href == 'tern-omp-identity://focus/4' and string.find(wr4.text, '⚠ 2 decisions', 1, true), 'orchestrator row highlights decisions and href')
+	assert(wr4.actions and #wr4.actions == 2 and wr4.actions[2].id == 'gather', 'orchestrator row exposes Gather button when children are off-tab')
+	assert(wr6 and wr6.href == 'tern-omp-identity://focus/6' and string.find(wr6.text, 'other tab', 1, true), 'off-tab child row flags other tab and has clickable href')
+	assert(statusHasFor(4, '⚠ 2 decisions') and statusHasFor(4, '⇄1 off-tab'), 'orchestrator status segments expose decisions and off-tab count')
+
+	-- Clicking a row link via tern.route.link jumps to the pane after verifying live identity.
+	target = nil
+	local routeRes = linkRoute({ url = 'tern-omp-identity://focus/6', pane = 4, mods = {} }, context)
+	assert(routeRes and routeRes.handled == true, 'link route claims tern-omp-identity://focus/<pane>')
+	reply('P 60 60\n')
+	assert(target == 6, 'row link click focuses verified target pane')
+
+	-- Supervised bound turn completion clears alerts; failed turns, solo, and orchestrator alerts stay untouched.
+	clearedAlerts = {}
+	callbacks.agent_finished({ pane = 6, result = 'done' }, context)
+	assert(#clearedAlerts == 1 and clearedAlerts[1] == 6, 'supervised bound turn-end clears Tern alert')
+	while #requests > 0 do reply(tabSnap) end
+	clearedAlerts = {}
+	callbacks.agent_finished({ pane = 6, result = 'failed' }, context)
+	assert(#clearedAlerts == 0, 'failed supervised turn keeps its alert')
+	while #requests > 0 do reply(tabSnap) end
+	callbacks.agent_finished({ pane = 4, result = 'done' }, context)
+	callbacks.agent_finished({ pane = 9, result = 'done' }, context)
+	assert(#clearedAlerts == 0, 'orchestrator and solo turn-end keep their alerts')
+	while #requests > 0 do reply(tabSnap) end
+
+	-- Gather action moves verified off-tab child back into orchestrator tab, equalizes splits, and focuses orchestrator.
+	assert(gatherCmd.available(context), 'gather-blocks command is available from a bound child when off-tab siblings exist')
+	target = nil
+	movedOps, evenedTabs = {}, {}
+	assert(callbacks.widget_action({ widget = 'orchestrators', row = 'pane:4', act = 'gather' }, context) == true, 'widget Gather action accepted')
+	reply('P 40 40\nP 60 60\n')
+	assert(#movedOps == 1 and movedOps[1].pane == 6 and movedOps[1].tab == 100 and movedOps[1].focus == false, 'Gather moves stray child into orchestrator tab without stealing focus mid-move')
+	assert(#evenedTabs == 1 and evenedTabs[1] == 100, 'Gather equalizes splits in orchestrator tab')
+	assert(target == 4, 'Gather focuses orchestrator pane after moving children')
+	assert(not gatherCmd.available(context), 'gather-blocks becomes unavailable once all bound children are in orchestrator tab')
 	return 'identity behavior verified'
 end
