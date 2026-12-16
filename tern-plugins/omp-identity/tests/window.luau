@@ -140,9 +140,10 @@ return function(source, json)
 		orchestratorPane = '4', orchestratorPid = 40, orchestratorSessionId = 'live-orch',
 		orchestratorProcStart = '40', orchestratorAlive = true,
 	})
-	-- Pane 6 is a live bound child launched outside tracked run_dirs (absent from wipPanes).
+	-- Pane 6 is a live bound child launched outside tracked run_dirs (absent from wipPanes)
+	-- and carries a persisted 'working' dispatch mark that must yield to live agent states.
 	local extraChild = record(6, 60, 60, {
-		role = 'bound', repo = 'gamma', updatedAt = 52, sessionId = 'extra-child',
+		role = 'bound', repo = 'gamma', updatedAt = 52, sessionId = 'extra-child', dispatchState = 'working',
 		orchestratorPane = '4', orchestratorPid = 40, orchestratorSessionId = 'live-orch',
 		orchestratorProcStart = '40', orchestratorAlive = true,
 	})
@@ -153,21 +154,51 @@ return function(source, json)
 	callbacks.cwd({ pane = 4, path = '/repo' }, context)
 	assert(#requests == 1, 'rapid events coalesce behind single in-flight reader')
 	reply(liveSnapshot)
+	-- First reply is applied immediately (not discarded), while scheduling one trailing refresh.
+	assert(statusHasFor(4, '3/8 WIP (1 done)'), 'first in-flight reply updates rendered state immediately')
 	assert(#requests == 1, 'coalesced events schedule exactly one trailing refresh')
 	reply(liveSnapshot)
 	assert(#requests == 0, 'trailing refresh completes cleanly')
 	-- Union of wipPanes {5,7} and extra bound child {6} = 3/8 WIP (1 done).
-	assert(statusHasFor(4, '3/8 WIP (1 done)'), 'live WIP combines tracked panes and extra bound children')
-	assert(statusHasFor(5, 'done'), 'bound status shows dispatchState')
-	local card = chrome.widget({ pane = 4 })
-	local sawOrch, sawDoneRow, sawWorkingRow, sawMultiRegistry = false, false, false, false
-	for _, row in ipairs(card.card or {}) do
-		if row.id == 'pane:4' and string.find(row.text, '3/8 WIP (1 done)', 1, true) then sawOrch = true end
-		if row.id == 'pane:5' and string.find(row.text, 'done', 1, true) and row.tone == 'muted' then sawDoneRow = true end
-		if row.id == 'pane:6' and string.find(row.text, 'working', 1, true) and row.tone == 'accent' then sawWorkingRow = true end
-		if row.id == 'pane:8' and string.find(row.label, 'alpha +1', 1, true) then sawMultiRegistry = true end
+	assert(statusHasFor(5, 'done'), 'bound status shows done dispatchState while idle')
+	assert(not statusHasFor(6, 'working'), 'bound status hides stale working dispatch mark')
+	local function rowById(cardView, id)
+		for _, row in ipairs(cardView.card or {}) do
+			if row.id == id then return row end
+		end
+		return nil
 	end
-	assert(sawOrch and sawDoneRow and sawWorkingRow and sawMultiRegistry, 'widget card reflects live WIP, child badges, and multi-claim registry')
+	local card = chrome.widget({ pane = 4 })
+	local r4, r5, r6, r8 = rowById(card, 'pane:4'), rowById(card, 'pane:5'), rowById(card, 'pane:6'), rowById(card, 'pane:8')
+	assert(r4 and string.find(r4.text, '3/8 WIP (1 done)', 1, true), 'orchestrator card row shows live WIP and done count')
+	assert(r5 and string.find(r5.text, 'done', 1, true) and r5.tone == 'muted', 'done idle child shows muted done badge')
+	assert(r6 and string.find(r6.text, 'working', 1, true) and r6.tone == 'accent', 'working child shows accent working badge')
+	assert(r8 and string.find(r8.label, 'alpha +1', 1, true), 'multi-claim registry fallback aggregates label')
+
+	-- Persisted 'working' dispatch mark must NOT hide live waiting_input or idle transitions.
+	agents[3] = { pane = 6, state = 'waiting_input' }
+	callbacks.agent_state({ pane = 6, old = 'working', new = 'waiting_input' }, context)
+	r6 = rowById(chrome.widget({ pane = 4 }), 'pane:6')
+	assert(r6 and string.find(r6.text, 'waiting', 1, true) and r6.tone == 'warn', 'live waiting_input overrides working mark immediately')
+	while #requests > 0 do reply(liveSnapshot) end
+
+	agents[3] = { pane = 6, state = 'idle' }
+	callbacks.agent_state({ pane = 6, old = 'waiting_input', new = 'idle' }, context)
+	r6 = rowById(chrome.widget({ pane = 4 }), 'pane:6')
+	assert(r6 and string.find(r6.text, 'idle', 1, true) and not string.find(r6.text, 'working', 1, true) and r6.tone == 'ok', 'live idle overrides working mark')
+	while #requests > 0 do reply(liveSnapshot) end
+
+	-- Done block still shows done when idle, and shows live working if a follow-up turn starts.
+	agents[2] = { pane = 5, state = 'working' }
+	callbacks.agent_state({ pane = 5, old = 'idle', new = 'working' }, context)
+	r5 = rowById(chrome.widget({ pane = 4 }), 'pane:5')
+	assert(r5 and string.find(r5.text, 'working', 1, true) and r5.tone == 'accent', 'live working overrides done mark during active follow-up')
+	while #requests > 0 do reply(liveSnapshot) end
+	agents[2] = { pane = 5, state = 'idle' }
+	callbacks.agent_state({ pane = 5, old = 'working', new = 'idle' }, context)
+	r5 = rowById(chrome.widget({ pane = 4 }), 'pane:5')
+	assert(r5 and string.find(r5.text, 'done', 1, true) and r5.tone == 'muted', 'done mark returns once follow-up turn goes idle')
+	while #requests > 0 do reply(liveSnapshot) end
 
 	-- Closing pane 7 drops live WIP immediately BEFORE reader.sh responds.
 	panes = { { pane = 4 }, { pane = 5 }, { pane = 6 }, { pane = 8 } }

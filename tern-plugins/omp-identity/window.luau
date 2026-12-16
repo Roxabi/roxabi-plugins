@@ -370,6 +370,12 @@ local function liveWip(orch: PaneRecord, records: { [string]: PaneRecord }?): (n
 		doneCount += 1
 	end
 	if orch.wipPanes ~= nil then
+		if #orch.wipPanes >= MAX_WIP_PANES and orch.wipActive ~= nil then
+			unionCount = math.max(unionCount, orch.wipActive)
+		end
+		if orch.wipDonePanes ~= nil and #orch.wipDonePanes >= MAX_WIP_PANES and orch.wipDone ~= nil then
+			doneCount = math.min(unionCount, math.max(doneCount, orch.wipDone))
+		end
 		return unionCount, orch.wipLimit, doneCount
 	end
 	if orch.wipActive ~= nil then
@@ -395,16 +401,28 @@ local function wipSuffix(rec: PaneRecord, records: { [string]: PaneRecord }?): s
 	return ""
 end
 
-local function paneStateBadge(rec: PaneRecord): string?
-	if rec.dispatchState then
+local function effectiveDispatchState(rec: PaneRecord): string?
+	local st = agentStateByPane[rec.pane]
+	if st == "working" or st == "waiting_input" then
+		return nil
+	end
+	if rec.dispatchState and rec.dispatchState ~= "working" then
 		return rec.dispatchState
 	end
+	return nil
+end
+
+local function paneStateBadge(rec: PaneRecord): string?
 	local st = agentStateByPane[rec.pane]
 	if st == "working" then
 		return "working"
 	end
 	if st == "waiting_input" then
 		return "waiting"
+	end
+	local mark = effectiveDispatchState(rec)
+	if mark then
+		return mark
 	end
 	if st == "idle" then
 		return "idle"
@@ -669,12 +687,13 @@ tern.chrome.status(function(pane)
 				tone = "error",
 			})
 		else
-			local statePart = if rec.dispatchState then (" · " .. rec.dispatchState) else ""
+			local mark = effectiveDispatchState(rec)
+			local statePart = if mark then (" · " .. mark) else ""
 			local budgetPart = if rec.budget then (" · " .. rec.budget) else ""
 			local arrow = if canFocus then " ↗" else ""
 			table.insert(segments, {
 				text = "↳ ORCH" .. statePart .. budgetPart .. arrow,
-				tone = if rec.dispatchState == "done" then "muted" else "warn",
+				tone = if mark == "done" then "muted" else "warn",
 				command = if canFocus then "plugin.omp-identity.focus-orchestrator" else nil,
 			})
 		end
@@ -843,11 +862,11 @@ local function buildWidgetRows(activeKey: string?): ({ any }, number, number, nu
 				local childTone = "ok"
 				if child.pane == activeKey then
 					childTone = "warn"
-				elseif child.dispatchState == "blocked" or child.dispatchState == "needs-decision" then
+				elseif badge == "waiting" or badge == "blocked" or badge == "needs-decision" then
 					childTone = "warn"
-				elseif child.dispatchState == "done" then
+				elseif badge == "done" then
 					childTone = "muted"
-				elseif badge == "working" or badge == "waiting" then
+				elseif badge == "working" then
 					childTone = "accent"
 				end
 				pushRow({
