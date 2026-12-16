@@ -283,6 +283,8 @@ def execute(args, runtime, acquire, append, wait_timeout=None, exec_timeout=None
         if slot is not None:
             os.ftruncate(slot, 0)
             os.close(slot)
+        for sig in CANCEL_SIGNALS:
+            signal.signal(sig, signal.SIG_DFL)
         signal.pthread_sigmask(signal.SIG_SETMASK, initial_mask)
     if code < 0:
         if -code not in (signal.SIGKILL, signal.SIGSTOP):

@@ -195,7 +195,7 @@ def acquire(runtime, job, wait_timeout):
                 waiting = True
             remaining = None if deadline is None else deadline - time.monotonic()
             command['pause'](POLL_SECONDS if remaining is None else max(0, min(POLL_SECONDS, remaining)))
-    except (command['WaitTimeout'], command['Cancelled']):
+    except BaseException:
         remove_ticket = True
         raise
     finally:

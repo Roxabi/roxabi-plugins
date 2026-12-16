@@ -236,6 +236,26 @@ it.skipIf(process.platform !== 'linux')(
       process.kill(sighupChild.child.pid, 'SIGHUP')
       expect((await sighupChild.closed).code).toBe(124)
       expect(events(root).at(-1).cancel).toEqual({ phase: 'running', signal: 'SIGTERM', reason: 'exec_timeout' })
+      // A handled first SIGTERM that restores the default disposition must not mask a later deadline SIGTERM.
+      const oneshot = start(
+        root,
+        root,
+        [
+          '--exec-timeout',
+          '0.35',
+          process.execPath,
+          '-e',
+          "process.once('SIGTERM', () => console.log('handled')); console.log('ready'); process.stdin.resume()",
+        ],
+        oneSlot,
+      )
+      children.push(oneshot)
+      await oneshot.waitFor('stdout', 'ready\n')
+      if (oneshot.child.pid === undefined) throw new Error('missing oneshot supervisor PID')
+      process.kill(oneshot.child.pid, 'SIGTERM')
+      await oneshot.waitFor('stdout', 'handled\n')
+      expect((await oneshot.closed).code).toBe(124)
+      expect(events(root).at(-1).cancel).toEqual({ phase: 'running', signal: 'SIGTERM', reason: 'exec_timeout' })
     } finally {
       await settle(children, root)
     }
@@ -301,6 +321,15 @@ it.skipIf(process.platform !== 'linux')(
       })
       expect(r2.stderr).not.toContain('Traceback')
       expect(r2.stderr).not.toContain('Cancelled')
+      expect(events(root).at(-1).exit_code).toBe(0)
+      // 3. SIGINT during journal write must not escape as a Python KeyboardInterrupt traceback.
+      const sigintScript = journalScript.replace('signal.SIGTERM', 'signal.SIGINT')
+      const r3 = spawnSync('python3', ['-I', '-c', sigintScript, wrapper, process.execPath], {
+        env: { ...process.env, XDG_RUNTIME_DIR: root },
+        encoding: 'utf8',
+      })
+      expect(r3.stderr).not.toContain('Traceback')
+      expect(r3.stderr).not.toContain('KeyboardInterrupt')
       expect(events(root).at(-1).exit_code).toBe(0)
     } finally {
       rmSync(root, { recursive: true, force: true })

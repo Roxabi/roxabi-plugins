@@ -165,7 +165,6 @@ def supervise(child, job, peaks, stop, timeout, cancel_signals, state):
     started = time.monotonic()
     deadline = None if timeout is None else started + timeout
     kill_deadline = timeout_signal = None
-    external_sigterm = False
 
     def reap():
         pid, status, usage = os.wait4(child, os.WNOHANG)
@@ -189,8 +188,6 @@ def supervise(child, job, peaks, stop, timeout, cancel_signals, state):
             info = signal.sigtimedwait(cancel_signals, 0)
             if info is None:
                 break
-            if info.si_signo == signal.SIGTERM and timeout_signal is None:
-                external_sigterm = True
             send(info.si_signo)
         next_deadline = kill_deadline if timeout_signal == 'SIGTERM' else (
             deadline if timeout_signal is None else None)
@@ -221,13 +218,7 @@ def supervise(child, job, peaks, stop, timeout, cancel_signals, state):
     if peaks['lowest'] is not None:
         job['min_mem_available_gib'] = round(peaks['lowest'], 1)
     code = os.waitstatus_to_exitcode(status)
-    timed_out = (
-        timeout_signal == 'SIGKILL' and os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGKILL
-    ) or (
-        timeout_signal == 'SIGTERM' and not external_sigterm
-        and os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGTERM
-    )
-    if timed_out:
+    if timeout_signal and os.WIFSIGNALED(status) and os.WTERMSIG(status) in (signal.SIGTERM, signal.SIGKILL):
         job['cancel'] = dict(phase='running', signal=timeout_signal, reason='exec_timeout')
         return 124
     return code
@@ -235,7 +226,7 @@ def supervise(child, job, peaks, stop, timeout, cancel_signals, state):
 
 def sender(pid):
     try:
-        with open(f'/proc/{pid}/comm') as source:
+        with open(f'/proc/{pid}/comm', encoding='utf-8', errors='replace') as source:
             return ''.join(c if c.isprintable() else '?' for c in source.read().strip()[:128]) or None
     except OSError:
         return None
