@@ -187,13 +187,40 @@ describe('delegated confirmation cap', () => {
       realCompare,
     )
     if (proposal.phase !== 'operator' || proposal.decisionId === undefined) throw new Error('Expected proposal')
-    if (scope === 'pr') loop.setDelegation(2, replacementHold, undefined, target)
+    if (scope === 'pr') {
+      const capped = { authority: 'operator', delegatedCapReached: true, delegatedConfirms: 1 }
+      expect(proposal).toMatchObject(capped)
+      expect(pendingReviews(journal.read())).toMatchObject([capped])
+      loop.setDelegation(2, replacementHold, undefined, target)
+    }
     expect(loop.status()).toMatchObject({ authority: 'operator', delegatedCapReached: true, delegatedConfirms: 1 })
     loop.coordinate(replacementHold, proposal.decisionId, 42, 's', 'stop', 'Stop safely')
     expect(loop.status()).toMatchObject({ phase: 'stopped', delegatedConfirms: 0 })
     const afterStop = await begin(loop, candidate(2, 'f', 'S'))
     await loop.run({ kind: 'verdict', review: afterStop, sha: sha('f'), verdict: 'approve', findings: [] }, realCompare)
     expect(loop.status()).toMatchObject({ phase: 'approved', delegatedConfirms: 0 })
+  })
+
+  it('replays multiple delegated confirmations recorded before the cap', async () => {
+    const journal = new MemoryJournal()
+    const loop = new ReviewLoop(journal, 'tree-a')
+    const { review, decisionId } = await exhausted(loop)
+    loop.setDelegation(1, review, undefined, { pid: 42, session: 's' })
+    loop.coordinate(review, decisionId, 42, 's', 'confirm', 'Proceed')
+    const firstConfirm = journal.read().at(-1)?.event
+    if (firstConfirm?.kind !== 'coordinator') throw new Error('Expected recorded confirmation')
+
+    const later = await begin(loop, candidate(1, 'c', 'S'))
+    await block(loop, later, 'c', [first])
+    const proposal = await loop.run(
+      { kind: 'decision', review: later, decision: { ...design, plan: 'Serialize at storage' } },
+      realCompare,
+    )
+    if (proposal.phase !== 'operator' || proposal.decisionId === undefined) throw new Error('Expected proposal')
+    journal.append(journal.lastId(), 'tree-a', { ...firstConfirm, review: later, decisionId: proposal.decisionId })
+
+    const reopened = new ReviewLoop(journal, 'tree-a')
+    expect(reopened.status()).toMatchObject({ phase: 'correction', coordinatorConfirmed: true, delegatedConfirms: 2 })
   })
 
   it('resets the counter on approval and leaves other streams unchanged', async () => {

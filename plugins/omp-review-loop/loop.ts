@@ -477,18 +477,17 @@ function previousBlockers(r: Review, all: Review[]): Prior[] {
   return history.sort((a, b) => Number(b.pr === r.pr) - Number(a.pr === r.pr) || b.review - a.review)
 }
 
-function delegatedCapReached(r: Review, grant = r.binding.delegation) {
+function delegatedCapReached(r: Review) {
   return (
     phase(r) === 'operator' &&
     !!r.decision &&
     !changesMandate(r.decision) &&
-    (!!grant?.target || (grant === undefined && r.budget === 'bounded' && r.coordinator !== undefined)) &&
     r.delegatedConfirms >= DELEGATED_TECHNICAL_CONFIRMS_MAX
   )
 }
 
 function authority(r: Review, grant = r.binding.delegation, replay = false): 'operator' | 'coordinator' {
-  if (!replay && delegatedCapReached(r, grant)) return 'operator'
+  if (!replay && delegatedCapReached(r)) return 'operator'
   if (grant !== undefined) return grant.target && r.decision && !changesMandate(r.decision) ? 'coordinator' : 'operator'
   return r.budget === 'bounded' &&
     r.blocks === limit[r.tier] + 1 &&
@@ -519,7 +518,7 @@ function analysisRequired(r: Review, grant = r.binding.delegation) {
 
 function canCoordinate(r: Review, action: string | undefined, grant = r.binding.delegation, replay = false) {
   if (reviewRiskOnly(r, grant)) return action === 'revise'
-  if (!replay && delegatedCapReached(r, grant)) return !!grant?.target && (action === 'revise' || action === 'stop')
+  if (!replay && delegatedCapReached(r)) return !!grant?.target && (action === 'revise' || action === 'stop')
   return (
     authority(r, grant, replay) === 'coordinator' &&
     (action === 'confirm' || action === 'revise' || action === 'stop' || action === 'analyze')
@@ -583,7 +582,7 @@ export function pendingReviews(entries: Entry[], resolveBlocks?: ResolveBlocks):
             limit: limit[r.tier],
             delegatedConfirms: r.delegatedConfirms,
             delegatedConfirmLimit: DELEGATED_TECHNICAL_CONFIRMS_MAX,
-            delegatedCapReached: delegatedCapReached(r, grant),
+            delegatedCapReached: delegatedCapReached(r),
             authority: authority(r, grant),
             reviewRiskOnly: reviewRiskOnly(r, grant),
             decision: r.decision,
@@ -724,7 +723,7 @@ export class ReviewLoop {
       !!grant?.target &&
       !!this.reachable &&
       !this.reachable(grant.target) &&
-      (authority(r, grant) === 'coordinator' || reviewRiskOnly(r, grant) || delegatedCapReached(r, grant))
+      (authority(r, grant) === 'coordinator' || reviewRiskOnly(r, grant) || delegatedCapReached(r))
     return {
       ...base,
       phase: phase(r),
@@ -759,7 +758,7 @@ export class ReviewLoop {
       limit: limit[r.tier],
       delegatedConfirms: r.delegatedConfirms,
       delegatedConfirmLimit: DELEGATED_TECHNICAL_CONFIRMS_MAX,
-      delegatedCapReached: delegatedCapReached(r, grant),
+      delegatedCapReached: delegatedCapReached(r),
       verdict: r.verdict,
       findings: r.findings,
       matches: r.matches?.map((m) => {

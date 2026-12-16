@@ -288,7 +288,7 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
           if (ctx.hasUI) {
             const recipient = status.reactivationRequired
               ? 'Délégation à réactiver'
-              : status.authority === 'coordinator' || status.reviewRiskOnly || status.delegatedCapReached
+              : status.authority === 'coordinator' || status.reviewRiskOnly
                 ? 'Orchestrateur'
                 : 'Opérateur'
             const goal = 'brief' in decision ? decision.brief.goal : status.stream
