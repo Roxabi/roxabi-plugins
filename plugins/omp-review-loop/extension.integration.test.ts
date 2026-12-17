@@ -89,7 +89,8 @@ it('holds owner and child edits until the pinned review is decided, including af
         return {
           wakes,entries,notices,tick:()=>{for(const fn of timers)fn()},
           hooks:handlers,
-          call:async action=>(await handlers.review_loop.execute('test',{action},undefined,undefined,ctx)).details,
+          wire:async action=>(await handlers.review_loop.execute('test',{action},undefined,undefined,ctx)).details,
+          call:async ({kind,...args})=>(await handlers.review_loop.execute('test',{action:{kind,argsJson:JSON.stringify(args)}},undefined,undefined,ctx)).details,
           check:toolName=>handlers.tool_call({toolName},ctx),
           spawn:agent=>handlers.before_subagent_spawn({agent},ctx),
           command:args=>handlers['review-loop'].handler(args,ctx),
@@ -105,6 +106,26 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal(owner.spawn('reviewer').block,true)
       assert.equal(child.check('edit'),undefined)
       const start={kind:'begin',pr:10,tier:'L',stream:'editor',sha}
+      const catalog=owner.hooks.review_loop.parameters.toJsonSchema()
+      assert.ok(JSON.stringify(catalog).length<1024)
+      for(const kind of catalog.properties.action.properties.kind.enum) {
+        const {argsSchema}=await owner.wire({kind,help:true})
+        assert.equal(argsSchema.type,'object')
+        assert.equal(argsSchema.properties?.kind,undefined)
+        if(kind==='begin') {
+          assert.deepEqual(argsSchema.required.sort(),['pr','sha','stream','tier'])
+          assert.equal(argsSchema.properties.decision,undefined)
+        }
+        if(kind==='decision') assert.ok(argsSchema.properties.decision.properties.designReview)
+      }
+      assert.equal((await owner.wire({kind:'status'})).phase,'idle')
+      await assert.rejects(child.wire({kind:'begin',help:true}))
+      await assert.rejects(owner.wire({kind:'begin',argsJson:'{'}))
+      await assert.rejects(owner.wire({kind:'begin',argsJson:JSON.stringify(start)}))
+      await assert.rejects(owner.wire({kind:'status',argsJson:JSON.stringify(start)}))
+      await assert.rejects(owner.wire({kind:'begin',help:true,argsJson:'{}'}))
+      await assert.rejects(owner.wire(start))
+      assert.equal((await owner.wire({kind:'status'})).phase,'idle')
       await assert.rejects(owner.call({...start,sha:'a'.repeat(40)}))
       const a=await owner.call(start)
       assert.equal(a.phase,'reviewing')

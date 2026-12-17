@@ -61,7 +61,11 @@ if (process.env.TEST_ROLE === 'instance') {
     try {
       const req=JSON.parse(line)
       let value
-      if(req.op==='call') value=(await hooks.review_loop.execute('test',{action:req.action},undefined,undefined,ctx)).details
+      if(req.op==='call') {
+        const {kind,...args}=req.action
+        const action={kind,argsJson:JSON.stringify(args)}
+        value=(await hooks.review_loop.execute('test',{action},undefined,undefined,ctx)).details
+      }
       else if(req.op==='removeAtConfirmation') ctx.ui.confirm=async()=>{
         renameSync(req.tree,req.tree+'-away')
         return true
