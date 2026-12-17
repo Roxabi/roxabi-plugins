@@ -1023,7 +1023,7 @@ it('holds owner and child edits until the pinned review is decided, including af
   }
 })
 
-it('carries static policy in the tool description and injects before_agent_start only while a review gate is active', () => {
+it('preserves custom prompts without a tool inventory and only records active review reminders', () => {
   const dir = mkdtempSync(join(tmpdir(), 'review-loop-policy-'))
   try {
     const repo = join(dir, 'repo')
@@ -1076,39 +1076,44 @@ it('carries static policy in the tool description and injects before_agent_start
         })
         return {
           handlers,
-          start: () => handlers.before_agent_start({}, ctx),
+          start: (systemPrompt = []) => handlers.before_agent_start({ systemPrompt }, ctx),
           call: async (action) => (await handlers.review_loop.execute('id', { action }, undefined, undefined, ctx)).details,
           close: () => handlers.session_shutdown(),
         }
       }
-      // Static policy lives in the essential tool description; no context hook is registered.
+      // No tool descriptions in either the custom template or provider declarations.
+      const custom = Object.freeze(['custom SYSTEM.md', 'earlier extension'])
       const nonGit = mount(${JSON.stringify(plain)}, 'main', 'non-git')
-      assert.equal(nonGit.handlers.context, undefined)
-      assert.equal(nonGit.handlers.review_loop.loadMode, 'essential')
-      assert.match(nonGit.handlers.review_loop.description, /Own PR reviews:.*Never infer consent.*skill:\\/\\/review-loop/)
-      assert.equal(nonGit.start(), undefined)
+      const idle = nonGit.start(custom)
+      assert.equal(idle.message, undefined)
+      const policy = idle.systemPrompt.at(-1)
+      assert.match(policy, /Own PR reviews:.*Never infer consent.*skill:\\/\\/review-loop/)
+      assert.deepEqual(idle.systemPrompt, [...custom, policy])
+      assert.deepEqual(nonGit.start(idle.systemPrompt), idle)
       nonGit.close()
 
       // Idle Git session emits no per-turn message until a review gate is opened.
       const gitMain = mount(${JSON.stringify(repo)}, 'main', 'git-1')
-      assert.equal(gitMain.start(), undefined)
+      assert.deepEqual(gitMain.start(custom), idle)
       const gitSubIdle = mount(${JSON.stringify(repo)}, 'sub', 'git-sub-idle')
       assert.equal(gitSubIdle.start(), undefined)
       gitSubIdle.close()
 
       // Opening a review gate injects compact gate status for main and read-only guidance for subagents.
       await gitMain.call({ kind: 'begin', pr: 1, tier: 'S', stream: 's', sha: ${JSON.stringify(sha)} })
-      const gated = gitMain.start()
+      const gated = gitMain.start(custom)
+      assert.deepEqual(gated.systemPrompt, idle.systemPrompt)
       assert.match(gated.message.content, /^Review 1 \\(reviewing\\):/)
 
       const gitSubActive = mount(${JSON.stringify(repo)}, 'sub', 'git-sub-active')
-      const subGated = gitSubActive.start()
+      const subGated = gitSubActive.start(custom)
+      assert.deepEqual(subGated.systemPrompt, custom)
       assert.match(subGated.message.content, /^Read-only review\\..*Review 1 \\(reviewing\\):/)
       gitSubActive.close()
 
-      // Closing the review clears the before_agent_start injection again.
+      // Closing the review clears only the gate reminder.
       await gitMain.call({ kind: 'verdict', review: 1, sha: ${JSON.stringify(sha)}, verdict: 'approve', findings: [] })
-      assert.equal(gitMain.start(), undefined)
+      assert.deepEqual(gitMain.start(custom), idle)
       gitMain.close()
     `,
       ],
