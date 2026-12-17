@@ -11,7 +11,10 @@ vi.mock('./state.ts', () => ({
     branch: 'feat/42-auth',
     headSha: 'a'.repeat(40),
   })),
-  detectPendingOperatorDecisionIds: vi.fn(() => []),
+  consumeOpenRequests: vi.fn(() => ({ targets: [], missed: 0 })),
+  openTokenFor: vi.fn(() => 'a'.repeat(32)),
+  detectPendingOperatorDecisionCards: vi.fn(() => ({ ids: [], cards: [], missing: 0 })),
+  removeOpenRequests: vi.fn(),
   detectReviewLoopPr: vi.fn(),
   extractIssueFromBranch: vi.fn(() => 42),
   formatOmpStatus: vi.fn(
@@ -28,8 +31,9 @@ vi.mock('./state.ts', () => ({
 
 import {
   captureParentBinding,
+  consumeOpenRequests,
   detectGitIdentity,
-  detectPendingOperatorDecisionIds,
+  detectPendingOperatorDecisionCards,
   detectReviewLoopPr,
   isNestedPaneProcess,
   pruneStalePaneStates,
@@ -56,6 +60,7 @@ it('refreshes an idle session after an external commit or stop without republish
       handlers[name] = handler
     },
     registerCommand: vi.fn(),
+    events: { emit: vi.fn(), hasListeners: () => true },
   } as unknown as ExtensionAPI
   let idle = true
   const ctx = {
@@ -111,13 +116,26 @@ it('refreshes an idle session after an external commit or stop without republish
   expect(detectReviewLoopPr).toHaveBeenCalledTimes(polls)
 
   // Publishes nonzero pendingDecisions + opaque pendingDecisionIds and clears them once resolved.
-  vi.mocked(detectPendingOperatorDecisionIds).mockReturnValue(['abcdef012345:8:11'])
+  const card = {
+    reference: 'D007',
+    pr: 8,
+    goal: 'Choisir',
+    at: 5,
+    binding: 'b'.repeat(32),
+    project: 'app',
+    delegated: false,
+  }
+  vi.mocked(detectPendingOperatorDecisionCards).mockReturnValue({
+    ids: ['abcdef012345:8:11'],
+    cards: [card],
+    missing: 0,
+  })
   handlers.tool_execution_end({ toolName: 'review_loop' }, ctx)
   expect(writePaneState).toHaveBeenLastCalledWith(
     '/cache',
-    expect.objectContaining({ pendingDecisions: 1, pendingDecisionIds: ['abcdef012345:8:11'] }),
+    expect.objectContaining({ pendingDecisions: 1, pendingDecisionIds: ['abcdef012345:8:11'], decisions: [card] }),
   )
-  vi.mocked(detectPendingOperatorDecisionIds).mockReturnValue([])
+  vi.mocked(detectPendingOperatorDecisionCards).mockReturnValue({ ids: [], cards: [], missing: 0 })
   handlers.tool_execution_end({ toolName: 'review_loop' }, ctx)
   expect(writePaneState).toHaveBeenLastCalledWith(
     '/cache',
@@ -134,6 +152,7 @@ it('prefers claimedRepo for multi-claim orchestrators and blocks headless or nes
       handlers[name] = handler
     },
     registerCommand: vi.fn(),
+    events: { emit: vi.fn(), hasListeners: () => true },
   } as unknown as ExtensionAPI
   extension(pi)
 
@@ -185,4 +204,126 @@ it('registers nothing when disabled', () => {
   const pi = { on: vi.fn(), registerCommand: vi.fn() } as unknown as ExtensionAPI
   extension(pi)
   expect(pi.on).not.toHaveBeenCalled()
+})
+
+it('dispatches consumed Tern open requests to the review loop listener', () => {
+  vi.stubEnv('OMP_IDENTITY', '1')
+  vi.stubEnv('TERN_PANE', '123')
+  const handlers: Record<string, (event: unknown, ctx: ExtensionContext) => unknown> = {}
+  const emit = vi.fn()
+  const pi = {
+    on: (name: string, handler: (typeof handlers)[string]) => {
+      handlers[name] = handler
+    },
+    registerCommand: vi.fn(),
+    events: { emit, hasListeners: () => true },
+  } as unknown as ExtensionAPI
+  const ctx = {
+    cwd: '/repo',
+    hasUI: true,
+    agent: { kind: 'main' },
+    sessionManager: { getSessionId: () => 'session' },
+    ui: { setStatus: vi.fn(), notify: vi.fn() },
+  } as unknown as ExtensionContext
+  const card = {
+    reference: 'D001',
+    pr: 8,
+    goal: 'Choisir',
+    at: 5,
+    binding: 'b'.repeat(32),
+    project: 'app',
+    delegated: true,
+  }
+  vi.mocked(detectPendingOperatorDecisionCards).mockReturnValue({ ids: [], cards: [card], missing: 0 })
+  vi.mocked(consumeOpenRequests).mockReturnValueOnce({
+    targets: [{ reference: 'D001', binding: card.binding }, { reference: 'history' }],
+    missed: 0,
+  })
+  extension(pi)
+  handlers.session_start({}, ctx)
+  expect(writePaneState).toHaveBeenLastCalledWith(
+    '/cache',
+    expect.objectContaining({ pendingDecisions: undefined, decisions: [card], openToken: 'a'.repeat(32) }),
+  )
+  expect(consumeOpenRequests).toHaveBeenLastCalledWith('/cache', expect.anything(), {
+    token: 'a'.repeat(32),
+    cards: [card],
+  })
+  expect(emit.mock.calls).toEqual([
+    ['omp-review-loop:open', { reference: 'D001', binding: card.binding }],
+    ['omp-review-loop:open', { reference: 'history' }],
+  ])
+  handlers.session_shutdown({}, ctx)
+})
+
+it('publishes no open token and dispatches nothing while the review-loop listener is disabled', () => {
+  vi.stubEnv('OMP_IDENTITY', '1')
+  vi.stubEnv('TERN_PANE', '123')
+  const handlers: Record<string, (event: unknown, ctx: ExtensionContext) => unknown> = {}
+  const emit = vi.fn()
+  const pi = {
+    on: (name: string, handler: (typeof handlers)[string]) => {
+      handlers[name] = handler
+    },
+    registerCommand: vi.fn(),
+    events: { emit, hasListeners: () => false },
+  } as unknown as ExtensionAPI
+  const notify = vi.fn()
+  const ctx = {
+    cwd: '/repo',
+    hasUI: true,
+    agent: { kind: 'main' },
+    sessionManager: { getSessionId: () => 'session' },
+    ui: { setStatus: vi.fn(), notify },
+  } as unknown as ExtensionContext
+  vi.mocked(consumeOpenRequests).mockReturnValueOnce({ targets: [], missed: 1 })
+  extension(pi)
+  handlers.session_start({}, ctx)
+  expect(writePaneState).toHaveBeenLastCalledWith('/cache', expect.objectContaining({ openToken: undefined }))
+  expect(consumeOpenRequests).toHaveBeenLastCalledWith('/cache', expect.anything(), undefined)
+  expect(emit).not.toHaveBeenCalled()
+  expect(notify).toHaveBeenCalledWith(expect.stringContaining('omp-review-loop'), 'warning')
+  handlers.session_shutdown({}, ctx)
+})
+
+it('signals the reconcile listener at most once per interval while proposals are unnumbered', () => {
+  vi.useFakeTimers()
+  vi.stubEnv('OMP_IDENTITY', '1')
+  vi.stubEnv('TERN_PANE', '123')
+  const handlers: Record<string, (event: unknown, ctx: ExtensionContext) => unknown> = {}
+  const emit = vi.fn()
+  const listening = new Set<string>()
+  const pi = {
+    on: (name: string, handler: (typeof handlers)[string]) => {
+      handlers[name] = handler
+    },
+    registerCommand: vi.fn(),
+    events: { emit, hasListeners: (channel: string) => listening.has(channel) },
+  } as unknown as ExtensionAPI
+  const ctx = {
+    cwd: '/repo',
+    hasUI: true,
+    agent: { kind: 'main' },
+    sessionManager: { getSessionId: () => 'session' },
+    ui: { setStatus: vi.fn(), notify: vi.fn() },
+  } as unknown as ExtensionContext
+  vi.mocked(detectPendingOperatorDecisionCards).mockReturnValue({ ids: [], cards: [], missing: 2 })
+  extension(pi)
+  // The open listener alone is not the reconcile listener.
+  listening.add('omp-review-loop:open')
+  handlers.session_start({}, ctx)
+  expect(emit).not.toHaveBeenCalledWith('omp-review-loop:reconcile', undefined)
+  expect(writePaneState).toHaveBeenLastCalledWith('/cache', expect.objectContaining({ unnumberedDecisions: 2 }))
+  listening.add('omp-review-loop:reconcile')
+  handlers.turn_end({}, ctx)
+  handlers.turn_end({}, ctx)
+  expect(emit.mock.calls.filter(([channel]) => channel === 'omp-review-loop:reconcile')).toEqual([
+    ['omp-review-loop:reconcile', undefined],
+  ])
+  vi.advanceTimersByTime(30_000)
+  expect(emit.mock.calls.filter(([channel]) => channel === 'omp-review-loop:reconcile')).toHaveLength(2)
+  vi.mocked(detectPendingOperatorDecisionCards).mockReturnValue({ ids: [], cards: [], missing: 0 })
+  handlers.turn_end({}, ctx)
+  expect(writePaneState).toHaveBeenLastCalledWith('/cache', expect.objectContaining({ unnumberedDecisions: undefined }))
+  handlers.session_shutdown({}, ctx)
 })

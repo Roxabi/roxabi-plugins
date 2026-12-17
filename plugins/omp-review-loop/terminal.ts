@@ -77,6 +77,7 @@ function layout(
   selected: number,
   offset: number,
   draft: string,
+  noted: boolean,
 ) {
   const width = Math.max(1, columns)
   let actions: string[] = []
@@ -90,9 +91,14 @@ function layout(
     })
   })
   const heading = wrap(title, width)
-  const hints = wrap('Tab / ← → : choisir · Entrée : valider · ↑ ↓ / Pg : défiler · Échap : fermer', width)
-  const note = wrap(`Note facultative (600 max) : ${draft || '—'}`, width)[0]
-  const available = height - heading.length - hints.length - 1
+  const hints = wrap(
+    noted
+      ? 'Tab / ← → : choisir · Entrée : valider · ↑ ↓ / Pg : défiler · Échap : fermer'
+      : '↑ ↓ / Pg : défiler · Entrée ou Échap : fermer',
+    width,
+  )
+  const note = noted ? [wrap(`Note facultative (600 max) : ${draft || '—'}`, width)[0]] : []
+  const available = height - heading.length - hints.length - note.length
   // In a short split, cycle through one full label at a time rather than
   // letting the action list take the last scrollable line of evidence.
   if (actions.length >= available) {
@@ -113,7 +119,7 @@ function layout(
   const visible = body.slice(position, position + bodyHeight)
   while (visible.length < bodyHeight) visible.push('')
   return {
-    lines: [...heading, ...visible, note, ...hints, ...actions],
+    lines: [...heading, ...visible, ...note, ...hints, ...actions],
     offset: position,
     maxOffset,
     bodyHeight,
@@ -128,6 +134,7 @@ export async function chooseInTerminal(
   options: readonly Choice[],
   signal?: AbortSignal,
   draft = '',
+  noted = true,
 ): Promise<{ key: string; feedback?: string } | undefined> {
   if (signal?.aborted || options.length === 0) return undefined
   try {
@@ -150,7 +157,9 @@ export async function chooseInTerminal(
         let pasted = false
         let armed = false
         const line = revisionSignal({ text: draft, cursor: draft.length })
-        const ansiOptions: readonly Choice[] = [...options, ['note', draft ? 'Modifier la note…' : 'Ajouter une note…']]
+        const ansiOptions: readonly Choice[] = noted
+          ? [...options, ['note', draft ? 'Modifier la note…' : 'Ajouter une note…']]
+          : options
         const revision = revisionSignal(0)
         const refresh = () => revision.update((value) => value + 1)
         const finish = (key: string | undefined) => {
@@ -231,7 +240,7 @@ export async function chooseInTerminal(
                 return wrap('heading' in row ? `── ${row.heading} ──` : `${row[0]} ${row[1]}`, width)
               })
             }
-            const result = layout(columns, height, title, body, ansiOptions, selected, offset, line.peek().text)
+            const result = layout(columns, height, title, body, ansiOptions, selected, offset, line.peek().text, noted)
             offset = result.offset
             maxOffset = result.maxOffset
             bodyHeight = result.bodyHeight
@@ -305,7 +314,7 @@ export async function chooseInTerminal(
         )
         // ui.custom focuses the overlay, not the input it draws. Route raw
         // keys through the host's field editor, including selection and paste.
-        const editor = widgetFor(note)
+        const editor = noted ? widgetFor(note) : undefined
         const field = widgetContext([note], { focus: () => {}, pageRows: 1 })
         const dock = jsx(
           'col',
@@ -313,12 +322,15 @@ export async function chooseInTerminal(
             gap: 'sm',
             shrink: 0,
             children: [
-              jsx('text', { text: 'Note facultative (600 caractères max)', wrap: 'word' }, 'note-label'),
-              note,
+              ...(noted
+                ? [jsx('text', { text: 'Note facultative (600 caractères max)', wrap: 'word' }, 'note-label'), note]
+                : []),
               jsx(
                 'text',
                 {
-                  text: '↑ ↓ : défiler · Tab : choisir · Entrée : valider · Échap : laisser en attente',
+                  text: noted
+                    ? '↑ ↓ : défiler · Tab : choisir · Entrée : valider · Échap : laisser en attente'
+                    : '↑ ↓ : défiler · Entrée ou Échap : fermer',
                   wrap: 'word',
                 },
                 'hints',

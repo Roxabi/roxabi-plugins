@@ -2,21 +2,26 @@ import { isDeepStrictEqual } from 'node:util'
 import type { ExtensionAPI, ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import {
   captureParentBinding,
+  consumeOpenRequests,
   detectGitIdentity,
-  detectPendingOperatorDecisionIds,
+  detectPendingOperatorDecisionCards,
   detectReviewLoopPr,
   extractIssueFromBranch,
   formatOmpStatus,
   isNestedPaneProcess,
+  openTokenFor,
   type PaneState,
   type ParentBinding,
   paneDirectory,
   processStart,
   pruneStalePaneStates,
+  removeOpenRequests,
   removePaneState,
   resolveRole,
   writePaneState,
 } from './state.ts'
+
+const RECONCILE_INTERVAL_MS = 30_000
 
 export default function ompIdentityExtension(pi: ExtensionAPI) {
   if (process.env.OMP_IDENTITY === '0') return
@@ -31,6 +36,7 @@ export default function ompIdentityExtension(pi: ExtensionAPI) {
   let status: string | undefined
   let ui: ExtensionContext['ui'] | undefined
   let claimedOwnerEnv: string | undefined
+  let reconcileAt = 0
 
   function sync(ctx: ExtensionContext) {
     if (ctx.agent.kind === 'sub' || binding === undefined || ctx.hasUI === false) return
@@ -57,11 +63,20 @@ export default function ompIdentityExtension(pi: ExtensionAPI) {
         : git?.repoKey
           ? [git.repoKey]
           : []
-    const pendingDecisionIds = detectPendingOperatorDecisionIds(
-      decisionRepos,
-      resolved.role === 'orchestrator' ? undefined : git?.tree,
-    )
+    const {
+      ids: pendingDecisionIds,
+      cards: decisions,
+      missing,
+    } = detectPendingOperatorDecisionCards(decisionRepos, resolved.role === 'orchestrator' ? undefined : git?.tree)
     const pendingDecisions = pendingDecisionIds.length
+    // Tern may only offer clicks while a review-loop listener is active in this session.
+    const listening = pi.events.hasListeners('omp-review-loop:open')
+    // Ask the numbering owner to repair unnumbered proposals, at most once per interval; the next tick rescans.
+    if (missing === 0) reconcileAt = 0
+    else if (pi.events.hasListeners('omp-review-loop:reconcile') && Date.now() - reconcileAt >= RECONCILE_INTERVAL_MS) {
+      reconcileAt = Date.now()
+      pi.events.emit('omp-review-loop:reconcile', undefined)
+    }
     const record: Omit<PaneState, 'updatedAt'> = {
       schema: 1,
       pane,
@@ -75,6 +90,9 @@ export default function ompIdentityExtension(pi: ExtensionAPI) {
       pr: git ? detectReviewLoopPr(git.repoKey, git.tree, git.headSha) : undefined,
       pendingDecisions: pendingDecisions > 0 ? pendingDecisions : undefined,
       pendingDecisionIds: pendingDecisions > 0 ? pendingDecisionIds.slice(0, 64) : undefined,
+      decisions: decisions.length > 0 ? decisions : undefined,
+      unnumberedDecisions: missing > 0 ? missing : undefined,
+      openToken: listening && procStart ? openTokenFor({ pane, pid: process.pid, procStart }, sessionId) : undefined,
       ...roleFields,
     }
     let nextStatus = status
@@ -99,9 +117,27 @@ export default function ompIdentityExtension(pi: ExtensionAPI) {
         /* Keep OMP status when the cache is unavailable. */
       }
     }
+    // Only the interactive owner of the published pane may consume Tern open requests.
+    if (dir && published && procStart && !isNestedPaneProcess(pane, process.env, process.pid)) {
+      // Dispatch against what this session itself published, and only to an active listener.
+      const token = listening && published?.openToken === last?.openToken ? published?.openToken : undefined
+      const { targets, missed } = consumeOpenRequests(
+        dir,
+        { pane, pid: process.pid, procStart },
+        token ? { token, cards: published?.decisions ?? [] } : undefined,
+      )
+      for (const target of targets) pi.events.emit('omp-review-loop:open', target)
+      if (missed > 0) {
+        ctx.ui.notify(
+          'Ouverture depuis Tern impossible : omp-review-loop n’est pas actif dans cette session.',
+          'warning',
+        )
+      }
+    }
   }
   pi.on('session_start', (_event, ctx) => {
     if (ctx.agent.kind === 'sub' || ctx.hasUI === false) return
+    discardOpenRequests()
     if (binding === undefined) binding = captureParentBinding() ?? null
     if (dir && !isNestedPaneProcess(pane, process.env, process.pid)) pruneStalePaneStates(dir)
     sync(ctx)
@@ -111,7 +147,14 @@ export default function ompIdentityExtension(pi: ExtensionAPI) {
   })
   pi.on('before_agent_start', (_event, ctx) => sync(ctx))
   pi.on('turn_end', (_event, ctx) => sync(ctx))
-  pi.on('session_switch', (_event, ctx) => sync(ctx))
+  // Clicks made in the previous session must not reach the new one.
+  const discardOpenRequests = () => {
+    if (dir && procStart) removeOpenRequests(dir, { pane, pid: process.pid, procStart })
+  }
+  pi.on('session_switch', (_event, ctx) => {
+    discardOpenRequests()
+    sync(ctx)
+  })
   pi.on('tool_execution_end', (event, ctx) => {
     if (event.toolName === 'bash' || event.toolName === 'review_loop' || event.toolName === 'eval') sync(ctx)
   })
@@ -120,7 +163,10 @@ export default function ompIdentityExtension(pi: ExtensionAPI) {
     clearInterval(timer)
     timer = undefined
     current = undefined
-    if (dir && published) removePaneState(dir, published)
+    if (dir && published) {
+      removeOpenRequests(dir, published)
+      removePaneState(dir, published)
+    }
     published = undefined
     if (claimedOwnerEnv && process.env.OMP_IDENTITY_PANE_OWNER === claimedOwnerEnv) {
       delete process.env.OMP_IDENTITY_PANE_OWNER

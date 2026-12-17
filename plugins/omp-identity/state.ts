@@ -33,6 +33,16 @@ export type Claim = {
   claimed_at?: string
 }
 
+export type DecisionCard = {
+  reference: string
+  pr: number
+  goal: string
+  at: number
+  binding: string
+  project: string
+  delegated: boolean
+}
+
 export type PaneState = {
   schema: 1
   pane: string
@@ -60,6 +70,9 @@ export type PaneState = {
   wipLimit?: number | null
   pendingDecisions?: number
   pendingDecisionIds?: string[]
+  decisions?: DecisionCard[]
+  openToken?: string
+  unnumberedDecisions?: number
   updatedAt: number
 }
 
@@ -387,12 +400,23 @@ export function reviewDispatcherReachable(
 
 const REVIEW_LIMITS: Record<string, number> = { S: 1, M: 2, L: 3 }
 
-export function detectPendingOperatorDecisionIds(
+type PendingDecision = {
+  journal: string
+  entry: number
+  at: number
+  pr: number
+  goal: string
+  project: string
+  delegated: boolean
+}
+
+function scanPendingOperatorDecisions(
   repoKeys: string[],
-  treeFilter?: string,
-  env: Env = process.env,
-  probe?: (pid: number) => void,
-): string[] {
+  treeFilter: string | undefined,
+  env: Env,
+  probe: ((pid: number) => void) | undefined,
+): Map<string, PendingDecision> {
+  const ids = new Map<string, PendingDecision>()
   const uniqueRepos = [
     ...new Set(
       repoKeys.filter(Boolean).map((k) => {
@@ -404,9 +428,9 @@ export function detectPendingOperatorDecisionIds(
       }),
     ),
   ]
-  if (uniqueRepos.length === 0) return []
+  if (uniqueRepos.length === 0) return ids
   const dir = env.OMP_REVIEW_LOOP_DIR || join(homedir(), '.local', 'state', 'omp-review-loop')
-  if (!existsSync(dir)) return []
+  if (!existsSync(dir)) return ids
 
   const registry = readReviewOrchestrators(dir)
   const resolveBlocks = (launch: ReviewDispatcher): ReviewGrant | undefined => {
@@ -415,7 +439,6 @@ export function detectPendingOperatorDecisionIds(
   }
   const reachable = (target: ReviewDispatcher): boolean => reviewDispatcherReachable(target, registry.offline, probe)
 
-  const ids = new Set<string>()
   for (const repoKey of uniqueRepos) {
     const hash = createHash('sha256').update(repoKey).digest('hex')
     const path = join(dir, `${hash}.sqlite`)
@@ -426,7 +449,9 @@ export function detectPendingOperatorDecisionIds(
       db.run('PRAGMA busy_timeout = 500')
       if (!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='entries'").get()) continue
       const rows = db
-        .query<{ id: number; tree: string; payload: string }, []>('SELECT id, tree, payload FROM entries ORDER BY id')
+        .query<{ id: number; at: number; tree: string; payload: string }, []>(
+          'SELECT id, at, tree, payload FROM entries ORDER BY id',
+        )
         .all()
       type LiteReview = {
         id: number
@@ -445,6 +470,7 @@ export function detectPendingOperatorDecisionIds(
         delegatedConfirms: number
         decision?: unknown
         decisionId?: number
+        decisionAt?: number
         withdrawn?: number
         operator?: string
         coordinatorConfirmed?: boolean
@@ -538,6 +564,7 @@ export function detectPendingOperatorDecisionIds(
           case 'decision':
             r.decision = event.decision
             r.decisionId = row.id
+            r.decisionAt = row.at
             r.withdrawn = undefined
             r.operator = undefined
             r.coordinatorConfirmed = false
@@ -590,6 +617,7 @@ export function detectPendingOperatorDecisionIds(
       for (const r of reviews.values()) {
         if (treeFilter && r.tree !== treeFilter) continue
         if (reviewPhase(r) !== 'operator' || !r.decision || r.decisionId === undefined) continue
+        const decisionAt = r.decisionAt as number
         const grant =
           r.binding.delegation ??
           (r.launch && validReviewBlockGrant(r.launch, resolveBlocks(r.launch)) ? resolveBlocks(r.launch) : undefined)
@@ -621,7 +649,15 @@ export function detectPendingOperatorDecisionIds(
         const stale =
           grant?.target !== undefined && (auth === 'coordinator' || riskOnly || capReached) && !reachable(grant.target)
         if (stale) auth = 'operator'
-        if (auth === 'operator') ids.add(`${hash.slice(0, 12)}:${r.id}:${r.decisionId}`)
+        ids.set(`${hash.slice(0, 12)}:${r.id}:${r.decisionId}`, {
+          journal: hash,
+          entry: r.decisionId,
+          at: decisionAt,
+          pr: r.pr,
+          goal: decisionGoal(r.decision),
+          project: repoNameFromCommonDir(repoKey),
+          delegated: auth !== 'operator',
+        })
       }
     } catch {
       // Ignore unreadable or busy journals.
@@ -629,7 +665,112 @@ export function detectPendingOperatorDecisionIds(
       db?.close()
     }
   }
-  return [...ids].sort()
+  return ids
+}
+
+// Attention counters and ids only count what awaits the operator; coordinator-held proposals are not included.
+function operatorIds(pending: Map<string, PendingDecision>): string[] {
+  return [...pending]
+    .filter(([, item]) => !item.delegated)
+    .map(([id]) => id)
+    .sort()
+}
+
+export function detectPendingOperatorDecisionIds(
+  repoKeys: string[],
+  treeFilter?: string,
+  env: Env = process.env,
+  probe?: (pid: number) => void,
+): string[] {
+  return operatorIds(scanPendingOperatorDecisions(repoKeys, treeFilter, env, probe))
+}
+
+// Reader limits: the Tern reader accepts 16 KiB per pane file, so cards stay far below it.
+export const MAX_DECISION_CARDS = 16
+const MAX_GOAL_CHARS = 80
+const MAX_GOAL_BYTES = 240
+
+function decisionGoal(decision: unknown): string {
+  const brief = decision && typeof decision === 'object' ? (decision as { brief?: unknown }).brief : undefined
+  const raw = brief && typeof brief === 'object' ? (brief as { goal?: unknown }).goal : undefined
+  let goal = ''
+  if (typeof raw === 'string') {
+    for (const char of raw) {
+      const code = char.codePointAt(0) ?? 0
+      goal += code < 32 || (code >= 127 && code <= 159) || code === 0x2028 || code === 0x2029 ? ' ' : char
+    }
+    goal = goal.replace(/\s+/g, ' ').trim()
+  }
+  goal = [...goal].slice(0, MAX_GOAL_CHARS).join('')
+  while (Buffer.byteLength(goal) > MAX_GOAL_BYTES) goal = goal.slice(0, -1)
+  return goal
+}
+
+export function decisionReference(number: number): string {
+  return `D${String(number).padStart(3, '0')}`
+}
+
+// Read-only lookup of globally assigned numbers; unnumbered decisions get no card (and no authority).
+export function detectPendingOperatorDecisionCards(
+  repoKeys: string[],
+  treeFilter?: string,
+  env: Env = process.env,
+  probe?: (pid: number) => void,
+): { ids: string[]; cards: DecisionCard[]; missing: number } {
+  const pending = scanPendingOperatorDecisions(repoKeys, treeFilter, env, probe)
+  const ids = operatorIds(pending)
+  const cards: DecisionCard[] = []
+  let mapped = 0
+  const directory = env.OMP_REVIEW_LOOP_DIR || join(homedir(), '.local', 'state', 'omp-review-loop')
+  const file = join(directory, 'decisions.sqlite')
+  if (pending.size === 0) return { ids, cards, missing: 0 }
+  if (!existsSync(file)) return { ids, cards, missing: pending.size }
+  let db: Database | undefined
+  try {
+    db = new Database(file, { readonly: true })
+    db.run('PRAGMA busy_timeout = 500')
+    if (!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='decisions'").get()) {
+      return { ids, cards, missing: pending.size }
+    }
+    const lookup = db.query<{ number: number; at: number }, [string, number, number]>(
+      'SELECT number, at FROM decisions WHERE journal = ? AND entry = ? AND at = ? ORDER BY number LIMIT 1',
+    )
+    const seen = new Set<number>()
+    for (const item of pending.values()) {
+      const row = lookup.get(item.journal, item.entry, item.at)
+      if (!row) continue
+      const number = row.number
+      if (!Number.isSafeInteger(number) || number < 1 || seen.has(number)) continue
+      if (!Number.isSafeInteger(row.at) || row.at < 0 || !Number.isSafeInteger(item.pr) || item.pr < 1) continue
+      seen.add(number)
+      cards.push({
+        reference: decisionReference(number),
+        pr: item.pr,
+        goal: item.goal || 'Décision à prendre',
+        at: row.at,
+        binding: createHash('sha256')
+          .update(`${resolve(directory, `${item.journal}.sqlite`)}:${item.entry}:${item.at}`)
+          .digest('hex')
+          .slice(0, 32),
+        project: item.project,
+        delegated: item.delegated,
+      })
+      mapped++
+    }
+  } catch {
+    return { ids, cards: [], missing: pending.size }
+  } finally {
+    db?.close()
+  }
+  cards.sort(
+    (a, b) =>
+      Number(a.delegated) - Number(b.delegated) ||
+      a.reference.length - b.reference.length ||
+      (a.reference < b.reference ? -1 : 1),
+  )
+  // `missing` counts every pending proposal (coordinator-held included) without a usable number,
+  // independently of the card cap, so the allocator can be asked to reconcile.
+  return { ids, cards: cards.slice(0, MAX_DECISION_CARDS), missing: pending.size - mapped }
 }
 
 export function detectPendingOperatorDecisions(
@@ -922,7 +1063,9 @@ export function pruneStalePaneStates(dir: string): void {
   try {
     safeDirectory(dir)
     for (const name of readdirSync(dir)) {
-      const match = /^([1-9]\d*)-([1-9]\d*)-(\d+)\.json$/.exec(name)
+      const match = /^([1-9]\d*)-([1-9]\d*)-(\d+)\.(?:json|open-[0-9a-f]{32}-(?:D\d{3,}-[0-9a-f]{32}|history))$/.exec(
+        name,
+      )
       if (!match || !positive(match[2]) || processAlive(Number(match[2]), match[3])) continue
       const path = join(dir, name)
       if (regular(path)) {
@@ -932,4 +1075,80 @@ export function pruneStalePaneStates(dir: string): void {
       }
     }
   } catch {}
+}
+
+const OPEN_REQUEST = /^([1-9]\d*)-([1-9]\d*)-(\d+)\.open-([0-9a-f]{32})-(?:(D\d{3,})-([0-9a-f]{32})|history)$/
+
+// Changes with the session id, so a click made on a pane file of an earlier session never matches.
+export function openTokenFor(owner: Pick<PaneState, 'pane' | 'pid' | 'procStart'>, sessionId: string | undefined) {
+  return createHash('sha256')
+    .update(`${sessionId ?? ''}:${owner.pane}:${owner.pid}:${owner.procStart ?? ''}`)
+    .digest('hex')
+    .slice(0, 32)
+}
+
+export type OpenTarget = { reference: string; binding?: string }
+const OPEN_REQUEST_MAX_AGE_MS = 30_000
+const MAX_OPEN_REQUESTS = 16
+
+export function removeOpenRequests(dir: string, owner: Pick<PaneState, 'pane' | 'pid' | 'procStart'>): void {
+  const stem = ownerFilename(owner)?.slice(0, -'.json'.length)
+  if (!stem) return
+  try {
+    safeDirectory(dir)
+    for (const name of readdirSync(dir)) {
+      if (!name.startsWith(`${stem}.open-`) || !OPEN_REQUEST.test(name)) continue
+      const path = join(dir, name)
+      if (regular(path)) unlinkSync(path)
+    }
+  } catch {}
+}
+
+// Tern's reader creates empty `<owner>.open-<token>-D001-<binding>` / `.open-<token>-history` files in the
+// private pane directory. Every request of this exact owner is unlinked (consumed). It is dispatched only
+// when a listener is active (`active`), its token is the one published by this session, and a D### request
+// matches a published card's reference and binding; anything else is discarded. Opening never grants
+// authority, the receiving listener only displays. Without `active`, fresh well-formed requests count as missed.
+export function consumeOpenRequests(
+  dir: string,
+  owner: Pick<PaneState, 'pane' | 'pid' | 'procStart'>,
+  active?: { token: string; cards: readonly Pick<DecisionCard, 'reference' | 'binding'>[] },
+  now = Date.now(),
+): { targets: OpenTarget[]; missed: number } {
+  const none = { targets: [], missed: 0 }
+  const stem = ownerFilename(owner)?.slice(0, -'.json'.length)
+  if (!stem || owner.pid !== process.pid || !processAlive(owner.pid, owner.procStart)) return none
+  const targets: OpenTarget[] = []
+  let missed = 0
+  try {
+    safeDirectory(dir)
+    let handled = 0
+    for (const name of readdirSync(dir).sort()) {
+      const match = OPEN_REQUEST.exec(name)
+      if (!match || name.slice(0, name.indexOf('.open-')) !== stem) continue
+      if (++handled > MAX_OPEN_REQUESTS) break
+      const path = join(dir, name)
+      try {
+        const stat = lstatSync(path)
+        const fresh = now - stat.mtimeMs <= OPEN_REQUEST_MAX_AGE_MS && stat.mtimeMs - now <= 5_000
+        const mine = typeof process.getuid !== 'function' || stat.uid === process.getuid()
+        const valid = stat.isFile() && stat.size === 0 && stat.nlink === 1 && mine && fresh
+        unlinkSync(path)
+        if (!valid) continue
+        if (!active) {
+          missed++
+          continue
+        }
+        const [, , , , token, reference, binding] = match
+        if (token !== active.token) continue
+        const target: OpenTarget = reference ? { reference, binding } : { reference: 'history' }
+        if (reference && !active.cards.some((card) => card.reference === reference && card.binding === binding))
+          continue
+        if (!targets.some((t) => t.reference === target.reference && t.binding === target.binding)) targets.push(target)
+      } catch {}
+    }
+  } catch {
+    return none
+  }
+  return { targets, missed }
 }

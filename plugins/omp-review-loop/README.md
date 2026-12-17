@@ -23,6 +23,10 @@ Help is read-only. Execution retains write-tier approval. For `coordinate`, alwa
 
 ## Decisions
 
+- `/review-loop open D001` opens exactly that proposal in an interactive main session, even in a different project. The command appears in the notification. In a terminal with OMP assistant links enabled, pick the decision link in the assistant's reply. Tern's native view uses the **Orchestrators** widget instead (both `omp-identity` plugins ≥0.3.0).
+- `/review-loop history` lists local decisions across repositories. Select one to inspect it. Closed dossiers show the outcome, respondent and any comment, with no voting controls. A replacement gets a new reference; an old link never answers the replacement.
+- `D001`, `D002`, …, `D1000` are local to the same operator state directory. The first import includes older arbitrations in chronological order; later discoveries never renumber earlier references. Only proposals requiring arbitration get numbers. Internal review and journal IDs are not decision references.
+
 Open `/review-loop inbox` in any interactive main session, or `/review-loop inbox 42` for one PR. If several repositories have a pending PR with that number, use the full inbox and check each worktree. `arbitrate` reopens just the current review at the operator’s request. Every answer applies to the exact proposal shown, never to a replacement or to another repository.
 
 The full dossier opens immediately. The Tern modal fits the decision, risks, technical diagnosis and review history to the available space. If the dossier is too tall, scroll the text with the arrow or page keys. The note and actions stay visible. Use Tab to select an action and Enter to submit it. The first choice leaves the proposal pending. Escape leaves this and later requests pending; earlier explicit choices still count.
@@ -95,5 +99,9 @@ Matching uses one specific operation, invariant or causal mechanism. Exact norma
 ## Local data contract
 
 The operator owns the journals; the plugin maintains them. `~/.local/state/omp-review-loop/` (override: `OMP_REVIEW_LOOP_DIR`, a dedicated operator-owned private directory) holds one append-only SQLite journal per canonical Git common directory and a shared local append-only `orchestrators.sqlite` alongside them. The per-clone journals record worktree path, time, PR, workstream, predecessor, tier, commit, compact blocking facts, comparisons, first denied tool per review, decisions, withdrawals and operator actions. New explicit grants and dispatches, including strict launches, record a hashed stable orchestrator session identity and launch fingerprint; raw session IDs are not stored. Never submit code, raw reports, credentials or personal data. These are not a shared issue or delivery ledger: review history remains per clone and the local store does not follow another machine.
+
+`omp-review-loop` maintains the operator's shared `decisions.sqlite` in the same private directory. It records the mapping from a stable number to a journal, entry and timestamp; dossiers, comments and permissions stay in their original journals. Keep this file with the journals when backing up or restoring local state. Removing it loses the numbering. The Tern widget requests presentation only; closing a dossier never grants permission.
+
+A typed number is local to the current directory and backup. After restoring or moving state, check `/review-loop history` before relying on an old number. Clickable links and widget requests also identify the original proposal; a mismatched link is rejected. If numbering is unavailable, `/review-loop history` still lists readable dossiers, including closed responses and comments. Entries without an assigned number appear as “Sans numéro”. `/review-loop inbox` lists pending decisions only.
 
 Data stays until the operator removes it. To retire a journal, close all associated sessions, then archive or remove its database with operator approval. Losing the database loses both history and outstanding holds. Counters describe recorded reviews and interventions, not estimated avoided corrections or coverage of unrecorded reviews.

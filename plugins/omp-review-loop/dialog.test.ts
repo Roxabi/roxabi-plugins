@@ -39,6 +39,7 @@ const proposal: Proposal = {
   tree: '/work/repo',
   review: 5,
   decisionId: 7,
+  reference: 'D007',
   sha: 'a'.repeat(40),
   budget: 'strict',
   authority: 'operator',
@@ -100,17 +101,30 @@ describe('terminal review decisions', () => {
     await askOperator(ctx, {
       ...proposal,
       reactivationRequired: true,
+      previousReference: 'D005',
       arbitrationChain: true,
       arbitrationCount: 2,
-      previousArbitration: { review: 4, decisionId: 5, plan: 'Restaurer à la fermeture du panneau' },
+      previousArbitration: {
+        review: 4,
+        decisionId: 5,
+        plan: 'Restaurer à la fermeture du panneau',
+      },
       decision: { ...decision, designReview },
     })
     expect(pages[0].text).toContain('Délégation à réactiver')
     expect(pages[0].text).not.toContain('Orchestrateur d’origine habilité')
     expect(pages[0].text).toContain('Arbitrages en chaîne · 2')
     expect(pages[0].text).toContain('Restaurer à la fermeture du panneau')
+    expect(pages[0].text).toContain('Plan précédent (D005)')
+    expect(pages[0].text).not.toContain('décision 5')
     expect(pages[0].text).toContain(designReview.callers)
     expect(pages[0].text).toContain(designReview.codeSmell)
+  })
+
+  it('never advertises the bare technical number', async () => {
+    const { ctx, pages } = terminal({ key: 'pending' })
+    await askOperator(ctx, { ...proposal, reference: undefined })
+    expect(pages[0].text).not.toMatch(/Décision 7|\b7\b/)
   })
 
   it('shows the complete dossier and its explicit choices in one scrollable view', async () => {
@@ -127,7 +141,7 @@ describe('terminal review decisions', () => {
     ])
     for (const value of [
       'PR #42',
-      'Décision 7',
+      'D007',
       proposal.tree,
       proposal.sha,
       decision.plan,
@@ -148,7 +162,7 @@ describe('terminal review decisions', () => {
     expect(await askInbox(ctx, items)).toEqual([{ action: 'confirm' }, { action: 'stop' }, { action: 'keep' }])
     expect(pages).toHaveLength(3)
     for (const [i, p] of items.entries()) {
-      for (const value of [p.decision.plan, p.decision.invariant, p.tree, p.sha, 'Décision 7'])
+      for (const value of [p.decision.plan, p.decision.invariant, p.tree, p.sha, 'D007'])
         expect(pages[i].text).toContain(value)
       expect(pages[i].title).toContain('Dossier complet')
     }
@@ -258,7 +272,7 @@ describe('review decision forms', () => {
       'Dossier complet',
       '/work/&lt;repo&gt;',
       'PR #42',
-      'Décision 7',
+      'D007',
       proposal.sha,
       decision.plan,
       decision.assumption,

@@ -1,7 +1,7 @@
 schema = 1
 id = "omp-identity"
 name = "OMP Identity"
-version = "0.2.1"
+version = "0.3.0"
 description = "Shows repository, branch, issue/PR, and orchestrator binding for OMP panes."
 icon = "layers"
 window = "window.luau"

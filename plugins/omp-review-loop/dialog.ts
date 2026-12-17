@@ -24,6 +24,8 @@ export type Proposal = {
   budget?: 'strict' | 'bounded'
   findings?: Finding[]
   decisionId?: number
+  reference?: string
+  previousReference?: string
 }
 
 type Action = 'confirm' | 'keep' | 'stop'
@@ -31,11 +33,11 @@ type Reply = { action: Action; feedback?: string; revision?: true }
 type UI = ExtensionContext['ui']
 const maxNote = 600
 
-function plain(value: string) {
+export function plain(value: string) {
   return value.replace(/[\p{Cc}\u2028\u2029]/gu, ' ')
 }
 
-function escapeHtml(value: string) {
+export function escapeHtml(value: string) {
   return plain(value)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -87,8 +89,8 @@ function reason({
   return 'À vous de décider · Correction technique'
 }
 
-function identity(p: Proposal) {
-  return `PR #${p.pr}${p.decisionId === undefined ? '' : ` · Décision ${p.decisionId}`}`
+export function identity(p: Proposal) {
+  return `PR #${p.pr}${p.reference ? ` · ${p.reference}` : ''}`
 }
 
 export type Row = string | [label: string, value: string] | { heading: string }
@@ -97,9 +99,11 @@ function blockCount(p: Proposal) {
   return `${p.blocks} blocage${p.blocks === 1 ? '' : 's'}, seuil ${p.limit}`
 }
 
-function dossier(p: Proposal, now: number) {
+export function dossier(p: Proposal, now: number, closed: Row[] = []) {
   const d = p.decision
-  const rows: Row[] = [`${identity(p)} · Dossier complet`, `${reason(p)} · ${blockCount(p)}`]
+  const rows: Row[] = closed.length
+    ? [`${identity(p)} · Dossier clos`, blockCount(p), ...closed]
+    : [`${identity(p)} · Dossier complet`, `${reason(p)} · ${blockCount(p)}`]
   const add = (label: string, value?: string) => {
     if (value) rows.push([`${label} :`, value])
   }
@@ -107,7 +111,10 @@ function dossier(p: Proposal, now: number) {
   if (p.arbitrationChain) {
     rows.push({ heading: `Arbitrages en chaîne · ${p.arbitrationCount} demandes techniques sur cette PR` })
     if (p.previousArbitration)
-      add(`Plan précédent (décision ${p.previousArbitration.decisionId})`, p.previousArbitration.plan)
+      add(
+        p.previousReference ? `Plan précédent (${p.previousReference})` : 'Plan précédent',
+        p.previousArbitration.plan,
+      )
     rows.push(
       'Vérifier la cause commune et le niveau de correction. La répétition seule ne prouve pas un défaut de conception.',
     )
@@ -159,7 +166,8 @@ function dossier(p: Proposal, now: number) {
   add('Flux', p.stream)
   add('SHA', p.sha)
   if (p.review !== undefined) add('Revue', String(p.review))
-  if (p.at !== undefined) add('En attente depuis', `${Math.max(0, Math.floor((now - p.at) / 60_000))} min`)
+  if (p.at !== undefined && !closed.length)
+    add('En attente depuis', `${Math.max(0, Math.floor((now - p.at) / 60_000))} min`)
   rows.push(`${identity(p)} · Cette décision ne valide ni ne fusionne la PR.`)
   return rows
 }
@@ -204,15 +212,18 @@ function noteField(name: string, label: string, draft = '', required = false) {
 <textarea name="${name}" rows="3" maxlength="${maxNote}"${required ? ' required' : ''}>${value}</textarea></label>`
 }
 
-function section(p: Proposal, suffix: string, now: number) {
-  const rows = dossier(p, now)
-  const question = rows.map((row, i) => {
+export function htmlRows(rows: Row[]) {
+  return rows.map((row, i) => {
     if (typeof row !== 'string') {
       if ('heading' in row) return `<strong>${escapeHtml(row.heading)}</strong>`
       return `<strong>${escapeHtml(row[0])}</strong> ${escapeHtml(row[1])}`
     }
     return i < 2 || i === rows.length - 1 ? `<strong>${escapeHtml(row)}</strong>` : escapeHtml(row)
   })
+}
+
+function section(p: Proposal, suffix: string, now: number) {
+  const question = htmlRows(dossier(p, now))
   const radios = options(p).map(
     ([key, label]) =>
       `<label><input type="radio" name="action${suffix}" value="${key}"${key === 'pending' ? ' checked' : ''}> ${label}</label>`,

@@ -31,7 +31,14 @@ const bindings: Record<string, string> = {
   'tui.select.pageDown': 'pageDown',
 }
 
-function mount(native: boolean, rows: Row[], draft = '', title = 'Décision de revue', abort?: AbortSignal) {
+function mount(
+  native: boolean,
+  rows: Row[],
+  draft = '',
+  title = 'Décision de revue',
+  abort?: AbortSignal,
+  noted = true,
+) {
   const nativeMode = signal(native)
   vi.mocked(nativeRendering).mockImplementation(nativeMode)
   vi.mocked(nativeSupports).mockReturnValue(true)
@@ -53,7 +60,7 @@ function mount(native: boolean, rows: Row[], draft = '', title = 'Décision de r
       return result.promise
     },
   } as unknown as ExtensionContext['ui']
-  const choice = chooseInTerminal(ui, title, rows, options, abort, draft)
+  const choice = chooseInTerminal(ui, title, rows, options, abort, draft, noted)
   const key = (raw: string, extra: Partial<KeyEvent> = {}) =>
     node.handlers.onKey?.({ id: raw, raw, kind: 'press', ...extra } as KeyEvent)
   const paint = () => {
@@ -132,6 +139,21 @@ describe('terminal review dossier', () => {
     expect(dialog.paint().join(' ')).toContain('Modifier la note…')
     dialog.key('enter')
     await expect(dialog.choice).resolves.toEqual({ key: 'note', feedback: 'texte conservé' })
+  })
+
+  it('offers no note field or note action in a read-only view', async () => {
+    const ansi = mount(false, ['Contexte'], '', 'Dossier clos', undefined, false)
+    const text = ansi.paint().join(' ')
+    expect(text).not.toContain('Note facultative')
+    expect(text).not.toContain('Ajouter une note')
+    ansi.key('left')
+    expect(ansi.paint().join(' ')).not.toContain('note')
+    ansi.key('escape')
+    await expect(ansi.choice).resolves.toBeUndefined()
+    const native = mount(true, ['Contexte'], '', 'Dossier clos', undefined, false)
+    const [panel] = native.node.children()
+    const dock = panel.children()[1]
+    expect(dock.children().some((child) => child.kind === 'input')).toBe(false)
   })
 
   it('keeps every choice and the final evidence reachable in a compact ANSI pane', async () => {

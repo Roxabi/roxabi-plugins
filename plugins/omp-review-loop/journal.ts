@@ -40,7 +40,7 @@ export function* journalPaths() {
 
 // prepareJournal makes a private file visible before the writer commits its schema.
 // Readers skip that window without creating tables or masking database errors.
-export function openReader(path: string, table: 'entries' | 'events') {
+export function openReader(path: string, table: 'entries' | 'events' | 'decisions' | 'meta') {
   const db = new Database(path, { readonly: true })
   let ready = false
   try {
@@ -52,21 +52,22 @@ export function openReader(path: string, table: 'entries' | 'events') {
   }
 }
 
+export function readEntries(path: string, delegatedOwner?: string) {
+  const db = openReader(path, 'entries')
+  if (!db) return
+  try {
+    // A hash hit is only a prefilter: the latest per-PR binding determines recovery.
+    if (delegatedOwner && !db.query('SELECT 1 FROM entries WHERE instr(payload, ?) LIMIT 1').get(delegatedOwner)) return
+    return db.query<Row, []>(selectEntries).all().map(decode)
+  } finally {
+    db.close()
+  }
+}
+
 export function* snapshots(delegatedOwner?: string) {
   for (const path of journalPaths()) {
-    const db = openReader(path, 'entries')
-    if (!db) continue
-    let entries: Entry[]
-    try {
-      // Avoid replaying unrelated clones at session startup. A hash hit is only a prefilter:
-      // the latest per-PR binding, not this historical match, determines recovery.
-      if (delegatedOwner && !db.query('SELECT 1 FROM entries WHERE instr(payload, ?) LIMIT 1').get(delegatedOwner))
-        continue
-      entries = db.query<Row, []>(selectEntries).all().map(decode)
-    } finally {
-      db.close()
-    }
-    yield { path, entries }
+    const entries = readEntries(path, delegatedOwner)
+    if (entries) yield { path, entries }
   }
 }
 

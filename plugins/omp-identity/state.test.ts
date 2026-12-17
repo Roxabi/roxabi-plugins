@@ -1,14 +1,27 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import {
   captureParentBinding,
+  consumeOpenRequests,
   countActiveWip,
   countClaimsWip,
   extractIssueFromBranch,
   formatOmpStatus,
   isNestedPaneProcess,
+  openTokenFor,
   type PaneState,
   paneDirectory,
   processAlive,
@@ -447,5 +460,60 @@ describe('identity state', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  it('dispatches only requests carrying the published token and a published card binding', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'omp-identity-open-'))
+    try {
+      const panes = join(dir, 'panes')
+      const procStart = processStart(process.pid) ?? '1'
+      const owner = { pane: '123', pid: process.pid, procStart }
+      safeDirectory(panes)
+      const stem = `123-${process.pid}-${procStart}`
+      const token = 'a'.repeat(32)
+      const binding = 'b'.repeat(32)
+      const active = { token, cards: [{ reference: 'D001', binding }] }
+      const touch = (name: string, body = '') => {
+        const path = join(panes, name)
+        writeFileSync(path, body)
+        return path
+      }
+      touch(`${stem}.open-${token}-D001-${binding}`)
+      touch(`${stem}.open-${token}-history`)
+      touch(`${stem}.open-${'c'.repeat(32)}-D001-${binding}`)
+      touch(`${stem}.open-${'c'.repeat(32)}-history`)
+      touch(`${stem}.open-${token}-D001-${'d'.repeat(32)}`)
+      touch(`${stem}.open-${token}-D002-${binding}`)
+      touch(`${stem}.open-${token}-D001-${binding};x`)
+      touch(`${stem}.open-${token}-D003-${binding}`, 'x')
+      touch(`124-${process.pid}-${procStart}.open-${token}-history`)
+      const old = touch(`${stem}.open-${token}-D004-${binding}`)
+      utimesSync(old, 1, 1)
+      symlinkSync(join(dir, 'target'), join(panes, `${stem}.open-${token}-D005-${binding}`))
+      expect(consumeOpenRequests(panes, owner, active)).toEqual({
+        targets: [{ reference: 'D001', binding }, { reference: 'history' }],
+        missed: 0,
+      })
+      expect(
+        readdirSync(panes)
+          .filter((name) => name.includes('.open-'))
+          .sort(),
+      ).toEqual([`${stem}.open-${token}-D001-${binding};x`, `124-${process.pid}-${procStart}.open-${token}-history`])
+      expect(consumeOpenRequests(panes, owner, active)).toEqual({ targets: [], missed: 0 })
+      expect(consumeOpenRequests(panes, { ...owner, procStart: '0' }, active).targets).toEqual([])
+      touch(`${stem}.open-${token}-history`)
+      expect(consumeOpenRequests(panes, owner)).toEqual({ targets: [], missed: 1 })
+      expect(existsSync(join(panes, `${stem}.open-${token}-history`))).toBe(false)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('derives a session-bound open token', () => {
+    const owner = { pane: '123', pid: 7, procStart: '9' }
+    expect(openTokenFor(owner, 's1')).toMatch(/^[0-9a-f]{32}$/)
+    expect(openTokenFor(owner, 's1')).toBe(openTokenFor(owner, 's1'))
+    expect(openTokenFor(owner, 's2')).not.toBe(openTokenFor(owner, 's1'))
+    expect(openTokenFor({ ...owner, pid: 8 }, 's1')).not.toBe(openTokenFor(owner, 's1'))
   })
 })

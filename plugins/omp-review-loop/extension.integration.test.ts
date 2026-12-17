@@ -58,7 +58,7 @@ it('holds owner and child edits until the pinned review is decided, including af
         '-e',
         `
       import assert from 'node:assert/strict'
-      import {realpathSync} from 'node:fs'
+      import {realpathSync,readFileSync,writeFileSync,unlinkSync,existsSync} from 'node:fs'
       import * as zod from '@oh-my-pi/omptype/zod'
       import {resolveApproval} from '@oh-my-pi/pi-coding-agent/tools/approval'
       import { installLegacyPiSpecifierShim, loadLegacyPiModule } from '@oh-my-pi/pi-coding-agent/extensibility/plugins/legacy-pi-compat'
@@ -80,7 +80,9 @@ it('holds owner and child edits until the pinned review is decided, including af
         const ctx={cwd,agent:{kind},hasUI:true,ui:{confirm:async()=>false,notify:(message,level)=>notices.push({message,level})},
           sessionManager:{getSessionId:()=>sessionId,getBranch:()=>entries,getHeader:()=>header},
           setInterval:fn=>{timers.add(fn);return fn}, clearTimer:fn=>timers.delete(fn)}
-        extension({zod,on:(event,fn)=>{
+        extension({zod,registerLinkScheme:scheme=>handlers.scheme=scheme,
+          events:{on:(channel,fn)=>{handlers[channel]=fn;return ()=>delete handlers[channel]}},
+          on:(event,fn)=>{
           const previous=handlers[event]
           handlers[event]=previous ? (...args)=>{previous(...args);return fn(...args)} : fn
         },registerTool:t=>handlers[t.name]=t,registerCommand:(key,c)=>handlers[key]=c,
@@ -179,11 +181,18 @@ it('holds owner and child edits until the pinned review is decided, including af
       await assert.rejects(resume.call({...choose,review:c.review,decision:{...change,brief:undefined}}))
       await assert.rejects(resume.call({...choose,review:c.review,decision:{...change,brief:{...brief,recommendation:'x'.repeat(141)}}}))
       await assert.rejects(resume.call({...choose,review:c.review,decision:{...change,brief:{...brief,tradeoff:undefined}}}))
+      resume.ctx.ui.getLinkClicksAvailable=()=>true
       const held=await resume.call({...choose,review:c.review,decision:change})
       assert.equal(held.phase,'operator')
       assert.equal(held.state,'awaiting_operator')
       assert.equal(forms.length,0)
-      assert.match(resume.notices.at(-1).message,/inbox/)
+      assert.equal(held.reference,'D001')
+      assert.equal(held.openCommand,'/review-loop open D001')
+      const decisionUrl=held.display.slice('[D001]('.length,-1)
+      assert.ok(decisionUrl.startsWith(resume.hooks.scheme+':D001/'))
+      const binding=decisionUrl.split('/')[1]
+      assert.match(binding,/^[a-f0-9]{32}$/)
+      assert.ok(resume.notices.at(-1).message.includes(held.openCommand))
       assert.ok(resume.notices.at(-1).message.includes(brief.goal))
       resume.tick()
       assert.equal(resume.wakes.length,0)
@@ -195,6 +204,58 @@ it('holds owner and child edits until the pinned review is decided, including af
       await resume.command('status')
       assert.match(notice,/PR #12.*Arbitrage/)
       assert.equal(forms.length,0)
+      assert.ok(notice.includes(held.openCommand))
+      for(const invalid of ['open D-001','open D000','open 1','open D001 confirm'])
+        await assert.rejects(resume.command(invalid),/open D001/)
+      const click=url=>resume.hooks.link_activate({url,scheme:resume.hooks.scheme},resume.ctx)
+      await click('review-decision:D001/confirm')
+      await resume.hooks['omp-review-loop:open']({reference:'stop '+c.review})
+      assert.equal(forms.length,0)
+      await click('review-decision:D001')
+      const wrongBinding=(binding[0]==='0'?'1':'0')+binding.slice(1)
+      await click('review-decision:D001/'+wrongBinding)
+      await resume.hooks['omp-review-loop:open']({reference:held.reference,binding:wrongBinding})
+      assert.equal(forms.length,0)
+      await click(decisionUrl)
+      await resume.hooks['omp-review-loop:open']({reference:held.reference,binding})
+      await resume.command('open D001')
+      assert.equal(forms.length,3)
+      assert.ok(forms.every(html=>html.includes('D001') && html.includes(change.plan)))
+      const registry=process.env.OMP_REVIEW_LOOP_DIR+'/decisions.sqlite'
+      const registryBytes=readFileSync(registry)
+      try {
+        writeFileSync(registry,'unavailable')
+        const withoutNumber=await resume.call({kind:'status'})
+        assert.equal(withoutNumber.phase,'operator')
+        assert.equal(withoutNumber.reference,undefined)
+        await resume.command('open D001')
+        assert.match(notice,/Numérotation indisponible/)
+        await resume.command('inbox')
+        assert.equal(forms.length,4)
+        assert.ok(forms.at(-1).includes(change.plan))
+        assert.equal(resume.check('edit').block,true)
+      } finally {
+        writeFileSync(registry,registryBytes)
+      }
+      // An interrupted worker left a journal entry but no index. The already-open UI
+      // requests reconciliation without another command or restart, even with a bad sibling.
+      const damaged=process.env.OMP_REVIEW_LOOP_DIR+'/'+'0'.repeat(64)+'.sqlite'
+      writeFileSync(damaged,'broken sibling')
+      try {
+        unlinkSync(registry)
+        await resume.hooks['omp-review-loop:reconcile']()
+        assert.ok(existsSync(registry))
+        await click(decisionUrl)
+        assert.equal(forms.length,5)
+        assert.ok(forms.at(-1).includes(change.plan))
+        resume.ctx.ui.select=async(_,options)=>options.find(x=>x.startsWith('D001'))
+        await resume.command('history')
+        assert.match(notice,/Historique incomplet/)
+        assert.equal(forms.length,6)
+        assert.equal((await resume.call({kind:'status'})).phase,'operator')
+      } finally {
+        unlinkSync(damaged)
+      }
       resume.close()
 
       const restart=session(next,'main',resume.entries)
@@ -215,6 +276,22 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal(accepted.verdict,'block')
       assert.equal(accepted.operator,'confirm')
       assert.equal(accepted.operatorFeedback,'Accord limité à ce dossier.')
+      const archived=[]
+      restart.ctx.ui.formDialog=async html=>{archived.push(html);return {data:{action0:'stop'}}}
+      restart.ctx.ui.select=async(_,options)=>options.find(x=>x.startsWith('D001'))
+      await restart.command('history')
+      await restart.command('open D001')
+      const indexBytes=readFileSync(registry)
+      try {
+        writeFileSync(registry,'unavailable')
+        restart.ctx.ui.select=async(_,options)=>options.find(x=>x.startsWith('Sans numéro') && x.includes('PR #12'))
+        await restart.command('history')
+      } finally {
+        writeFileSync(registry,indexBytes)
+      }
+      assert.equal(archived.length,3)
+      assert.ok(archived.every(html=>html.includes('Accord limité à ce dossier.') && !html.includes('name="action')))
+      assert.equal((await restart.call({kind:'status'})).operator,'confirm')
       assert.equal(restart.check('edit'),undefined)
       await assert.rejects(restart.call(reopen))
       restart.tick()
@@ -238,8 +315,17 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal(pending.length,1)
       assert.ok(pending[0].includes('user account'))
       assert.ok(stale.decision.plan.includes('shared store'))
-      restart.ctx.ui.formDialog=async()=>({data:{action:'confirm'}})
-      assert.equal((await restart.call(reopen)).phase,'correction')
+      restart.ctx.ui.formDialog=async()=>({data:{action:'confirm',feedback:'Réponse pendant la sélection'}})
+      parallel.ctx.ui.select=async(_,options)=>{
+        const selected=options.find(x=>x.startsWith(stale.reference+' · '))
+        assert.ok(selected.includes('En attente'))
+        assert.equal((await restart.call(reopen)).phase,'correction')
+        return selected
+      }
+      await parallel.command('history')
+      assert.equal(pending.length,2)
+      assert.ok(pending[1].includes('Réponse pendant la sélection'))
+      assert.ok(pending[1].includes('Dossier clos') && !pending[1].includes('name="action'))
       parallel.close()
       restart.close()
 
@@ -530,7 +616,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       relay.close()
       // Separate repositories, not worktrees sharing a journal, can have the same PR number.
       for (const mode of ['form','tui']) {
-        for (const surface of ['arbitrate','inbox','present']) {
+        for (const surface of ['arbitrate','inbox','present','open']) {
           process.env.OMP_REVIEW_LOOP_DIR=${JSON.stringify(dir)}+'/collision-'+mode+'-'+surface
           const one=session(cwd)
           const two=session(independent)
@@ -539,12 +625,14 @@ it('holds owner and child edits until the pinned review is decided, including af
             await owner.call({...block,review,sha:pin})
             return owner.call({...revised,review})
           }
-          await submit(two,independentSha)
+          const otherPending=await submit(two,independentSha)
           const firstPending=await submit(one,sha)
+          assert.notEqual(otherPending.reference,firstPending.reference)
           const targetIndex=surface==='inbox' ? list().findIndex(item=>item.tree===realpathSync(cwd)) : 0
           assert.ok(targetIndex>=0)
           const exactRequest={kind:'present',tree:realpathSync(cwd),pr:31,sha,review:firstPending.review,decisionId:firstPending.decisionId}
           const open=()=>{
+            if(surface==='open') return one.command('open '+firstPending.reference)
             if(surface==='present') return one.call(exactRequest)
             if(surface==='arbitrate') return one.call({kind:'arbitrate',review:firstPending.review})
             return one.command('inbox')
@@ -855,7 +943,7 @@ it('holds owner and child edits until the pinned review is decided, including af
         if(order!=='together') {
           watcher.tick()
           assert.equal(watcher.wakes.length,1)
-          assert.ok(watcher.wakes[0].message.content.includes('décision '+initial.decisionId+' :'))
+          assert.ok(watcher.wakes[0].message.content.includes(initial.openCommand+' :'))
         }
         if(order==='revoked') {
           first.ctx.ui.confirm=async()=>true
@@ -866,8 +954,9 @@ it('holds owner and child edits until the pinned review is decided, including af
         watcher.tick()
         const messages=watcher.wakes.map(w=>w.message.content)
         assert.equal(messages.length,order==='revoked'?1:2)
-        assert.equal(messages.filter(m=>m.includes('décision '+initial.decisionId+' :')).length,1)
-        assert.equal(messages.filter(m=>m.includes('décision '+later.decisionId+' :')).length,order==='revoked'?0:1)
+        assert.notEqual(initial.reference,later.reference)
+        assert.equal(messages.filter(m=>m.includes(initial.openCommand+' :')).length,1)
+        assert.equal(messages.filter(m=>m.includes(later.openCommand+' :')).length,order==='revoked'?0:1)
         assert.equal((await first.call({kind:'status'})).authority,'operator')
         if(order!=='revoked') {
           const proposal=reversed?initial:later
