@@ -114,7 +114,7 @@ async function runClassifiedFeatureCommand(
       ? await admitFeature(input, settle)
       : await options.featureWorkflow.continueFeature(input)
   if (!reporting.isCurrent()) return
-  if (result.kind !== 'framing') settle()
+  if (result.kind !== 'framing' || !composition.framing.enabled) settle()
   await deliverAdmission(composition, ctx, operator, input, result, body, reporting, originalArgs)
 }
 

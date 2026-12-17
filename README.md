@@ -51,6 +51,8 @@ Covered delivery discovery searches relevant mandate branches across all PR stat
 
 `/feature pause <reference>` stops only the matching Feature in the current session. Run `/feature <reference>` to continue from Git and GitHub. `/feature abandon <reference>` publishes revocation of the exact mandate; neither command changes PR merge settings.
 
+Assisted framing is opt-in: set `OMP_BUILD_FRAMING=1` before starting OMP (any other value or none means off). Off, a `/feature` source that needs framing stops with a restart instruction before any interview or tool hold, and `omp_build_framing_submit` is not registered. See the [plugin README](plugins/omp-build/README.md).
+
 Initial `/feature` framing preserves the selected source and requires genuine aggregate confirmation. `ctrl+alt+u` opens a readable proposal with explicit confirm, refuse and defer actions; it does not approve. Escape or `Plus tard` keeps that exact proposal pending for the same shortcut in the same live session and location, including confirmations other than framing. Commands receive an immediate UI receipt before long reads; phase status and shortcut feedback distinguish preparation, pending decisions and started actions without adding model progress messages. If a move is needed, the operator performs `/move`, attests its observed success at the destination, and continues the same UW without retyping. Framing is not a Mandate; host and provider behavior requires separate qualification. See the [omp-build guide](plugins/omp-build/README.md).
 
 Framing shows the next operator action above the editor. The confirmation leads with the publication effects and the final Spec; `Détails` keeps the audit trail available without repeating it in the summary.

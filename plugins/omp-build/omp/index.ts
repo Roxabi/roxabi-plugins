@@ -15,8 +15,8 @@ export default function ompBuildExtension(pi: OmpBuildExtensionApi, options: Omp
   // `${CLAUDE_*}` path token to expand — agent bodies and skill bodies, the
   // surface these commands added, are held to that by
   // `testing/agent-roster.test.ts` ("cites no plugin-root token").
-  registerOmpCommandsAndTools(pi, options)
-  installOmpToolGuards(pi)
+  const framingEnabled = registerOmpCommandsAndTools(pi, options)
+  installOmpToolGuards(pi, framingEnabled)
 
   // format hook + principal post-nudge: deferred. Never sendUserMessage on tool_result
   // (OMP treats that as a user turn and the agent may git-switch off the feature branch).

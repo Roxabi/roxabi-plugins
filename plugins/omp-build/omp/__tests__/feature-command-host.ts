@@ -46,6 +46,7 @@ export function installed(
     },
     ...(exec === undefined ? {} : { exec }),
   })
-  ompBuildExtension(pi, { principalCwd: () => false, ...options })
+  // Framing is opt-in from the environment; tests never inherit an ambient OMP_BUILD_FRAMING.
+  ompBuildExtension(pi, { principalCwd: () => false, env: {}, ...options })
   return { root, sent, commands, tools }
 }

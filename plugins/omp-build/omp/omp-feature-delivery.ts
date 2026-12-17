@@ -14,7 +14,7 @@ import { type OmpBuildExtensionApi, reportFeatureTerminalStatus } from './omp-co
 import type { Admission, FeatureFinish, FeatureReady } from './omp-feature-admission.ts'
 import type { FeatureOperationReportGuard } from './omp-feature-composition.ts'
 import { stageFeatureDelivery } from './omp-feature-run.ts'
-import type { FeatureFramingRuntime } from './omp-framing-runtime.ts'
+import { type FeatureFramingRuntime, FRAMING_DISABLED_MESSAGE } from './omp-framing-runtime.ts'
 import { sendSkillMessage } from './omp-skill-command-runtime.ts'
 
 export async function deliverAdmission(
@@ -46,6 +46,10 @@ export async function deliverAdmission(
     return
   }
   if (result.kind === 'framing') {
+    if (!framing.enabled) {
+      reportFeatureTerminalStatus(pi, FRAMING_DISABLED_MESSAGE)
+      return
+    }
     const pluginPin = input.pluginPin ?? (await hostPluginPin(pi, ctx))
     if (!guard.isCurrent()) return
     await framing.start({ ctx, operator, originalArgs, pluginPin }, result.source, guard.handoff)

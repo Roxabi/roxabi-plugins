@@ -48,7 +48,7 @@ const context = {
         if (scenario === 'pending-switch') {
           for (const fn of handlers.get('session_switch') ?? []) await fn({}, ctx)
         }
-        if (scenario === 'pending-reload') ompBuildExtension(api)
+        if (scenario === 'pending-reload') ompBuildExtension(api, { env: { OMP_BUILD_FRAMING: '1' } })
         return scenario === 'decline' ? 'refuse' : scenario === 'escape' ? 'defer' : 'confirm'
       },
       (text) => displayed.push(text),
@@ -102,7 +102,7 @@ const api = createExtensionApiStub({
     messages.push(content)
   },
 })
-ompBuildExtension(api)
+ompBuildExtension(api, { env: { OMP_BUILD_FRAMING: '1' } })
 for (const handler of handlers.get('session_start') ?? []) await handler({ type: 'session_start' }, ctx)
 const activate = commands.get('tooling-pin')
 if (!activate) throw new Error('fixture-tooling-pin-command-missing')
@@ -203,7 +203,7 @@ if (scenario === 'unreachable' || scenario === 'source-repository') writeFileSyn
 if (scenario === 'source-repository')
   execFileSync('git', ['config', 'remote.origin.url', 'https://github.com/acme/app.git'], { cwd })
 if (scenario === 'child-factory') {
-  ompBuildExtension(createExtensionApiStub())
+  ompBuildExtension(createExtensionApiStub(), { env: { OMP_BUILD_FRAMING: '1' } })
   await activate('status', child)
 }
 if (scenario === 'linked') {
@@ -223,7 +223,7 @@ if (scenario === 'session-switch') {
   session = 'pin-session'
 }
 if (scenario === 'other-session') session = 'other-session'
-if (scenario === 'reload') ompBuildExtension(api)
+if (scenario === 'reload') ompBuildExtension(api, { env: { OMP_BUILD_FRAMING: '1' } })
 if (scenario === 'other-instance') {
   const secondCommands = new Map<string, (args: string, ctx: ExtensionCommandContext) => Promise<void>>()
   const secondApi = createExtensionApiStub({
@@ -232,7 +232,7 @@ if (scenario === 'other-instance') {
     },
     getAllTools: () => tools,
   })
-  ompBuildExtension(secondApi)
+  ompBuildExtension(secondApi, { env: { OMP_BUILD_FRAMING: '1' } })
   const secondFeature = secondCommands.get('feature')
   if (!secondFeature) throw new Error('fixture-second-feature-command-missing')
   commands.set('feature', secondFeature)
