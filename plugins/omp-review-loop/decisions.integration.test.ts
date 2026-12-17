@@ -147,11 +147,86 @@ describe('decision registry', () => {
         assert.equal(await Bun.file(join(dir, 'decisions.sqlite')).exists(), false)
         d.ensureDecisionNumbers()
         assert.equal(d.existingDecisionNumber(p.path, p.id), 'D001')
-        // Initialised: a new proposal is not numbered by ensure, only on demand.
+        // A proposal is numbered on demand, and never by a read-only lookup.
         const q = propose('later', 20)
-        d.ensureDecisionNumbers()
         assert.equal(d.existingDecisionNumber(q.path, q.id), undefined)
         assert.equal(d.decisionNumber(q.path, q.id), 'D002')
+        `,
+        root,
+      )
+    }))
+
+  it('reconciles a committed but unnumbered decision after restart, despite the marker', () =>
+    withRoot((root) => {
+      run(
+        `
+        const p = propose('first', 10)
+        d.ensureDecisionNumbers()
+        assert.equal(d.existingDecisionNumber(p.path, p.id), 'D001')
+        // The process died after the journal commit and before numbering.
+        const q = propose('second', 20)
+        assert.equal(d.existingDecisionNumber(q.path, q.id), undefined)
+        `,
+        root,
+      )
+      run(
+        `
+        d.ensureDecisionNumbers()
+        const found = d.findDecision('D002')
+        assert.equal(found?.at, 20)
+        assert.equal(d.existingDecisionNumbers([{ path: found.path, decisionId: found.decisionId, at: 20 }])[0], 'D002')
+        `,
+        root,
+      )
+    }))
+
+  it('degrades displayed numbers when the registry is broken, but fails closed elsewhere and writes no journal', () =>
+    withRoot((root) => {
+      run(
+        `
+        import { readFileSync, writeFileSync } from 'node:fs'
+        const p = propose('shown', 10)
+        d.ensureDecisionNumbers()
+        const journal = readFileSync(p.path)
+        const file = join(dir, 'decisions.sqlite')
+        writeFileSync(file, 'not a database')
+        const item = { path: p.path, decisionId: p.id, at: 10 }
+        assert.deepEqual(d.existingDecisionNumbers([item, item]), [undefined, undefined])
+        assert.equal(d.existingDecisionNumber(p.path, p.id), undefined)
+        assert.equal(d.decisionNumber(p.path, p.id), undefined)
+        assert.throws(() => d.ensureDecisionNumbers())
+        assert.throws(() => d.decisionHistory())
+        assert.throws(() => d.findDecision('D001'))
+        assert.equal(readFileSync(file, 'utf8'), 'not a database')
+        assert.deepEqual(readFileSync(p.path), journal)
+        // A journal failure is not a display failure: it still surfaces.
+        writeFileSync(p.path, 'not a database')
+        assert.throws(() => d.existingDecisionNumber(p.path, p.id))
+        `,
+        root,
+      )
+    }))
+
+  it('recovers a hot registry journal with a targeted writable open', () =>
+    withRoot((root) => {
+      run(
+        `
+        import { copyFileSync } from 'node:fs'
+        const p = propose('hot', 10)
+        d.ensureDecisionNumbers()
+        const file = join(dir, 'decisions.sqlite')
+        const scratch = join(dir, 'scratch.tmp')
+        copyFileSync(file, scratch)
+        const db = new Database(scratch)
+        db.run('PRAGMA cache_size = 1')
+        db.run('BEGIN')
+        for (let i = 0; i < 20000; i++) db.run('INSERT INTO meta (key, value) VALUES (?, ?)', ['k' + i, 'x'.repeat(200)])
+        copyFileSync(scratch, file)
+        copyFileSync(scratch + '-journal', file + '-journal')
+        db.run('ROLLBACK')
+        db.close()
+        assert.equal(d.existingDecisionNumber(p.path, p.id, 10), 'D001')
+        assert.equal(d.findDecision('D001')?.at, 10)
         `,
         root,
       )
@@ -174,7 +249,7 @@ describe('decision registry', () => {
         // Absent registry or journal: no reference, no throw.
         assert.equal(d.existingDecisionNumber(join(dir, '0'.repeat(64) + '.sqlite'), 1, 1), undefined)
         writeFileSync(file, 'not a database')
-        assert.throws(() => d.existingDecisionNumbers([{ path: p.path, decisionId: p.id, at: 10 }]))
+        assert.throws(() => d.decisionHistory())
         `,
         root,
       )

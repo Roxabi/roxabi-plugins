@@ -4,7 +4,7 @@ import { dossier, htmlRows, plain, type Row } from './dialog.ts'
 
 const outcomes: Record<DecisionRecord['outcome'], string> = {
   pending: 'En attente',
-  confirmed: 'Confirmée · une correction de plus autorisée',
+  confirmed: 'Proposition acceptée',
   kept: 'Mandat initial gardé, plan à revoir',
   stopped: 'Arrêtée sans approbation',
   revised: 'Révision demandée',
@@ -46,7 +46,7 @@ export function closedRows(record: DecisionRecord): Row[] {
 export async function showHistory(
   ctx: ExtensionContext,
   records: DecisionRecord[],
-  open: (reference: string) => Promise<void>,
+  open: (record: DecisionRecord) => Promise<void>,
   signal?: AbortSignal,
 ): Promise<void> {
   if (!ctx.hasUI || signal?.aborted) return
@@ -56,10 +56,10 @@ export async function showHistory(
   }
   const newestFirst = records.every((record, i) => i === 0 || when(records[i - 1]) >= when(record))
   const sorted = newestFirst ? records : [...records].sort((a, b) => when(b) - when(a))
-  const labels = new Map(sorted.map((record) => [line(record), record.reference]))
+  const labels = new Map(sorted.map((record) => [line(record), record]))
   const picked = await ctx.ui.select('Historique des décisions', [...labels.keys()], { signal })
-  const reference = picked === undefined || signal?.aborted ? undefined : labels.get(picked)
-  if (reference !== undefined) await open(reference)
+  const record = picked === undefined || signal?.aborted ? undefined : labels.get(picked)
+  if (record) await open(record)
 }
 
 export async function showClosed(ctx: ExtensionContext, record: DecisionRecord, signal?: AbortSignal): Promise<void> {

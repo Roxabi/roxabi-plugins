@@ -32,6 +32,17 @@ The cache directory must be owned by the current user, have mode `0700`, and con
 
 ## Decision cards and opening from Tern
 
-When pending operator decisions have a global number in the read-only `decisions.sqlite` of `OMP_REVIEW_LOOP_DIR` (`decisions(number, journal, entry, at)`), the pane JSON adds an optional `decisions` array of at most 16 cards `{reference, pr, goal, at}`: `reference` is `D001`… (at least 3 digits, no hyphen), `goal` is single-line text of at most 80 characters and 240 bytes, `at` is milliseconds. Cards carry no path or note, and unnumbered decisions get none. This never grants authority.
+Pending decision proposals that have a global number in the read-only `decisions.sqlite` of `OMP_REVIEW_LOOP_DIR` (`decisions(number, journal, entry, at)`) are listed in the pane JSON as an optional `decisions` array of at most 16 cards, operator-held first. A row only labels the journal entry with the same `journal`, `entry` and `at`, so a stale number never labels a recreated database. Card fields:
 
-Tern asks this session to open a decision or the history by creating an empty regular file `<pane>-<pid>-<procStart>.open-D001` or `.open-history` in the same private pane directory. The owning interactive session (never a nested or headless process) consumes each such file once: it is unlinked, and only a regular, empty, single-link file owned by the current user, younger than 30 s, with the exact owner name, is dispatched as `pi.events.emit('omp-review-loop:open', { reference })` (`reference` is `D###` or `history`). Input is never executed. Without a listener, fresh requests wait until a listener registers or they expire, then a warning is shown. Shutdown and stale-owner pruning remove leftover request files.
+| Field | Meaning |
+| --- | --- |
+| `reference` | `D001`… (at least 3 digits, no hyphen) |
+| `pr`, `at` | Pull request number; assignment time in milliseconds |
+| `goal` | Single-line text, at most 80 characters and 240 bytes |
+| `project` | Repository name, never a path |
+| `delegated` | `true` while the coordinator holds the proposal |
+| `binding` | First 32 hex of `sha256("<journal path>:<entry>:<at>")` |
+
+Cards never carry paths or notes. Coordinator-held proposals appear as cards but are excluded from `pendingDecisions` and `pendingDecisionIds`, which keep counting operator decisions only. Cards never grant authority.
+
+`openToken` (32 hex, a hash of session ID, pane, PID and process start) is published only while `pi.events.hasListeners('omp-review-loop:open')` is true, and changes on every session switch. Tern asks to open something by creating an empty regular file in the same private pane directory: `<pane>-<pid>-<procStart>.open-<openToken>-D001-<binding>` or `.open-<openToken>-history`. The owning interactive session (never a nested or headless one) unlinks every such file for its exact owner on each sync. It dispatches only a regular, empty, single-link file owned by the current user and younger than 30 s whose token equals the published one, and for a decision whose reference and binding match a published card. The dispatch is `pi.events.emit('omp-review-loop:open', { reference, binding })` or `{ reference: 'history' }`. Everything else (wrong session or token, unknown card, malformed name) is discarded. Input is never executed. Requests made while no listener is active are discarded with a warning. Starting or switching a session removes earlier requests, and shutdown and stale-owner pruning remove leftovers.

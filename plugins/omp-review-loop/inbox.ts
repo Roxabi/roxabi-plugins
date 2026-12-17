@@ -183,7 +183,7 @@ export function coordinate(key: Coordination, sessionId: string, owns?: (proposa
 export async function showInbox(
   ctx: ExtensionContext,
   pr?: number,
-  target?: ProposalKey & { reference?: string },
+  target?: ProposalKey & { reference?: string; path?: string; at?: number },
   signal?: AbortSignal,
 ) {
   if (!ctx.hasUI || !ctx.ui.formDialog || (ctx.mode === 'tui' && !ctx.ui.custom))
@@ -195,7 +195,10 @@ export async function showInbox(
       : all.filter(
           (item) =>
             item.pr === pr &&
-            (!target || (matchesProposal(item, target) && (!target.reference || target.reference === item.reference))),
+            (!target ||
+              (matchesProposal(item, target) &&
+                (!target.reference ||
+                  (target.reference === item.reference && target.path === item.path && target.at === item.at)))),
         )
   if (target && !items.length) throw new Error('This decision is no longer pending. Check the review inbox.')
   if (pr !== undefined && items.length > 1) {

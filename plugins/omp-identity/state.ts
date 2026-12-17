@@ -33,7 +33,15 @@ export type Claim = {
   claimed_at?: string
 }
 
-export type DecisionCard = { reference: string; pr: number; goal: string; at: number }
+export type DecisionCard = {
+  reference: string
+  pr: number
+  goal: string
+  at: number
+  binding: string
+  project: string
+  delegated: boolean
+}
 
 export type PaneState = {
   schema: 1
@@ -63,6 +71,7 @@ export type PaneState = {
   pendingDecisions?: number
   pendingDecisionIds?: string[]
   decisions?: DecisionCard[]
+  openToken?: string
   updatedAt: number
 }
 
@@ -390,7 +399,15 @@ export function reviewDispatcherReachable(
 
 const REVIEW_LIMITS: Record<string, number> = { S: 1, M: 2, L: 3 }
 
-type PendingDecision = { journal: string; entry: number; at: number; pr: number; goal: string }
+type PendingDecision = {
+  journal: string
+  entry: number
+  at: number
+  pr: number
+  goal: string
+  project: string
+  delegated: boolean
+}
 
 function scanPendingOperatorDecisions(
   repoKeys: string[],
@@ -631,15 +648,15 @@ function scanPendingOperatorDecisions(
         const stale =
           grant?.target !== undefined && (auth === 'coordinator' || riskOnly || capReached) && !reachable(grant.target)
         if (stale) auth = 'operator'
-        if (auth === 'operator') {
-          ids.set(`${hash.slice(0, 12)}:${r.id}:${r.decisionId}`, {
-            journal: hash,
-            entry: r.decisionId,
-            at: decisionAt,
-            pr: r.pr,
-            goal: decisionGoal(r.decision),
-          })
-        }
+        ids.set(`${hash.slice(0, 12)}:${r.id}:${r.decisionId}`, {
+          journal: hash,
+          entry: r.decisionId,
+          at: decisionAt,
+          pr: r.pr,
+          goal: decisionGoal(r.decision),
+          project: repoNameFromCommonDir(repoKey),
+          delegated: auth !== 'operator',
+        })
       }
     } catch {
       // Ignore unreadable or busy journals.
@@ -650,13 +667,21 @@ function scanPendingOperatorDecisions(
   return ids
 }
 
+// Attention counters and ids only count what awaits the operator; coordinator-held proposals are not included.
+function operatorIds(pending: Map<string, PendingDecision>): string[] {
+  return [...pending]
+    .filter(([, item]) => !item.delegated)
+    .map(([id]) => id)
+    .sort()
+}
+
 export function detectPendingOperatorDecisionIds(
   repoKeys: string[],
   treeFilter?: string,
   env: Env = process.env,
   probe?: (pid: number) => void,
 ): string[] {
-  return [...scanPendingOperatorDecisions(repoKeys, treeFilter, env, probe).keys()].sort()
+  return operatorIds(scanPendingOperatorDecisions(repoKeys, treeFilter, env, probe))
 }
 
 // Reader limits: the Tern reader accepts 16 KiB per pane file, so cards stay far below it.
@@ -692,12 +717,10 @@ export function detectPendingOperatorDecisionCards(
   probe?: (pid: number) => void,
 ): { ids: string[]; cards: DecisionCard[] } {
   const pending = scanPendingOperatorDecisions(repoKeys, treeFilter, env, probe)
-  const ids = [...pending.keys()].sort()
+  const ids = operatorIds(pending)
   const cards: DecisionCard[] = []
-  const file = join(
-    env.OMP_REVIEW_LOOP_DIR || join(homedir(), '.local', 'state', 'omp-review-loop'),
-    'decisions.sqlite',
-  )
+  const directory = env.OMP_REVIEW_LOOP_DIR || join(homedir(), '.local', 'state', 'omp-review-loop')
+  const file = join(directory, 'decisions.sqlite')
   if (pending.size === 0 || !existsSync(file)) return { ids, cards }
   let db: Database | undefined
   try {
@@ -720,6 +743,12 @@ export function detectPendingOperatorDecisionCards(
         pr: item.pr,
         goal: item.goal || 'Décision à prendre',
         at: row.at,
+        binding: createHash('sha256')
+          .update(`${resolve(directory, `${item.journal}.sqlite`)}:${item.entry}:${item.at}`)
+          .digest('hex')
+          .slice(0, 32),
+        project: item.project,
+        delegated: item.delegated,
       })
     }
   } catch {
@@ -727,7 +756,12 @@ export function detectPendingOperatorDecisionCards(
   } finally {
     db?.close()
   }
-  cards.sort((a, b) => a.reference.length - b.reference.length || (a.reference < b.reference ? -1 : 1))
+  cards.sort(
+    (a, b) =>
+      Number(a.delegated) - Number(b.delegated) ||
+      a.reference.length - b.reference.length ||
+      (a.reference < b.reference ? -1 : 1),
+  )
   return { ids, cards: cards.slice(0, MAX_DECISION_CARDS) }
 }
 
@@ -1021,7 +1055,9 @@ export function pruneStalePaneStates(dir: string): void {
   try {
     safeDirectory(dir)
     for (const name of readdirSync(dir)) {
-      const match = /^([1-9]\d*)-([1-9]\d*)-(\d+)\.(?:json|open-(?:D\d{3,}|history))$/.exec(name)
+      const match = /^([1-9]\d*)-([1-9]\d*)-(\d+)\.(?:json|open-[0-9a-f]{32}-(?:D\d{3,}-[0-9a-f]{32}|history))$/.exec(
+        name,
+      )
       if (!match || !positive(match[2]) || processAlive(Number(match[2]), match[3])) continue
       const path = join(dir, name)
       if (regular(path)) {
@@ -1033,9 +1069,19 @@ export function pruneStalePaneStates(dir: string): void {
   } catch {}
 }
 
-const OPEN_REQUEST = /^([1-9]\d*)-([1-9]\d*)-(\d+)\.open-(D\d{3,}|history)$/
+const OPEN_REQUEST = /^([1-9]\d*)-([1-9]\d*)-(\d+)\.open-([0-9a-f]{32})-(?:(D\d{3,})-([0-9a-f]{32})|history)$/
+
+// Changes with the session id, so a click made on a pane file of an earlier session never matches.
+export function openTokenFor(owner: Pick<PaneState, 'pane' | 'pid' | 'procStart'>, sessionId: string | undefined) {
+  return createHash('sha256')
+    .update(`${sessionId ?? ''}:${owner.pane}:${owner.pid}:${owner.procStart ?? ''}`)
+    .digest('hex')
+    .slice(0, 32)
+}
+
+export type OpenTarget = { reference: string; binding?: string }
 const OPEN_REQUEST_MAX_AGE_MS = 30_000
-const MAX_OPEN_REQUESTS = 4
+const MAX_OPEN_REQUESTS = 16
 
 export function removeOpenRequests(dir: string, owner: Pick<PaneState, 'pane' | 'pid' | 'procStart'>): void {
   const stem = ownerFilename(owner)?.slice(0, -'.json'.length)
@@ -1050,20 +1096,21 @@ export function removeOpenRequests(dir: string, owner: Pick<PaneState, 'pane' | 
   } catch {}
 }
 
-// Tern's reader creates empty `<owner>.open-D001` / `.open-history` files in the private pane directory.
-// Each valid, fresh request of this exact owner is unlinked (consumed) before it is returned (when `handle`
-// is false, a listener is absent and fresh requests are left until they expire); opening
-// never grants authority, the receiving listener only displays.
+// Tern's reader creates empty `<owner>.open-<token>-D001-<binding>` / `.open-<token>-history` files in the
+// private pane directory. Every request of this exact owner is unlinked (consumed). It is dispatched only
+// when a listener is active (`active`), its token is the one published by this session, and a D### request
+// matches a published card's reference and binding; anything else is discarded. Opening never grants
+// authority, the receiving listener only displays. Without `active`, fresh well-formed requests count as missed.
 export function consumeOpenRequests(
   dir: string,
   owner: Pick<PaneState, 'pane' | 'pid' | 'procStart'>,
-  handle = true,
+  active?: { token: string; cards: readonly Pick<DecisionCard, 'reference' | 'binding'>[] },
   now = Date.now(),
-): { references: string[]; missed: number } {
-  const none = { references: [], missed: 0 }
+): { targets: OpenTarget[]; missed: number } {
+  const none = { targets: [], missed: 0 }
   const stem = ownerFilename(owner)?.slice(0, -'.json'.length)
   if (!stem || owner.pid !== process.pid || !processAlive(owner.pid, owner.procStart)) return none
-  const references: string[] = []
+  const targets: OpenTarget[] = []
   let missed = 0
   try {
     safeDirectory(dir)
@@ -1078,18 +1125,22 @@ export function consumeOpenRequests(
         const fresh = now - stat.mtimeMs <= OPEN_REQUEST_MAX_AGE_MS && stat.mtimeMs - now <= 5_000
         const mine = typeof process.getuid !== 'function' || stat.uid === process.getuid()
         const valid = stat.isFile() && stat.size === 0 && stat.nlink === 1 && mine && fresh
-        // Without a listener a fresh request waits (the listener may register on a session switch)
-        // until it expires; an expired one is dropped and reported as missed.
-        if (valid && !handle) continue
         unlinkSync(path)
-        if (!stat.isFile() || !mine) continue
-        if (valid) {
-          if (!references.includes(match[4])) references.push(match[4])
-        } else if (!handle && stat.size === 0 && stat.nlink === 1) missed++
+        if (!valid) continue
+        if (!active) {
+          missed++
+          continue
+        }
+        const [, , , , token, reference, binding] = match
+        if (token !== active.token) continue
+        const target: OpenTarget = reference ? { reference, binding } : { reference: 'history' }
+        if (reference && !active.cards.some((card) => card.reference === reference && card.binding === binding))
+          continue
+        if (!targets.some((t) => t.reference === target.reference && t.binding === target.binding)) targets.push(target)
       } catch {}
     }
   } catch {
     return none
   }
-  return { references, missed }
+  return { targets, missed }
 }

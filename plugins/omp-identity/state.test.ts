@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -20,6 +21,7 @@ import {
   extractIssueFromBranch,
   formatOmpStatus,
   isNestedPaneProcess,
+  openTokenFor,
   type PaneState,
   paneDirectory,
   processAlive,
@@ -460,7 +462,7 @@ describe('identity state', () => {
     }
   })
 
-  it('consumes each valid Tern open request of the exact owner once', () => {
+  it('dispatches only requests carrying the published token and a published card binding', () => {
     const dir = mkdtempSync(join(tmpdir(), 'omp-identity-open-'))
     try {
       const panes = join(dir, 'panes')
@@ -468,28 +470,50 @@ describe('identity state', () => {
       const owner = { pane: '123', pid: process.pid, procStart }
       safeDirectory(panes)
       const stem = `123-${process.pid}-${procStart}`
+      const token = 'a'.repeat(32)
+      const binding = 'b'.repeat(32)
+      const active = { token, cards: [{ reference: 'D001', binding }] }
       const touch = (name: string, body = '') => {
         const path = join(panes, name)
         writeFileSync(path, body)
         return path
       }
-      touch(`${stem}.open-D001`)
-      touch(`${stem}.open-history`)
-      touch(`${stem}.open-D002`, 'x')
-      touch(`${stem}.open-D1;rm`)
-      touch(`124-${process.pid}-${procStart}.open-D003`)
-      const old = touch(`${stem}.open-D004`)
+      touch(`${stem}.open-${token}-D001-${binding}`)
+      touch(`${stem}.open-${token}-history`)
+      touch(`${stem}.open-${'c'.repeat(32)}-D001-${binding}`)
+      touch(`${stem}.open-${'c'.repeat(32)}-history`)
+      touch(`${stem}.open-${token}-D001-${'d'.repeat(32)}`)
+      touch(`${stem}.open-${token}-D002-${binding}`)
+      touch(`${stem}.open-${token}-D001-${binding};x`)
+      touch(`${stem}.open-${token}-D003-${binding}`, 'x')
+      touch(`124-${process.pid}-${procStart}.open-${token}-history`)
+      const old = touch(`${stem}.open-${token}-D004-${binding}`)
       utimesSync(old, 1, 1)
-      symlinkSync(join(dir, 'target'), join(panes, `${stem}.open-D005`))
-      expect(consumeOpenRequests(panes, owner, false)).toEqual({ references: [], missed: 1 })
-      expect(existsSync(join(panes, `${stem}.open-D001`))).toBe(true)
-      expect(existsSync(old)).toBe(false)
-      expect(consumeOpenRequests(panes, owner).references).toEqual(['D001', 'history'])
-      expect(consumeOpenRequests(panes, owner)).toEqual({ references: [], missed: 0 })
-      expect(existsSync(join(panes, `124-${process.pid}-${procStart}.open-D003`))).toBe(true)
-      expect(consumeOpenRequests(panes, { ...owner, procStart: '0' }).references).toEqual([])
+      symlinkSync(join(dir, 'target'), join(panes, `${stem}.open-${token}-D005-${binding}`))
+      expect(consumeOpenRequests(panes, owner, active)).toEqual({
+        targets: [{ reference: 'D001', binding }, { reference: 'history' }],
+        missed: 0,
+      })
+      expect(
+        readdirSync(panes)
+          .filter((name) => name.includes('.open-'))
+          .sort(),
+      ).toEqual([`${stem}.open-${token}-D001-${binding};x`, `124-${process.pid}-${procStart}.open-${token}-history`])
+      expect(consumeOpenRequests(panes, owner, active)).toEqual({ targets: [], missed: 0 })
+      expect(consumeOpenRequests(panes, { ...owner, procStart: '0' }, active).targets).toEqual([])
+      touch(`${stem}.open-${token}-history`)
+      expect(consumeOpenRequests(panes, owner)).toEqual({ targets: [], missed: 1 })
+      expect(existsSync(join(panes, `${stem}.open-${token}-history`))).toBe(false)
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  it('derives a session-bound open token', () => {
+    const owner = { pane: '123', pid: 7, procStart: '9' }
+    expect(openTokenFor(owner, 's1')).toMatch(/^[0-9a-f]{32}$/)
+    expect(openTokenFor(owner, 's1')).toBe(openTokenFor(owner, 's1'))
+    expect(openTokenFor(owner, 's2')).not.toBe(openTokenFor(owner, 's1'))
+    expect(openTokenFor({ ...owner, pid: 8 }, 's1')).not.toBe(openTokenFor(owner, 's1'))
   })
 })

@@ -9,6 +9,7 @@ import {
   extractIssueFromBranch,
   formatOmpStatus,
   isNestedPaneProcess,
+  openTokenFor,
   type PaneState,
   type ParentBinding,
   paneDirectory,
@@ -64,6 +65,8 @@ export default function ompIdentityExtension(pi: ExtensionAPI) {
       resolved.role === 'orchestrator' ? undefined : git?.tree,
     )
     const pendingDecisions = pendingDecisionIds.length
+    // Tern may only offer clicks while a review-loop listener is active in this session.
+    const listening = pi.events.hasListeners('omp-review-loop:open')
     const record: Omit<PaneState, 'updatedAt'> = {
       schema: 1,
       pane,
@@ -78,6 +81,7 @@ export default function ompIdentityExtension(pi: ExtensionAPI) {
       pendingDecisions: pendingDecisions > 0 ? pendingDecisions : undefined,
       pendingDecisionIds: pendingDecisions > 0 ? pendingDecisionIds.slice(0, 64) : undefined,
       decisions: decisions.length > 0 ? decisions : undefined,
+      openToken: listening && procStart ? openTokenFor({ pane, pid: process.pid, procStart }, sessionId) : undefined,
       ...roleFields,
     }
     let nextStatus = status
@@ -104,9 +108,14 @@ export default function ompIdentityExtension(pi: ExtensionAPI) {
     }
     // Only the interactive owner of the published pane may consume Tern open requests.
     if (dir && published && procStart && !isNestedPaneProcess(pane, process.env, process.pid)) {
-      const handle = pi.events.hasListeners('omp-review-loop:open')
-      const { references, missed } = consumeOpenRequests(dir, { pane, pid: process.pid, procStart }, handle)
-      for (const reference of references) pi.events.emit('omp-review-loop:open', { reference })
+      // Dispatch against what this session itself published, and only to an active listener.
+      const token = listening && published?.openToken === last?.openToken ? published?.openToken : undefined
+      const { targets, missed } = consumeOpenRequests(
+        dir,
+        { pane, pid: process.pid, procStart },
+        token ? { token, cards: published?.decisions ?? [] } : undefined,
+      )
+      for (const target of targets) pi.events.emit('omp-review-loop:open', target)
       if (missed > 0) {
         ctx.ui.notify(
           'Ouverture depuis Tern impossible : omp-review-loop n’est pas actif dans cette session.',

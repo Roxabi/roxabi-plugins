@@ -11,7 +11,7 @@ const script = `
 import { Database } from 'bun:sqlite'
 import { createHash } from 'node:crypto'
 import { mkdirSync, realpathSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { detectPendingOperatorDecisionCards, detectPendingOperatorDecisionIds } from ${JSON.stringify(state)}
 const root = process.env.TEST_ROOT
 const repo = realpathSync(root)
@@ -20,26 +20,38 @@ mkdirSync(dir)
 const hash = createHash('sha256').update(repo).digest('hex')
 const db = new Database(join(dir, hash + '.sqlite'))
 db.run('CREATE TABLE entries (id INTEGER PRIMARY KEY, at INTEGER, tree TEXT, payload TEXT)')
-const add = (event) => db.query('INSERT INTO entries (at, tree, payload) VALUES (1, ?, ?)').run('/t', JSON.stringify(event))
-add({ kind: 'begin', stream: 's', pr: 7, tier: 'S' })
-add({ kind: 'verdict', review: 1, verdict: 'block' })
-add({ kind: 'compared', review: 1, matches: [] })
-add({ kind: 'decision', review: 1, decision: { impact: { kind: 'scope' }, brief: { goal: 'Choisir\\n  la voie ' + 'é'.repeat(300) }, note: '/secret/path' } })
+const add = (event) => Number(db.query('INSERT INTO entries (at, tree, payload) VALUES (1, ?, ?)').run('/t', JSON.stringify(event)).lastInsertRowid)
+const r1 = add({ kind: 'begin', stream: 's', pr: 7, tier: 'S' })
+add({ kind: 'verdict', review: r1, verdict: 'block' })
+add({ kind: 'compared', review: r1, matches: [] })
+const operatorEntry = add({ kind: 'decision', review: r1, decision: { impact: { kind: 'scope' }, brief: { goal: 'Choisir\\n  la voie ' + 'é'.repeat(300) }, note: '/secret/path' } })
+// A bounded review whose second block is held by its coordinator.
+const r2 = add({ kind: 'begin', stream: 't', pr: 8, tier: 'S', budget: 'bounded', coordinator: process.pid, coordinatorSession: 'x' })
+add({ kind: 'verdict', review: r2, verdict: 'block' })
+const r3 = add({ kind: 'begin', stream: 't', pr: 8, tier: 'S' })
+add({ kind: 'verdict', review: r3, verdict: 'block' })
+add({ kind: 'compared', review: r3, matches: [] })
+const delegatedEntry = add({ kind: 'decision', review: r3, decision: { impact: { kind: 'technical' }, brief: { goal: 'Déléguée' } } })
 db.close()
 const decisions = new Database(join(dir, 'decisions.sqlite'))
 decisions.run('CREATE TABLE decisions (number INTEGER, journal TEXT, entry INTEGER, at INTEGER)')
-decisions.query('INSERT INTO decisions VALUES (?, ?, ?, ?)').run(12, hash, 4, 1)
-decisions.query('INSERT INTO decisions VALUES (?, ?, ?, ?)').run(11, hash, 4, 2)
-decisions.query('INSERT INTO decisions VALUES (?, ?, ?, ?)').run(13, hash, 99, 1)
+const row = (n, entry, at) => decisions.query('INSERT INTO decisions VALUES (?, ?, ?, ?)').run(n, hash, entry, at)
+row(12, operatorEntry, 1)
+row(11, operatorEntry, 2)
+row(14, delegatedEntry, 1)
+row(13, 99, 1)
 decisions.close()
 const env = { OMP_REVIEW_LOOP_DIR: dir }
+const binding = (entry) => createHash('sha256').update(resolve(dir, hash + '.sqlite') + ':' + entry + ':1').digest('hex').slice(0, 32)
 console.log(JSON.stringify({
   ids: detectPendingOperatorDecisionIds([repo], undefined, env),
   ...detectPendingOperatorDecisionCards([repo], undefined, env),
+  bindings: [binding(operatorEntry), binding(delegatedEntry)],
+  project: repo.split('/').pop(),
 }))
 `
 
-it('projects pending operator decisions as bounded cards keyed by their global number', () => {
+it('projects every pending proposal as a bounded card while counting only operator ones', () => {
   const root = mkdtempSync(join(tmpdir(), 'omp-identity-cards-'))
   try {
     const child = spawnSync('bun', ['-e', script], {
@@ -49,12 +61,27 @@ it('projects pending operator decisions as bounded cards keyed by their global n
     expect(child.status, child.stderr).toBe(0)
     const result = JSON.parse(child.stdout)
     expect(result.ids).toHaveLength(1)
-    expect(result.cards).toHaveLength(1)
-    const [card] = result.cards
-    expect(card).toMatchObject({ reference: 'D012', pr: 7, at: 1 })
+    expect(result.cards).toHaveLength(2)
+    const [card, delegated] = result.cards
+    expect(card).toMatchObject({
+      reference: 'D012',
+      pr: 7,
+      at: 1,
+      binding: result.bindings[0],
+      project: result.project,
+      delegated: false,
+    })
+    expect(delegated).toMatchObject({
+      reference: 'D014',
+      pr: 8,
+      goal: 'Déléguée',
+      binding: result.bindings[1],
+      delegated: true,
+    })
     expect(card.goal.startsWith('Choisir la voie é')).toBe(true)
     expect(Buffer.byteLength(card.goal)).toBeLessThanOrEqual(240)
-    expect(JSON.stringify(card)).not.toContain('secret')
+    expect(JSON.stringify(result.cards)).not.toContain('secret')
+    expect(JSON.stringify(result.cards)).not.toContain(root)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

@@ -54,7 +54,7 @@ describe('decision history', () => {
     expect(labels).toHaveLength(6)
     expect(labels[0]).toContain('D002')
     expect(labels.at(-1)).toContain('D001')
-    expect(open).toHaveBeenCalledExactlyOnceWith('D001')
+    expect(open).toHaveBeenCalledExactlyOnceWith(records[0])
   })
 
   it('opens nothing on cancellation or abort', async () => {

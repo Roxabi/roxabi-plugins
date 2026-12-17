@@ -407,121 +407,161 @@ return function(source, json)
 	assert(#clearedAlerts == 0, 'orphan bound turn-end does not clear alert when orchestrator is offline')
 	while #requests > 0 do reply(orphanDecisionSnap) end
 
-	-- Decision center: duplicates collapse, actions route to freshly resolved panes.
+	-- Decision center: cards are keyed by binding, routed only to exact live holders.
 	local nowAt = os.time() * 1000
-	panes = { { pane = 20, tab = 600 }, { pane = 21, tab = 600 }, { pane = 23, tab = 601 } }
-	tabs = { { id = 600, pane = 20 }, { id = 601, pane = 23 } }
-	agents = { { pane = 20, state = 'idle' }, { pane = 21, state = 'idle' }, { pane = 23, state = 'idle' } }
-	local d1 = { reference = 'D001', pr = 7, goal = 'Choisir le schema', at = nowAt - 120000 }
-	local d2 = { reference = 'D002', pr = 8, goal = 'Valider la release', at = nowAt - 7200000 }
-	local function decisionSnap(list2, list1)
-		return record(20, 200, 200, {
-			role = 'orchestrator', repo = 'hub', updatedAt = 100, sessionId = 'o20', decisions = list2,
-		}) .. record(21, 210, 210, {
-			role = 'bound', repo = 'hub', pr = 7, updatedAt = 100, sessionId = 's21', orchestratorPane = '20',
-			orchestratorPid = 200, orchestratorProcStart = '200', orchestratorSessionId = 'o20',
-			orchestratorAlive = true, decisions = list1,
-		}) .. record(23, 230, 230, {
-			role = 'solo', repo = 'hub-clone', updatedAt = 100, sessionId = 's23', decisions = { d1, { reference = 'D12', pr = 1, goal = 'bad' } },
-		})
+	local function hex(c) return string.rep(c, 32) end
+	local B1, B2, B3 = hex('a'), hex('b'), hex('c')
+	local T20, T21, T23, T24, T26 = hex('1'), hex('2'), hex('3'), hex('4'), hex('6')
+	local DIR = '/state/omp-identity/panes'
+	local function card(binding, reference, project, pr, extra)
+		local c = { binding = binding, reference = reference, project = project, pr = pr,
+			goal = 'Choisir le schema', at = nowAt - 120000, delegated = false }
+		for k, v in pairs(extra or {}) do c[k] = v end
+		return c
 	end
-	local decisionSnapshot = decisionSnap({ d1, d2 }, { d1 })
-	focused = 21
-	callbacks.focus({ pane = 21 }, context)
-	while #requests > 0 do reply(decisionSnapshot) end
+	local c1, c1b = card(B1, 'D001', 'hub', 7), card(B2, 'D001', 'autre', 7)
+	local c2 = card(B3, 'D002', 'hub', 8, { at = nowAt - 7200000, delegated = true })
+	local function node(pane, role, data, parent)
+		data.role, data.sessionId, data.updatedAt = role, 's' .. pane, 100
+		data.repo = data.repo or 'holder-' .. pane
+		if parent then
+			data.orchestratorPane, data.orchestratorPid = tostring(parent), parent * 10
+			data.orchestratorProcStart, data.orchestratorSessionId = tostring(parent * 10), 's' .. parent
+			data.orchestratorAlive = true
+		end
+		return record(pane, pane * 10, pane * 10, data)
+	end
+	local function world(text, live, focus)
+		panes, agents = {}, {}
+		for _, p in ipairs(live) do
+			table.insert(panes, { pane = p, tab = 600 })
+			table.insert(agents, { pane = p, state = 'idle' })
+		end
+		tabs = { { id = 600, pane = live[1] } }
+		focused = focus
+		callbacks.focus({ pane = focus }, context)
+		while #requests > 0 do reply(text) end
+		target = nil
+		return chrome.widget({ pane = focus })
+	end
 	local function actionIds(row)
 		local ids = {}
 		for _, action in ipairs(row.actions or {}) do table.insert(ids, action.id) end
 		return table.concat(ids, ',')
 	end
-	local center = chrome.widget({ pane = 21 })
-	assert(center.card[1].id == 'history' and actionIds(center.card[1]) == 'history', 'history row is first')
-	local seen = 0
-	for _, row in ipairs(center.card) do
-		if row.id == 'decision:D001' then seen += 1 end
-	end
-	assert(seen == 1 and rowById(center, 'decision:D012') == nil, 'duplicate references collapse, malformed refs ignored')
-	local row1, row2 = rowById(center, 'decision:D001'), rowById(center, 'decision:D002')
-	assert(actionIds(row1) == 'view,orch,block' and actionIds(row2) == 'view,orch', 'actions only where a target exists')
-	assert(string.find(row1.text, 'hub', 1, true) and string.find(row1.text, 'PR #7', 1, true)
-		and string.find(row1.text, 'Choisir', 1, true) and string.find(row1.text, 'il y a 2 min', 1, true), 'row shows project, PR, subject, age: ' .. row1.text)
-	assert(string.find(row2.text, 'il y a 2 h', 1, true), 'age in hours')
 	local function click(row, act)
 		return callbacks.widget_action({ widget = 'orchestrators', row = row, act = act }, context)
 	end
-	assert(click('decision:D001', 'view') == true and #requests == 1)
-	local openArgv = reply('')
-	assert(table.concat(openArgv, ' ', 3) == '--open /state/omp-identity/panes 20 200 200 D001', 'view targets the orchestrator: ' .. table.concat(openArgv, ' '))
-	target = nil
-	assert(#requests == 1, 'a successful view verifies the receiving pane before focusing it')
-	reply('P 200 999\n')
-	assert(target == nil, 'receiving pane with a changed identity is not focused')
-	assert(click('decision:D001', 'view') == true)
-	reply('')
-	reply('P 200 200\n')
-	assert(target == 20, 'receiving orchestrator is focused after a successful request')
-	assert(click('history', 'history') == true)
-	openArgv = reply('')
-	assert(table.concat(openArgv, ' ', 3) == '--open /state/omp-identity/panes 21 210 210 history', 'history targets the focused pane')
-	assert(#requests == 0, 'an already focused receiving pane is not refocused')
-	target = nil
-	assert(click('decision:D001', 'block') == true)
-	reply('P 210 210\n')
-	assert(target == 21, 'block action focuses the verified owning block')
-	target = nil
-	assert(click('decision:D001', 'orch') == true)
-	reply('P 200 999\n')
-	assert(target == nil, 'orchestrator focus is dropped when its identity changed')
-	assert(click('decision:D001', 'orch') == true)
-	reply('P 200 200\n')
-	assert(target == 20, 'orchestrator action focuses the verified orchestrator')
-	assert(click('decision:D002', 'block') == false and #requests == 0, 'no block for D002')
-	assert(click('decision:D9999', 'view') == false and click('decision:D001', 'bogus') == false and #requests == 0, 'unknown routes are refused')
-	assert(click('decision:D001;rm', 'view') == false and #requests == 0, 'malformed rows never reach the shell')
+	local function opened(...)
+		local argv = reply('')
+		return table.concat(argv, ' ', 3), ...
+	end
 
-	-- A block-only holder falls back to the block; vanished decisions are stale.
-	local blockOnly = decisionSnap(nil, { d1 })
-	callbacks.focus({ pane = 21 }, context)
-	while #requests > 0 do reply(blockOnly) end
-	assert(click('decision:D001', 'view') == true)
-	openArgv = reply('')
-	assert(table.concat(openArgv, ' ', 3) == '--open /state/omp-identity/panes 20 200 200 D001', 'a reachable parent is preferred')
-	while #requests > 0 do reply('') end
-	target = nil
-	assert(click('decision:D001', 'view') == true)
-	reply('', 1)
-	assert(#requests == 0 and target == nil, 'a failed request focuses nothing')
-	assert(click('decision:D001', 'view') == true)
+	-- Two registries both own D001; a holder's own repo never replaces the card's project.
+	local text = node(20, 'orchestrator', { decisions = { c1, c2 }, openToken = T20 })
+		.. node(21, 'bound', { decisions = { c1 }, openToken = T21, pr = 7 }, 20)
+		.. node(23, 'solo', { decisions = { c1b, { binding = 'zz', reference = 'D12', pr = 1 } }, openToken = T23 })
+	local center = world(text, { 20, 21, 23 }, 21)
+	assert(center.card[1].id == 'history' and actionIds(center.card[1]) == 'history', 'history row is first with a capable session')
+	local labels = {}
+	for _, row in ipairs(center.card) do
+		if string.sub(row.id, 1, 9) == 'decision:' then table.insert(labels, row.label) end
+	end
+	assert(table.concat(labels, ',') == 'D001,D001,D002', 'same D number from two registries stays two cards: ' .. table.concat(labels, ','))
+	local rowA, rowB, rowC = rowById(center, 'decision:' .. B1), rowById(center, 'decision:' .. B2), rowById(center, 'decision:' .. B3)
+	assert(actionIds(rowA) == 'view,orch,block' and actionIds(rowB) == 'view,block' and actionIds(rowC) == 'view,orch', 'actions per exact holders')
+	assert(string.find(rowB.text, 'autre', 1, true) and not string.find(rowB.text, 'holder-23', 1, true), 'project comes from the card')
+	assert(string.find(rowA.text, 'il y a 2 min', 1, true) and string.find(rowC.text, 'il y a 2 h', 1, true), 'ages')
+	assert(string.find(rowC.text, 'Déléguée', 1, true) and not string.find(rowA.text, 'Déléguée', 1, true) and rowC.tone == 'accent', 'delegated cards are differentiated')
+	assert(click('decision:' .. B1, 'view') == true)
+	local argv = opened()
+	assert(argv == '--open ' .. DIR .. ' 20 200 200 ' .. T20 .. ' D001 ' .. B1, 'view goes to the capable orchestrator holder: ' .. argv)
+	assert(#requests == 1, 'receiving pane is verified before focus')
+	reply('P 200 999\n')
+	assert(target == nil, 'changed identity is not focused')
+	assert(click('decision:' .. B1, 'view') == true)
 	reply('')
 	reply('P 200 200\n')
-	panes = { { pane = 21, tab = 600 }, { pane = 23, tab = 601 } }
-	agents = { { pane = 21, state = 'idle' }, { pane = 23, state = 'idle' } }
-	callbacks.pane_closed({ pane = 20 }, context)
-	while #requests > 0 do reply(blockOnly) end
-	assert(rowById(chrome.widget({ pane = 21 }), 'decision:D001') ~= nil and actionIds(rowById(chrome.widget({ pane = 21 }), 'decision:D001')) == 'view,block', 'orphan block keeps only block actions')
-	assert(click('decision:D001', 'view') == true)
-	openArgv = reply('')
-	assert(table.concat(openArgv, ' ', 3) == '--open /state/omp-identity/panes 21 210 210 D001', 'view falls back to the owning block')
-	assert(#requests == 0, 'focused owning block needs no focus')
-	local noDecisions = decisionSnap(nil, nil):gsub('"decisions":%b[]', '"x":1')
-	callbacks.focus({ pane = 21 }, context)
-	while #requests > 0 do reply(noDecisions) end
-	assert(click('decision:D001', 'view') == false and #requests == 0, 'stale decision routes nowhere')
-	center = chrome.widget({ pane = 21 })
-	assert(center.card[1].id == 'history' and rowById(center, 'decision:D001') == nil, 'history stays with nothing pending')
+	assert(target == 20, 'receiving orchestrator focused after success')
+	target = nil
+	assert(click('decision:' .. B1, 'view') == true)
+	reply('', 1)
+	assert(#requests == 0 and target == nil, 'failed request focuses nothing')
+	assert(click('decision:' .. B2, 'view') == true)
+	argv = opened()
+	assert(argv == '--open ' .. DIR .. ' 23 230 230 ' .. T23 .. ' D001 ' .. B2, 'second registry routes to its own holder: ' .. argv)
+	while #requests > 0 do reply('P 230 230\n') end
 	assert(click('history', 'history') == true)
-	reply('')
+	argv = opened()
+	assert(argv == '--open ' .. DIR .. ' 21 210 210 ' .. T21 .. ' history', 'history goes to the focused capable session')
+	assert(#requests == 0, 'focused pane is not refocused')
+	target = nil
+	assert(click('decision:' .. B1, 'block') == true)
+	reply('P 210 210\n')
+	assert(target == 21, 'block action focuses the exact holder')
+	target = nil
+	assert(click('decision:' .. B1, 'orch') == true)
+	reply('P 200 200\n')
+	assert(target == 20, 'orchestrator action focuses the holder')
+	assert(click('decision:' .. B3, 'block') == false and #requests == 0, 'no block holder for D002')
+	assert(click('decision:' .. hex('d'), 'view') == false and click('decision:D001', 'view') == false
+		and click('decision:' .. B1, 'bogus') == false and click('decision:' .. string.upper(B1), 'view') == false and #requests == 0,
+		'unknown, legacy, uppercase and bogus routes are refused')
+
+	-- A closed holder A and an unrelated block B on the same PR: no PR inference.
+	text = node(20, 'orchestrator', { decisions = { c1 }, openToken = T20 })
+		.. node(22, 'bound', { pr = 7, openToken = hex('5') }, 20)
+	center = world(text, { 20, 22 }, 22)
+	rowA = rowById(center, 'decision:' .. B1)
+	assert(actionIds(rowA) == 'view,orch', 'unrelated same-PR block gets no action: ' .. actionIds(rowA))
+	assert(click('decision:' .. B1, 'block') == false, 'no block routing through the PR number')
+	assert(click('decision:' .. B1, 'view') == true)
+	assert(string.find(opened(), ' 20 200 200 ', 1, true), 'only the holder receives')
+	while #requests > 0 do reply('P 200 200\n') end
+
+	-- Overlapping orchestrators: prefer the unique verified parent; otherwise hide.
+	text = node(20, 'orchestrator', { decisions = { c1 }, openToken = T20 })
+		.. node(24, 'orchestrator', { decisions = { c1 }, openToken = T24 })
+		.. node(21, 'bound', { decisions = { c1 }, openToken = T21, pr = 7 }, 20)
+	center = world(text, { 20, 24, 21 }, 21)
+	assert(actionIds(rowById(center, 'decision:' .. B1)) == 'view,orch,block', 'verified parent breaks the tie')
+	assert(click('decision:' .. B1, 'view') == true)
+	assert(string.find(opened(), ' 20 200 200 ', 1, true), 'verified parent receives')
+	while #requests > 0 do reply('P 200 200\n') end
+	text = text .. node(26, 'bound', { decisions = { c1 }, openToken = T26, pr = 7 }, 24)
+	center = world(text, { 20, 24, 21, 26 }, 21)
+	assert(rowById(center, 'decision:' .. B1).actions == nil, 'overlapping claims show no ambiguous actions')
+	assert(click('decision:' .. B1, 'view') == false and click('decision:' .. B1, 'orch') == false
+		and click('decision:' .. B1, 'block') == false and #requests == 0, 'ambiguous claims never route')
+	text = node(20, 'orchestrator', { decisions = { c1 }, openToken = T20 })
+		.. node(24, 'orchestrator', { decisions = { c1 }, openToken = T24 })
+	center = world(text, { 20, 24 }, 20)
+	assert(rowById(center, 'decision:' .. B1).actions == nil and click('decision:' .. B1, 'view') == false, 'two orchestrators without a parent tie stay hidden')
+
+	-- Receiver without a usable token falls back to a capable block; no token means no opening.
+	text = node(20, 'orchestrator', { decisions = { c1 } })
+		.. node(21, 'bound', { decisions = { c1 }, openToken = T21, pr = 7 }, 20)
+	center = world(text, { 20, 21 }, 21)
+	assert(actionIds(rowById(center, 'decision:' .. B1)) == 'view,orch,block', 'disabled orchestrator keeps focus actions')
+	assert(click('decision:' .. B1, 'view') == true)
+	argv = opened()
+	assert(argv == '--open ' .. DIR .. ' 21 210 210 ' .. T21 .. ' D001 ' .. B1, 'capable block receives: ' .. argv)
+	assert(#requests == 0, 'focused block needs no focus')
+	text = node(20, 'orchestrator', { decisions = { c1 }, openToken = 'ABC' })
+		.. node(21, 'bound', { decisions = { c1 }, pr = 7 }, 20)
+	center = world(text, { 20, 21 }, 21)
+	assert(actionIds(rowById(center, 'decision:' .. B1)) == 'orch,block', 'malformed or missing tokens disable opening')
+	assert(actionIds(center.card[1]) == '' and click('history', 'history') == false and #requests == 0, 'history needs a capable session')
 
 	-- Many decisions keep the card within limits and the history reachable.
 	local many = {}
-	for i = 1, 20 do table.insert(many, { reference = string.format('D%03d', i), pr = i, goal = 'g', at = nowAt }) end
-	local manySnap = record(23, 230, 230, { role = 'solo', repo = 'hub-clone', updatedAt = 101, sessionId = 's23', decisions = many })
-	callbacks.focus({ pane = 21 }, context)
-	while #requests > 0 do reply(manySnap) end
-	center = chrome.widget({ pane = 21 })
+	for i = 1, 20 do table.insert(many, card(hex(string.format('%x', i % 16)):sub(1, 30) .. string.format('%02x', i), string.format('D%03d', i), 'hub', i)) end
+	text = node(23, 'solo', { decisions = many, openToken = T23 })
+	center = world(text, { 23 }, 23)
 	assert(#center.card <= 32 and center.card[1].id == 'history' and rowById(center, 'history-more') ~= nil, 'overflow row replaces hidden decisions')
 	assert(click('history-more', 'history') == true)
-	reply('')
+	argv = opened()
+	assert(argv == '--open ' .. DIR .. ' 23 230 230 ' .. T23 .. ' history', 'overflow history request')
 
 	return 'identity behavior verified'
 end

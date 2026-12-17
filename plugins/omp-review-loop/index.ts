@@ -360,11 +360,14 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
       const stale = state.phase === 'operator' && state.reactivationRequired
       const details = {
         ...state,
-        ...(reference && {
-          reference,
-          openCommand: `/review-loop open ${reference}`,
-          display: decisionLink(ctx, reference),
-        }),
+        ...(reference &&
+          state.phase === 'operator' &&
+          state.decisionId !== undefined &&
+          state.decisionAt !== undefined && {
+            reference,
+            openCommand: `/review-loop open ${reference}`,
+            display: decisionLink(ctx, reference, workspace.journalPath(ctx.cwd), state.decisionId, state.decisionAt),
+          }),
         state: stale
           ? 'reactivation_required'
           : state.phase === 'operator'

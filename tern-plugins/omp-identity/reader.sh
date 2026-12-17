@@ -1,7 +1,9 @@
 #!/bin/sh
 # Hold the physical directory as cwd while validating and reading it.
-# `--open DIR PANE PID PROCSTART TOKEN` instead creates one empty request file
-# `<pane>-<pid>-<procstart>.open-<TOKEN>` beside that live pane's record.
+# `--open DIR PANE PID PROCSTART OPENTOKEN D### BINDING` or `... OPENTOKEN history`
+# instead creates one empty request file
+# `<pane>-<pid>-<procstart>.open-<OPENTOKEN>-D###-<BINDING>` (or `.open-<OPENTOKEN>-history`)
+# beside that live pane's record, which must carry the same OPENTOKEN.
 open=
 code=0
 if test "$1" = "--open"; then
@@ -12,8 +14,17 @@ fi
 dir=$1
 shift
 if test -n "$open"; then
-  test "$#" -eq 4 && test -n "$dir" || exit 1
-  reqpane=$1 reqpid=$2 reqstart=$3 reqtoken=$4
+  test "$#" -ge 5 && test "$#" -le 6 && test -n "$dir" || exit 1
+  reqpane=$1 reqpid=$2 reqstart=$3 reqopen=$4 reqtoken=$5 reqbinding=${6-}
+  for hex in "$reqopen" "$reqbinding"; do
+    case $hex in
+      '') ;;
+      *[!0-9a-f]*) exit 1 ;;
+      ????????????????????????????????) ;;
+      *) exit 1 ;;
+    esac
+  done
+  test "${#reqopen}" -eq 32 || exit 1
   for value in "$reqpane" "$reqpid"; do
     case $value in [1-9]*) ;; *) exit 1;; esac
   done
@@ -21,10 +32,10 @@ if test -n "$open"; then
   case $reqstart in ''|*[!0-9]*) exit 1;; esac
   test "${#reqtoken}" -le 10 || exit 1
   case $reqtoken in
-    history) ;;
+    history) test -z "$reqbinding" || exit 1 ;;
     D) exit 1 ;;
     D*[!0-9]*) exit 1 ;;
-    D[0-9][0-9][0-9]*) ;;
+    D[0-9][0-9][0-9]*) test "${#reqbinding}" -eq 32 || exit 1 ;;
     *) exit 1 ;;
   esac
 fi
@@ -73,7 +84,10 @@ if test -n "$open"; then
   record="$reqpane-$reqpid-$reqstart.json"
   test -f "$record" && test ! -L "$record" || exit 1
   test "$(stat -c '%u' "$record" 2>/dev/null)" = "$(id -u)" || exit 1
-  request="$reqpane-$reqpid-$reqstart.open-$reqtoken"
+  contents=$(head -c 16385 -- "$record" | tr '\n\r' '  ') || exit 1
+  case $contents in *"$reqopen"*) ;; *) exit 1 ;; esac
+  request="$reqpane-$reqpid-$reqstart.open-$reqopen-$reqtoken"
+  test -z "$reqbinding" || request="$request-$reqbinding"
   test ! -L "$request" || exit 1
   test ! -e "$request" || exit 0
   umask 077

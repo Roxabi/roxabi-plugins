@@ -58,7 +58,7 @@ it('holds owner and child edits until the pinned review is decided, including af
         '-e',
         `
       import assert from 'node:assert/strict'
-      import {realpathSync} from 'node:fs'
+      import {realpathSync,readFileSync,writeFileSync} from 'node:fs'
       import * as zod from '@oh-my-pi/omptype/zod'
       import {resolveApproval} from '@oh-my-pi/pi-coding-agent/tools/approval'
       import { installLegacyPiSpecifierShim, loadLegacyPiModule } from '@oh-my-pi/pi-coding-agent/extensibility/plugins/legacy-pi-compat'
@@ -188,7 +188,10 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal(forms.length,0)
       assert.equal(held.reference,'D001')
       assert.equal(held.openCommand,'/review-loop open D001')
-      assert.equal(held.display,'[D001]('+resume.hooks.scheme+':D001)')
+      const decisionUrl=held.display.slice('[D001]('.length,-1)
+      assert.ok(decisionUrl.startsWith(resume.hooks.scheme+':D001/'))
+      const binding=decisionUrl.split('/')[1]
+      assert.match(binding,/^[a-f0-9]{32}$/)
       assert.ok(resume.notices.at(-1).message.includes(held.openCommand))
       assert.ok(resume.notices.at(-1).message.includes(brief.goal))
       resume.tick()
@@ -209,10 +212,29 @@ it('holds owner and child edits until the pinned review is decided, including af
       await resume.hooks['omp-review-loop:open']({reference:'stop '+c.review})
       assert.equal(forms.length,0)
       await click('review-decision:D001')
-      await resume.hooks['omp-review-loop:open']({reference:held.reference})
+      const wrongBinding=(binding[0]==='0'?'1':'0')+binding.slice(1)
+      await click('review-decision:D001/'+wrongBinding)
+      await resume.hooks['omp-review-loop:open']({reference:held.reference,binding:wrongBinding})
+      assert.equal(forms.length,0)
+      await click(decisionUrl)
+      await resume.hooks['omp-review-loop:open']({reference:held.reference,binding})
       await resume.command('open D001')
       assert.equal(forms.length,3)
       assert.ok(forms.every(html=>html.includes('D001') && html.includes(change.plan)))
+      const registry=process.env.OMP_REVIEW_LOOP_DIR+'/decisions.sqlite'
+      const registryBytes=readFileSync(registry)
+      try {
+        writeFileSync(registry,'unavailable')
+        const withoutNumber=await resume.call({kind:'status'})
+        assert.equal(withoutNumber.phase,'operator')
+        assert.equal(withoutNumber.reference,undefined)
+        await resume.command('inbox')
+        assert.equal(forms.length,4)
+        assert.ok(forms.at(-1).includes(change.plan))
+        assert.equal(resume.check('edit').block,true)
+      } finally {
+        writeFileSync(registry,registryBytes)
+      }
       assert.equal((await resume.call({kind:'status'})).phase,'operator')
       resume.close()
 
