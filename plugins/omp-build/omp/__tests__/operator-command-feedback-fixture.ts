@@ -19,7 +19,7 @@ export async function stageSuccessor(host: ReturnType<typeof installed>, root: R
   const signal = new AbortController().signal
   expect(
     await host.submit(
-      { supplyToken: await supplyToken(), form: { kind: 'question', question: 'Question grill?' } },
+      { supplyToken: await supplyToken(), formJson: JSON.stringify({ kind: 'question', question: 'Question grill?' }) },
       root,
       signal,
     ),
@@ -48,13 +48,13 @@ export async function stageSuccessor(host: ReturnType<typeof installed>, root: R
     await host.submit(
       {
         supplyToken: await supplyToken(),
-        form: {
+        formJson: JSON.stringify({
           kind: 'grilling',
           shape: 'leaf',
           unresolved: [],
           decisions: [{ questionEntryId: 'q-grill', answerEntryId: 'u-grill', decision: 'Decision grill' }],
           terms: [],
-        },
+        }),
       },
       root,
       signal,
@@ -69,7 +69,7 @@ export async function stageSuccessor(host: ReturnType<typeof installed>, root: R
   const staged = await host.submit(
     {
       supplyToken: await supplyToken(),
-      form: {
+      formJson: JSON.stringify({
         kind: 'proposal',
         decisions: [],
         modules: [],
@@ -82,7 +82,7 @@ export async function stageSuccessor(host: ReturnType<typeof installed>, root: R
           coverage: [],
           foundations: [],
         },
-      },
+      }),
     },
     root,
     signal,

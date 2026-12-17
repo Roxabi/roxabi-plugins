@@ -115,15 +115,29 @@ describe('assisted /feature framing in the installed extension', () => {
     expect(await host.emit('context', contextEvent(), contextOf(session('other-session')))).toBeUndefined()
   })
 
-  it('refuses a malformed form read-only and keeps the interview', async () => {
+  it('rejects malformed, extended and double-encoded forms without consuming the current token', async () => {
     const host = installed()
     const root = contextOf(session())
     await interviewing(host, root, 'ship the billing export')
-
-    expect(await host.submit({ form: { kind: 'bogus' } }, root, new AbortController().signal)).toMatchObject({
-      status: 'refused',
-    })
-    expect(await host.emit('context', contextEvent(), root)).toBeDefined()
+    const projection = (await host.emit('context', contextEvent(), root)) as { messages: { content: string }[] }
+    const supplyToken = /^Supply token: (\S+)$/m.exec(projection.messages.at(-1)?.content ?? '')?.[1]
+    const signal = new AbortController().signal
+    const form = { kind: 'question', question: 'Keep "paid" invoices?\nInclude refunds?' }
+    const formJson = JSON.stringify(form)
+    for (const invalid of [
+      { form },
+      { formJson, extra: true },
+      { formJson: '{' },
+      { formJson: JSON.stringify(formJson) },
+      { formJson: JSON.stringify({ ...form, extra: true }) },
+      { formJson: JSON.stringify({ kind: 'bogus' }) },
+    ]) {
+      expect(await host.submit({ supplyToken, ...invalid }, root, signal)).toMatchObject({
+        status: 'refused',
+        diagnostics: [{ code: 'framing-form-invalid' }],
+      })
+    }
+    expect(await host.submit({ supplyToken, formJson }, root, signal)).toMatchObject({ status: 'waiting' })
   })
 
   it('refuses the submit tool outside a governed root framing call', async () => {
@@ -197,7 +211,7 @@ describe('framing opt-in', () => {
     expect(installed({ framingEnv: value }).toolNames()).toEqual(['omp_build_prepare_checkout'])
   })
 
-  it('registers the full submit tool only for the literal 1', () => {
+  it('registers the submit tool only for the literal 1', () => {
     expect(installed({ framingEnv: '1' }).toolNames()).toEqual([FRAMING_SUBMIT_TOOL, 'omp_build_prepare_checkout'])
   })
 

@@ -139,7 +139,7 @@ export function installFeatureFramingRuntime(
     name: FRAMING_SUBMIT_TOOL,
     label: 'Submit framing form',
     description:
-      'Submit one read-only form for the active omp-build framing interview, with the supply token from the latest framing procedure. It never writes, confirms, moves or delivers; only the operator confirms a staged proposal.',
+      'Active /feature framing only. Use the latest procedure’s token and JSON-encoded form. Read-only; only the operator confirms.',
     parameters: ompBuildFramingSubmitParametersJsonSchema,
     approval: 'read',
     // Top-level: the read-only gate denies `write`, so an `xd://` device mount would be unreachable.

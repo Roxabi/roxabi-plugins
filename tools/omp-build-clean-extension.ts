@@ -70,7 +70,12 @@ export function verifyCleanPlugin(checkout: string, owned: string): void {
         on() {},
         registerShortcut(name) { shortcuts.push(name) },
         registerCommand(name) { commands.push(name) },
-        registerTool({ name }) { tools.push(name) },
+        registerTool({ name, parameters }) {
+          tools.push(name)
+          if (name === 'omp_build_framing_submit' && (parameters.properties.formJson?.type !== 'string' || JSON.stringify(parameters).length > 1024)) {
+            throw new Error('installed framing tool must expose a compact JSON-string envelope')
+          }
+        },
       }, { env })
       return { commands, tools: tools.sort().join(','), shortcuts }
     }
@@ -103,13 +108,14 @@ export function verifyCleanPlugin(checkout: string, owned: string): void {
       if (!procedures.framingProcedureText(bundle.value, stage)) throw new Error('framing procedure unavailable: ' + stage)
     }
     const original = { role: 'user', content: 'source', timestamp: 1 }
-    const projected = await projection.projectFramingContext({ event: { messages: [original] }, procedures: bundle.value, stage: 'grilling', supplyToken: 'token', indexRef: 'index' })
+    const interview = { event: { messages: [original] }, procedures: bundle.value, stage: 'grilling', designed: false, wayfinderOffered: false, supplyToken: 'token', indexRef: 'index' }
+    const projected = await projection.projectFramingContext(interview)
     if (!projected.ok) throw new Error('framing context projection rejected: ' + JSON.stringify(projected))
     if (projected.value.messages.length !== 2) throw new Error('framing context projection returned unexpected message count: ' + projected.value.messages.length)
     if (projected.value.messages[0] !== original) throw new Error('framing context projection did not preserve original message')
     if (!projected.value.messages[1].content.includes(procedures.framingProcedureText(bundle.value, 'grilling'))) throw new Error('framing context projection omitted procedure text')
     changed = true
-    const drifted = await projection.projectFramingContext({ event: { messages: [original] }, procedures: bundle.value, stage: 'grilling', supplyToken: 'token', indexRef: 'index' })
+    const drifted = await projection.projectFramingContext(interview)
     if (drifted.ok) throw new Error('changed installed procedure accepted')
     changed = false
     const corrupted = await procedures.loadFramingProcedures({ ...ports, readPinnedFile: async () => ({ ok: true, value: new Uint8Array([0]) }) })

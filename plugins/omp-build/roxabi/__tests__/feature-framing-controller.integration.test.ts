@@ -44,15 +44,10 @@ describe('root framing controller', () => {
     const second = await supplyToken(w)
     expect(second).not.toBe(first)
     const actual = { ctx: w.ctx(), toolCallId: 'call-stale', signal: new AbortController().signal }
-    const stale = await w.controller.submit(
-      { supplyToken: first, form: { kind: 'question', question: 'Which queue?' } },
-      actual,
-    )
+    const formJson = JSON.stringify({ kind: 'question', question: 'Which queue?' })
+    const stale = await w.controller.submit({ supplyToken: first, formJson }, actual)
     expect(codes(stale)).toEqual(['framing-supply-token-stale'])
-    const fresh = await w.controller.submit(
-      { supplyToken: second, form: { kind: 'question', question: 'Which queue?' } },
-      actual,
-    )
+    const fresh = await w.controller.submit({ supplyToken: second, formJson }, actual)
     expect(fresh.status).toBe('waiting')
   })
 
@@ -64,7 +59,7 @@ describe('root framing controller', () => {
       await w.controller.project({ type: 'context', messages: [] } as unknown as ContextEvent, sub),
     ).toBeUndefined()
     const refused = await w.controller.submit(
-      { supplyToken: await supplyToken(w), form: { kind: 'question', question: 'Q?' } },
+      { supplyToken: await supplyToken(w), formJson: JSON.stringify({ kind: 'question', question: 'Q?' }) },
       { ctx: sub, toolCallId: 'call-sub', signal: new AbortController().signal },
     )
     expect(codes(refused)).toEqual(['framing-root-required'])

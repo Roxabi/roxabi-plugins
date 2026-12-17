@@ -15,7 +15,7 @@ export async function supplyToken(w: World, ctx = w.ctx()): Promise<string> {
 
 export async function submit(w: World, form: unknown, toolCallId = `call-${++sequence}`) {
   return w.controller.submit(
-    { supplyToken: await supplyToken(w), form },
+    { supplyToken: await supplyToken(w), formJson: JSON.stringify(form) },
     { ctx: w.ctx(), toolCallId, signal: new AbortController().signal },
   )
 }

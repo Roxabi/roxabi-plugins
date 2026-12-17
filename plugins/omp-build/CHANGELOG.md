@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.21.41 (unreleased)
+
+- With assisted `/feature` framing enabled, OMP now loads form instructions as the interview progresses instead of including all nine formats in every prompt. The read-only submit tool takes `supplyToken` and `formJson` (one JSON-encoded form). Strict validation and operator confirmation are unchanged.
+
 ## 0.21.40 (unreleased)
 
 - Assisted `/feature` framing is opt-in. Set `OMP_BUILD_FRAMING=1` (the literal `1`; read once when OMP loads the extension) and restart OMP to enable it. By default the model-reachable `omp_build_framing_submit` tool is not registered, so its schema stays out of every prompt, and no framing controller or context projection is installed. A `/feature` source that classifies into framing while it is off stops with `feature-stopped: framing-disabled` and a restart instruction, before any framing lease, interview or read-only tool hold. `/dev-review`, `/dev-fix`, `/uw`, the prepare-checkout tool, existing-mandate delivery and `ctrl+alt+u` for non-framing confirmations are unchanged. With `1`, the tool schema and framing lifecycle are unchanged. Split from #1136.
