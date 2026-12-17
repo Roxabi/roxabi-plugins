@@ -140,7 +140,10 @@ const submitForm = async (form: unknown) => {
   const match = /^Supply token: (\S+)$/m.exec(String(projected?.messages?.at(-1)?.content ?? ''))
   if (!match?.[1]) throw new Error(`fixture-supply-missing: ${JSON.stringify({ statuses, notices })}`)
   if (!submit) throw new Error('framing-submit-tool-missing')
-  const result = (await submit({ supplyToken: match[1], form })) as { status: string; diagnostics?: unknown[] }
+  const result = (await submit({ supplyToken: match[1], formJson: JSON.stringify(form) })) as {
+    status: string
+    diagnostics?: unknown[]
+  }
   if (result.status !== 'accepted' && result.status !== 'waiting')
     throw new Error(`fixture-submit-refused: ${JSON.stringify(result)}`)
   return result

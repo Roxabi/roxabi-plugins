@@ -1,4 +1,5 @@
 import type { ContextEvent, ContextEventResult } from '@oh-my-pi/pi-coding-agent'
+import { framingFormGuide } from '../dist/contracts.js'
 import type { FramingStage } from '../engine/framing-context-schema.ts'
 import type { Result } from '../engine/result.ts'
 import {
@@ -13,6 +14,8 @@ export async function projectFramingContext(input: {
   event: ContextEvent
   procedures: FramingProcedures
   stage: FramingStage
+  designed: boolean
+  wayfinderOffered: boolean
   supplyToken: string
   indexRef: string
 }): Promise<Result<ContextEventResult>> {
@@ -27,6 +30,7 @@ export async function projectFramingContext(input: {
     `Supply token: ${input.supplyToken}`,
     `Source index: ${input.indexRef}`,
     body,
+    framingFormGuide(input.stage, input.designed, input.wayfinderOffered),
   ].join('\n\n')
   return {
     ok: true,

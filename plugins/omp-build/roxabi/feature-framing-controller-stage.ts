@@ -1,3 +1,4 @@
+import { framingResultKind } from '../dist/contracts.js'
 import type { FramingStage } from '../engine/framing-context-schema.ts'
 import type { FramingForm } from '../engine/framing-form-schema.ts'
 import type { FramingSubmissionResult } from './feature-framing-contract.ts'
@@ -10,12 +11,7 @@ import {
   submission,
 } from './feature-framing-controller-lease.ts'
 
-type StageForm = Extract<FramingForm, { kind: 'grilling' | 'terminology' | 'module-design' }>
-const STAGE_OF_FORM: Readonly<Record<StageForm['kind'], FramingStage>> = {
-  grilling: 'grilling',
-  terminology: 'domain-modeling',
-  'module-design': 'codebase-design',
-}
+type StageForm = Extract<FramingForm, { kind: (typeof framingResultKind)[FramingStage] }>
 function stageTerms(form: StageForm) {
   return form.kind === 'module-design' ? [] : form.terms
 }
@@ -29,7 +25,7 @@ function stageFormProblem(
 ): FramingSubmissionResult | null {
   const outOfOrder =
     lease.phase.kind !== 'interview' ||
-    lease.stage !== stage ||
+    form.kind !== framingResultKind[stage] ||
     lease.designed ||
     (stage === 'grilling' && lease.shape !== null)
   if (outOfOrder)
@@ -86,7 +82,7 @@ export async function stageResult(
   form: StageForm,
   actual: SubmitActual,
 ): Promise<FramingSubmissionResult> {
-  const stage = STAGE_OF_FORM[form.kind]
+  const stage = lease.stage
   const problem = stageFormProblem(lease, form, stage, actual)
   if (problem) return problem
   const blocked = await recheck(core, lease, actual, lease.revision)

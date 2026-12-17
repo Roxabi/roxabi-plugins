@@ -1,7 +1,7 @@
-import { framingFormInputSchema } from '../dist/contracts.js'
+import { framingFormInputSchema, framingFormSchema } from '../dist/contracts.js'
 import type { FramingForm } from '../engine/framing-form-schema.ts'
 import type { FramingSubmissionResult } from './feature-framing-contract.ts'
-import type { SubmitActual } from './feature-framing-controller-form-gate.ts'
+import { refused, type SubmitActual } from './feature-framing-controller-form-gate.ts'
 import { applyFramingForm } from './feature-framing-controller-forms.ts'
 import {
   asUwDiagnostics,
@@ -22,9 +22,19 @@ import {
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
-/** Native-issue material is refused before parsing; then the strict schema and the exact current token. */
+/** Decode once, then apply the full strict form contract and the exact current token. */
 function admitForm(lease: LeaseState, input: unknown): { form: FramingForm } | { refusal: FramingSubmissionResult } {
-  const raw = typeof input === 'object' && input !== null && 'form' in input ? input.form : undefined
+  const envelope = framingFormInputSchema.safeParse(input)
+  if (!envelope.success)
+    return {
+      refusal: refused(lease, 'framing-form-invalid', 'Supply only supplyToken and formJson as nonempty strings'),
+    }
+  let raw: unknown
+  try {
+    raw = JSON.parse(envelope.data.formJson)
+  } catch {
+    return { refusal: refused(lease, 'framing-form-invalid', 'formJson must encode one JSON object') }
+  }
   if (typeof raw === 'object' && raw !== null && 'kind' in raw && raw.kind === 'material' && 'issue' in raw)
     return {
       refusal: submission(lease, 'refused', [
@@ -35,7 +45,7 @@ function admitForm(lease: LeaseState, input: unknown): { form: FramingForm } | {
         ),
       ]),
     }
-  const parsed = framingFormInputSchema.safeParse(input)
+  const parsed = framingFormSchema.safeParse(raw)
   if (!parsed.success)
     return {
       refusal: submission(
@@ -45,7 +55,7 @@ function admitForm(lease: LeaseState, input: unknown): { form: FramingForm } | {
           lease,
           parsed.error.issues.map((issue) => ({
             code: 'framing-form-invalid',
-            message: `${issue.path.map(String).join('.')}: ${issue.message}`,
+            message: `${['formJson', ...issue.path].map(String).join('.')}: ${issue.message}`,
           })),
         ),
       ),
@@ -54,7 +64,7 @@ function admitForm(lease: LeaseState, input: unknown): { form: FramingForm } | {
   const phaseAccepts = lease.phase.kind === 'interview' || lease.phase.kind === 'proposal-ready'
   const tokenCurrent =
     token !== null &&
-    parsed.data.supplyToken === token.value &&
+    envelope.data.supplyToken === token.value &&
     token.revision === lease.revision &&
     token.stage === currentStage(lease)
   if (!tokenCurrent || !phaseAccepts)
@@ -67,7 +77,7 @@ function admitForm(lease: LeaseState, input: unknown): { form: FramingForm } | {
         ),
       ]),
     }
-  return { form: parsed.data.form }
+  return { form: parsed.data }
 }
 export async function submitFramingForm(
   core: ControllerCore,

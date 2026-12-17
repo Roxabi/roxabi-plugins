@@ -73,6 +73,7 @@ export {
   type FramingFormInput,
   framingFormInputSchema,
   framingFormSchema,
+  framingResultKind,
 } from './engine/framing-form-schema.ts'
 export {
   classifyHistory,
@@ -212,6 +213,7 @@ export {
 export { authenticatedAssessResult } from './engine/workflow-spec-authentication-chain.ts'
 export { type TerminalMandate, terminalMandate } from './engine/workflow-terminal-mandate.ts'
 export {
+  framingFormGuide,
   type OmpBuildPrepareCheckoutParameters,
   ompBuildFramingSubmitParametersJsonSchema,
   ompBuildPrepareCheckoutParametersJsonSchema,

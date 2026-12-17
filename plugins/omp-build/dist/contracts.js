@@ -30334,7 +30334,12 @@ var framingFormSchema = discriminatedUnion("kind", [
     modules: array(moduleBinding)
   })
 ]);
-var framingFormInputSchema = strictObject({ supplyToken: string2().min(1), form: framingFormSchema });
+var framingResultKind = {
+  grilling: "grilling",
+  "domain-modeling": "terminology",
+  "codebase-design": "module-design"
+};
+var framingFormInputSchema = strictObject({ supplyToken: string2().min(1), formJson: string2().min(1) });
 // plugins/omp-build/engine/history-schema.ts
 var historySchema = strictObject({
   scope: scopeSchema,
@@ -30799,6 +30804,37 @@ function jsonSchema2(schema) {
 }
 var ompBuildPrepareCheckoutParametersJsonSchema = jsonSchema2(ompBuildPrepareCheckoutParametersSchema);
 var ompBuildFramingSubmitParametersJsonSchema = jsonSchema2(framingFormInputSchema);
+var formLines = new Map;
+function formLine(kind) {
+  const cached = formLines.get(kind);
+  if (cached)
+    return cached;
+  const schema = framingFormSchema.options.find((option) => option.shape.kind.value === kind);
+  if (!schema)
+    throw new Error(`Unknown framing form: ${kind}`);
+  const line = `Form: ${JSON.stringify(toJSONSchema(schema, { reused: "ref" }))}`;
+  formLines.set(kind, line);
+  return line;
+}
+function framingFormGuide(stage, designed, wayfinderOffered) {
+  const lines = [
+    "Send one matching object as a JSON string in formJson. Use the latest supplyToken.",
+    formLine("question"),
+    formLine("answer-only"),
+    formLine("material"),
+    formLine("select-existing"),
+    formLine("wayfinder-offer")
+  ];
+  if (!designed)
+    lines.push(formLine(framingResultKind[stage]));
+  if (designed || wayfinderOffered) {
+    if (!designed)
+      lines.push("Only Wayfinder may be proposed before stages finish.");
+    lines.push("A Wayfinder proposal must cite the operator’s answer to a registered offer.", formLine("proposal"));
+  }
+  return lines.join(`
+`);
+}
 // plugins/omp-build/roxabi/uw-spec/scope-issue.ts
 async function readScopeIssueBody(scope, options) {
   const facts = await readNativeIssueFacts(scope.repository, scopeNumber(scope), options);
@@ -30947,6 +30983,7 @@ export {
   framingCoverageIntentSchema,
   framingDestinationMergeSchema,
   framingEdgeSchema,
+  framingFormGuide,
   framingFormInputSchema,
   framingFormSchema,
   framingInvocationBindingSchema,
@@ -30963,6 +31000,7 @@ export {
   framingProposalSchema,
   framingReceiptPayloadSchema,
   framingReceiptRefSchema,
+  framingResultKind,
   framingSlotSelectionSchema,
   framingSourceBindingSchema,
   framingSourceOriginSchema,

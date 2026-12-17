@@ -60,6 +60,8 @@ export async function projectFraming(
       event,
       procedures,
       stage,
+      designed: lease.designed,
+      wayfinderOffered: !lease.designed && lease.questions.some((question) => question.kind === 'wayfinder-offer'),
       supplyToken: token.value,
       indexRef: lease.index?.reference ?? indexRef,
     })

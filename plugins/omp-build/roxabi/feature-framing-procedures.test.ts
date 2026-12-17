@@ -78,6 +78,8 @@ describe('framing procedure supply', () => {
       event: { type: 'context', messages: [message] },
       procedures: bundle.value,
       stage: 'grilling',
+      designed: false,
+      wayfinderOffered: false,
       supplyToken: 'nonce',
       indexRef: 'index-1',
     })

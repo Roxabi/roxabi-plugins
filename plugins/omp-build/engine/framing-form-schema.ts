@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { FramingStage } from './framing-context-schema.ts'
 import {
   framingAccountedDecisionSchema,
   framingCoverageIntentSchema,
@@ -114,5 +115,13 @@ export const framingFormSchema = z.discriminatedUnion('kind', [
   }),
 ])
 export type FramingForm = z.infer<typeof framingFormSchema>
-export const framingFormInputSchema = z.strictObject({ supplyToken: z.string().min(1), form: framingFormSchema })
+/** Shared by projection and admission: completing a stage replaces its result form, not its procedure. */
+export const framingResultKind = {
+  grilling: 'grilling',
+  'domain-modeling': 'terminology',
+  'codebase-design': 'module-design',
+} as const satisfies Record<FramingStage, FramingForm['kind']>
+
+/** Closed wire envelope: provider adapters need not preserve arbitrary nested object fields. */
+export const framingFormInputSchema = z.strictObject({ supplyToken: z.string().min(1), formJson: z.string().min(1) })
 export type FramingFormInput = z.infer<typeof framingFormInputSchema>
