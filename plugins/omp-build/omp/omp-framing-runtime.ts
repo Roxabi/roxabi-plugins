@@ -49,7 +49,15 @@ export type FramingCommandBinding = Readonly<{
   pluginPin?: TrustedHostPluginPin
 }>
 
+/** The one switch for framing: the literal `1`, read once when the extension is constructed. */
+export const FRAMING_ENV = 'OMP_BUILD_FRAMING'
+export const framingEnabledIn = (env: Readonly<Record<string, string | undefined>>): boolean => env[FRAMING_ENV] === '1'
+/** The stop shown when a source classifies into framing while the switch is off. */
+export const FRAMING_DISABLED_MESSAGE = `feature-stopped: framing-disabled: framing is off in this OMP session. Restart OMP with ${FRAMING_ENV}=1 to frame this source.`
+
 export type FeatureFramingRuntime = Readonly<{
+  /** Captured at construction; when false no framing tool, controller or context projection exists. */
+  enabled: boolean
   /** Root's `FeatureCommandHost.startFraming` for one bound command operation. */
   start(
     binding: FramingCommandBinding,
@@ -67,6 +75,27 @@ function currentBinding(pi: OmpBuildExtensionApi, binding: FramingCommandBinding
 }
 
 /**
+ * Framing off: the submit tool, controller and context projection are never installed. The shared shortcut
+ * still reopens held non-framing confirmations.
+ */
+function installDisabledFramingRuntime(pi: OmpBuildExtensionApi): FeatureFramingRuntime {
+  pi.registerShortcut(FRAMING_SHORTCUT, {
+    description: 'Reopen a held omp-build confirmation',
+    handler: async (ctx) => {
+      if (!rootContext(ctx) || !ctx.hasUI || ctx.mode !== 'tui') return
+      if (reopenOperatorConfirmation(ctx) !== 'none') return
+      notifyOperator(ctx, "Ctrl+Alt+U : aucune confirmation disponible ici. Le raccourci n'a rien approuvé.")
+    },
+  })
+  return Object.freeze({
+    enabled: false,
+    async start() {
+      throw new Error('framing-disabled')
+    },
+  })
+}
+
+/**
  * One framing controller per extension instance, bound to the one owner slot. Registers the read-only
  * submit tool, the context projection and the human shortcut; returns Root's `startFraming` port.
  */
@@ -74,7 +103,9 @@ export function installFeatureFramingRuntime(
   pi: OmpBuildExtensionApi,
   options: FramingRuntimeOptions,
   continueFeature: FeatureFramingControllerHost['continueFeature'],
+  enabled: boolean,
 ): FeatureFramingRuntime {
+  if (!enabled) return installDisabledFramingRuntime(pi)
   let statusContext: ExtensionContext | null = null
   const gh = options.framing?.gh ?? defaultGh()
   const git = options.framing?.git ?? defaultGit()
@@ -149,6 +180,7 @@ export function installFeatureFramingRuntime(
   })
 
   return Object.freeze({
+    enabled: true,
     async start(
       binding: FramingCommandBinding,
       source: FramingSourceRequest,

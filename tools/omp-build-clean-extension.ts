@@ -61,16 +61,26 @@ export function verifyCleanPlugin(checkout: string, owned: string): void {
     installLegacyPiSpecifierShim()
     const { extension, procedures, projection } = await loadLegacyPiModule(${JSON.stringify(consumer)})
     if (typeof extension?.default !== 'function') throw new Error('extension has no default factory')
-    const commands = []
-    const tools = []
-    extension.default({
-      events: { on() { return () => {} } },
-      on() {},
-      registerShortcut() {},
-      registerCommand(name) { commands.push(name) },
-      registerTool({ name }) { tools.push(name) },
-    })
-    if (tools.sort().join(',') !== 'omp_build_framing_submit,omp_build_prepare_checkout') {
+    const roster = (env) => {
+      const commands = []
+      const tools = []
+      const shortcuts = []
+      extension.default({
+        events: { on() { return () => {} } },
+        on() {},
+        registerShortcut(name) { shortcuts.push(name) },
+        registerCommand(name) { commands.push(name) },
+        registerTool({ name }) { tools.push(name) },
+      }, { env })
+      return { commands, tools: tools.sort().join(','), shortcuts }
+    }
+    // Framing is opt-in: the default roster has no submit tool, and the shortcut stays shared.
+    const off = roster({})
+    if (off.tools !== 'omp_build_prepare_checkout' || off.shortcuts.join() !== 'ctrl+alt+u') {
+      throw new Error('unexpected default installed roster: ' + JSON.stringify(off))
+    }
+    const { commands, tools } = roster({ OMP_BUILD_FRAMING: '1' })
+    if (tools !== 'omp_build_framing_submit,omp_build_prepare_checkout') {
       throw new Error('unexpected installed tool roster: ' + tools)
     }
     if (commands.includes('fix') || !commands.includes('uw') || !commands.includes('feature')) {

@@ -150,7 +150,13 @@ export function workflow(continueFeature: FeatureWorkflow['continueFeature']): F
 
 /** The installed extension, driven only through what it registers on the public API. */
 export function installed(
-  options: { featureWorkflow?: FeatureWorkflow; tools?: () => ToolInfo[]; uwOperations?: UwOperationsFactory } = {},
+  options: {
+    featureWorkflow?: FeatureWorkflow
+    tools?: () => ToolInfo[]
+    uwOperations?: UwOperationsFactory
+    /** `OMP_BUILD_FRAMING` as captured at construction (`null` = unset); the fixture enables framing unless told otherwise. */
+    framingEnv?: string | null
+  } = {},
 ) {
   const listeners = new Map<string, Handler[]>()
   const commands = new Map<string, (args: string, ctx: ExtensionContext) => Promise<void>>()
@@ -207,6 +213,7 @@ export function installed(
   })
   ompBuildExtension(pi, {
     principalCwd: () => false,
+    env: options.framingEnv === null ? {} : { OMP_BUILD_FRAMING: options.framingEnv ?? '1' },
     uwOperations: options.uwOperations ?? (() => fixtureUwOperations()),
     ...(options.featureWorkflow === undefined ? {} : { featureWorkflow: options.featureWorkflow }),
     framing: {
@@ -256,6 +263,8 @@ export function installed(
     shortcut,
     userMessages,
     messages,
+    toolNames: () => [...tools.keys()].sort(),
+    handlerCount: (event: string) => listeners.get(event)?.length ?? 0,
     notification: notification.promise,
     procedureReads: () => procedureReads,
   }

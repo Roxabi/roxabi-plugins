@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.21.40 (unreleased)
+
+- Assisted `/feature` framing is opt-in. Set `OMP_BUILD_FRAMING=1` (the literal `1`; read once when OMP loads the extension) and restart OMP to enable it. By default the model-reachable `omp_build_framing_submit` tool is not registered, so its schema stays out of every prompt, and no framing controller or context projection is installed. A `/feature` source that classifies into framing while it is off stops with `feature-stopped: framing-disabled` and a restart instruction, before any framing lease, interview or read-only tool hold. `/dev-review`, `/dev-fix`, `/uw`, the prepare-checkout tool, existing-mandate delivery and `ctrl+alt+u` for non-framing confirmations are unchanged. With `1`, the tool schema and framing lifecycle are unchanged. Split from #1136.
+
 ## 0.21.39 (unreleased)
 
 - `omp-heavy` balances normal waiters across Git clones so one repository cannot monopolize all validation slots while another waits: repositories with fewer running slots go first, ties rotate round-robin by last admission (`$XDG_RUNTIME_DIR/omp-heavy.fairness.json`), and a lone repository still uses every available slot. Explicit operator, repository and delegated priorities stay first in FIFO order without preemption or limit changes.

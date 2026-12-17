@@ -156,7 +156,17 @@ describe('installed correction lane', () => {
     expect(host.commands.has('fix')).toBe(false)
     expect(host.commands.has('dev-review')).toBe(true)
     expect(host.commands.has('dev-fix')).toBe(true)
-    expect([...host.tools.keys()].sort()).toEqual(['omp_build_framing_submit', 'omp_build_prepare_checkout'])
+    expect([...host.tools].sort()).toEqual(['omp_build_prepare_checkout'])
+  })
+
+  it('registers the framing submit tool beside prepare-checkout only when OMP_BUILD_FRAMING is the literal 1', () => {
+    const host = installed({ env: { OMP_BUILD_FRAMING: '1' } })
+
+    expect([...host.tools].sort()).toEqual(['omp_build_framing_submit', 'omp_build_prepare_checkout'])
+    expect(host.commands.has('dev-review')).toBe(true)
+    expect(host.commands.has('dev-fix')).toBe(true)
+    expect(host.commands.has('uw')).toBe(true)
+    expect(installed({ env: { OMP_BUILD_FRAMING: 'true' } }).tools.has('omp_build_framing_submit')).toBe(false)
   })
 
   it('specifies a publish-only composed resume bound to the same review and PR head', () => {

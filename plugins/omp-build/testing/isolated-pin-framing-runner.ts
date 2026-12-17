@@ -122,7 +122,7 @@ const api = createExtensionApiStub({
     if (message.includes('## Feature context')) composed.resolve()
   },
 })
-ompBuildExtension(api)
+ompBuildExtension(api, { env: { OMP_BUILD_FRAMING: '1' } })
 for (const handler of handlers.get('session_start') ?? []) await handler({ type: 'session_start' }, ctx)
 const pin = commands.get('tooling-pin')
 const feature = commands.get('feature')

@@ -6,7 +6,7 @@ import { INSTALL_ROOT } from './install-root'
 import type { OmpBuildExtensionApi } from './omp-controller'
 import { continueFramedFeature, type FeatureCommandOptions, runFeatureCommand } from './omp-feature-command.ts'
 import { installFeatureUwOperationLifecycle } from './omp-feature-composition.ts'
-import { type FramingRuntimeOptions, installFeatureFramingRuntime } from './omp-framing-runtime.ts'
+import { type FramingRuntimeOptions, framingEnabledIn, installFeatureFramingRuntime } from './omp-framing-runtime.ts'
 import { registerSkillCommand } from './omp-skill-command-runtime.ts'
 import { SKILL_COMMANDS } from './omp-skill-commands.ts'
 import { registerUwCommand } from './omp-uw-command.ts'
@@ -17,6 +17,8 @@ export type OmpBuildExtensionOptions = FeatureCommandOptions & {
   exists?: (path: string) => boolean
   installRoot?: string
   framing?: FramingRuntimeOptions['framing']
+  /** Environment captured once at construction; defaults to `process.env`. */
+  env?: Readonly<Record<string, string | undefined>>
 }
 
 export function registerOmpCommandsAndTools(pi: OmpBuildExtensionApi, options: OmpBuildExtensionOptions): void {
@@ -26,7 +28,12 @@ export function registerOmpCommandsAndTools(pi: OmpBuildExtensionApi, options: O
   const exists = options.exists ?? existsSync
   installFeatureUwOperationLifecycle(pi)
   // The controller calls `continueFeature` only after a later human attestation.
-  const framing = installFeatureFramingRuntime(pi, options, (input) => continueFramedFeature(features, input))
+  const framing = installFeatureFramingRuntime(
+    pi,
+    options,
+    (input) => continueFramedFeature(features, input),
+    framingEnabledIn(options.env ?? process.env),
+  )
   const features = { pi, options, framing, installRoot, skillsDir, exists }
   registerPrepareCheckoutTool(pi)
   registerUwCommand(pi, options.uwOperations ?? hostUwFactory())

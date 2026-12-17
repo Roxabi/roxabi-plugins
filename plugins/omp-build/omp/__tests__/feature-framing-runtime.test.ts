@@ -186,6 +186,83 @@ describe('assisted /feature framing in the installed extension', () => {
   })
 })
 
+describe('framing opt-in', () => {
+  it('omits the submit tool and framing context projection when the variable is unset', () => {
+    const host = installed({ framingEnv: null })
+    expect(host.toolNames()).toEqual(['omp_build_prepare_checkout'])
+    expect(host.handlerCount('context')).toBe(0)
+  })
+
+  it.each(['0', 'true', 'yes', ' 1', '1 ', ''])('treats %j as off', (value) => {
+    expect(installed({ framingEnv: value }).toolNames()).toEqual(['omp_build_prepare_checkout'])
+  })
+
+  it('registers the full submit tool only for the literal 1', () => {
+    expect(installed({ framingEnv: '1' }).toolNames()).toEqual([FRAMING_SUBMIT_TOOL, 'omp_build_prepare_checkout'])
+  })
+
+  it('stops a framing classification with a restart instruction before any lease, hold or procedure read', async () => {
+    const host = installed({
+      framingEnv: '0',
+      featureWorkflow: workflow(async () => ({ kind: 'framing', source: { kind: 'issue', uw: UW } })),
+    })
+    const root = contextOf(session())
+
+    await host.command('#42', root)
+
+    expect(host.messages).toEqual([expect.stringContaining('OMP_BUILD_FRAMING=1')])
+    expect(host.messages[0]).toMatch(/^feature-stopped: framing-disabled/)
+    expect(host.userMessages).toEqual([])
+    expect(host.procedureReads()).toBe(0)
+    expect(await host.admits('bash', root)).toBe(true)
+    expect(await host.emit('context', contextEvent(), root)).toBeUndefined()
+  })
+
+  it('refuses free-text framing while off without sending the text to the model', async () => {
+    const host = installed({ framingEnv: '0' })
+    const root = contextOf(session())
+    await host.command('ship the billing export', root)
+    expect(host.userMessages).toEqual([])
+    expect(host.procedureReads()).toBe(0)
+    expect(await host.admits('bash', root)).toBe(true)
+  })
+
+  it('keeps the shared shortcut reopening a held non-framing confirmation while framing is off', async () => {
+    const host = installed({ framingEnv: '0' })
+    const state = session()
+    state.idle = false
+    const dialog = manualOperatorDialog()
+    const root = contextOf(state)
+    Object.assign(root, { ui: dialog.ui, hasPendingMessages: () => true })
+    const operator = createOperatorConfirmation(root)
+    const pending = operator.executeConfirmed(
+      {
+        digest: '1c6e37f6c1d14723bc8d8e4b5565d928',
+        proposal: {
+          operationId: 'normalize-acme-widgets-42',
+          operation: 'normalize',
+          target: { kind: 'existing', uw: { repository: 'acme/widgets', target: 'acme/widgets#42' } },
+        },
+      } as never,
+      async () => 'once',
+    )
+    const first = await dialog.nextMount()
+    first.handleInput?.('\u001b')
+    await operator.held
+    await host.shortcut(root)
+    const reopened = await dialog.nextMount()
+    reopened.handleInput?.('c')
+    await expect(pending).resolves.toMatchObject({ status: 'confirmed', value: 'once' })
+  })
+
+  it('opens nothing from the shortcut when framing is off and nothing is held', async () => {
+    const host = installed({ framingEnv: '0' })
+    const state = session()
+    await host.shortcut(contextOf(state))
+    expect(state.confirms).toBe(0)
+  })
+})
+
 describe('/feature intake before classification', () => {
   it.each(['blocked', 'framing'] as const)(
     'keeps a held intake read-only until its actual %s classification',

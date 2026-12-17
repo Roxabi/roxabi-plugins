@@ -91,7 +91,7 @@ function freshRoot(sessionId: string) {
       userMessages.push({ content, options })
     },
   })
-  ompBuildExtension(pi)
+  ompBuildExtension(pi, { env: { OMP_BUILD_FRAMING: '1' } })
   return { commands, listeners, ctx, messages, userMessages, displays, terminal: terminal.promise }
 }
 

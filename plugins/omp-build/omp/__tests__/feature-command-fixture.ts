@@ -44,7 +44,7 @@ export function commandComposition(cwd: string, options: FeatureCommandCompositi
         installRoot: INSTALL_ROOT,
         skillsDir: join(INSTALL_ROOT, 'skills'),
         exists: existsSync,
-        framing: { start: framing },
+        framing: { enabled: true, start: framing },
       }),
   }
 }
