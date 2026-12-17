@@ -23,7 +23,7 @@
     },
     {
       "name": "omp-review-loop",
-      "version": "0.8.0",
+      "version": "0.8.1",
       "description": "Diagnose recurring blockers, open full dossiers and delegate technical arbitrations per PR or across an orchestrator's blocks. No GitHub writes.",
       "source": "./plugins/omp-review-loop",
       "category": "development"

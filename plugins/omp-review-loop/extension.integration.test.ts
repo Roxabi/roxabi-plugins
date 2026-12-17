@@ -1022,3 +1022,105 @@ it('holds owner and child edits until the pinned review is decided, including af
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+it('preserves custom prompts without a tool inventory and only records active review reminders', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'review-loop-policy-'))
+  try {
+    const repo = join(dir, 'repo')
+    const plain = join(dir, 'plain')
+    execFileSync('mkdir', ['-p', repo, plain])
+    execFileSync('git', ['init', '-q', repo])
+    const tree = execFileSync('git', ['mktree'], { cwd: repo, encoding: 'utf8' }).trim()
+    const sha = execFileSync(
+      'git',
+      ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit-tree', tree, '-m', 'init'],
+      { cwd: repo, encoding: 'utf8' },
+    ).trim()
+    const plugin = join(dir, 'installed')
+    cpSync(fileURLToPath(new URL('.', import.meta.url)), plugin, {
+      recursive: true,
+      filter: (file) => !file.endsWith('.test.ts'),
+    })
+    const result = spawnSync(
+      'bun',
+      [
+        '--no-install',
+        '-e',
+        `
+      import assert from 'node:assert/strict'
+      import * as zod from '@oh-my-pi/omptype/zod'
+      import { installLegacyPiSpecifierShim, loadLegacyPiModule } from '@oh-my-pi/pi-coding-agent/extensibility/plugins/legacy-pi-compat'
+      delete process.env.TERN_PANE
+      delete process.env.OMP_REVIEW_COORDINATOR
+      installLegacyPiSpecifierShim()
+      const {default:extension}=await loadLegacyPiModule(${JSON.stringify(join(plugin, 'index.ts'))})
+      function mount(cwd, kind = 'main', sessionId = 'sess-1') {
+        const handlers = {}
+        const ctx = {
+          cwd,
+          agent: { kind },
+          hasUI: false,
+          ui: { confirm: async () => false, notify: () => undefined },
+          sessionManager: { getSessionId: () => sessionId, getBranch: () => [], getHeader: () => ({ id: sessionId, cwd }) },
+        }
+        extension({
+          zod,
+          on: (event, fn) => {
+            const prev = handlers[event]
+            handlers[event] = prev ? (...args) => { prev(...args); return fn(...args) } : fn
+          },
+          registerTool: (t) => { handlers[t.name] = t },
+          registerCommand: () => undefined,
+          appendEntry: () => undefined,
+          sendMessage: () => undefined,
+        })
+        return {
+          handlers,
+          start: (systemPrompt = []) => handlers.before_agent_start({ systemPrompt }, ctx),
+          call: async (action) => (await handlers.review_loop.execute('id', { action }, undefined, undefined, ctx)).details,
+          close: () => handlers.session_shutdown(),
+        }
+      }
+      // No tool descriptions in either the custom template or provider declarations.
+      const custom = Object.freeze(['custom SYSTEM.md', 'earlier extension'])
+      const nonGit = mount(${JSON.stringify(plain)}, 'main', 'non-git')
+      const idle = nonGit.start(custom)
+      assert.equal(idle.message, undefined)
+      const policy = idle.systemPrompt.at(-1)
+      assert.match(policy, /Own PR reviews:.*Never infer consent.*skill:\\/\\/review-loop/)
+      assert.deepEqual(idle.systemPrompt, [...custom, policy])
+      assert.deepEqual(nonGit.start(idle.systemPrompt), idle)
+      nonGit.close()
+
+      // Idle Git session emits no per-turn message until a review gate is opened.
+      const gitMain = mount(${JSON.stringify(repo)}, 'main', 'git-1')
+      assert.deepEqual(gitMain.start(custom), idle)
+      const gitSubIdle = mount(${JSON.stringify(repo)}, 'sub', 'git-sub-idle')
+      assert.equal(gitSubIdle.start(), undefined)
+      gitSubIdle.close()
+
+      // Opening a review gate injects compact gate status for main and read-only guidance for subagents.
+      await gitMain.call({ kind: 'begin', pr: 1, tier: 'S', stream: 's', sha: ${JSON.stringify(sha)} })
+      const gated = gitMain.start(custom)
+      assert.deepEqual(gated.systemPrompt, idle.systemPrompt)
+      assert.match(gated.message.content, /^Review 1 \\(reviewing\\):/)
+
+      const gitSubActive = mount(${JSON.stringify(repo)}, 'sub', 'git-sub-active')
+      const subGated = gitSubActive.start(custom)
+      assert.deepEqual(subGated.systemPrompt, custom)
+      assert.match(subGated.message.content, /^Read-only review\\..*Review 1 \\(reviewing\\):/)
+      gitSubActive.close()
+
+      // Closing the review clears only the gate reminder.
+      await gitMain.call({ kind: 'verdict', review: 1, sha: ${JSON.stringify(sha)}, verdict: 'approve', findings: [] })
+      assert.deepEqual(gitMain.start(custom), idle)
+      gitMain.close()
+    `,
+      ],
+      { encoding: 'utf8', env: { ...process.env, OMP_REVIEW_LOOP_DIR: join(dir, 'state') }, timeout: 20000 },
+    )
+    expect(result.status, result.error?.message ?? result.stderr).toBe(0)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
