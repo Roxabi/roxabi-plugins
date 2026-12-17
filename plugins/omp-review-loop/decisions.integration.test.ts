@@ -195,13 +195,71 @@ describe('decision registry', () => {
         assert.equal(d.existingDecisionNumber(p.path, p.id), undefined)
         assert.equal(d.decisionNumber(p.path, p.id), undefined)
         assert.throws(() => d.ensureDecisionNumbers())
-        assert.throws(() => d.decisionHistory())
-        assert.throws(() => d.findDecision('D001'))
+        assert.deepEqual(d.decisionHistory().map((r) => [r.decisionId, r.reference]), [[p.id, undefined]])
+        assert.throws(() => d.findDecision('D001'), (e) => e instanceof d.RegistryUnavailable)
         assert.equal(readFileSync(file, 'utf8'), 'not a database')
         assert.deepEqual(readFileSync(p.path), journal)
         // A journal failure is not a display failure: it still surfaces.
         writeFileSync(p.path, 'not a database')
         assert.throws(() => d.existingDecisionNumber(p.path, p.id))
+        `,
+        root,
+      )
+    }))
+
+  it('builds history from journals alone, flagging zeroed, missing and truncated indexed journals', () =>
+    withRoot((root) => {
+      run(
+        `
+        import { rmSync, truncateSync } from 'node:fs'
+        const answered = propose('answered', 10)
+        const a = openJournal('answered', dir)
+        a.append(a.lastId(), '/tree/answered', { kind: 'operator', review: 1, action: 'confirm', feedback: 'go' })
+        a.close()
+        const zeroed = propose('zeroed', 20)
+        const gone = propose('gone', 30)
+        const cut = propose('cut', 40)
+        const live = propose('live', 50)
+        d.ensureDecisionNumbers()
+        // Normal: complete, numbered, with the reply and its feedback.
+        let report = d.decisionHistoryReport()
+        assert.deepEqual(report.unreadable, [])
+        const done = report.records.find((r) => r.path === answered.path)
+        assert.deepEqual([done.outcome, done.responder, done.feedback, done.reference], ['confirmed', 'operator', 'go', 'D001'])
+        // A formerly indexed journal is zeroed, one deleted and one truncated: never reported complete.
+        truncateSync(zeroed.path, 0)
+        rmSync(gone.path)
+        truncateSync(cut.path, 4096)
+        const broken = d.decisionHistoryReport()
+        assert.deepEqual(new Set(broken.unreadable), new Set([zeroed.path, gone.path, cut.path]))
+        assert.deepEqual(broken.records.map((r) => r.reference).sort(), ['D001', 'D005'])
+        assert.throws(() => d.decisionHistory(), (e) => e instanceof d.IncompleteHistory)
+        // An unnumbered record next to a numbered one, with the registry unusable: still listed.
+        await Bun.write(join(dir, 'decisions.sqlite'), 'not a database')
+        const late = propose('late', 60)
+        const degraded = d.decisionHistoryReport()
+        // Without the index a deleted journal cannot be known; present-but-broken ones still are.
+        assert.deepEqual(new Set(degraded.unreadable), new Set([zeroed.path, cut.path]))
+        const byPath = Object.fromEntries(degraded.records.map((r) => [r.path, r]))
+        assert.equal(byPath[late.path].reference, undefined)
+        assert.equal(byPath[late.path].outcome, 'pending')
+        assert.equal(byPath[answered.path].reference, undefined)
+        assert.equal(byPath[answered.path].feedback, 'go')
+        `,
+        root,
+      )
+    }))
+
+  it('warns even for a zero-byte journal that was never indexed', () =>
+    withRoot((root) => {
+      run(
+        `
+        import { writeFileSync } from 'node:fs'
+        const p = propose('only', 10)
+        writeFileSync(join(dir, 'e'.repeat(64) + '.sqlite'), '')
+        const report = d.decisionHistoryReport()
+        assert.deepEqual(report.unreadable, [join(dir, 'e'.repeat(64) + '.sqlite')])
+        assert.deepEqual(report.records.map((r) => r.path), [p.path])
         `,
         root,
       )
@@ -226,7 +284,7 @@ describe('decision registry', () => {
         assert.equal(d.decisionNumber(q.path, q.id), undefined)
         assert.equal(d.decisionNumber(q.path, q.id, 20), undefined)
         assert.throws(() => d.ensureDecisionNumbers(), (e) => e instanceof d.RegistryUnavailable)
-        assert.throws(() => d.decisionHistory(), (e) => e instanceof d.RegistryUnavailable)
+        assert.deepEqual(d.decisionHistory().map((r) => r.reference), [undefined, undefined, 'D001'])
         assert.throws(() => d.findDecision('D002'), (e) => e instanceof d.RegistryUnavailable)
         // An own-journal failure is not hidden by the display boundary.
         await Bun.write(bad.path, 'not a database')
@@ -315,7 +373,7 @@ describe('decision registry', () => {
       )
     }))
 
-  it('lists without writing once numbered, and fails closed on a corrupt registry', () =>
+  it('lists without writing once numbered, and lists unnumbered on a corrupt registry', () =>
     withRoot((root) => {
       run(
         `
@@ -332,7 +390,7 @@ describe('decision registry', () => {
         // Absent registry or journal: no reference, no throw.
         assert.equal(d.existingDecisionNumber(join(dir, '0'.repeat(64) + '.sqlite'), 1, 1), undefined)
         writeFileSync(file, 'not a database')
-        assert.throws(() => d.decisionHistory())
+        assert.deepEqual(d.decisionHistory().map((r) => r.reference), [undefined])
         `,
         root,
       )

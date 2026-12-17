@@ -17,7 +17,9 @@ import { type Proposal, proposalHistory } from './loop.ts'
 // reconciled entry (`<id>:<at>`), committed with the numbers it covers, so an interrupted
 // allocation is replayed for that journal alone.
 
-export type DecisionRecord = Proposal & { path: string; reference: string }
+// `reference` is a decoration of the journal projection: absent while the proposal is unnumbered
+// or the registry is unusable. The technical decision id is never a substitute.
+export type DecisionRecord = Proposal & { path: string; reference?: string }
 export type DecisionHistory = { records: DecisionRecord[]; unreadable: string[] }
 
 // The numbering is an optional projection of the journals. Every failure raised while touching
@@ -169,11 +171,15 @@ function readNumbers(items: Item[], resolved: Resolved): (string | undefined)[] 
 // One journal's projection: its last entry (the reconciliation mark) and its operator proposals.
 type Projected = { path: string; journal: string; mark: string | undefined; proposals: Proposal[] }
 
-// Strict: any failure belongs to this journal and reaches the caller.
-function project(path: string): Projected | undefined {
+// Strict: any failure belongs to this journal and reaches the caller. A journal without its
+// entries table (zero-byte, truncated, schema never committed) is empty for an own lookup, but
+// `complete` callers must not mistake it for a readable history.
+function project(path: string, complete = false): Projected | undefined {
   const journal = journalName(path)
   if (!journal) return undefined
-  const entries = readEntries(path) ?? []
+  const read = readEntries(path)
+  if (!read && complete) throw new Error('Journal has no entries table')
+  const entries = read ?? []
   const last = entries.at(-1)
   return { path, journal, mark: last && `${last.id}:${last.at}`, proposals: proposalHistory(entries) }
 }
@@ -185,7 +191,7 @@ function projectAll(paths: Iterable<string>) {
   const unreadable: string[] = []
   for (const path of paths) {
     try {
-      const one = project(path)
+      const one = project(path, true)
       if (one) projected.push(one)
     } catch {
       unreadable.push(path)
@@ -286,7 +292,7 @@ export function ensureDecisionNumbers(): void {
 }
 
 // Resolve by number first: opening a known dossier needs just its origin journal.
-export function findDecision(reference: string): DecisionRecord | undefined {
+export function findDecision(reference: string): (DecisionRecord & { reference: string }) | undefined {
   const number = Number(reference.slice(1))
   if (!Number.isSafeInteger(number) || number < 1 || format(number) !== reference) return
   const find = () =>
@@ -315,24 +321,36 @@ export function findDecision(reference: string): DecisionRecord | undefined {
   }
 }
 
-// Numbers every readable journal and lists its proposals, newest first. `unreadable` names the
-// journals that could not be read, so the listing is never mistaken for a complete one.
+// Lists the proposals of every readable journal, newest first. It is built from the journals
+// alone: numbers are optional decoration (attempted backfill, else the numbers already stored)
+// and an unusable registry leaves records unnumbered. `unreadable` names the journals that could
+// not be read, including indexed journals that vanished, so the listing is never taken as complete.
 export function decisionHistoryReport(): DecisionHistory {
   const { projected, unreadable } = projectAll(journalPaths())
   const all = projected.flatMap(({ path, proposals }) => proposals.map((proposal) => ({ path, proposal })))
   const keys = all.map(({ path, proposal }) => ({ path, decisionId: proposal.decisionId, at: proposal.at }))
   const resolved = keys.map(({ path, at }) => ({ journal: journalName(path), at }))
-  let numbers = readNumbers(keys, resolved)
+  let numbers = optional(
+    () => readNumbers(keys, resolved),
+    keys.map(() => undefined),
+  )
   if (numbers.some((reference) => !reference)) {
-    allocate(projected)
-    numbers = readNumbers(keys, resolved)
+    const allocated = optional(() => {
+      allocate(projected)
+      return readNumbers(keys, resolved)
+    }, undefined)
+    if (allocated) numbers = allocated
   }
-  const records: DecisionRecord[] = []
-  all.forEach(({ path, proposal }, i) => {
-    const reference = numbers[i]
-    if (reference) records.push({ ...proposal, path, reference })
-  })
-  records.sort((a, b) => b.at - a.at || b.reference.length - a.reference.length || (a.reference < b.reference ? 1 : -1))
+  const records: DecisionRecord[] = all.map(({ path, proposal }, i) => ({
+    ...proposal,
+    path,
+    ...(numbers[i] ? { reference: numbers[i] } : {}),
+  }))
+  records.sort((a, b) => b.at - a.at || (a.path < b.path ? 1 : a.path > b.path ? -1 : b.decisionId - a.decisionId))
+  const present = new Set([...projected.map((p) => p.journal), ...unreadable.map(journalName)])
+  const indexed = optional(() => [...readMeta('seen:').keys()], [])
+  for (const journal of indexed)
+    if (!present.has(journal)) unreadable.push(join(journalDirectory(), `${journal}.sqlite`))
   return { records, unreadable }
 }
 

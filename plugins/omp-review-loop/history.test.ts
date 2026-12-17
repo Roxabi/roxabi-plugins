@@ -69,6 +69,19 @@ describe('decision history', () => {
     expect(open).not.toHaveBeenCalled()
   })
 
+  it('keeps indistinguishable unnumbered rows tied to their own journals', async () => {
+    const first = record(1, { reference: undefined })
+    const second = { ...first, path: '/other', feedback: 'Second response' }
+    const select = vi.fn(async (_title: string, items: string[]) => {
+      expect(items[0]).toContain('Sans numéro')
+      expect(items[1]).toContain('Sans numéro')
+      return items[1]
+    })
+    const open = vi.fn(async () => {})
+    await showHistory(context({ select }), [first, second], open)
+    expect(open).toHaveBeenCalledExactlyOnceWith(second)
+  })
+
   it('shows a read-only dossier with outcome, date, responder and sanitised feedback in the terminal', async () => {
     pick.mockResolvedValue(undefined)
     const item = record(7, {

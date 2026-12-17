@@ -281,7 +281,15 @@ it('holds owner and child edits until the pinned review is decided, including af
       restart.ctx.ui.select=async(_,options)=>options.find(x=>x.startsWith('D001'))
       await restart.command('history')
       await restart.command('open D001')
-      assert.equal(archived.length,2)
+      const indexBytes=readFileSync(registry)
+      try {
+        writeFileSync(registry,'unavailable')
+        restart.ctx.ui.select=async(_,options)=>options.find(x=>x.startsWith('Sans numéro') && x.includes('PR #12'))
+        await restart.command('history')
+      } finally {
+        writeFileSync(registry,indexBytes)
+      }
+      assert.equal(archived.length,3)
       assert.ok(archived.every(html=>html.includes('Accord limité à ce dossier.') && !html.includes('name="action')))
       assert.equal((await restart.call({kind:'status'})).operator,'confirm')
       assert.equal(restart.check('edit'),undefined)

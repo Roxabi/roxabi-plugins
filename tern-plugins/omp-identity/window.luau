@@ -1447,6 +1447,7 @@ type DecisionRoute = {
 	orchVia: string?, -- bound pane that must still be bound to orch
 	block: PaneRecord?, -- owning block Focus target
 	receiver: PaneRecord?, -- exact live holder able to open the card
+	viaRec: PaneRecord?, -- bound holder through which orch was reached
 }
 
 -- Only exact live holders of the card are considered; never the PR number or the repo.
@@ -1506,6 +1507,7 @@ local function resolveDecision(binding: string, records: { [string]: PaneRecord 
 	end
 	local orch = choose(orchHolders)
 	local orchVia: string? = nil
+	local viaRec: PaneRecord? = nil
 	local function chooseBlock(candidates: { PaneRecord }): PaneRecord?
 		if #candidates <= 1 then
 			return candidates[1]
@@ -1526,14 +1528,53 @@ local function resolveDecision(binding: string, records: { [string]: PaneRecord 
 		and isOrchestratorReachable(block, records) then
 		local parent = records[block.orchestratorPane]
 		if parent ~= nil and isOmpPaneAlive(parent.pane) and livePaneHandles[parent.pane] ~= nil then
-			orch, orchVia = parent, block.pane
+			orch, orchVia, viaRec = parent, block.pane, block
 		end
 	end
 	local receiver = choose(capable(orchHolders))
 	if receiver == nil then
 		receiver = chooseBlock(capable(blockHolders))
 	end
-	return { entry = entry, orch = orch, orchVia = orchVia, block = block, receiver = receiver }
+	return { entry = entry, orch = orch, orchVia = orchVia, block = block, receiver = receiver, viaRec = viaRec }
+end
+
+local function holderIdentity(rec: PaneRecord?): string
+	if rec == nil then
+		return "-"
+	end
+	return table.concat({ rec.pane, tostring(rec.pid or ""), rec.procStart or "", rec.sessionId or "", rec.openToken or "" }, ":")
+end
+
+-- Stale-render detection (not security): two 32-bit rolling hashes of the identity text.
+local function digest(text: string): string
+	local a, b = 5381, 7
+	for i = 1, #text do
+		local c = string.byte(text, i)
+		a = (a * 33 + c) % 4294967296
+		b = (b * 65599 + c) % 4294967296
+	end
+	return string.format("%08x%08x", a, b)
+end
+
+-- Names the target chosen at render time: its session identity, the bound parent route,
+-- and every live holder of the card. Any change of holders or sessions changes the token.
+local function routeToken(route: DecisionRoute, kind: string): string?
+	local target = if kind == "view" then route.receiver
+		elseif kind == "orch" then route.orch
+		elseif kind == "block" then route.block
+		else nil
+	if target == nil then
+		return nil
+	end
+	local holders: { string } = {}
+	for _, holder in ipairs(route.entry.holders) do
+		table.insert(holders, holderIdentity(holder))
+	end
+	table.sort(holders)
+	return digest(table.concat({
+		kind, route.entry.binding, route.entry.reference, holderIdentity(target),
+		if kind == "orch" then holderIdentity(route.viaRec) else "-", table.concat(holders, ","),
+	}, "|"))
 end
 
 local function formatAge(at: number?): string?
@@ -1571,6 +1612,10 @@ local function historyRequester(): PaneRecord?
 	return best
 end
 
+local function historyToken(rec: PaneRecord): string
+	return digest("history|" .. holderIdentity(rec))
+end
+
 local function buildDecisionRows(): { any }
 	local rows: { any } = {}
 	local decisions = collectDecisions(stateByPane)
@@ -1589,7 +1634,10 @@ local function buildDecisionRows(): { any }
 	if #decisions > 0 and unnumbered then
 		summary = summary .. " · numérotation en attente"
 	end
-	local historyActions = if historyRequester() ~= nil then { { id = "history", label = "Historique" } } else nil
+	local historyRec = historyRequester()
+	local historyActions = if historyRec ~= nil
+		then { { id = "history:" .. historyToken(historyRec), label = "Historique" } }
+		else nil
 	table.insert(rows, {
 		id = "history",
 		label = "Décisions",
@@ -1627,13 +1675,13 @@ local function buildDecisionRows(): { any }
 			end
 			local actions: { any } = {}
 			if route.receiver then
-				table.insert(actions, { id = "view", label = "Voir la décision" })
+				table.insert(actions, { id = "view:" .. (routeToken(route, "view") :: string), label = "Voir la décision" })
 			end
 			if route.orch then
-				table.insert(actions, { id = "orch", label = "Orchestrateur" })
+				table.insert(actions, { id = "orch:" .. (routeToken(route, "orch") :: string), label = "Orchestrateur" })
 			end
 			if route.block then
-				table.insert(actions, { id = "block", label = "Ouvrir le bloc" })
+				table.insert(actions, { id = "block:" .. (routeToken(route, "block") :: string), label = "Ouvrir le bloc" })
 			end
 			table.insert(rows, {
 				id = "decision:" .. entry.binding,
@@ -1981,11 +2029,20 @@ tern.on("widget_action", function(ev, cx)
 	if type(ev) ~= "table" or ev.widget ~= "orchestrators" then
 		return false
 	end
-	if ev.act == "history" and (ev.row == "history" or ev.row == "history-more") then
+	local historyToken_ = if type(ev.act) == "string" then string.match(ev.act, "^history:(%x+)$") else nil
+	if historyToken_ and (ev.row == "history" or ev.row == "history-more") then
 		captureWindowState(cx)
-		return requestOpen(historyRequester(), "history", nil)
+		local requester = historyRequester()
+		if requester == nil or historyToken(requester) ~= historyToken_ then
+			return false
+		end
+		return requestOpen(requester, "history", nil)
 	end
-	if (ev.act == "view" or ev.act == "orch" or ev.act == "block") and type(ev.row) == "string" then
+	local kind, renderedToken
+	if type(ev.act) == "string" then
+		kind, renderedToken = string.match(ev.act, "^(%a+):(%x+)$")
+	end
+	if (kind == "view" or kind == "orch" or kind == "block") and type(ev.row) == "string" then
 		local binding = string.match(ev.row, "^decision:(%x+)$")
 		if not binding or not isHex32(binding) then
 			return false
@@ -1995,9 +2052,12 @@ tern.on("widget_action", function(ev, cx)
 		if route == nil then
 			return false
 		end
-		if ev.act == "view" then
+		if routeToken(route, kind) ~= renderedToken then
+			return false
+		end
+		if kind == "view" then
 			return requestOpen(route.receiver, route.entry.reference, binding)
-		elseif ev.act == "orch" and route.orch then
+		elseif kind == "orch" and route.orch then
 			if livePaneHandles[route.orch.pane] == nil then
 				return false
 			end
@@ -2007,15 +2067,17 @@ tern.on("widget_action", function(ev, cx)
 				local fresh = resolveDecision(binding, records)
 				return fresh ~= nil and fresh.orch ~= nil and fresh.orch.pane == route.orch.pane
 					and fresh.orchVia == via and (viaWant == nil or sameIdentity(records[via :: string], viaWant))
+					and routeToken(fresh, "orch") == renderedToken
 			end)
 			return true
-		elseif ev.act == "block" and route.block then
+		elseif kind == "block" and route.block then
 			if livePaneHandles[route.block.pane] == nil then
 				return false
 			end
 			focusFresh(identityOf(route.block), function(records)
 				local fresh = resolveDecision(binding, records)
 				return fresh ~= nil and fresh.block ~= nil and fresh.block.pane == route.block.pane
+					and routeToken(fresh, "block") == renderedToken
 			end)
 			return true
 		end

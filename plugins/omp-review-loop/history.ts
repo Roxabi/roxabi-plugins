@@ -32,7 +32,7 @@ function line(record: DecisionRecord) {
   const d = record.decision
   const goal = plain('brief' in d ? d.brief.goal : d.plan)
   const short = goal.length > 60 ? `${goal.slice(0, 59)}…` : goal
-  return `${plain(record.reference)} · ${project(record.tree)} · PR #${record.pr} · ${outcomes[record.outcome]} · ${date(when(record))} · ${short}`
+  return `${record.reference ?? 'Sans numéro'} · ${project(record.tree)} · PR #${record.pr} · ${outcomes[record.outcome]} · ${date(when(record))} · ${short}`
 }
 
 export function closedRows(record: DecisionRecord): Row[] {
@@ -56,7 +56,12 @@ export async function showHistory(
   }
   const newestFirst = records.every((record, i) => i === 0 || when(records[i - 1]) >= when(record))
   const sorted = newestFirst ? records : [...records].sort((a, b) => when(b) - when(a))
-  const labels = new Map(sorted.map((record) => [line(record), record]))
+  const labels = new Map<string, DecisionRecord>()
+  for (const record of sorted) {
+    const label = line(record)
+    // Two unnumbered proposals can have identical titles, timestamps and PR numbers.
+    labels.set(labels.has(label) ? `Ligne ${labels.size + 1} · ${label}` : label, record)
+  }
   const picked = await ctx.ui.select('Historique des décisions', [...labels.keys()], { signal })
   const record = picked === undefined || signal?.aborted ? undefined : labels.get(picked)
   if (record) await open(record)

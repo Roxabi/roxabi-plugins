@@ -1,7 +1,13 @@
 import { createHash } from 'node:crypto'
 import { resolve } from 'node:path'
 import type { ExtensionAPI, ExtensionContext } from '@oh-my-pi/pi-coding-agent'
-import { decisionHistoryReport, ensureDecisionNumbers, findDecision, RegistryUnavailable } from './decisions.ts'
+import {
+  type DecisionRecord,
+  decisionHistoryReport,
+  ensureDecisionNumbers,
+  findDecision,
+  RegistryUnavailable,
+} from './decisions.ts'
 import { showClosed, showHistory } from './history.ts'
 import { showInbox } from './inbox.ts'
 
@@ -38,13 +44,8 @@ export function registerNavigation(pi: ExtensionAPI) {
     active = request
     const { signal } = request
     try {
-      const open = async (reference: string, key?: string) => {
+      const open = async (record: DecisionRecord) => {
         if (signal.aborted) return
-        const record = findDecision(reference)
-        if (!record || (key !== undefined && key !== binding(record.path, record.decisionId, record.at))) {
-          ctx.ui.notify(`Décision ${reference} introuvable. Consultez /review-loop history.`, 'warning')
-          return
-        }
         if (record.outcome !== 'pending') return showClosed(ctx, record, signal)
         // Re-read the live inbox after selection: the list is not authority to answer.
         await showInbox(ctx, record.pr, record, signal)
@@ -55,20 +56,19 @@ export function registerNavigation(pi: ExtensionAPI) {
           ctx.ui.notify(`Historique incomplet. Journaux illisibles : ${unreadable.length}.`, 'warning')
           if (!records.length) return
         }
-        await showHistory(
-          ctx,
-          records,
-          (item) => open(item.reference, binding(item.path, item.decisionId, item.at)),
-          signal,
-        )
-      } else await open(target, expected)
+        await showHistory(ctx, records, open, signal)
+        return
+      }
+      const record = findDecision(target)
+      if (!record || (expected !== undefined && expected !== binding(record.path, record.decisionId, record.at))) {
+        ctx.ui.notify(`Décision ${target} introuvable. Consultez /review-loop history.`, 'warning')
+        return
+      }
+      await open(record)
     } catch (error) {
       if (signal.aborted) return
       if (error instanceof RegistryUnavailable)
-        ctx.ui.notify(
-          'Numérotation indisponible. Utilisez /review-loop inbox pour les décisions en attente.',
-          'warning',
-        )
+        ctx.ui.notify('Numérotation indisponible. Retrouvez les dossiers avec /review-loop history.', 'warning')
       else ctx.ui.notify(`Ouverture impossible : ${error instanceof Error ? error.message : error}`, 'error')
     } finally {
       if (active === request) active = undefined

@@ -446,11 +446,22 @@ return function(source, json)
 	end
 	local function actionIds(row)
 		local ids = {}
-		for _, action in ipairs(row.actions or {}) do table.insert(ids, action.id) end
+		for _, action in ipairs(row.actions or {}) do table.insert(ids, (string.gsub(action.id, ':%x+$', ''))) end
 		return table.concat(ids, ',')
 	end
+	-- Buttons carry the target chosen at render time in their ids (`view:<token>`).
+	local function renderedAct(row, act)
+		local view = rowById(chrome.widget({ pane = focused }), row)
+		for _, action in ipairs(view and view.actions or {}) do
+			if string.sub(action.id, 1, #act + 1) == act .. ':' then return action.id end
+		end
+		return act
+	end
+	local function clickId(row, actId)
+		return callbacks.widget_action({ widget = 'orchestrators', row = row, act = actId }, context)
+	end
 	local function click(row, act)
-		return callbacks.widget_action({ widget = 'orchestrators', row = row, act = act }, context)
+		return clickId(row, renderedAct(row, act))
 	end
 	local function opened(...)
 		local argv = reply('')
@@ -582,6 +593,40 @@ return function(source, json)
 		.. node(24, 'orchestrator', { decisions = { c1 }, openToken = T24 })
 	center = world(text, { 20, 24 }, 20)
 	assert(rowById(center, 'decision:' .. B1).actions == nil and click('decision:' .. B1, 'view') == false, 'two orchestrators without a parent tie stay hidden')
+
+	-- Stale render: the cache changes (preferred parent relinquishes, another verified live holder
+	-- of the same card appears) between render and click; every old button is refused.
+	text = node(20, 'orchestrator', { decisions = { c1 }, openToken = T20 })
+		.. node(24, 'orchestrator', { decisions = { c1 }, openToken = T24 })
+		.. node(21, 'bound', { decisions = { c1 }, openToken = T21, pr = 7 }, 20)
+	center = world(text, { 20, 24, 21 }, 21)
+	local old = {}
+	for _, act in ipairs({ 'view', 'orch', 'block' }) do old[act] = renderedAct('decision:' .. B1, act) end
+	old.history = renderedAct('history', 'history')
+	assert(old.view ~= 'view' and old.orch ~= 'orch' and old.block ~= 'block' and old.history ~= 'history', 'rendered ids carry the target')
+	local relinquished = node(20, 'orchestrator', { decisions = { c2 }, openToken = T20 })
+		.. node(24, 'orchestrator', { decisions = { c1 }, openToken = T24 })
+		.. node(21, 'bound', { decisions = { c1 }, openToken = T21, pr = 7 }, 24)
+	callbacks.focus({ pane = 21 }, context)
+	while #requests > 0 do reply(relinquished) end
+	for _, act in ipairs({ 'view', 'orch', 'block' }) do
+		assert(clickId('decision:' .. B1, old[act]) == false, 'stale ' .. act .. ' is refused after the holder changed')
+	end
+	assert(#requests == 0 and target == nil, 'refused stale actions start nothing')
+	local fresh = renderedAct('decision:' .. B1, 'view')
+	assert(fresh ~= old.view and clickId('decision:' .. B1, fresh) == true, 'a re-rendered button targets the new holder')
+	assert(string.find(opened(), ' 24 240 240 ', 1, true), 'new render routes to the new orchestrator')
+	while #requests > 0 do reply(relinquished) end
+	-- Same card, same holders, but the requester session behind Historique changed.
+	local sessionSwitch = node(20, 'orchestrator', { decisions = { c2 }, openToken = T20 })
+		.. node(24, 'orchestrator', { decisions = { c1 }, openToken = T24 })
+		.. node(21, 'bound', { decisions = { c1 }, openToken = T21, pr = 7, sessionId = 'other' }, 24)
+	callbacks.focus({ pane = 21 }, context)
+	while #requests > 0 do reply(sessionSwitch) end
+	assert(clickId('history', old.history) == false and #requests == 0, 'stale Historique is refused')
+	local histNow = renderedAct('history', 'history')
+	assert(clickId('history', histNow) == true and string.find(opened(), ' 21 210 210 ', 1, true), 'fresh Historique accepted')
+	while #requests > 0 do reply(sessionSwitch) end
 
 	-- Unnumbered proposals: informational, not counted, never "none pending".
 	text = node(20, 'orchestrator', { unnumberedDecisions = 2, openToken = T20 })

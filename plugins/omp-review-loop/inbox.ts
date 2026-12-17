@@ -187,13 +187,13 @@ export function coordinate(key: Coordination, sessionId: string, owns?: (proposa
 export async function showInbox(
   ctx: ExtensionContext,
   pr?: number,
-  target?: ProposalKey & { reference?: string; path?: string; at?: number },
+  target?: ProposalKey & { path?: string; at?: number },
   signal?: AbortSignal,
 ) {
   if (!ctx.hasUI || !ctx.ui.formDialog || (ctx.mode === 'tui' && !ctx.ui.custom))
     throw new Error('Open the inbox in an interactive OMP session with form support')
-  // A numbered link has already resolved its origin. Other clones cannot affect this decision.
-  const path = target?.reference && target.path
+  // History selections and numbered links already identify the exact origin journal.
+  const path = target?.path
   const all = path ? pendingItems([{ path, entries: readEntries(path) ?? [] }], registry()) : inbox()
   const items =
     pr === undefined
@@ -201,10 +201,7 @@ export async function showInbox(
       : all.filter(
           (item) =>
             item.pr === pr &&
-            (!target ||
-              (matchesProposal(item, target) &&
-                (!target.reference ||
-                  (target.reference === item.reference && target.path === item.path && target.at === item.at)))),
+            (!target || (matchesProposal(item, target) && (!path || (path === item.path && target.at === item.at)))),
         )
   if (target && !items.length) throw new Error('This decision is no longer pending. Check the review inbox.')
   if (pr !== undefined && items.length > 1) {
