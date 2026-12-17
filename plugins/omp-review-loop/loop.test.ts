@@ -376,7 +376,7 @@ describe('block delegation projection', () => {
     })
     if (result.phase !== 'operator' || result.decisionId === undefined) throw new Error('Expected proposal')
     const id = result.decisionId
-    expect(() => loop.coordinate(review, id, 7, 'launch')).toThrow()
+    expect(() => loop.coordinate(review, id, 7, 'launch', 'confirm')).toThrow()
   })
 
   it('accepts one decision and rejects a different owner even with a matching process', async () => {
@@ -698,7 +698,7 @@ describe('technical analysis and arbitration chains', () => {
       realCompare,
     )
     if (next.phase !== 'operator' || next.decisionId === undefined) throw new Error('Expected proposal')
-    expect(loop.coordinate(review, next.decisionId, 7, 'launch').phase).toBe('correction')
+    expect(loop.coordinate(review, next.decisionId, 7, 'launch', 'confirm').phase).toBe('correction')
     expect(new ReviewLoop(journal, 'tree-a').status()).toMatchObject({ phase: 'correction', budget: 'bounded' })
   })
 })
@@ -720,7 +720,7 @@ describe('explicit review delegation', () => {
         delegationId: grant,
       },
     ])
-    expect(() => loop.coordinate(review, decisionId, 42, 'session-one')).toThrow()
+    expect(() => loop.coordinate(review, decisionId, 42, 'session-one', 'confirm')).toThrow()
     expect(() => loop.coordinate(review, decisionId, 42, 'session-one', 'confirm', ' '.repeat(2))).toThrow()
     expect(() => loop.coordinate(review, decisionId, 42, 'session-one', 'confirm', 'x'.repeat(601))).toThrow()
     expect(() => loop.coordinate(review, decisionId, 43, 'session-one', 'confirm', 'Proceed')).toThrow()
@@ -950,7 +950,7 @@ describe('explicit review delegation', () => {
     })
     if (proposal.phase !== 'operator' || proposal.decisionId === undefined) throw new Error('Expected proposal')
     const { decisionId } = proposal
-    expect(() => b.coordinate(review, decisionId, 9)).toThrow()
+    expect(() => b.coordinate(review, decisionId, 9, undefined, 'confirm')).toThrow()
     expect(b.operator(review, 'confirm', decisionId).phase).toBe('correction')
     const replacement = await begin(b, { ...candidate(2, 'c', 'S'), from: 1 })
     expect(delegationTargets(journal.read()).find((target) => target.pr === 2)).toMatchObject({
@@ -1576,7 +1576,7 @@ describe('review loop', () => {
     })
     expect(loop.approved(1, sha('b'))).toBe(false)
     const originalId = pending.decisionId
-    expect(() => loop.coordinate(review, originalId, 42)).toThrow()
+    expect(() => loop.coordinate(review, originalId, 42, undefined, 'confirm')).toThrow()
     const restored = new ReviewLoop(journal, 'tree-a')
     expect(restored.status()).toMatchObject({
       phase: 'diagnosis',
@@ -1603,7 +1603,7 @@ describe('review loop', () => {
     if (replacement.phase !== 'operator' || replacement.decisionId === undefined)
       throw new Error('Expected replacement')
     const replacementId = replacement.decisionId
-    expect(() => restored.coordinate(review, replacementId, 42)).toThrow()
+    expect(() => restored.coordinate(review, replacementId, 42, undefined, 'confirm')).toThrow()
     expect(() => restored.operator(review, 'confirm', pending.decisionId, 'stale')).toThrow('proposal')
     expect(journal.read()).toContainEqual(
       expect.objectContaining({ event: { kind: 'operator', review, action: 'keep', feedback: 'Try another design' } }),
@@ -1890,17 +1890,17 @@ describe('review loop', () => {
       },
     ])
     const id = proposal.decisionId
-    expect(() => loop.coordinate(extra, id, 124)).toThrow('matching')
-    expect(() => loop.coordinate(extra, id + 1, 123)).toThrow('matching')
-    expect(() => loop.coordinate(extra, id, 123)).toThrow('matching')
-    expect(() => loop.coordinate(extra, id, 123, 'restarted')).toThrow('matching')
-    expect(loop.coordinate(extra, id, 123, 'original')).toMatchObject({
+    expect(() => loop.coordinate(extra, id, 124, undefined, 'confirm')).toThrow('matching')
+    expect(() => loop.coordinate(extra, id + 1, 123, undefined, 'confirm')).toThrow('matching')
+    expect(() => loop.coordinate(extra, id, 123, undefined, 'confirm')).toThrow('matching')
+    expect(() => loop.coordinate(extra, id, 123, 'restarted', 'confirm')).toThrow('matching')
+    expect(loop.coordinate(extra, id, 123, 'original', 'confirm')).toMatchObject({
       phase: 'correction',
       coordinator: 123,
       coordinatorConfirmed: true,
     })
     expect(pendingReviews(journal.read())).toEqual([])
-    expect(() => loop.coordinate(extra, id, 123)).toThrow()
+    expect(() => loop.coordinate(extra, id, 123, undefined, 'confirm')).toThrow()
   })
 
   it('does not add a coordinator to a PR that began without one', async () => {
@@ -1948,7 +1948,7 @@ describe('review loop', () => {
     if (replacement.phase !== 'operator' || replacement.decisionId === undefined) throw new Error('Expected proposal')
     expect(replacement.authority).toBe('operator')
     const id = replacement.decisionId
-    expect(() => loop.coordinate(b, id, 123)).toThrow('matching')
+    expect(() => loop.coordinate(b, id, 123, undefined, 'confirm')).toThrow('matching')
     expect(answer(loop, b, 'confirm').phase).toBe('correction')
   })
 

@@ -115,7 +115,10 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
   const launchBudget = process.env.OMP_REVIEW_BUDGET
   const z = pi.zod
   const review = z.number().int().positive()
-  const sha = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
+  const sha = z
+    .string()
+    .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
+    .describe('Full commit SHA: 40 or 64 lowercase hex digits')
   const text = z.string().trim().min(1).max(600)
   const grade = z.enum(['low', 'medium', 'high', 'unknown'])
   const empty = z.object({}).strict()
@@ -154,7 +157,7 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
     coordinate: z
       .object({
         ...proposal,
-        action: z.enum(['confirm', 'revise', 'stop', 'analyze']).optional(),
+        action: z.enum(['confirm', 'revise', 'stop', 'analyze']),
         feedback: text.optional(),
       })
       .strict(),
@@ -226,7 +229,10 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
   pi.registerTool({
     name: tool,
     label: 'Review loop',
-    approval: 'write',
+    approval(input) {
+      const parsed = parameters.safeParse(input)
+      return parsed.success && parsed.data.action.help && parsed.data.action.argsJson === undefined ? 'read' : 'write'
+    },
     loadMode: 'essential',
     parameters,
     description:

@@ -115,13 +115,13 @@ function matchesProposal(row: ProposalKey, key: ProposalKey) {
   return row.tree === key.tree && row.sha === key.sha && row.review === key.review && row.decisionId === key.decisionId
 }
 
-type Coordination = ProposalKey & { action?: 'confirm' | 'revise' | 'stop' | 'analyze'; feedback?: string }
+type Coordination = ProposalKey & { action: 'confirm' | 'revise' | 'stop' | 'analyze'; feedback?: string }
 
 export function coordinate(key: Coordination, sessionId: string, owns?: (proposal: PendingReview) => boolean) {
   const who = dispatcher(sessionId)
   const item = inbox().find((row) => matchesProposal(row, key) && assignedTo(row, who))
   if (!item || owns?.(item)) throw new Error('No matching technical decision delegated to this session')
-  const { tree, sha, review, decisionId, action = 'confirm', feedback } = key
+  const { tree, sha, review, decisionId, action, feedback } = key
   withRegistry((view) => {
     if (view.offline.has(who.session)) throw new Error('Inactive orchestrator session')
     inReviewedTree(
