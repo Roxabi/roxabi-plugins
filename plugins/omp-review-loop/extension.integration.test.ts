@@ -1023,12 +1023,13 @@ it('holds owner and child edits until the pinned review is decided, including af
   }
 })
 
-it('injects policy once per git or Tern main session, skips non-git dirs without a gate, and resets on compaction', () => {
+it('deduplicates policy from live session branch, re-probes non-git dirs, and re-injects after clear or compaction', () => {
   const dir = mkdtempSync(join(tmpdir(), 'review-loop-policy-'))
   try {
     const repo = join(dir, 'repo')
     const plain = join(dir, 'plain')
-    execFileSync('mkdir', ['-p', repo, plain])
+    const initializedLater = join(dir, 'initialized-later')
+    execFileSync('mkdir', ['-p', repo, plain, initializedLater])
     execFileSync('git', ['init', '-q', repo])
     const tree = execFileSync('git', ['mktree'], { cwd: repo, encoding: 'utf8' }).trim()
     const sha = execFileSync(
@@ -1048,6 +1049,7 @@ it('injects policy once per git or Tern main session, skips non-git dirs without
         '-e',
         `
       import assert from 'node:assert/strict'
+      import { execFileSync } from 'node:child_process'
       import * as zod from '@oh-my-pi/omptype/zod'
       import { installLegacyPiSpecifierShim, loadLegacyPiModule } from '@oh-my-pi/pi-coding-agent/extensibility/plugins/legacy-pi-compat'
       delete process.env.TERN_PANE
@@ -1056,12 +1058,13 @@ it('injects policy once per git or Tern main session, skips non-git dirs without
       const {default:extension}=await loadLegacyPiModule(${JSON.stringify(join(plugin, 'index.ts'))})
       function mount(cwd, kind = 'main', sessionId = 'sess-1') {
         const handlers = {}
+        const branch = []
         const ctx = {
           cwd,
           agent: { kind },
           hasUI: false,
           ui: { confirm: async () => false, notify: () => undefined },
-          sessionManager: { getSessionId: () => sessionId, getBranch: () => [], getHeader: () => ({ id: sessionId, cwd }) },
+          sessionManager: { getSessionId: () => sessionId, getBranch: () => branch, getHeader: () => ({ id: sessionId, cwd }) },
         }
         extension({
           zod,
@@ -1075,43 +1078,68 @@ it('injects policy once per git or Tern main session, skips non-git dirs without
           sendMessage: () => undefined,
         })
         return {
-          start: () => handlers.before_agent_start({}, ctx),
-          compact: () => handlers.session_compact({}, ctx),
+          branch,
+          // Uncommitted turn (simulates cancelled/discarded before_agent_start): does NOT append to branch.
+          previewStart: () => handlers.before_agent_start({}, ctx),
+          // Committed turn: appends persisted custom_message entry matching OMP runtime.
+          commitTurn: () => {
+            const res = handlers.before_agent_start({}, ctx)
+            if (res?.message) branch.push({ type: 'custom_message', customType: res.message.customType, content: res.message.content })
+            return res
+          },
+          clear: () => branch.push({ type: 'reset_boundary' }),
+          compact: () => branch.push({ type: 'compaction' }),
           call: async (action) => (await handlers.review_loop.execute('id', { action }, undefined, undefined, ctx)).details,
           close: () => handlers.session_shutdown(),
         }
       }
       // Non-git directory outside Tern: no policy noise.
       const nonGit = mount(${JSON.stringify(plain)}, 'main', 'non-git')
-      assert.equal(nonGit.start(), undefined)
+      assert.equal(nonGit.commitTurn(), undefined)
       nonGit.close()
 
-      // Non-git directory inside Tern: policy delivered once, then omitted.
+      // Directory that becomes a Git repo in place is detected immediately on the next turn.
+      const laterGit = mount(${JSON.stringify(initializedLater)}, 'main', 'later-git')
+      assert.equal(laterGit.commitTurn(), undefined)
+      execFileSync('git', ['init', '-q', ${JSON.stringify(initializedLater)}])
+      assert.match(laterGit.commitTurn().message.content, /^Own PR reviews:/)
+      assert.equal(laterGit.commitTurn(), undefined)
+      laterGit.close()
+
+      // Non-git directory inside Tern: policy delivered once once committed, then omitted.
       process.env.TERN_PANE = 'pane-1'
       const tern = mount(${JSON.stringify(plain)}, 'main', 'tern-1')
-      assert.match(tern.start().message.content, /^Own PR reviews:/)
-      assert.equal(tern.start(), undefined)
+      assert.match(tern.commitTurn().message.content, /^Own PR reviews:/)
+      assert.equal(tern.commitTurn(), undefined)
       tern.close()
       delete process.env.TERN_PANE
 
-      // Git directory: policy delivered once, omitted on turn 2, compact status while gated, reset on compaction.
+      // Discarded/cancelled first turn does NOT consume the policy; committed turn does.
       const gitMain = mount(${JSON.stringify(repo)}, 'main', 'git-1')
-      assert.match(gitMain.start().message.content, /^Own PR reviews:/)
-      assert.equal(gitMain.start(), undefined)
+      assert.match(gitMain.previewStart().message.content, /^Own PR reviews:/)
+      assert.match(gitMain.commitTurn().message.content, /^Own PR reviews:/)
+      assert.equal(gitMain.commitTurn(), undefined)
 
+      // Held gate gets compact status on later turns without repeating the full policy.
       await gitMain.call({ kind: 'begin', pr: 1, tier: 'S', stream: 's', sha: ${JSON.stringify(sha)} })
-      const gated = gitMain.start()
+      const gated = gitMain.commitTurn()
       assert.doesNotMatch(gated.message.content, /^Own PR reviews:/)
       assert.match(gated.message.content, /^Review 1 \\(reviewing\\):/)
 
       // Subagent gets reviewer guidance only while gate is active.
       const gitSub = mount(${JSON.stringify(repo)}, 'sub', 'git-sub')
-      assert.match(gitSub.start().message.content, /^Read-only review\\./)
+      assert.match(gitSub.previewStart().message.content, /^Read-only review\\./)
       gitSub.close()
 
-      // Compaction clears delivery state so next turn receives policy again alongside gate note.
+      // /clear (reset_boundary) re-arms full policy alongside gate note.
+      gitMain.clear()
+      const afterClear = gitMain.commitTurn()
+      assert.match(afterClear.message.content, /^Own PR reviews:.*Review 1 \\(reviewing\\):/)
+      assert.doesNotMatch(gitMain.commitTurn().message.content, /^Own PR reviews:/)
+
+      // /compact (compaction) re-arms full policy alongside gate note.
       gitMain.compact()
-      const afterCompact = gitMain.start()
+      const afterCompact = gitMain.commitTurn()
       assert.match(afterCompact.message.content, /^Own PR reviews:.*Review 1 \\(reviewing\\):/)
       gitMain.close()
     `,

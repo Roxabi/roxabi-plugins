@@ -60,12 +60,12 @@ export function reviewWorkspace() {
     checkout = undefined
   }
   function local(cwd: string) {
-    if (cwd !== directory) {
+    if (cwd !== directory || checkout === undefined) {
       close()
       const result = probe(cwd)
       if (result instanceof Error) throw result
       checkout = result
-      directory = cwd
+      directory = result ? cwd : undefined
     }
     return checkout
   }

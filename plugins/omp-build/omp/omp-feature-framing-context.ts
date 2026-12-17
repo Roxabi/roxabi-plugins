@@ -1,4 +1,5 @@
 import type { ContextEvent, ContextEventResult } from '@oh-my-pi/pi-coding-agent'
+import { ompBuildFramingSubmitFullParametersJsonSchema } from '../dist/contracts.js'
 import type { FramingStage } from '../engine/framing-context-schema.ts'
 import type { Result } from '../engine/result.ts'
 import {
@@ -26,6 +27,7 @@ export async function projectFramingContext(input: {
     `Procedure: ${input.stage}; manifest: ${input.procedures.manifest.digest}`,
     `Supply token: ${input.supplyToken}`,
     `Source index: ${input.indexRef}`,
+    `Form schema (JSON Schema): ${JSON.stringify(ompBuildFramingSubmitFullParametersJsonSchema)}`,
     body,
   ].join('\n\n')
   return {

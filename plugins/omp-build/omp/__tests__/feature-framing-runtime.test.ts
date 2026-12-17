@@ -1,5 +1,7 @@
 import type { ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import { describe, expect, it, vi } from 'vitest'
+import { z } from 'zod'
+import { framingFormInputSchema, framingFormSchema } from '../../engine/framing-form-schema.ts'
 import type { ContinueFeatureResult } from '../../roxabi/feature-contract.ts'
 import { FRAMING_SUBMIT_TOOL } from '../../roxabi/feature-framing-contract.ts'
 import { fixtureUwOperations } from '../../testing/action-input-fixtures.ts'
@@ -19,6 +21,10 @@ import { fixture as uwFixture } from '../../testing/uw-operations-fixture.ts'
 import { UW } from '../../testing/uw-operations-fixture-input.ts'
 import * as operatorConfirmation from '../omp-operator-confirmation.ts'
 import { createOperatorConfirmation } from '../omp-operator-confirmation.ts'
+import {
+  ompBuildFramingSubmitFullParametersJsonSchema,
+  ompBuildFramingSubmitParametersJsonSchema,
+} from '../tool-schemas.ts'
 
 const realCreateOperatorConfirmation = operatorConfirmation.createOperatorConfirmation
 
@@ -441,32 +447,32 @@ describe('framing root lifecycle', () => {
     expect(await host.admits('bash', other)).toBe(true)
   })
 
-  it('registers the submit tool inactive by default and activates it only while framing is active', async () => {
+  it('registers a compact static submit envelope and projects the full JSON Schema during active framing', async () => {
+    const compactText = JSON.stringify(ompBuildFramingSubmitParametersJsonSchema)
+    expect(compactText.length).toBeLessThan(1024)
+    expect(ompBuildFramingSubmitFullParametersJsonSchema).toEqual(
+      Object.fromEntries(Object.entries(z.toJSONSchema(framingFormInputSchema))),
+    )
+    expect(ompBuildFramingSubmitParametersJsonSchema).toMatchObject({
+      properties: {
+        form: {
+          properties: {
+            kind: { enum: framingFormSchema.options.map((option) => option.shape.kind.value) },
+          },
+        },
+      },
+    })
+
     const host = installed()
     const root = contextOf(session())
-
-    expect(host.registeredTool(FRAMING_SUBMIT_TOOL)).toMatchObject({
-      defaultInactive: true,
-      loadMode: 'essential',
-    })
-    expect(host.activeTools()).not.toContain(FRAMING_SUBMIT_TOOL)
-
     await interviewing(host, root, 'ship the billing export')
-    expect(host.activeToolSnapshotsAtSend[0]).toContain(FRAMING_SUBMIT_TOOL)
-    expect(host.activeTools()).toContain(FRAMING_SUBMIT_TOOL)
 
-    await host.emit('session_shutdown', { type: 'session_shutdown' }, root)
-    await Promise.resolve()
-    expect(host.activeTools()).not.toContain(FRAMING_SUBMIT_TOOL)
-  })
-
-  it('keeps the submit tool inactive when framing blocks immediately', async () => {
-    const host = installed()
-    const child = contextOf(session(), CHILD_AGENT)
-
-    await host.command('ship the billing export', child)
-    await Promise.resolve()
-
-    expect(host.activeTools()).not.toContain(FRAMING_SUBMIT_TOOL)
+    const projected = (await host.emit('context', contextEvent(), root)) as {
+      messages: { customType?: string; content?: string }[]
+    }
+    const framingMessage = projected.messages.find((item) => item.customType === 'omp-build-framing-procedure')
+    expect(framingMessage?.content).toContain(
+      `Form schema (JSON Schema): ${JSON.stringify(ompBuildFramingSubmitFullParametersJsonSchema)}`,
+    )
   })
 })

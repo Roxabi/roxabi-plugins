@@ -53,8 +53,6 @@ type Handler = (event: unknown, ctx: ExtensionContext) => unknown
 /** The registered surface the test drives: provenance, and execute yielding the result text. */
 type RegisteredTool = Readonly<{
   name: string
-  defaultInactive: boolean
-  loadMode: string | undefined
   sourcePath: string | undefined
   execute(toolCallId: string, params: unknown, ctx: ExtensionContext, signal: AbortSignal | undefined): Promise<string>
 }>
@@ -160,8 +158,6 @@ export function installed(
   const shortcuts = new Map<string, (ctx: ExtensionContext) => Promise<void> | void>()
   const userMessages: Array<{ content: unknown; options: unknown }> = []
   const messages: string[] = []
-  let activeTools = [...BUILTINS]
-  const activeToolSnapshotsAtSend: string[][] = []
   const notification = Promise.withResolvers<void>()
   let procedureReads = 0
   const pi = createExtensionApiStub({
@@ -176,8 +172,6 @@ export function installed(
     registerTool: (definition) => {
       tools.set(definition.name, {
         name: definition.name,
-        defaultInactive: definition.defaultInactive === true,
-        loadMode: definition.loadMode,
         sourcePath: definition.sourcePath,
         async execute(toolCallId, params, ctx, signal) {
           const result = await definition.execute(
@@ -190,25 +184,17 @@ export function installed(
           return result.content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('')
         },
       })
-      if (definition.defaultInactive !== true && !activeTools.includes(definition.name)) {
-        activeTools = [...activeTools, definition.name]
-      }
     },
     registerShortcut: (shortcut, shortcutOptions) => {
       shortcuts.set(shortcut, shortcutOptions.handler)
     },
     sendUserMessage: async (content, sendOptions) => {
-      activeToolSnapshotsAtSend.push([...activeTools])
       userMessages.push({ content, options: sendOptions })
       notification.resolve()
     },
     sendMessage: (message) => {
       messages.push(typeof message === 'string' ? message : String(message.content))
       notification.resolve()
-    },
-    getActiveTools: () => [...activeTools],
-    setActiveTools: async (names) => {
-      activeTools = [...names]
     },
     getAllTools: () =>
       options.tools?.() ?? [
@@ -272,8 +258,5 @@ export function installed(
     messages,
     notification: notification.promise,
     procedureReads: () => procedureReads,
-    activeTools: () => [...activeTools],
-    activeToolSnapshotsAtSend,
-    registeredTool: (name: string) => tools.get(name),
   }
 }

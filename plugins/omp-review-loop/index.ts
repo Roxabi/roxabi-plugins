@@ -319,14 +319,28 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
     },
   })
 
-  const policyDelivered = new Set<string>()
-  const clearPolicy = (_event: unknown, ctx: ExtensionContext) => {
-    policyDelivered.delete(ctx.sessionManager.getSessionId() || '__default__')
+  function policyInContext(branch: readonly { type?: string; customType?: string; content?: unknown }[]): boolean {
+    for (let i = branch.length - 1; i >= 0; i--) {
+      const entry = branch[i]
+      if (entry?.type === 'reset_boundary' || entry?.type === 'compaction') return false
+      if (entry?.type === 'custom_message' && entry.customType === 'review-loop') {
+        const text =
+          typeof entry.content === 'string'
+            ? entry.content
+            : Array.isArray(entry.content)
+              ? entry.content
+                  .map((part) =>
+                    part && typeof part === 'object' && 'text' in part && typeof part.text === 'string'
+                      ? part.text
+                      : '',
+                  )
+                  .join('')
+              : ''
+        if (text.includes(policy)) return true
+      }
+    }
+    return false
   }
-  pi.on('session_switch', clearPolicy)
-  pi.on('session_branch', clearPolicy)
-  pi.on('session_tree', clearPolicy)
-  pi.on('session_compact', clearPolicy)
 
   pi.on('before_agent_start', (_event, ctx) => {
     const gate = workspace.get(ctx.cwd)?.gate()
@@ -343,10 +357,8 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
       }
     }
     if (!gate && !workspace.isGit(ctx.cwd) && !process.env.TERN_PANE && !process.env.OMP_REVIEW_COORDINATOR) return
-    const key = ctx.sessionManager.getSessionId() || '__default__'
-    const seen = policyDelivered.has(key)
+    const seen = policyInContext(ctx.sessionManager.getBranch())
     if (!gate && seen) return
-    policyDelivered.add(key)
     const gateNote = gate ? `Review ${gate.review} (${gate.phase}): ${next[gate.phase]}` : ''
     return {
       message: {
@@ -460,8 +472,5 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
       ctx.ui.notify(phaseLabel[result.phase], 'info')
     },
   })
-  pi.on('session_shutdown', () => {
-    policyDelivered.clear()
-    workspace.close()
-  })
+  pi.on('session_shutdown', () => workspace.close())
 }

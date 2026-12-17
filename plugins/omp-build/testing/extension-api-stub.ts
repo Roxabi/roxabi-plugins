@@ -15,9 +15,7 @@ export function createExtensionApiStub(overrides: Partial<ExtensionApiStub> = {}
     registerTool: () => undefined,
     sendUserMessage: async () => undefined,
     sendMessage: () => undefined,
-    getActiveTools: () => [],
     getAllTools: () => [],
-    setActiveTools: async () => undefined,
     exec: async () => {
       throw new Error('exec-unavailable')
     },

@@ -30797,8 +30797,25 @@ var ompBuildPrepareCheckoutParametersSchema = strictObject({
 function jsonSchema2(schema) {
   return Object.fromEntries(Object.entries(toJSONSchema(schema)));
 }
+var framingFormKinds = framingFormSchema.options.map((option) => option.shape.kind.value);
 var ompBuildPrepareCheckoutParametersJsonSchema = jsonSchema2(ompBuildPrepareCheckoutParametersSchema);
-var ompBuildFramingSubmitParametersJsonSchema = jsonSchema2(framingFormInputSchema);
+var ompBuildFramingSubmitFullParametersJsonSchema = jsonSchema2(framingFormInputSchema);
+var ompBuildFramingSubmitParametersJsonSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["supplyToken", "form"],
+  properties: {
+    supplyToken: { type: "string", minLength: 1 },
+    form: {
+      type: "object",
+      additionalProperties: true,
+      required: ["kind"],
+      properties: {
+        kind: { type: "string", enum: framingFormKinds }
+      }
+    }
+  }
+};
 // plugins/omp-build/roxabi/uw-spec/scope-issue.ts
 async function readScopeIssueBody(scope, options) {
   const facts = await readNativeIssueFacts(scope.repository, scopeNumber(scope), options);
@@ -31013,6 +31030,7 @@ export {
   observeHistoricalPins,
   observedAncestors,
   observedCommentSchema,
+  ompBuildFramingSubmitFullParametersJsonSchema,
   ompBuildFramingSubmitParametersJsonSchema,
   ompBuildPrepareCheckoutParametersJsonSchema,
   ompBuildPrepareCheckoutParametersSchema,
