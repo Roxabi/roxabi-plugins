@@ -296,12 +296,28 @@ describe('decision registry', () => {
         d.decisionNumber(keep.path, keep.id)
         assert.deepEqual(d.decisionHistoryReport().unreadable, [lost.path])
         // Rollback: a restored older copy loses the recorded answer; keep is flagged too.
-        const j = openJournal('keep', dir)
-        j.close()
         const answer = new Database(keep.path)
-        answer.run('DELETE FROM entries WHERE id = (SELECT MAX(id) FROM entries)')
+        const reply = answer.query('SELECT id, at FROM entries ORDER BY id DESC LIMIT 1').get()
+        answer.run('DELETE FROM entries WHERE id = ?', [reply.id])
         answer.close()
-        assert.deepEqual(new Set(d.decisionHistoryReport().unreadable), new Set([lost.path, keep.path]))
+        const incomplete = new Set([lost.path, keep.path])
+        assert.deepEqual(new Set(d.decisionHistoryReport().unreadable), incomplete)
+        // The next blocked edit records a guard with a higher id, not the missing reply.
+        const j = openJournal('keep', dir)
+        const guard = j.append(j.lastId(), '/tree/keep', { kind: 'guard', review: 1, tool: 'edit' })
+        j.close()
+        assert.ok(guard.id > reply.id)
+        assert.deepEqual(new Set(d.decisionHistoryReport().unreadable), incomplete)
+        for (let i = 0; i < 2; i++) {
+          d.ensureDecisionNumbers()
+          assert.deepEqual(new Set(d.decisionHistoryReport().unreadable), incomplete)
+        }
+        // A different event reusing the original id is not the checkpoint either.
+        const reused = new Database(keep.path)
+        reused.run('UPDATE entries SET id = ?, at = ? WHERE id = ?', [reply.id, reply.at + 1, guard.id])
+        reused.close()
+        d.ensureDecisionNumbers()
+        assert.deepEqual(new Set(d.decisionHistoryReport().unreadable), incomplete)
         `,
         root,
       )

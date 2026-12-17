@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { journalDirectory, journalPaths, openReader, prepareJournal, readEntries } from './journal.ts'
 import { type Proposal, proposalHistory } from './loop.ts'
+import type { Entry } from './types.ts'
 
 // Operator-visible numbers for proposals, shared by every clone of this machine.
 // Registry: <journalDirectory>/decisions.sqlite, table `decisions`
@@ -168,18 +169,19 @@ function readNumbers(items: Item[], resolved: Resolved): (string | undefined)[] 
   })
 }
 
-// A reconciliation mark `<id>:<at>` is a high-water mark: a journal only grows. One that now ends
-// earlier, is empty or ends elsewhere has lost or replaced entries that were already reconciled.
-function regressed(seen: string | undefined, mark: string | undefined): boolean {
-  if (!seen) return false
-  if (!mark) return true
-  const before = Number(seen.split(':')[0])
-  const now = Number(mark.split(':')[0])
-  return now < before || (now === before && mark !== seen)
-}
+type Projected = { path: string; journal: string; entries: Entry[]; mark: string | undefined; proposals: Proposal[] }
 
-// One journal's projection: its last entry (the reconciliation mark) and its operator proposals.
-type Projected = { path: string; journal: string; mark: string | undefined; proposals: Proposal[] }
+// A higher id alone cannot prove continuity: an append after rollback can skip or reuse
+// the lost entry's id. Check the exact checkpoint in the same snapshot used for replay.
+function regressed(seen: string | undefined, { entries, mark }: Projected): boolean {
+  if (!seen || seen === mark) return false
+  const [id, at] = seen.split(':').map(Number)
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i]
+    if (entry.id <= id) return entry.id !== id || entry.at !== at
+  }
+  return true
+}
 
 // Strict: any failure belongs to this journal and reaches the caller. A journal without its
 // entries table (zero-byte, truncated, schema never committed) is empty for an own lookup, but
@@ -191,7 +193,7 @@ function project(path: string, complete = false): Projected | undefined {
   if (!read && complete) throw new Error('Journal has no entries table')
   const entries = read ?? []
   const last = entries.at(-1)
-  return { path, journal, mark: last && `${last.id}:${last.at}`, proposals: proposalHistory(entries) }
+  return { path, journal, entries, mark: last && `${last.id}:${last.at}`, proposals: proposalHistory(entries) }
 }
 
 // Best effort over sibling journals: one unreadable journal is reported, never marked as seen,
@@ -236,9 +238,10 @@ function allocate(projected: Projected[]): void {
               a.proposal.decisionId - b.proposal.decisionId,
           )
         for (const { journal, proposal } of missing) insert.run(journal, proposal.decisionId, proposal.at)
-        // Never lower a high-water mark: a regressed journal stays detectable as incomplete.
-        for (const { journal, mark } of projected)
-          if (mark && !regressed(stored.get(`seen:${journal}`), mark)) note.run(`seen:${journal}`, mark)
+        for (const snapshot of projected) {
+          const key = `seen:${snapshot.journal}`
+          if (snapshot.mark && !regressed(stored.get(key), snapshot)) note.run(key, snapshot.mark)
+        }
         backfilled.run()
       }).immediate()
     } finally {
@@ -384,7 +387,7 @@ export function decisionHistoryReport(): DecisionHistory {
     const lost = new Set<string>()
     for (const [journal, seen] of index.seen) {
       const live = byJournal.get(journal)
-      if (live ? regressed(seen, live.mark) : !broken.has(journal)) lost.add(journal)
+      if (live ? regressed(seen, live) : !broken.has(journal)) lost.add(journal)
     }
     for (const row of index.rows)
       if (!broken.has(row.journal) && !known.has(keyOf(row.journal, row.entry, row.at))) lost.add(row.journal)
