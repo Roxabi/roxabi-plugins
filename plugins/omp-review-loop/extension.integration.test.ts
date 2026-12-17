@@ -1023,13 +1023,12 @@ it('holds owner and child edits until the pinned review is decided, including af
   }
 })
 
-it('deduplicates policy from live session branch, re-probes non-git dirs, and re-injects after clear or compaction', () => {
+it('carries static policy in the tool description and injects before_agent_start only while a review gate is active', () => {
   const dir = mkdtempSync(join(tmpdir(), 'review-loop-policy-'))
   try {
     const repo = join(dir, 'repo')
     const plain = join(dir, 'plain')
-    const initializedLater = join(dir, 'initialized-later')
-    execFileSync('mkdir', ['-p', repo, plain, initializedLater])
+    execFileSync('mkdir', ['-p', repo, plain])
     execFileSync('git', ['init', '-q', repo])
     const tree = execFileSync('git', ['mktree'], { cwd: repo, encoding: 'utf8' }).trim()
     const sha = execFileSync(
@@ -1049,9 +1048,6 @@ it('deduplicates policy from live session branch, re-probes non-git dirs, and re
         '-e',
         `
       import assert from 'node:assert/strict'
-      import { execFileSync } from 'node:child_process'
-      import { rmSync } from 'node:fs'
-      import { join } from 'node:path'
       import * as zod from '@oh-my-pi/omptype/zod'
       import { installLegacyPiSpecifierShim, loadLegacyPiModule } from '@oh-my-pi/pi-coding-agent/extensibility/plugins/legacy-pi-compat'
       delete process.env.TERN_PANE
@@ -1060,13 +1056,12 @@ it('deduplicates policy from live session branch, re-probes non-git dirs, and re
       const {default:extension}=await loadLegacyPiModule(${JSON.stringify(join(plugin, 'index.ts'))})
       function mount(cwd, kind = 'main', sessionId = 'sess-1') {
         const handlers = {}
-        const branch = []
         const ctx = {
           cwd,
           agent: { kind },
           hasUI: false,
           ui: { confirm: async () => false, notify: () => undefined },
-          sessionManager: { getSessionId: () => sessionId, getBranch: () => branch, getHeader: () => ({ id: sessionId, cwd }) },
+          sessionManager: { getSessionId: () => sessionId, getBranch: () => [], getHeader: () => ({ id: sessionId, cwd }) },
         }
         extension({
           zod,
@@ -1079,114 +1074,41 @@ it('deduplicates policy from live session branch, re-probes non-git dirs, and re
           appendEntry: () => undefined,
           sendMessage: () => undefined,
         })
-        let seq = 0
         return {
-          branch,
-          // Uncommitted turn (simulates cancelled/discarded before_agent_start): does NOT append to branch.
-          previewStart: () => handlers.before_agent_start({}, ctx),
-          // Committed turn: appends persisted custom_message entry matching OMP runtime.
-          commitTurn: () => {
-            const res = handlers.before_agent_start({}, ctx)
-            if (res?.message)
-              branch.push({
-                id: 'e' + (++seq),
-                type: 'custom_message',
-                customType: res.message.customType,
-                content: res.message.content,
-              })
-            return res
-          },
-          context: (messages) => handlers.context({ messages }, ctx),
-          clear: () => branch.push({ id: 'e' + (++seq), type: 'reset_boundary' }),
-          compact: (firstKeptEntryId = '') =>
-            branch.push({ id: 'e' + (++seq), type: 'compaction', firstKeptEntryId }),
+          handlers,
+          start: () => handlers.before_agent_start({}, ctx),
           call: async (action) => (await handlers.review_loop.execute('id', { action }, undefined, undefined, ctx)).details,
           close: () => handlers.session_shutdown(),
         }
       }
-      // Non-git directory outside Tern: no policy noise in before_agent_start or context.
+      // Static policy lives in the essential tool description; no context hook is registered.
       const nonGit = mount(${JSON.stringify(plain)}, 'main', 'non-git')
-      assert.equal(nonGit.commitTurn(), undefined)
-      assert.equal(nonGit.context([{ role: 'user', content: 'hi' }]), undefined)
+      assert.equal(nonGit.handlers.context, undefined)
+      assert.equal(nonGit.handlers.review_loop.loadMode, 'essential')
+      assert.match(nonGit.handlers.review_loop.description, /Own PR reviews:.*Never infer consent.*skill:\\/\\/review-loop/)
+      assert.equal(nonGit.start(), undefined)
       nonGit.close()
 
-      // Directory that becomes a Git repo in place—and later ceases to be Git—updates immediately.
-      const laterGit = mount(${JSON.stringify(initializedLater)}, 'main', 'later-git')
-      assert.equal(laterGit.commitTurn(), undefined)
-      execFileSync('git', ['init', '-q', ${JSON.stringify(initializedLater)}])
-      assert.match(laterGit.commitTurn().message.content, /^Own PR reviews:/)
-      assert.equal(laterGit.commitTurn(), undefined)
-      rmSync(join(${JSON.stringify(initializedLater)}, '.git'), { recursive: true, force: true })
-      laterGit.clear()
-      assert.equal(laterGit.commitTurn(), undefined)
-      laterGit.close()
-
-      // Non-git directory inside Tern: policy delivered once once committed, then omitted.
-      process.env.TERN_PANE = 'pane-1'
-      const tern = mount(${JSON.stringify(plain)}, 'main', 'tern-1')
-      assert.match(tern.commitTurn().message.content, /^Own PR reviews:/)
-      assert.equal(tern.commitTurn(), undefined)
-      tern.close()
-      delete process.env.TERN_PANE
-
-      // Discarded/cancelled first turn does NOT consume the policy; committed turn does.
+      // Idle Git session emits no per-turn message until a review gate is opened.
       const gitMain = mount(${JSON.stringify(repo)}, 'main', 'git-1')
-      assert.match(gitMain.previewStart().message.content, /^Own PR reviews:/)
-      assert.match(gitMain.commitTurn().message.content, /^Own PR reviews:/)
-      assert.equal(gitMain.commitTurn(), undefined)
+      assert.equal(gitMain.start(), undefined)
+      const gitSubIdle = mount(${JSON.stringify(repo)}, 'sub', 'git-sub-idle')
+      assert.equal(gitSubIdle.start(), undefined)
+      gitSubIdle.close()
 
-      // Held gate gets compact status on later turns without repeating the full policy.
+      // Opening a review gate injects compact gate status for main and read-only guidance for subagents.
       await gitMain.call({ kind: 'begin', pr: 1, tier: 'S', stream: 's', sha: ${JSON.stringify(sha)} })
-      const gated = gitMain.commitTurn()
-      assert.doesNotMatch(gated.message.content, /^Own PR reviews:/)
+      const gated = gitMain.start()
       assert.match(gated.message.content, /^Review 1 \\(reviewing\\):/)
 
-      // Subagent gets reviewer guidance only while gate is active; context hook skips subagents.
-      const gitSub = mount(${JSON.stringify(repo)}, 'sub', 'git-sub')
-      assert.match(gitSub.previewStart().message.content, /^Read-only review\\./)
-      assert.equal(gitSub.context([{ role: 'user', content: 'review' }]), undefined)
-      gitSub.close()
+      const gitSubActive = mount(${JSON.stringify(repo)}, 'sub', 'git-sub-active')
+      const subGated = gitSubActive.start()
+      assert.match(subGated.message.content, /^Read-only review\\..*Review 1 \\(reviewing\\):/)
+      gitSubActive.close()
 
-      // Partial live-steering batch (no compactionSummary): context hook MUST NOT append a developer/custom message.
-      assert.equal(gitMain.context([{ role: 'user', content: 'live steer while streaming' }]), undefined)
-
-      // Compaction that RETAINS Turn 1's policy via firstKeptEntryId produces no duplicate in before_agent_start or context.
-      const firstPolicyId = gitMain.branch[0].id
-      gitMain.compact(firstPolicyId)
-      const keptTurn = gitMain.commitTurn()
-      assert.doesNotMatch(keptTurn.message.content, /^Own PR reviews:/)
-      assert.match(keptTurn.message.content, /^Review 1 \\(reviewing\\):/)
-      assert.equal(
-        gitMain.context([
-          { role: 'compactionSummary', summary: 'earlier turns' },
-          { role: 'custom', customType: 'review-loop', content: gitMain.branch[0].content, display: false, timestamp: 1 },
-          { role: 'user', content: 'turn after retained compaction' },
-        ]),
-        undefined,
-      )
-
-      // Mid-turn auto-compaction AFTER before_agent_start that EVICTS Turn 1's policy:
-      // context hook restores full policy before provider dispatch, while leaving partial steer batches untouched.
-      gitMain.compact()
-      assert.equal(gitMain.context([{ role: 'user', content: 'steer after eviction' }]), undefined)
-      const compactedLive = [
-        { role: 'compactionSummary', summary: 'earlier turns' },
-        { role: 'user', content: 'turn k after auto-compaction' },
-      ]
-      const restored = gitMain.context(compactedLive)
-      assert.equal(restored.messages.length, compactedLive.length + 1)
-      assert.match(restored.messages.at(-1).content, /^Own PR reviews:/)
-
-      // Next turn after evicting compaction re-persists policy cleanly once alongside gate note.
-      const afterCompact = gitMain.commitTurn()
-      assert.match(afterCompact.message.content, /^Own PR reviews:.*Review 1 \\(reviewing\\):/)
-      assert.doesNotMatch(gitMain.commitTurn().message.content, /^Own PR reviews:/)
-
-      // /clear (reset_boundary) re-arms full policy alongside gate note.
-      gitMain.clear()
-      const afterClear = gitMain.commitTurn()
-      assert.match(afterClear.message.content, /^Own PR reviews:.*Review 1 \\(reviewing\\):/)
-      assert.doesNotMatch(gitMain.commitTurn().message.content, /^Own PR reviews:/)
+      // Closing the review clears the before_agent_start injection again.
+      await gitMain.call({ kind: 'verdict', review: 1, sha: ${JSON.stringify(sha)}, verdict: 'approve', findings: [] })
+      assert.equal(gitMain.start(), undefined)
       gitMain.close()
     `,
       ],

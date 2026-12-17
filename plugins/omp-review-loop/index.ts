@@ -13,8 +13,6 @@ import { reviewWorkspace } from './workspace.ts'
 const reviewers = ['reviewer', 'security-reviewer', 'R-adversarial', 'R-security-auditor']
 const inspection = ['read', 'find', 'grep', 'glob', 'web_search', 'wait', 'todo', 'ask']
 const tool = 'review_loop'
-const policy =
-  'Own PR reviews: review_loop status then begin BEFORE review. Use bounded when the manual mandate and repository permit it; otherwise strict. Keep the stream across splits and replacements; one verdict per SHA. Exclude hypothetical future development. On recurrence or tier limit assess design flaws. Necessary structural fixes within mandate stay technical. Declare mandate changes before edits. Before Tern launch/add call prepare-dispatch in the orchestrator. Never infer consent. Check delegated before coordinate. In Tern only, analysisRequired mandates analyze before deciding. Do not duplicate inbox decisions. See skill://review-loop.'
 
 const comparisonTool = {
   name: 'report_matches',
@@ -214,7 +212,7 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
     loadMode: 'essential',
     parameters,
     description:
-      'Begin before review. Freeze budget; bounded only if authorized. One verdict per SHA, current blockers only. No speculative hardening. Keep stream across PRs; from = predecessor. Recurrence or tier limit requires decision.designReview. Submit decision before mandate changes. Only the author may withdraw an exception. Before Tern launch/add, prepare-dispatch offers delegation once. On explicit request present, delegate/revoke a PR or blocks, or resume-delegations. Only delegated items allow coordinate. In Tern, analysisRequired mandates analyze with feedback before deciding; optional elsewhere. Explicit grants require feedback: confirm/revise/stop or analyze; revise only for hypothetical risk. No code, secrets or raw reports.',
+      'Own PR reviews: call status then begin BEFORE review. Freeze budget; bounded only when manual mandate and repository permit it, otherwise strict. One verdict per SHA, current blockers only. Exclude hypothetical future development; no speculative hardening. Keep stream across splits and replacements; from = predecessor. Recurrence or tier limit requires decision.designReview. Necessary structural fixes within mandate stay technical. Declare mandate changes before edits. Only the author may withdraw an exception. Before Tern launch/add, prepare-dispatch offers delegation once. Never infer consent; do not duplicate inbox decisions. On explicit request present, delegate/revoke a PR or blocks, or resume-delegations. Check delegated before coordinate; only delegated items allow coordinate. In Tern, analysisRequired mandates analyze with feedback before deciding; optional elsewhere. Explicit grants require feedback: confirm/revise/stop or analyze; revise only for hypothetical risk. No code, secrets or raw reports. See skill://review-loop.',
     async execute(_id, params, signal, _update, ctx) {
       if (ctx.agent.kind !== 'main') throw new Error('The review owner consolidates all axes in the main session')
       const { action } = parameters.parse(params)
@@ -319,114 +317,27 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
     },
   })
 
-  function extractText(content: unknown): string {
-    if (typeof content === 'string') return content
-    if (!Array.isArray(content)) return ''
-    return content
-      .map((part) =>
-        part && typeof part === 'object' && 'text' in part && typeof part.text === 'string' ? part.text : '',
-      )
-      .join('')
-  }
-
-  function needsMainPolicy(cwd: string, gate: unknown): boolean {
-    return Boolean(gate || workspace.isGit(cwd) || process.env.TERN_PANE || process.env.OMP_REVIEW_COORDINATOR)
-  }
-
-  function policyInContext(
-    branch: readonly {
-      id?: string
-      type?: string
-      customType?: string
-      content?: unknown
-      firstKeptEntryId?: string
-      providerReplayThroughEntryId?: string
-    }[],
-  ): boolean {
-    let resetIdx = -1
-    let compactIdx = -1
-    for (let i = branch.length - 1; i >= 0; i--) {
-      const entry = branch[i]
-      if (resetIdx < 0 && entry?.type === 'reset_boundary') resetIdx = i
-      if (compactIdx < 0 && entry?.type === 'compaction') compactIdx = i
-      if (resetIdx >= 0 && compactIdx >= 0) break
-    }
-    const isPolicyEntry = (entry: (typeof branch)[number] | undefined): boolean =>
-      entry?.type === 'custom_message' &&
-      entry.customType === 'review-loop' &&
-      extractText(entry.content).includes(policy)
-    const hasInRange = (from: number, to: number): boolean => {
-      for (let i = from; i < to; i++) if (isPolicyEntry(branch[i])) return true
-      return false
-    }
-    if (resetIdx >= 0 && resetIdx > compactIdx) return hasInRange(resetIdx + 1, branch.length)
-    if (compactIdx >= 0) {
-      if (hasInRange(compactIdx + 1, branch.length)) return true
-      const compaction = branch[compactIdx]
-      const keptId = compaction?.firstKeptEntryId
-      if (typeof keptId === 'string' && keptId.length > 0) {
-        const keptIdx = branch.findIndex((entry, idx) => idx > resetIdx && idx < compactIdx && entry?.id === keptId)
-        if (keptIdx >= 0) return hasInRange(keptIdx, compactIdx)
-      } else if (
-        typeof compaction?.providerReplayThroughEntryId === 'string' &&
-        compaction.providerReplayThroughEntryId.length > 0
-      ) {
-        const replayId = compaction.providerReplayThroughEntryId
-        const replayIdx = branch.findIndex((entry, idx) => idx > resetIdx && idx < compactIdx && entry?.id === replayId)
-        if (replayIdx >= 0) return hasInRange(replayIdx + 1, compactIdx)
-      }
-      return false
-    }
-    return hasInRange(0, branch.length)
-  }
-
   pi.on('before_agent_start', (_event, ctx) => {
     const gate = workspace.get(ctx.cwd)?.gate()
+    if (!gate) return
+    const status = `Review ${gate.review} (${gate.phase}): ${next[gate.phase]}`
     if (ctx.agent.kind === 'sub') {
-      if (!gate) return
       const guidance =
         'Read-only review. Report the exact SHA, verdict and concrete blocking facts to the owner. Use read git:// or pr://, not shell commands.'
       return {
         message: {
           customType: 'review-loop',
           display: false,
-          content: `${guidance} Review ${gate.review} (${gate.phase}): ${next[gate.phase]}`,
+          content: `${guidance} ${status}`,
         },
       }
     }
-    if (!needsMainPolicy(ctx.cwd, gate)) return
-    const seen = policyInContext(ctx.sessionManager.getBranch())
-    if (!gate && seen) return
-    const gateNote = gate ? `Review ${gate.review} (${gate.phase}): ${next[gate.phase]}` : ''
     return {
       message: {
         customType: 'review-loop',
         display: false,
-        content: seen ? gateNote : gate ? `${policy} ${gateNote}` : policy,
+        content: status,
       },
-    }
-  })
-
-  pi.on('context', (event, ctx) => {
-    if (ctx.agent.kind === 'sub') return
-    const gate = workspace.get(ctx.cwd)?.gate()
-    if (!needsMainPolicy(ctx.cwd, gate)) return
-    // Only recover after mid-turn auto-compaction; never touch partial live-steering batches.
-    if (!event.messages.some((msg) => msg.role === 'compactionSummary')) return
-    if (policyInContext(ctx.sessionManager.getBranch())) return
-    const hasPolicy = event.messages.some(
-      (msg) =>
-        msg.role === 'custom' &&
-        'customType' in msg &&
-        msg.customType === 'review-loop' &&
-        extractText(msg.content).includes(policy),
-    )
-    if (hasPolicy) return
-    return {
-      messages: [
-        ...event.messages,
-        { role: 'custom', customType: 'review-loop', content: policy, display: false, timestamp: Date.now() },
-      ],
     }
   })
 

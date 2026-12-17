@@ -48,21 +48,24 @@ export function inReviewedTree<T>(tree: string, path: string, run: (loop: Review
 }
 
 export function reviewWorkspace() {
+  let directory: string | undefined
   let checkout: { repo: string; tree: string } | undefined
   let journal: Journal | undefined
   let loop: ReviewLoop | undefined
   function close() {
     journal?.close()
+    directory = undefined
     journal = undefined
     loop = undefined
     checkout = undefined
   }
   function local(cwd: string) {
-    const result = probe(cwd)
-    if (result instanceof Error) throw result
-    if (result?.repo !== checkout?.repo || result?.tree !== checkout?.tree) {
+    if (cwd !== directory) {
       close()
+      const result = probe(cwd)
+      if (result instanceof Error) throw result
       checkout = result
+      directory = cwd
     }
     return checkout
   }
