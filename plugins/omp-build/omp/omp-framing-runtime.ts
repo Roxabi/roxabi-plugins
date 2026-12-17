@@ -80,10 +80,47 @@ export function installFeatureFramingRuntime(
   const git = options.framing?.git ?? defaultGit()
   const procedurePorts: FeatureFramingControllerHost['procedurePorts'] =
     options.framing?.procedurePorts ?? (({ cwd, pluginPin }) => createFramingProcedurePorts({ cwd, gh, pluginPin }))
+  let toolSync: Promise<void> = Promise.resolve()
+  const wantsSubmitTool = (): boolean => {
+    if (currentFeatureFraming(pi) !== controller) return false
+    const view = controller.view()
+    return (
+      view !== null &&
+      !view.revoked &&
+      (view.phase.kind === 'loading' || view.phase.kind === 'interview' || view.phase.kind === 'proposal-ready')
+    )
+  }
+  const syncSubmitTool = (): Promise<void> => {
+    toolSync = toolSync
+      .then(async () => {
+        const active = pi.getActiveTools()
+        const hasTool = active.includes(FRAMING_SUBMIT_TOOL)
+        const wantTool = wantsSubmitTool()
+        if (wantTool === hasTool) return
+        const next = wantTool ? [...active, FRAMING_SUBMIT_TOOL] : active.filter((name) => name !== FRAMING_SUBMIT_TOOL)
+        await pi.setActiveTools(next)
+      })
+      .catch(() => undefined)
+    return toolSync
+  }
+
   const controller: FramingController = createFeatureFramingController({
     owner: {
       extensionInstanceId: featureOperationInstanceId(pi),
-      claim: (revoke) => claimFeatureFramingOwner(pi, controller, revoke),
+      claim: (revoke) => {
+        const claim = claimFeatureFramingOwner(pi, controller, (reason) => {
+          revoke(reason)
+          void syncSubmitTool()
+        })
+        return Object.freeze({
+          generation: claim.generation,
+          isCurrent: claim.isCurrent,
+          release() {
+            claim.release()
+            void syncSubmitTool()
+          },
+        })
+      },
     },
     sendUserMessage: (content, sendOptions) => pi.sendUserMessage(content, sendOptions),
     status: (message, instructions) => {
@@ -93,6 +130,7 @@ export function installFeatureFramingRuntime(
       if (instructions || (phase !== 'proposal-ready' && phase !== 'awaiting-human-move')) {
         ui?.setWidget?.(FRAMING_STATUS, instructions)
       }
+      void syncSubmitTool()
     },
     procedurePorts,
     operator: (ctx) => createOperatorConfirmation(ctx, { escape: 'defer' }),
@@ -111,14 +149,20 @@ export function installFeatureFramingRuntime(
       'Submit one read-only form for the active omp-build framing interview, with the supply token from the latest framing procedure. It never writes, confirms, moves or delivers; only the operator confirms a staged proposal.',
     parameters: ompBuildFramingSubmitParametersJsonSchema,
     approval: 'read',
-    // Top-level: the read-only gate denies `write`, so an `xd://` device mount would be unreachable.
+    // Inactive outside framing so the large framing schema does not spend context in ordinary sessions.
+    defaultInactive: true,
+    // Top-level while active: the read-only gate denies `write` and `bash`, so deferred/xdev lanes are unreachable.
     loadMode: 'essential',
     sourcePath: FRAMING_SUBMIT_SOURCE_PATH,
     async execute(toolCallId, params, signal, _onUpdate, ctx) {
       if (signal === undefined || !governed(ctx))
         throw new Error('framing-submit-unavailable: no framing interview is governed by this root session')
-      const result = await controller.submit(params, { ctx, toolCallId, signal })
-      return { content: [{ type: 'text', text: JSON.stringify(result) }] }
+      try {
+        const result = await controller.submit(params, { ctx, toolCallId, signal })
+        return { content: [{ type: 'text', text: JSON.stringify(result) }] }
+      } finally {
+        await syncSubmitTool()
+      }
     },
   })
 
@@ -144,7 +188,11 @@ export function installFeatureFramingRuntime(
           ? "Ctrl+Alt+U : aucune confirmation disponible ici. Le raccourci n'a rien approuvé."
           : 'Ctrl+Alt+U reçu. Vérification du cadrage en cours ; aucune approbation automatique.',
       )
-      await controller.act(ctx)
+      try {
+        await controller.act(ctx)
+      } finally {
+        await syncSubmitTool()
+      }
     },
   })
 
@@ -168,7 +216,12 @@ export function installFeatureFramingRuntime(
           controller.view()?.generation === lease.generation &&
           controller.governs(binding.ctx),
       )
-      await controller.start(lease)
+      await syncSubmitTool()
+      try {
+        await controller.start(lease)
+      } finally {
+        await syncSubmitTool()
+      }
     },
   })
 }

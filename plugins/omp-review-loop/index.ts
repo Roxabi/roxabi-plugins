@@ -319,18 +319,40 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
     },
   })
 
+  const policyDelivered = new Set<string>()
+  const clearPolicy = (_event: unknown, ctx: ExtensionContext) => {
+    policyDelivered.delete(ctx.sessionManager.getSessionId() || '__default__')
+  }
+  pi.on('session_switch', clearPolicy)
+  pi.on('session_branch', clearPolicy)
+  pi.on('session_tree', clearPolicy)
+  pi.on('session_compact', clearPolicy)
+
   pi.on('before_agent_start', (_event, ctx) => {
     const gate = workspace.get(ctx.cwd)?.gate()
-    if (ctx.agent.kind === 'sub' && !gate) return
-    const guidance =
-      ctx.agent.kind === 'main'
-        ? policy
-        : 'Read-only review. Report the exact SHA, verdict and concrete blocking facts to the owner. Use read git:// or pr://, not shell commands.'
+    if (ctx.agent.kind === 'sub') {
+      if (!gate) return
+      const guidance =
+        'Read-only review. Report the exact SHA, verdict and concrete blocking facts to the owner. Use read git:// or pr://, not shell commands.'
+      return {
+        message: {
+          customType: 'review-loop',
+          display: false,
+          content: `${guidance} Review ${gate.review} (${gate.phase}): ${next[gate.phase]}`,
+        },
+      }
+    }
+    if (!gate && !workspace.isGit(ctx.cwd) && !process.env.TERN_PANE && !process.env.OMP_REVIEW_COORDINATOR) return
+    const key = ctx.sessionManager.getSessionId() || '__default__'
+    const seen = policyDelivered.has(key)
+    if (!gate && seen) return
+    policyDelivered.add(key)
+    const gateNote = gate ? `Review ${gate.review} (${gate.phase}): ${next[gate.phase]}` : ''
     return {
       message: {
         customType: 'review-loop',
         display: false,
-        content: gate ? `${guidance} Review ${gate.review} (${gate.phase}): ${next[gate.phase]}` : guidance,
+        content: seen ? gateNote : gate ? `${policy} ${gateNote}` : policy,
       },
     }
   })
@@ -438,5 +460,8 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
       ctx.ui.notify(phaseLabel[result.phase], 'info')
     },
   })
-  pi.on('session_shutdown', () => workspace.close())
+  pi.on('session_shutdown', () => {
+    policyDelivered.clear()
+    workspace.close()
+  })
 }

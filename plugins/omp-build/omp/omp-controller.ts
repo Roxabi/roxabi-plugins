@@ -9,7 +9,9 @@ export type OmpBuildExtensionApi = Pick<
   | 'sendUserMessage'
   | 'sendMessage'
   | 'exec'
+  | 'getActiveTools'
   | 'getAllTools'
+  | 'setActiveTools'
 >
 
 /** Terminal/control reports need only non-steering sendMessage. */

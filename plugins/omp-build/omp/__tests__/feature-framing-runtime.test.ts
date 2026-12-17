@@ -440,4 +440,33 @@ describe('framing root lifecycle', () => {
     expect(await host.emit('context', contextEvent(), root)).toBeUndefined()
     expect(await host.admits('bash', other)).toBe(true)
   })
+
+  it('registers the submit tool inactive by default and activates it only while framing is active', async () => {
+    const host = installed()
+    const root = contextOf(session())
+
+    expect(host.registeredTool(FRAMING_SUBMIT_TOOL)).toMatchObject({
+      defaultInactive: true,
+      loadMode: 'essential',
+    })
+    expect(host.activeTools()).not.toContain(FRAMING_SUBMIT_TOOL)
+
+    await interviewing(host, root, 'ship the billing export')
+    expect(host.activeToolSnapshotsAtSend[0]).toContain(FRAMING_SUBMIT_TOOL)
+    expect(host.activeTools()).toContain(FRAMING_SUBMIT_TOOL)
+
+    await host.emit('session_shutdown', { type: 'session_shutdown' }, root)
+    await Promise.resolve()
+    expect(host.activeTools()).not.toContain(FRAMING_SUBMIT_TOOL)
+  })
+
+  it('keeps the submit tool inactive when framing blocks immediately', async () => {
+    const host = installed()
+    const child = contextOf(session(), CHILD_AGENT)
+
+    await host.command('ship the billing export', child)
+    await Promise.resolve()
+
+    expect(host.activeTools()).not.toContain(FRAMING_SUBMIT_TOOL)
+  })
 })

@@ -16,14 +16,15 @@
     },
     {
       "name": "omp-build",
-      "version": "0.21.39",
+      "version": "0.21.40",
       "description": "OMP-only feature cycle \u2014 frame, GitHub issue, worktree, implement, bounded review/fix, land.",
       "source": "./plugins/omp-build",
       "category": "development"
     },
     {
       "name": "omp-review-loop",
-      "version": "0.8.0",
+      "version": "0.8.1",
+
       "description": "Diagnose recurring blockers, open full dossiers and delegate technical arbitrations per PR or across an orchestrator's blocks. No GitHub writes.",
       "source": "./plugins/omp-review-loop",
       "category": "development"

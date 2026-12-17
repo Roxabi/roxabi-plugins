@@ -1022,3 +1022,104 @@ it('holds owner and child edits until the pinned review is decided, including af
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+it('injects policy once per git or Tern main session, skips non-git dirs without a gate, and resets on compaction', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'review-loop-policy-'))
+  try {
+    const repo = join(dir, 'repo')
+    const plain = join(dir, 'plain')
+    execFileSync('mkdir', ['-p', repo, plain])
+    execFileSync('git', ['init', '-q', repo])
+    const tree = execFileSync('git', ['mktree'], { cwd: repo, encoding: 'utf8' }).trim()
+    const sha = execFileSync(
+      'git',
+      ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit-tree', tree, '-m', 'init'],
+      { cwd: repo, encoding: 'utf8' },
+    ).trim()
+    const plugin = join(dir, 'installed')
+    cpSync(fileURLToPath(new URL('.', import.meta.url)), plugin, {
+      recursive: true,
+      filter: (file) => !file.endsWith('.test.ts'),
+    })
+    const result = spawnSync(
+      'bun',
+      [
+        '--no-install',
+        '-e',
+        `
+      import assert from 'node:assert/strict'
+      import * as zod from '@oh-my-pi/omptype/zod'
+      import { installLegacyPiSpecifierShim, loadLegacyPiModule } from '@oh-my-pi/pi-coding-agent/extensibility/plugins/legacy-pi-compat'
+      delete process.env.TERN_PANE
+      delete process.env.OMP_REVIEW_COORDINATOR
+      installLegacyPiSpecifierShim()
+      const {default:extension}=await loadLegacyPiModule(${JSON.stringify(join(plugin, 'index.ts'))})
+      function mount(cwd, kind = 'main', sessionId = 'sess-1') {
+        const handlers = {}
+        const ctx = {
+          cwd,
+          agent: { kind },
+          hasUI: false,
+          ui: { confirm: async () => false, notify: () => undefined },
+          sessionManager: { getSessionId: () => sessionId, getBranch: () => [], getHeader: () => ({ id: sessionId, cwd }) },
+        }
+        extension({
+          zod,
+          on: (event, fn) => {
+            const prev = handlers[event]
+            handlers[event] = prev ? (...args) => { prev(...args); return fn(...args) } : fn
+          },
+          registerTool: (t) => { handlers[t.name] = t },
+          registerCommand: () => undefined,
+          appendEntry: () => undefined,
+          sendMessage: () => undefined,
+        })
+        return {
+          start: () => handlers.before_agent_start({}, ctx),
+          compact: () => handlers.session_compact({}, ctx),
+          call: async (action) => (await handlers.review_loop.execute('id', { action }, undefined, undefined, ctx)).details,
+          close: () => handlers.session_shutdown(),
+        }
+      }
+      // Non-git directory outside Tern: no policy noise.
+      const nonGit = mount(${JSON.stringify(plain)}, 'main', 'non-git')
+      assert.equal(nonGit.start(), undefined)
+      nonGit.close()
+
+      // Non-git directory inside Tern: policy delivered once, then omitted.
+      process.env.TERN_PANE = 'pane-1'
+      const tern = mount(${JSON.stringify(plain)}, 'main', 'tern-1')
+      assert.match(tern.start().message.content, /^Own PR reviews:/)
+      assert.equal(tern.start(), undefined)
+      tern.close()
+      delete process.env.TERN_PANE
+
+      // Git directory: policy delivered once, omitted on turn 2, compact status while gated, reset on compaction.
+      const gitMain = mount(${JSON.stringify(repo)}, 'main', 'git-1')
+      assert.match(gitMain.start().message.content, /^Own PR reviews:/)
+      assert.equal(gitMain.start(), undefined)
+
+      await gitMain.call({ kind: 'begin', pr: 1, tier: 'S', stream: 's', sha: ${JSON.stringify(sha)} })
+      const gated = gitMain.start()
+      assert.doesNotMatch(gated.message.content, /^Own PR reviews:/)
+      assert.match(gated.message.content, /^Review 1 \\(reviewing\\):/)
+
+      // Subagent gets reviewer guidance only while gate is active.
+      const gitSub = mount(${JSON.stringify(repo)}, 'sub', 'git-sub')
+      assert.match(gitSub.start().message.content, /^Read-only review\\./)
+      gitSub.close()
+
+      // Compaction clears delivery state so next turn receives policy again alongside gate note.
+      gitMain.compact()
+      const afterCompact = gitMain.start()
+      assert.match(afterCompact.message.content, /^Own PR reviews:.*Review 1 \\(reviewing\\):/)
+      gitMain.close()
+    `,
+      ],
+      { encoding: 'utf8', env: { ...process.env, OMP_REVIEW_LOOP_DIR: join(dir, 'state') }, timeout: 20000 },
+    )
+    expect(result.status, result.error?.message ?? result.stderr).toBe(0)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

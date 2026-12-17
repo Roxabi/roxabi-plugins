@@ -627,7 +627,8 @@ Feature init imports the emitted `migrate-labels.ts` and `init.ts`, and binds th
 | `/dev-review` | `registerCommand('dev-review')`. Dumps `skills/dev-review/SKILL.md`: reviewer agents on an open PR head, a findings comment, the verdict line when approved. User lane. |
 | `/dev-fix` | `registerCommand('dev-fix')`. Dumps `skills/dev-fix/SKILL.md`: implementer agents fix the latest `/dev-review` findings and the failing checks on an open PR head, the exact tip is pushed over the reviewed head, then `/dev-review` again. User lane; the operator who runs it authorizes its push. |
 | `omp_build_prepare_checkout` | `registerTool`. Canonical checkout for one unambiguous issue reference. A pull-request number checks out that request's existing head instead of minting an issue branch. Returns `ready`, `move`, or `blocked` with the path. Host write approval. Does not publish authority, bootstrap, resume, move the session, or simulate `/feature`. |
-| `omp_build_framing_submit` | Submits a read-only form to the active framing interview. Only the operator can confirm a staged proposal; this tool does not write, confirm, move or deliver. |
+| `omp_build_framing_submit` | Registered `defaultInactive: true` and activated only during an active framing interview (`loadMode: 'essential'` while active). Submits a read-only form to the active framing interview. Only the operator can confirm a staged proposal; this tool does not write, confirm, move or deliver. |
+
 
 `registerCommand` is the user lane. `disable-model-invocation` omits a skill from the prompt listing but neither prevents explicit reads nor grants authority. Catalogue installation does not install the declared host SDK peers.
 
