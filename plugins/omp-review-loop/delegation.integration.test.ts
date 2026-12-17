@@ -30,6 +30,7 @@ import assert from 'node:assert/strict'
 import {createInterface} from 'node:readline'
 import {readFileSync,renameSync,truncateSync} from 'node:fs'
 import * as zod from '@oh-my-pi/omptype/zod'
+import {validateToolArguments} from '@oh-my-pi/pi-ai'
 import {installLegacyPiSpecifierShim,loadLegacyPiModule} from '@oh-my-pi/pi-coding-agent/extensibility/plugins/legacy-pi-compat'
 import {journalPath,prepareJournal} from ${JSON.stringify(join(plugin, 'journal.ts'))}
 const plugin=${JSON.stringify(plugin)}
@@ -61,7 +62,18 @@ if (process.env.TEST_ROLE === 'instance') {
     try {
       const req=JSON.parse(line)
       let value
-      if(req.op==='call') value=(await hooks.review_loop.execute('test',{action:req.action},undefined,undefined,ctx)).details
+      if(req.op==='call') {
+        const {kind,...args}=req.action
+        const action={kind,argsJson:JSON.stringify(args)}
+        value=(await hooks.review_loop.execute('test',{action},undefined,undefined,ctx)).details
+      }
+      else if(req.op==='splitAnalysis') {
+        const {kind,action,...key}=req.key
+        const tool=hooks.review_loop
+        const input={kind,argsJson:JSON.stringify(key),action:'analyze',feedback:'Trace callers'}
+        const params=validateToolArguments(tool,{name:tool.name,arguments:{action:input}})
+        value=(await tool.execute('test',params,undefined,undefined,ctx)).details
+      }
       else if(req.op==='removeAtConfirmation') ctx.ui.confirm=async()=>{
         renameSync(req.tree,req.tree+'-away')
         return true
@@ -142,7 +154,7 @@ if (process.env.TEST_ROLE === 'instance') {
     await worker.call({kind:'verdict',review:second.review,sha:repo.next,verdict:'block',findings:[finding]})
     const pending=await worker.call({kind:'decision',review:second.review,decision:{...decision,plan:'Keep the draft in the owning session entry'}})
     assert.equal(pending.phase,'operator')
-    return {kind:'coordinate',tree:repo.cwd,sha:repo.next,review:second.review,decisionId:pending.decisionId}
+    return {kind:'coordinate',action:'confirm',tree:repo.cwd,sha:repo.next,review:second.review,decisionId:pending.decisionId}
   }
   const preflight={kind:'prepare-dispatch'}
   const declined=await instance(repos[2],'declined',undefined,undefined,false)
@@ -222,6 +234,10 @@ if (process.env.TEST_ROLE === 'instance') {
   const single=(await stranger.call({kind:'delegated'})).delegated.find(x=>x.tree===automaticKey.tree && x.decisionId===automaticKey.decisionId)
   assert.equal(single.arbitrationCount,1)
   assert.equal(single.arbitrationChain,false)
+  await assert.rejects(stranger.request({op:'splitAnalysis',key:automaticKey}),/action/)
+  await assert.rejects(stranger.call({...automaticKey,action:undefined}))
+  assert.equal((await automatic.call({kind:'status'})).phase,'operator')
+  assert.equal((await automatic.request({op:'check'})).block,true)
   await assert.rejects(stranger.call({...automaticKey,action:'analyze'}))
   await assert.rejects(stranger.call({...automaticKey,action:'analyze',feedback:' '}))
   const analysis='Trace the draft ownership through both current callers.'
@@ -356,7 +372,8 @@ if (process.env.TEST_ROLE === 'instance') {
   assert.equal(chain.analysisRequired,true)
   const chainNotices=await resumed.tick()
   assert.ok(chainNotices.some(x=>x.message.content.includes('Arbitrages en chaîne') && x.message.content.includes('analyze')))
-  for(const action of [undefined,'confirm','revise'])
+  await assert.rejects(resumed.call({...revisedKey,action:undefined,feedback:'Missing intent'}),/action/)
+  for(const action of ['confirm','revise'])
     await assert.rejects(resumed.call({...revisedKey,action,feedback:'Decide without analysis'}),/Analyze/)
   await resumed.call({...revisedKey,action:'analyze',feedback:'Check both draft consumers and the previous plan'})
   assert.equal((await outsider.request({op:'check'})).block,true)

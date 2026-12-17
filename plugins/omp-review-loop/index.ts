@@ -14,7 +14,7 @@ const reviewers = ['reviewer', 'security-reviewer', 'R-adversarial', 'R-security
 const inspection = ['read', 'find', 'grep', 'glob', 'web_search', 'wait', 'todo', 'ask']
 const tool = 'review_loop'
 const policy =
-  'Own PR reviews: review_loop status then begin BEFORE review. Use bounded when the manual mandate and repository permit it; otherwise strict. Keep the stream across splits and replacements; one verdict per SHA. Exclude hypothetical future development. On recurrence or tier limit assess design flaws. Necessary structural fixes within mandate stay technical. Declare mandate changes before edits. Before Tern launch/add call prepare-dispatch in the orchestrator. Never infer consent. Check delegated before coordinate. In Tern only, analysisRequired mandates analyze before deciding. Do not duplicate inbox decisions. See skill://review-loop.'
+  'Read skill://review-loop before PR reviews (status then begin), Tern launch/add (prepare-dispatch) or arbitration (check delegated first). Never infer consent.'
 
 const comparisonTool = {
   name: 'report_matches',
@@ -115,54 +115,55 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
   const launchBudget = process.env.OMP_REVIEW_BUDGET
   const z = pi.zod
   const review = z.number().int().positive()
-  const sha = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
+  const sha = z
+    .string()
+    .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
+    .describe('Full commit SHA: 40 or 64 lowercase hex digits')
   const text = z.string().trim().min(1).max(600)
   const grade = z.enum(['low', 'medium', 'high', 'unknown'])
-  const parameters = z.object({
-    action: z.union([
-      z.object({ kind: z.literal('status') }),
-      z.object({ kind: z.literal('delegated') }).strict(),
-      z.object({ kind: z.literal('prepare-dispatch') }).strict(),
-      z.object({ kind: z.literal('delegate-blocks') }).strict(),
-      z.object({ kind: z.literal('revoke-blocks') }).strict(),
-      z.object({ kind: z.literal('resume-delegations') }).strict(),
-      z.object({
-        kind: z.literal('begin'),
+  const empty = z.object({}).strict()
+  const assignment = z.object({ pr: review, tree: z.string().min(1).optional() }).strict()
+  const proposal = { tree: z.string().min(1), sha, review, decisionId: review }
+  const schemas = {
+    status: empty,
+    delegated: empty,
+    'prepare-dispatch': empty,
+    'delegate-blocks': empty,
+    'revoke-blocks': empty,
+    'resume-delegations': empty,
+    begin: z
+      .object({
         stream: z.string(),
         pr: z.number().int().positive(),
         tier: z.enum(['S', 'M', 'L']),
         sha,
         from: z.number().int().positive().optional(),
         budget: z.enum(['strict', 'bounded']).optional(),
-      }),
-      z.object({
-        kind: z.literal('verdict'),
+      })
+      .strict(),
+    verdict: z
+      .object({
         review,
         sha,
         verdict: z.enum(['approve', 'block']),
-        findings: z.array(z.object({ surface: text, invariant: text, mechanism: text })),
-      }),
-      z.object({ kind: z.literal('retry'), review }),
-      z.object({ kind: z.literal('arbitrate'), review }),
-      z
-        .object({ kind: z.literal('present'), pr: review, tree: z.string().min(1), sha, review, decisionId: review })
-        .strict(),
-      z.object({ kind: z.literal('delegate'), pr: review, tree: z.string().min(1).optional() }).strict(),
-      z.object({ kind: z.literal('revoke'), pr: review, tree: z.string().min(1).optional() }).strict(),
-      z
-        .object({
-          kind: z.literal('coordinate'),
-          tree: z.string().min(1),
-          sha,
-          review,
-          decisionId: review,
-          action: z.enum(['confirm', 'revise', 'stop', 'analyze']).optional(),
-          feedback: text.optional(),
-        })
-        .strict(),
-      z.object({ kind: z.literal('withdraw'), tree: z.string().min(1), sha, review, decisionId: review }).strict(),
-      z.object({
-        kind: z.literal('decision'),
+        findings: z.array(z.object({ surface: text, invariant: text, mechanism: text }).strict()),
+      })
+      .strict(),
+    retry: z.object({ review }).strict(),
+    arbitrate: z.object({ review }).strict(),
+    present: z.object({ pr: review, ...proposal }).strict(),
+    delegate: assignment,
+    revoke: assignment,
+    coordinate: z
+      .object({
+        ...proposal,
+        action: z.enum(['confirm', 'revise', 'stop', 'analyze']),
+        feedback: text.optional(),
+      })
+      .strict(),
+    withdraw: z.object(proposal).strict(),
+    decision: z
+      .object({
         review,
         decision: z
           .object({
@@ -180,44 +181,81 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
               })
               .strict()
               .optional(),
-            brief: z.object({
-              goal: z.string().max(decisionLimits.goal).trim().min(1),
-              risk: z.string().max(decisionLimits.risk).trim().min(1),
-              severity: grade,
-              recommendation: z.string().max(decisionLimits.recommendation).trim().min(1),
-              tradeoff: z.string().max(decisionLimits.tradeoff).trim().min(1),
-              likelihood: grade,
-              basis: text,
-              cause: z.enum(['confirmed', 'suspected', 'unknown']),
-              evidence: text,
-              level: z.string().max(decisionLimits.level).trim().min(1),
-              check: text,
-            }),
-            impact: z.object({
-              kind: z.enum(['technical', 'integration', 'scope', 'criteria', 'risk']),
-              criterion: text,
-              before: z.string().max(decisionLimits.before).trim().min(1),
-              after: text,
-              why: text,
-            }),
+            brief: z
+              .object({
+                goal: z.string().max(decisionLimits.goal).trim().min(1),
+                risk: z.string().max(decisionLimits.risk).trim().min(1),
+                severity: grade,
+                recommendation: z.string().max(decisionLimits.recommendation).trim().min(1),
+                tradeoff: z.string().max(decisionLimits.tradeoff).trim().min(1),
+                likelihood: grade,
+                basis: text,
+                cause: z.enum(['confirmed', 'suspected', 'unknown']),
+                evidence: text,
+                level: z.string().max(decisionLimits.level).trim().min(1),
+                check: text,
+              })
+              .strict(),
+            impact: z
+              .object({
+                kind: z.enum(['technical', 'integration', 'scope', 'criteria', 'risk']),
+                criterion: text,
+                before: z.string().max(decisionLimits.before).trim().min(1),
+                after: text,
+                why: text,
+              })
+              .strict(),
             unblocks: text.optional(),
           })
           .strict(),
-      }),
-    ]),
-  })
+      })
+      .strict(),
+  }
+  type Kind = keyof typeof schemas
+  type ToolAction = { [K in Kind]: { kind: K } & (typeof schemas)[K]['_output'] }[Kind]
+  const kinds = Object.keys(schemas) as [Kind, ...Kind[]]
+  const parameters = z
+    .object({
+      action: z
+        .object({
+          kind: z.enum(kinds),
+          argsJson: z.string().min(1).optional(),
+          help: z.boolean().optional(),
+        })
+        .strict(),
+    })
+    .strict()
 
   pi.registerTool({
     name: tool,
     label: 'Review loop',
-    approval: 'write',
+    approval(input) {
+      const parsed = parameters.safeParse(input)
+      return parsed.success && parsed.data.action.help && parsed.data.action.argsJson === undefined ? 'read' : 'write'
+    },
     loadMode: 'essential',
     parameters,
     description:
-      'Begin before review. Freeze budget; bounded only if authorized. One verdict per SHA, current blockers only. No speculative hardening. Keep stream across PRs; from = predecessor. Recurrence or tier limit requires decision.designReview. Submit decision before mandate changes. Only the author may withdraw an exception. Before Tern launch/add, prepare-dispatch offers delegation once. On explicit request present, delegate/revoke a PR or blocks, or resume-delegations. Only delegated items allow coordinate. In Tern, analysisRequired mandates analyze with feedback before deciding; optional elsewhere. Explicit grants require feedback: confirm/revise/stop or analyze; revise only for hypothetical risk. No code, secrets or raw reports.',
+      'Read skill://review-loop. Set action.help=true for one kind’s argument schema without executing. Otherwise encode its fields (excluding kind) in argsJson; omit for no arguments. No secrets or raw reports.',
     async execute(_id, params, signal, _update, ctx) {
       if (ctx.agent.kind !== 'main') throw new Error('The review owner consolidates all axes in the main session')
-      const { action } = parameters.parse(params)
+      const { kind, argsJson, help } = parameters.parse(params).action
+      const schema = schemas[kind]
+      if (help) {
+        if (argsJson !== undefined) throw new Error('Request help without argsJson')
+        const details = { kind, argsSchema: schema.toJsonSchema() }
+        return { content: [{ type: 'text', text: JSON.stringify(details) }], details }
+      }
+      let args: unknown = {}
+      if (argsJson !== undefined) {
+        try {
+          args = JSON.parse(argsJson)
+        } catch {
+          throw new Error('argsJson must encode one JSON object. Use help:true for its schema.')
+        }
+      }
+      // The selected strict schema owns all argument fields; only the envelope selects the action.
+      const action = { ...schema.parse(args), kind } as ToolAction
       if (action.kind === 'present') {
         const details = await showInbox(ctx, action.pr, action, signal)
         return { content: [{ type: 'text', text: JSON.stringify(details) }], details }

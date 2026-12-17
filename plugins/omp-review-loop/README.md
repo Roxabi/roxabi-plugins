@@ -8,6 +8,10 @@ Install with `omp plugin install omp-review-loop@roxabi-marketplace` from an upd
 
 Open the reviewed Git worktree in OMP. The main agent uses the `review_loop` tool, **one action at a time**. The [procedure](skills/review-loop/SKILL.md) covers external and delegated reviews. A `reviewer` dispatch in a Git checkout requires an open review. For custom agents and external reviews, the owner starts the checkpoint explicitly; the plugin does not mine free-form conversations or infer approval from a finished job.
 
+Since 0.9, only the action names and a small envelope are always loaded. Use `{"action":{"kind":"verdict","help":true}}` to see one action's argument schema without running it. To execute, put the fields other than `kind` in `action.argsJson` as one JSON object string, not alongside `kind`. No-argument actions such as `{"action":{"kind":"status"}}` and human `/review-loop` commands are unchanged. Restart OMP after upgrading so the loaded tool matches the procedure.
+
+Help is read-only. Execution retains write-tier approval. For `coordinate`, always include an explicit `action` in `argsJson`, even for a bounded coordinator confirming without feedback. A proposal key alone never authorizes a correction.
+
 | State | Next action |
 | --- | --- |
 | `reviewing` | Review the pinned local commit. The owner submits one consolidated verdict after all required axes return. |

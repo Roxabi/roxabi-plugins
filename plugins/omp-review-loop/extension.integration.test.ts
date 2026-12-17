@@ -60,6 +60,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       import assert from 'node:assert/strict'
       import {realpathSync} from 'node:fs'
       import * as zod from '@oh-my-pi/omptype/zod'
+      import {resolveApproval} from '@oh-my-pi/pi-coding-agent/tools/approval'
       import { installLegacyPiSpecifierShim, loadLegacyPiModule } from '@oh-my-pi/pi-coding-agent/extensibility/plugins/legacy-pi-compat'
       import {openJournal} from ${JSON.stringify(join(plugin, 'journal.ts'))}
       // This fixture exercises manual, non-Tern coordination, regardless of the parent terminal.
@@ -89,7 +90,8 @@ it('holds owner and child edits until the pinned review is decided, including af
         return {
           wakes,entries,notices,tick:()=>{for(const fn of timers)fn()},
           hooks:handlers,
-          call:async action=>(await handlers.review_loop.execute('test',{action},undefined,undefined,ctx)).details,
+          wire:async action=>(await handlers.review_loop.execute('test',{action},undefined,undefined,ctx)).details,
+          call:async ({kind,...args})=>(await handlers.review_loop.execute('test',{action:{kind,argsJson:JSON.stringify(args)}},undefined,undefined,ctx)).details,
           check:toolName=>handlers.tool_call({toolName},ctx),
           spawn:agent=>handlers.before_subagent_spawn({agent},ctx),
           command:args=>handlers['review-loop'].handler(args,ctx),
@@ -105,6 +107,33 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal(owner.spawn('reviewer').block,true)
       assert.equal(child.check('edit'),undefined)
       const start={kind:'begin',pr:10,tier:'L',stream:'editor',sha}
+      const catalog=owner.hooks.review_loop.parameters.toJsonSchema()
+      assert.ok(JSON.stringify(catalog).length<1024)
+      for(const kind of catalog.properties.action.properties.kind.enum) {
+        const approval=action=>resolveApproval(owner.hooks.review_loop,{action},'always-ask').policy
+        assert.equal(approval({kind,help:true}),'allow')
+        assert.equal(approval({kind}),'prompt')
+        assert.equal(approval({kind,argsJson:'{}'}),'prompt')
+        assert.equal(approval({kind,help:true,argsJson:'{}'}),'prompt')
+        const {argsSchema}=await owner.wire({kind,help:true})
+        assert.equal(argsSchema.type,'object')
+        assert.equal(argsSchema.properties?.kind,undefined)
+        if(kind==='begin') {
+          assert.deepEqual(argsSchema.required.sort(),['pr','sha','stream','tier'])
+          assert.equal(argsSchema.properties.decision,undefined)
+          assert.match(argsSchema.properties.sha.description,/40 or 64/)
+        }
+        if(kind==='decision') assert.ok(argsSchema.properties.decision.properties.designReview)
+        if(kind==='coordinate') assert.ok(argsSchema.required.includes('action'))
+      }
+      assert.equal((await owner.wire({kind:'status'})).phase,'idle')
+      await assert.rejects(child.wire({kind:'begin',help:true}))
+      await assert.rejects(owner.wire({kind:'begin',argsJson:'{'}))
+      await assert.rejects(owner.wire({kind:'begin',argsJson:JSON.stringify(start)}))
+      await assert.rejects(owner.wire({kind:'status',argsJson:JSON.stringify(start)}))
+      await assert.rejects(owner.wire({kind:'begin',help:true,argsJson:'{}'}))
+      await assert.rejects(owner.wire(start))
+      assert.equal((await owner.wire({kind:'status'})).phase,'idle')
       await assert.rejects(owner.call({...start,sha:'a'.repeat(40)}))
       const a=await owner.call(start)
       assert.equal(a.phase,'reviewing')
@@ -277,7 +306,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       const right=await queue(worker,17)
       const list=()=>JSON.parse(Bun.spawnSync([process.execPath,'--no-install',${JSON.stringify(join(plugin, 'inbox.ts'))}],{env:{...process.env}}).stdout.toString())
       assert.deepEqual(list().map(item=>item.pr),[16,17])
-      const key={kind:'coordinate',tree:next,sha,review:right.review,decisionId:right.decisionId}
+      const key={kind:'coordinate',action:'confirm',tree:next,sha,review:right.review,decisionId:right.decisionId}
       await assert.rejects(dispatcher.call(key),/No matching technical/)
       assert.deepEqual((await dispatcher.call({kind:'delegated'})).delegated,[])
       dispatcher.ctx.ui.formDialog=async()=>assert.fail('never fall back to the full inbox when a PR is missing')
@@ -628,7 +657,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       const technical=await explicitWorker.call({...choose,review:explicitSecond.review,decision:technicalPlan})
       assert.equal(technical.phase,'operator')
       assert.equal(technical.authority,'operator')
-      const technicalKey={kind:'coordinate',tree:realpathSync(cwd),sha:sha2,review:technical.review,decisionId:technical.decisionId}
+      const technicalKey={kind:'coordinate',action:'confirm',tree:realpathSync(cwd),sha:sha2,review:technical.review,decisionId:technical.decisionId}
       await assert.rejects(orchestrator.call(technicalKey))
       await assert.rejects(orchestrator.call({...technicalKey,coordinator:process.pid,session:'explicit-orchestrator'}))
       assert.deepEqual((await orchestrator.call({kind:'delegated'})).delegated,[])
@@ -749,7 +778,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal(riskDelegated.length,1)
       assert.equal(riskDelegated[0].reviewRiskOnly,true)
       assert.equal(riskDelegated[0].authority,'operator')
-      const riskKey={kind:'coordinate',tree:realpathSync(cwd),sha,review:riskReview.review,decisionId:riskProposal.decisionId}
+      const riskKey={kind:'coordinate',action:'confirm',tree:realpathSync(cwd),sha,review:riskReview.review,decisionId:riskProposal.decisionId}
       const riskFeedback='No current caller can reach the proposed trigger.'
       await assert.rejects(riskCoordinator.call({...riskKey,feedback:riskFeedback}))
       await assert.rejects(riskCoordinator.call({...riskKey,action:'confirm',feedback:riskFeedback}))
@@ -842,7 +871,7 @@ it('holds owner and child edits until the pinned review is decided, including af
         assert.equal((await first.call({kind:'status'})).authority,'operator')
         if(order!=='revoked') {
           const proposal=reversed?initial:later
-          await watcher.call({kind:'coordinate',tree:realpathSync(next),sha:sha2,review:b.review,
+          await watcher.call({kind:'coordinate',action:'confirm',tree:realpathSync(next),sha:sha2,review:b.review,
             decisionId:proposal.decisionId,feedback:'Use the session journal.'})
           watcher.tick()
           assert.equal(watcher.wakes.length,2)

@@ -845,8 +845,8 @@ export class ReviewLoop {
     review: number,
     decisionId: number,
     coordinator: number,
-    sessionFingerprint?: string,
-    action: 'confirm' | 'revise' | 'stop' | 'analyze' = 'confirm',
+    sessionFingerprint: string | undefined,
+    action: 'confirm' | 'revise' | 'stop' | 'analyze',
     feedback?: string,
   ) {
     const r = this.pending(review)
