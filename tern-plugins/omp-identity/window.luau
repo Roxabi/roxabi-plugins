@@ -7,6 +7,15 @@ local MAX_REGISTRY_BYTES = 65536
 local MAX_CARD_ROWS = 32
 local MAX_WIP_PANES = 64
 local POLL_INTERVAL_MS = 2500
+local MAX_DECISIONS_PER_RECORD = 64
+local MAX_DECISION_ROWS = 12
+
+type DecisionRecord = {
+	reference: string,
+	pr: number,
+	goal: string?,
+	at: number?,
+}
 
 type PaneRecord = {
 	pane: string,
@@ -34,6 +43,7 @@ type PaneRecord = {
 	wipLimit: number?,
 	pendingDecisions: number?,
 	pendingDecisionIds: { string }?,
+	decisions: { DecisionRecord }?,
 	synthetic: boolean?,
 	baseRepo: string?,
 	claimCount: number?,
@@ -227,6 +237,34 @@ local function parsePaneRecord(raw: any, expectedKey: string): PaneRecord?
 		end
 		return list
 	end
+	local function parseDecisions(value: any): { DecisionRecord }?
+		if type(value) ~= "table" then
+			return nil
+		end
+		local list: { DecisionRecord } = {}
+		local seen: { [string]: boolean } = {}
+		for _, item in ipairs(value) do
+			if #list >= MAX_DECISIONS_PER_RECORD then
+				break
+			end
+			if type(item) == "table" then
+				local reference = trimStr(item.reference)
+				local pr = positiveInt(item.pr)
+				if reference and pr and #reference <= 10 and string.match(reference, "^D%d%d%d+$")
+					and (tonumber(string.sub(reference, 2)) or 0) > 0 and not seen[reference] then
+					seen[reference] = true
+					local goal = trimStr(item.goal)
+					table.insert(list, {
+						reference = reference,
+						pr = pr,
+						goal = if goal then clampText(goal, 160) else nil,
+						at = if type(item.at) == "number" and item.at > 0 then item.at else nil,
+					})
+				end
+			end
+		end
+		return if #list > 0 then list else nil
+	end
 	local decisionIds = parseDecisionIdList(raw.pendingDecisionIds)
 	local decisionCount = positiveInt(raw.pendingDecisions)
 	if decisionIds ~= nil and #decisionIds > 0 then
@@ -258,6 +296,7 @@ local function parsePaneRecord(raw: any, expectedKey: string): PaneRecord?
 		wipLimit = wipLimit,
 		pendingDecisions = decisionCount,
 		pendingDecisionIds = if decisionIds and #decisionIds > 0 then decisionIds else nil,
+		decisions = parseDecisions(raw.decisions),
 	}
 end
 
@@ -642,6 +681,29 @@ local function formatLiveCounts(
 	return nil
 end
 
+local function nowMs(): number?
+	local ok, seconds = pcall(function()
+		return os.time()
+	end)
+	if ok and type(seconds) == "number" then
+		return seconds * 1000
+	end
+	return nil
+end
+
+-- Decision details are part of the visible card; the age bucket refreshes it each minute.
+local function decisionSignature(rec: PaneRecord): string
+	if rec.decisions == nil then
+		return ""
+	end
+	local parts: { string } = {}
+	for _, d in ipairs(rec.decisions) do
+		table.insert(parts, string.format("%s:%d:%s:%s", d.reference, d.pr, d.goal or "", tostring(d.at or "")))
+	end
+	local now = nowMs()
+	return table.concat(parts, ",") .. "@" .. tostring(if now then math.floor(now / 60000) else "")
+end
+
 local function computeSignature(records: { [string]: PaneRecord }): string
 	local keys: { string } = {}
 	for k in pairs(records) do
@@ -687,6 +749,7 @@ local function computeSignature(records: { [string]: PaneRecord }): string
 				r.dispatchState or "",
 				tostring(r.pendingDecisions or 0),
 				if r.pendingDecisionIds then table.concat(r.pendingDecisionIds, ",") else "",
+				decisionSignature(r),
 				detailSig,
 				agentStateByPane[k] or "",
 				tostring(isOmpPaneAlive(k)),
@@ -1291,6 +1354,239 @@ local function sortedRecords(list: { PaneRecord })
 	end)
 end
 
+type DecisionEntry = {
+	reference: string,
+	pr: number,
+	goal: string?,
+	at: number?,
+	holders: { PaneRecord },
+}
+
+local function decisionNumber(reference: string): number
+	return tonumber(string.sub(reference, 2)) or 0
+end
+
+-- One entry per reference across every live record (an orchestrator and its
+-- blocks, or several clones, report the same decision).
+local function collectDecisions(): { DecisionEntry }
+	local byRef: { [string]: DecisionEntry } = {}
+	local keys: { string } = {}
+	for key in pairs(stateByPane) do
+		table.insert(keys, key)
+	end
+	table.sort(keys)
+	for _, key in ipairs(keys) do
+		local rec = stateByPane[key]
+		if rec.decisions ~= nil and isOmpPaneAlive(rec.pane) then
+			for _, d in ipairs(rec.decisions) do
+				local entry = byRef[d.reference]
+				if entry == nil then
+					entry = { reference = d.reference, pr = d.pr, goal = d.goal, at = d.at, holders = {} }
+					byRef[d.reference] = entry
+				elseif (d.at or 0) > (entry.at or 0) then
+					entry.pr, entry.goal, entry.at = d.pr, d.goal, d.at
+				end
+				table.insert(entry.holders, rec)
+			end
+		end
+	end
+	local list: { DecisionEntry } = {}
+	for _, entry in pairs(byRef) do
+		table.insert(list, entry)
+	end
+	table.sort(list, function(a, b)
+		local na, nb = decisionNumber(a.reference), decisionNumber(b.reference)
+		if na ~= nb then
+			return na < nb
+		end
+		return a.reference < b.reference
+	end)
+	return list
+end
+
+type DecisionRoute = {
+	entry: DecisionEntry,
+	orch: PaneRecord?,
+	orchVia: string?, -- bound pane that must still be bound to orch
+	block: PaneRecord?,
+}
+
+local function resolveDecision(reference: string): DecisionRoute?
+	local entry: DecisionEntry? = nil
+	for _, candidate in ipairs(collectDecisions()) do
+		if candidate.reference == reference then
+			entry = candidate
+			break
+		end
+	end
+	if entry == nil then
+		return nil
+	end
+	table.sort(entry.holders, function(a, b)
+		return a.pane < b.pane
+	end)
+	local orch: PaneRecord? = nil
+	local orchVia: string? = nil
+	local block: PaneRecord? = nil
+	for _, rec in ipairs(entry.holders) do
+		if orch == nil and rec.role == "orchestrator" then
+			orch = rec
+		end
+	end
+	for _, rec in ipairs(entry.holders) do
+		if rec.role ~= "orchestrator" and (block == nil or (rec.pr == entry.pr and block.pr ~= entry.pr)) then
+			block = rec
+		end
+		if orch == nil and rec.role == "bound" and rec.orchestratorPane and isOrchestratorReachable(rec) then
+			local parent = stateByPane[rec.orchestratorPane]
+			if parent ~= nil then
+				orch, orchVia = parent, rec.pane
+			end
+		end
+	end
+	if orch ~= nil and (block == nil or block.pr ~= entry.pr) then
+		local keys: { string } = {}
+		for key in pairs(stateByPane) do
+			table.insert(keys, key)
+		end
+		table.sort(keys)
+		for _, key in ipairs(keys) do
+			local rec = stateByPane[key]
+			if rec.role == "bound" and rec.pr == entry.pr and rec.orchestratorPane == orch.pane
+				and isOrchestratorReachable(rec) and isOmpPaneAlive(rec.pane) then
+				block = rec
+				break
+			end
+		end
+	end
+	if orch ~= nil and not isOmpPaneAlive(orch.pane) then
+		orch, orchVia = nil, nil
+	end
+	if block ~= nil and not isOmpPaneAlive(block.pane) then
+		block = nil
+	end
+	return { entry = entry, orch = orch, orchVia = orchVia, block = block }
+end
+
+local function formatAge(at: number?): string?
+	local now = nowMs()
+	if at == nil or now == nil or at > now then
+		return nil
+	end
+	local minutes = math.floor((now - at) / 60000)
+	if minutes < 1 then
+		return "à l'instant"
+	elseif minutes < 60 then
+		return string.format("il y a %d min", minutes)
+	elseif minutes < 1440 then
+		return string.format("il y a %d h", math.floor(minutes / 60))
+	end
+	return string.format("il y a %d j", math.floor(minutes / 1440))
+end
+
+local function buildDecisionRows(): { any }
+	local rows: { any } = {}
+	local decisions = collectDecisions()
+	local summary = if #decisions == 0
+		then "Aucune décision en attente"
+		elseif #decisions == 1 then "1 décision en attente"
+		else string.format("%d décisions en attente", #decisions)
+	table.insert(rows, {
+		id = "history",
+		label = "Décisions",
+		text = summary,
+		tone = if #decisions > 0 then "warn" else "muted",
+		actions = { { id = "history", label = "Historique" } },
+	})
+	for index, entry in ipairs(decisions) do
+		if index > MAX_DECISION_ROWS then
+			table.insert(rows, {
+				id = "history-more",
+				label = "…",
+				text = string.format("+%d autres décisions", #decisions - MAX_DECISION_ROWS),
+				tone = "warn",
+				actions = { { id = "history", label = "Historique" } },
+			})
+			break
+		end
+		local route = resolveDecision(entry.reference)
+		if route ~= nil then
+			local owner = route.block or route.orch
+			local parts: { string } = {}
+			if owner and owner.repo then
+				table.insert(parts, owner.repo)
+			end
+			table.insert(parts, "PR #" .. tostring(entry.pr))
+			if entry.goal then
+				table.insert(parts, entry.goal)
+			end
+			local age = formatAge(entry.at)
+			if age then
+				table.insert(parts, age)
+			end
+			local actions: { any } = { { id = "view", label = "Voir la décision" } }
+			if route.orch then
+				table.insert(actions, { id = "orch", label = "Orchestrateur" })
+			end
+			if route.block then
+				table.insert(actions, { id = "block", label = "Ouvrir le bloc" })
+			end
+			table.insert(rows, {
+				id = "decision:" .. entry.reference,
+				label = entry.reference,
+				text = clampText(table.concat(parts, " · "), 200),
+				tone = "warn",
+				actions = actions,
+			})
+		end
+	end
+	return rows
+end
+
+-- Asks the TS plugin, through an empty request file named for the exact pane
+-- identity, to open a decision or the history. Never types into a pane.
+local function requestOpen(rec: PaneRecord?, token: string): boolean
+	local dir = panesDirectory()
+	if rec == nil or dir == nil or not rec.pid or not rec.procStart or livePaneHandles[rec.pane] == nil
+		or not isOmpPaneAlive(rec.pane) or not string.match(rec.procStart, "^%d+$")
+		or not (token == "history" or string.match(token, "^D%d%d%d+$")) then
+		return false
+	end
+	local argv = {
+		"sh", tern.plugin.dir .. "/reader.sh", "--open", dir,
+		rec.pane, string.format("%.0f", rec.pid), rec.procStart, token,
+	}
+	local pane, pid, procStart, sessionId = rec.pane, rec.pid, rec.procStart, rec.sessionId
+	return pcall(function()
+		tern.process.run(argv, { timeout_ms = 2000 }, function(result, freshCx)
+			if unloaded or result.status ~= 0 or result.timed_out or freshCx == nil then return end
+			captureWindowState(freshCx)
+			local current = stateByPane[pane]
+			if focusedPaneKey == pane or not current or current.pid ~= pid
+				or current.procStart ~= procStart or current.sessionId ~= sessionId then return end
+			focusVerified(pane, nil)
+		end)
+	end)
+end
+
+local function historyRequester(): PaneRecord?
+	local focused = if focusedPaneKey then stateByPane[focusedPaneKey] else nil
+	if focused ~= nil and isOmpPaneAlive(focused.pane) then
+		return focused
+	end
+	local best: PaneRecord? = nil
+	for _, rec in pairs(stateByPane) do
+		if isOmpPaneAlive(rec.pane) and rec.pid ~= nil and rec.procStart ~= nil then
+			local rank = if rec.role == "orchestrator" then 0 else 1
+			local bestRank = if best == nil then 2 elseif best.role == "orchestrator" then 0 else 1
+			if best == nil or rank < bestRank or (rank == bestRank and rec.pane < best.pane) then
+				best = rec
+			end
+		end
+	end
+	return best
+end
+
 local function buildWidgetRows(activeKey: string?): ({ any }, number, number, number, number, number)
 	local orchestrators: { PaneRecord } = {}
 	local orchByPane: { [string]: PaneRecord } = {}
@@ -1502,10 +1798,18 @@ tern.chrome.widget("orchestrators", {
 	icon = "layers",
 	render = function(pane)
 		local activeKey = if pane then paneKey(pane.pane) else focusedPaneKey
-		local rows, orchCount, boundCount, soloCount, totalDecisions, totalOffTab = buildWidgetRows(activeKey)
+		local paneRows, orchCount, boundCount, soloCount, totalDecisions, totalOffTab = buildWidgetRows(activeKey)
 		local total = orchCount + boundCount + soloCount
 		if total == 0 then
 			return nil
+		end
+		-- The decision center comes first so the card's 32-row cap never hides it.
+		local rows = buildDecisionRows()
+		for _, row in ipairs(paneRows) do
+			if #rows >= MAX_CARD_ROWS then
+				break
+			end
+			table.insert(rows, row)
 		end
 		local summary: string
 		local tone: string
@@ -1544,6 +1848,37 @@ tern.chrome.widget("orchestrators", {
 
 tern.on("widget_action", function(ev, cx)
 	if type(ev) ~= "table" or ev.widget ~= "orchestrators" then
+		return false
+	end
+	if ev.act == "history" and (ev.row == "history" or ev.row == "history-more") then
+		captureWindowState(cx)
+		return requestOpen(historyRequester(), "history")
+	end
+	if (ev.act == "view" or ev.act == "orch" or ev.act == "block") and type(ev.row) == "string" then
+		local reference = string.match(ev.row, "^decision:(D%d%d%d+)$")
+		if not reference then
+			return false
+		end
+		captureWindowState(cx)
+		local route = resolveDecision(reference)
+		if route == nil then
+			return false
+		end
+		if ev.act == "view" then
+			return requestOpen(route.orch or route.block, reference)
+		elseif ev.act == "orch" and route.orch then
+			if livePaneHandles[route.orch.pane] == nil then
+				return false
+			end
+			focusVerified(route.orch.pane, route.orchVia)
+			return true
+		elseif ev.act == "block" and route.block then
+			if livePaneHandles[route.block.pane] == nil then
+				return false
+			end
+			focusVerified(route.block.pane, nil)
+			return true
+		end
 		return false
 	end
 	if ev.act ~= "focus" and ev.act ~= "gather" then

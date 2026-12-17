@@ -1,4 +1,5 @@
 import type { ExtensionContext } from '@oh-my-pi/pi-coding-agent'
+import { decisionNumber, existingDecisionNumber, existingDecisionNumbers } from './decisions.ts'
 import { askInbox } from './dialog.ts'
 import { snapshots } from './journal.ts'
 import { delegationTargets, type PendingReview, type ProposalKey, pendingReviews } from './loop.ts'
@@ -36,10 +37,15 @@ export function inbox(view = registry(), who?: Dispatcher) {
       items.push({
         ...proposal,
         path,
+        reference: undefined as string | undefined,
         reactivationRequired: stale || undefined,
         state: stale ? 'reactivation_required' : `awaiting_${proposal.authority}`,
       })
     }
+  }
+  if (items.length) {
+    const references = existingDecisionNumbers(items)
+    for (const [index, item] of items.entries()) item.reference = references[index]
   }
   return items.sort((a, b) => a.at - b.at)
 }
@@ -84,12 +90,31 @@ export function delegated(sessionId: string, owns?: (proposal: PendingReview) =>
   const arbitrationAlerts = []
   for (const row of inbox(view, who)) {
     if (row.arbitrationChain && row.coordinator === who.pid && row.coordinatorSession === who.session) {
-      const { tree, pr, review, decisionId, arbitrationCount, previousArbitration, authority } = row
-      arbitrationAlerts.push({ tree, pr, review, decisionId, arbitrationCount, previousArbitration, authority })
+      const { tree, pr, review, decisionId, reference, arbitrationCount, previousArbitration, authority } = row
+      arbitrationAlerts.push({
+        tree,
+        pr,
+        review,
+        decisionId,
+        reference,
+        arbitrationCount,
+        previousArbitration,
+        authority,
+      })
     }
     if (row.reactivationRequired) {
-      const { tree, pr, sha, review, decisionId, delegationScope, state } = row
-      unavailable.push({ tree, pr, sha, review, decisionId, delegationScope, state, reactivationRequired: true })
+      const { tree, pr, sha, review, decisionId, reference, delegationScope, state } = row
+      unavailable.push({
+        tree,
+        pr,
+        sha,
+        review,
+        decisionId,
+        reference,
+        delegationScope,
+        state,
+        reactivationRequired: true,
+      })
     } else if (assignedTo(row, who) && !owns?.(row)) {
       const { path: _, coordinatorSession: _session, coordinatorOwner: _owner, ...item } = row
       actionable.push(item)
@@ -155,12 +180,23 @@ export function coordinate(key: Coordination, sessionId: string, owns?: (proposa
   return { coordinated: { tree, sha, review, decisionId }, action, next: next[action] }
 }
 
-export async function showInbox(ctx: ExtensionContext, pr?: number, target?: ProposalKey, signal?: AbortSignal) {
+export async function showInbox(
+  ctx: ExtensionContext,
+  pr?: number,
+  target?: ProposalKey & { reference?: string },
+  signal?: AbortSignal,
+) {
   if (!ctx.hasUI || !ctx.ui.formDialog || (ctx.mode === 'tui' && !ctx.ui.custom))
     throw new Error('Open the inbox in an interactive OMP session with form support')
   const all = inbox()
   const items =
-    pr === undefined ? all : all.filter((item) => item.pr === pr && (!target || matchesProposal(item, target)))
+    pr === undefined
+      ? all
+      : all.filter(
+          (item) =>
+            item.pr === pr &&
+            (!target || (matchesProposal(item, target) && (!target.reference || target.reference === item.reference))),
+        )
   if (target && !items.length) throw new Error('This decision is no longer pending. Check the review inbox.')
   if (pr !== undefined && items.length > 1) {
     ctx.ui.notify(
@@ -176,12 +212,18 @@ export async function showInbox(ctx: ExtensionContext, pr?: number, target?: Pro
     )
     return { state: 'empty' as const }
   }
-  const answers = await askInbox(ctx, items, signal)
+  const proposals = items.map((item) => ({
+    ...item,
+    reference: item.reference ?? decisionNumber(item.path, item.decisionId, item.at),
+    previousReference:
+      item.previousArbitration && existingDecisionNumber(item.path, item.previousArbitration.decisionId),
+  }))
+  const answers = await askInbox(ctx, proposals, signal)
   const recorded = []
-  for (const [index, item] of items.entries()) {
+  for (const [index, item] of proposals.entries()) {
     const answer = answers[index]
     if (!answer) continue
-    const label = `${item.tree} · #${item.pr} · ${item.sha.slice(0, 8)}`
+    const label = `${item.reference ? `${item.reference} · ` : ''}${item.tree} · #${item.pr} · ${item.sha.slice(0, 8)}`
     try {
       inReviewedTree(item.tree, item.path, (loop) => {
         const current = loop.status()

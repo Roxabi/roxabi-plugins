@@ -9,7 +9,18 @@ Pairs with the [`omp-identity`](../../plugins/omp-identity/README.md) OMP plugin
 - **Tab titles (`tern.chrome.tab_title`)**: tabs containing an orchestrator stay anchored on the orchestrator and show the open block count and live badges (`N (⚠ X⚡ Y? Z✓ ⇄K)`), appended as a suffix on user-named tabs too (WIP limit is intentionally omitted from tab titles); overflow tabs holding bound blocks show their child count and badges; user-named standalone tabs stay untouched.
 - **Focused pane status segments (`tern.chrome.status`)**: `[<repo>]`, `[#<num>]`, `[★ ORCH · N/M WIP]` (plus `(K done)`, `⚠ decision(s)` when waiting on operator input or review-loop arbitration, and clickable `⇄K off-tab` to gather displaced children), or `[↳ ORCH · bounded]` (clicking a bound segment focuses the parent orchestrator pane; shows `↳ ORCH offline` in error tone when the parent is gone).
 - **Overview widget (`tern.chrome.widget` → `omp-identity/orchestrators`)**: footer bar button (highlighting pending operator decisions in warning tone) with a clickable popover card grouping active orchestrators, their bound panes (`working`/`waiting`/`idle`/`done`, `other tab`), orphan bound panes, and standalone OMP sessions. Every row carries a clickable `tern-omp-identity://focus/<pane>` link (`tern.route.link`) plus a **Focus** button; orchestrators with children in other tabs expose **Gather (N)** (and command palette `Gather bound blocks into orchestrator tab`) to pull them back and equalize splits.
+- **Decision center (same widget card)**: a first **Décisions** row with **Historique** (always shown, even with nothing pending), then one row per decision reference (`D001`…), deduplicated across every live pane record that reports it. Each row shows project, PR, subject, age, and the buttons **Voir la décision** (asks the orchestrator, else the owning block), **Orchestrateur** and **Ouvrir le bloc** where a live target exists. Beyond 12 decisions an overflow row points to Historique. Buttons re-resolve the reference and re-verify the exact pane identity at click time; stale rows do nothing. The plugin never types into or answers a pane.
 - **Quiet supervised completions**: normal turn completions (`agent_finished` with `result = "done"`) on bound panes whose parent orchestrator is live call `cx.session:clear_alert(pane)` so supervised workers don't spam end-of-turn alerts (failures, input waits, orchestrators, and standalone sessions still alert).
+
+## Opening a decision or the history
+
+Opening is a request, never an authorization. `reader.sh --open DIR PANE PID PROCSTART TOKEN` (fixed argv, validated digits and `D###`/`history` token) re-validates the private pane directory and that the pane's identity is live, then creates an empty `0600` file `<pane>-<pid>-<procStart>.open-D001` (or `.open-history`) next to that pane's JSON record, without following symlinks or overwriting. The OMP extension consumes it on its next sync.
+
+Pane records may carry `decisions: [{ reference, pr, goal, at }]` (`at` in milliseconds); invalid entries are ignored.
+
+## Tests
+
+`sh tests/run-window-tests.sh` runs `tests/window.luau` in a throwaway headless `tern serve` through Carly's Luau tool (needs the installed `tern` and `python3`; installs nothing). `sh tests/reader-open.sh` checks the request file creation.
 
 ## Install
 

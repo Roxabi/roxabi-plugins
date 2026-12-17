@@ -1,10 +1,12 @@
 import { completeSimple } from '@oh-my-pi/pi-ai'
 import type { ExtensionAPI, ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import { compare } from './compare.ts'
+import { decisionNumber, existingDecisionNumber } from './decisions.ts'
 import { delegations } from './delegation.ts'
 import { askOperator } from './dialog.ts'
 import { coordinate, delegated, showInbox } from './inbox.ts'
 import type { PendingReview } from './loop.ts'
+import { decisionLink, registerNavigation } from './navigation.ts'
 import { dispatcher, dispatcherInstance } from './orchestrators.ts'
 import { continuations } from './resume.ts'
 import { decisionLimits } from './types.ts'
@@ -101,6 +103,7 @@ const phaseLabel = {
 export default function reviewLoopExtension(pi: ExtensionAPI) {
   if (process.env.OMP_REVIEW_LOOP === '0') return
   const workspace = reviewWorkspace()
+  const navigate = registerNavigation(pi)
   const resume = continuations(pi, workspace.get)
   const manageDelegation = delegations(pi, resume.owns)
   process.env.OMP_REVIEW_DISPATCH_INSTANCE = dispatcherInstance
@@ -313,16 +316,30 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
             )
       if (action.kind === 'arbitrate' && (status?.phase !== 'operator' || status.review !== action.review))
         throw new Error('No question pending for this review. Check review_loop status.')
+      if (action.kind === 'decision' && status?.phase === 'operator' && status.decisionId !== undefined)
+        resume.queue(ctx, status.review, status.decisionId, status.sha)
+      const pendingReference = () =>
+        status?.phase === 'operator' && status.decisionId !== undefined
+          ? decisionNumber(workspace.journalPath(ctx.cwd), status.decisionId, status.decisionAt)
+          : undefined
+      let reference = pendingReference()
       if (loop && status?.phase === 'operator' && (action.kind === 'decision' || action.kind === 'arbitrate')) {
         const { review, decision, decisionId } = status
         if (!decision || !decisionId) throw new Error('Missing proposal for operator arbitration')
         if (action.kind === 'arbitrate') {
-          const answer = await askOperator(ctx, { ...status, decision, at: status.decisionAt }, signal)
+          const previousReference =
+            status.previousArbitration &&
+            existingDecisionNumber(workspace.journalPath(ctx.cwd), status.previousArbitration.decisionId)
+          const answer = await askOperator(
+            ctx,
+            { ...status, decision, reference, previousReference, at: status.decisionAt },
+            signal,
+          )
           status = loop.status()
           if (answer && status.phase === 'operator' && status.review === review && status.decisionId === decisionId)
             status = loop.operator(review, answer.action, decisionId, answer.feedback)
+          reference = pendingReference()
         } else {
-          resume.queue(ctx, review, decisionId, status.sha)
           if (ctx.hasUI) {
             const recipient = status.reactivationRequired
               ? 'Délégation à réactiver'
@@ -330,8 +347,9 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
                 ? 'Orchestrateur'
                 : 'Opérateur'
             const goal = 'brief' in decision ? decision.brief.goal : status.stream
+            const open = reference ? `/review-loop open ${reference}` : '/review-loop inbox'
             ctx.ui.notify(
-              `${recipient} · PR #${status.pr} · ${status.arbitrationChain ? `Arbitrages en chaîne (${status.arbitrationCount}) · ` : ''}${goal.replace(/\p{Cc}/gu, ' ')} · décision ${decisionId} · /review-loop inbox ${status.pr}`,
+              `${recipient} · PR #${status.pr} · ${status.arbitrationChain ? `Arbitrages en chaîne (${status.arbitrationCount}) · ` : ''}${goal.replace(/\p{Cc}/gu, ' ')} · ${open}`,
               'info',
             )
           }
@@ -342,6 +360,11 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
       const stale = state.phase === 'operator' && state.reactivationRequired
       const details = {
         ...state,
+        ...(reference && {
+          reference,
+          openCommand: `/review-loop open ${reference}`,
+          display: decisionLink(ctx, reference),
+        }),
         state: stale
           ? 'reactivation_required'
           : state.phase === 'operator'
@@ -400,10 +423,11 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
 
   pi.registerCommand('review-loop', {
     description:
-      'Review decisions: inbox [PR], delegate/revoke <PR> [tree] or blocks, resume, status or stop <review ID>',
+      'Review decisions: open D001, history, inbox [PR], delegate/revoke <PR> [tree] or blocks, resume, status or stop <review ID>',
     async handler(args, ctx) {
       if (ctx.agent.kind !== 'main') throw new Error('Operator command only')
       const command = args.trim()
+      if (await navigate(ctx, command)) return
       const delegation = /^(delegate|revoke)\s+#?([1-9]\d*)(?:\s+(.+))?$/.exec(command)
       if (delegation || command === 'delegate blocks' || command === 'revoke blocks' || command === 'resume') {
         const result = await manageDelegation.change(
@@ -452,9 +476,14 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
           !status || status.phase === 'idle'
             ? phaseLabel.idle
             : `PR #${status.pr} · ${status.sha.slice(0, 8)} · ${phaseLabel[status.phase]} · revue ${status.review}`
-        if (status && status.phase === 'operator' && status.reactivationRequired)
-          ctx.ui.notify(`${summary} · Délégation à réactiver`, 'warning')
-        else ctx.ui.notify(summary, 'info')
+        if (status?.phase === 'operator' && status.decisionId !== undefined) {
+          const ref = decisionNumber(workspace.journalPath(ctx.cwd), status.decisionId, status.decisionAt)
+          const open = ref ? `/review-loop open ${ref}` : '/review-loop inbox'
+          ctx.ui.notify(
+            `${summary} · ${open}${status.reactivationRequired ? ' · Délégation à réactiver' : ''}`,
+            status.reactivationRequired ? 'warning' : 'info',
+          )
+        } else ctx.ui.notify(summary, 'info')
         return
       }
       const match = /^stop ([1-9]\d*)$/.exec(args.trim())
@@ -468,7 +497,7 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
         !loop.gate()
       )
         throw new Error(
-          'Use /review-loop inbox [PR], delegate/revoke <PR> [tree] or blocks, resume, status or stop <review ID>',
+          'Use /review-loop open D001, history, inbox [PR], delegate/revoke <PR> [tree] or blocks, resume, status or stop <review ID>',
         )
       const title = `Arrêter la revue de la PR #${status.pr} ?`
       if (!(await ctx.ui.confirm(title, 'Aucune correction ni fusion ne sera approuvée.'))) return

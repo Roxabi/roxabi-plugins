@@ -1,0 +1,108 @@
+import type { ExtensionContext } from '@oh-my-pi/pi-coding-agent'
+import { describe, expect, it, vi } from 'vitest'
+import type { DecisionRecord } from './decisions.ts'
+import type { Row } from './dialog.ts'
+import { showClosed, showHistory } from './history.ts'
+
+const pick = vi.hoisted(() => vi.fn())
+vi.mock('./terminal.ts', () => ({ chooseInTerminal: pick }))
+
+function record(n: number, extra: Partial<DecisionRecord> = {}): DecisionRecord {
+  return {
+    path: `/p/${n}`,
+    reference: `D${String(n).padStart(3, '0')}`,
+    outcome: 'confirmed',
+    tree: '/work/repo',
+    stream: 'editor',
+    budget: 'strict',
+    findings: [],
+    pr: 40 + n,
+    sha: 'a'.repeat(40),
+    review: n,
+    decisionId: n,
+    at: n * 1000,
+    tier: 'M',
+    blocks: 3,
+    limit: 2,
+    delegatedConfirms: 0,
+    delegatedConfirmLimit: 1,
+    delegatedCapReached: false,
+    authority: 'operator',
+    reviewRiskOnly: false,
+    decision: { invariant: 'inv', assumption: 'hyp', choice: 'redesign', plan: `Plan ${n}` },
+    arbitrationCount: 0,
+    arbitrationChain: false,
+    analysisRequired: false,
+    ...extra,
+  } as DecisionRecord
+}
+
+function context(ui: Record<string, unknown>, mode = 'tui') {
+  return { hasUI: true, mode, ui: { notify: vi.fn(), ...ui } } as unknown as ExtensionContext
+}
+
+describe('decision history', () => {
+  it('lists every decision newest first and opens the selected reference', async () => {
+    const records = [record(1), record(3), record(2, { answeredAt: 9_000_000 }), ...[4, 5, 6].map((n) => record(n))]
+    let labels: string[] = []
+    const select = vi.fn(async (_title: string, items: string[]) => {
+      labels = items
+      return items.find((label) => label.startsWith('D001'))
+    })
+    const open = vi.fn(async () => {})
+    await showHistory(context({ select }), records, open)
+    expect(labels).toHaveLength(6)
+    expect(labels[0]).toContain('D002')
+    expect(labels.at(-1)).toContain('D001')
+    expect(open).toHaveBeenCalledExactlyOnceWith('D001')
+  })
+
+  it('opens nothing on cancellation or abort', async () => {
+    const open = vi.fn(async () => {})
+    await showHistory(context({ select: async () => undefined }), [record(1)], open)
+    const controller = new AbortController()
+    const select = vi.fn(async (_t: string, items: string[]) => {
+      controller.abort()
+      return items[0]
+    })
+    await showHistory(context({ select }), [record(1)], open, controller.signal)
+    expect(open).not.toHaveBeenCalled()
+  })
+
+  it('shows a read-only dossier with outcome, date, responder and sanitised feedback in the terminal', async () => {
+    pick.mockResolvedValue(undefined)
+    const item = record(7, {
+      outcome: 'revised',
+      responder: 'operator',
+      answeredAt: 5,
+      feedback: 'revoir\u001b[31m\nle plan',
+    })
+    await showClosed(context({}), item)
+    const [, title, rows, options, , , noted] = pick.mock.calls[0]
+    const text = (rows as Row[])
+      .flatMap((row) => (typeof row === 'string' ? [row] : 'heading' in row ? [row.heading] : row))
+      .join(' ')
+    expect(title).toContain('D007')
+    expect(title).toContain('Dossier clos')
+    for (const value of [
+      'Révision demandée',
+      'Vous',
+      new Date(5).toLocaleString('fr-FR'),
+      'revoir [31m le plan',
+      'Plan 7',
+    ])
+      expect(text).toContain(value)
+    expect(text).not.toContain('\u001b')
+    expect(options).toEqual([['close', 'Fermer']])
+    expect(noted).toBe(false)
+  })
+
+  it('shows an escaped read-only form without decision controls', async () => {
+    const formDialog = vi.fn(async (_html: string) => undefined)
+    await showClosed(context({ formDialog }, 'rpc'), record(2, { outcome: 'stopped', feedback: '<script>x</script>' }))
+    const html = formDialog.mock.calls[0][0]
+    expect(html).toContain('&lt;script&gt;')
+    expect(html).toContain('Arrêtée')
+    expect(html).not.toMatch(/<input|<textarea|<script/)
+  })
+})

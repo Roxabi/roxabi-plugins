@@ -557,48 +557,112 @@ export type PendingReview = {
 
 export type ProposalKey = Pick<PendingReview, 'tree' | 'review' | 'sha' | 'decisionId'>
 
+function toPending(r: Review, resolveBlocks?: ResolveBlocks): PendingReview | undefined {
+  if (phase(r) !== 'operator' || r.decision === undefined || r.decisionId === undefined || r.decisionAt === undefined)
+    return undefined
+  const grant = effectiveGrant(r, resolveBlocks)
+  return {
+    tree: r.tree,
+    stream: r.stream,
+    budget: r.budget ?? 'strict',
+    findings: r.findings,
+    pr: r.pr,
+    sha: r.sha,
+    review: r.id,
+    decisionId: r.decisionId,
+    at: r.decisionAt,
+    tier: r.tier,
+    blocks: r.blocks,
+    limit: limit[r.tier],
+    delegatedConfirms: r.delegatedConfirms,
+    delegatedConfirmLimit: DELEGATED_TECHNICAL_CONFIRMS_MAX,
+    delegatedCapReached: delegatedCapReached(r),
+    authority: authority(r, grant),
+    reviewRiskOnly: reviewRiskOnly(r, grant),
+    decision: r.decision,
+    coordinator: grant ? grant.target?.pid : r.coordinator,
+    coordinatorSession: grant ? grant.target?.session : r.coordinatorSession,
+    coordinatorOwner: grant?.target?.owner,
+    delegationId: grant?.target ? grant.id : undefined,
+    delegationScope: grant?.target ? grant.scope : undefined,
+    arbitrationCount: r.binding.arbitrations?.length ?? 0,
+    arbitrationChain: (r.binding.arbitrations?.length ?? 0) >= 2,
+    analysisRequired: analysisRequired(r, grant),
+    previousArbitration: r.binding.arbitrations?.findLast((item) => item.decisionId !== r.arbitrationId),
+  }
+}
+
 export function pendingReviews(entries: Entry[], resolveBlocks?: ResolveBlocks): PendingReview[] {
   const reviews = new Map<number, Review>()
   for (const entry of entries) apply(reviews, entry)
-  return [...reviews.values()].flatMap((r) => {
-    const grant = effectiveGrant(r, resolveBlocks)
-    return phase(r) === 'operator' &&
-      r.decision !== undefined &&
-      r.decisionId !== undefined &&
-      r.decisionAt !== undefined
-      ? [
-          {
-            tree: r.tree,
-            stream: r.stream,
-            budget: r.budget ?? 'strict',
-            findings: r.findings,
-            pr: r.pr,
-            sha: r.sha,
-            review: r.id,
-            decisionId: r.decisionId,
-            at: r.decisionAt,
-            tier: r.tier,
-            blocks: r.blocks,
-            limit: limit[r.tier],
-            delegatedConfirms: r.delegatedConfirms,
-            delegatedConfirmLimit: DELEGATED_TECHNICAL_CONFIRMS_MAX,
-            delegatedCapReached: delegatedCapReached(r),
-            authority: authority(r, grant),
-            reviewRiskOnly: reviewRiskOnly(r, grant),
-            decision: r.decision,
-            coordinator: grant ? grant.target?.pid : r.coordinator,
-            coordinatorSession: grant ? grant.target?.session : r.coordinatorSession,
-            coordinatorOwner: grant?.target?.owner,
-            delegationId: grant?.target ? grant.id : undefined,
-            delegationScope: grant?.target ? grant.scope : undefined,
-            arbitrationCount: r.binding.arbitrations?.length ?? 0,
-            arbitrationChain: (r.binding.arbitrations?.length ?? 0) >= 2,
-            analysisRequired: analysisRequired(r, grant),
-            previousArbitration: r.binding.arbitrations?.findLast((item) => item.decisionId !== r.arbitrationId),
-          },
-        ]
-      : []
-  })
+  return [...reviews.values()].flatMap((r) => toPending(r, resolveBlocks) ?? [])
+}
+
+export type DecisionOutcome =
+  | 'pending'
+  | 'confirmed'
+  | 'kept'
+  | 'stopped'
+  | 'revised'
+  | 'analyzed'
+  | 'withdrawn'
+  | 'replaced'
+export type Proposal = PendingReview & {
+  outcome: DecisionOutcome
+  responder?: 'operator' | 'coordinator'
+  feedback?: string
+  answeredAt?: number
+}
+
+const operatorOutcome = { confirm: 'confirmed', keep: 'kept', stop: 'stopped' } as const
+const coordinatorOutcome = { confirm: 'confirmed', revise: 'revised', stop: 'stopped', analyze: 'analyzed' } as const
+
+// One replay yields every proposal that reached the operator phase, in journal order. Only a
+// reply to the proposal still current on its review answers it; later replies never reopen it.
+export function proposalHistory(entries: Entry[]): Proposal[] {
+  const reviews = new Map<number, Review>()
+  const open = new Map<number, Proposal>()
+  const history: Proposal[] = []
+  for (const entry of entries) {
+    const { event, at } = entry
+    const before = event.kind === 'begin' ? undefined : reviews.get(event.review)
+    const target = before && before.tree === entry.tree ? open.get(before.id) : undefined
+    const answers = target !== undefined && before?.decisionId === target.decisionId
+    apply(reviews, entry)
+    if (event.kind === 'begin') continue
+    const close = (outcome: DecisionOutcome, responder?: 'operator' | 'coordinator', feedback?: string) => {
+      if (!target) return
+      target.outcome = outcome
+      target.responder = responder
+      target.feedback = feedback
+      target.answeredAt = at
+      open.delete(target.review)
+    }
+    switch (event.kind) {
+      case 'decision': {
+        close('replaced')
+        const r = reviews.get(event.review)
+        const proposal = r && toPending(r)
+        if (proposal) {
+          const item: Proposal = { ...proposal, outcome: 'pending' }
+          history.push(item)
+          open.set(proposal.review, item)
+        }
+        break
+      }
+      case 'withdraw':
+        if (target?.decisionId === event.decisionId) close('withdrawn')
+        break
+      case 'operator':
+        if (answers) close(operatorOutcome[event.action], 'operator', event.feedback)
+        break
+      case 'coordinator':
+        if (answers && target.decisionId === event.decisionId)
+          close(event.action ? coordinatorOutcome[event.action] : 'confirmed', 'coordinator', event.feedback)
+        break
+    }
+  }
+  return history
 }
 
 export function delegationTargets(entries: Entry[], resolveBlocks?: ResolveBlocks) {

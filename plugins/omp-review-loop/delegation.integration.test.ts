@@ -49,7 +49,9 @@ if (process.env.TEST_ROLE === 'instance') {
       ui:{confirm:async()=>{confirmations++;return confirmation},notify:()=>{},formDialog:async()=>undefined},
       sessionManager:{getSessionId:()=>sessionId,getBranch:()=>entries,getHeader:()=>({id:sessionId,cwd})},
       setInterval:fn=>{timers.add(fn);return fn},clearTimer:fn=>timers.delete(fn)}
-    extension({zod,on:(event,fn)=>{const prev=hooks[event];hooks[event]=prev?(...args)=>{prev(...args);return fn(...args)}:fn},
+    extension({zod,registerLinkScheme:scheme=>hooks.scheme=scheme,
+      events:{on:(channel,fn)=>{hooks[channel]=fn;return ()=>delete hooks[channel]}},
+      on:(event,fn)=>{const prev=hooks[event];hooks[event]=prev?(...args)=>{prev(...args);return fn(...args)}:fn},
       registerTool:t=>hooks[t.name]=t,registerCommand:(key,c)=>hooks[key]=c,
       appendEntry:(customType,data)=>entries.push({type:'custom',customType,data}),
       sendMessage:(message,options)=>wakes.push({message,options})})
@@ -303,7 +305,9 @@ if (process.env.TEST_ROLE === 'instance') {
   assert.ok(listing.delegated.every(x=>x.delegationScope==='blocks' && Number.isInteger(x.delegationId)))
   await coord.tick()
   const signals=await coord.tick()
-  assert.equal(signals.filter(x=>x.message.content.includes(futureKey.tree) && x.message.content.includes('décision '+futureKey.decisionId+' :')).length,1)
+  const futureRef=listing.delegated.find(x=>x.tree===futureKey.tree && x.decisionId===futureKey.decisionId).reference
+  assert.match(futureRef,/^D[0-9]{3,}$/)
+  assert.equal(signals.filter(x=>x.message.content.includes(futureKey.tree) && x.message.content.includes('/review-loop open '+futureRef+' :')).length,1)
   await assert.rejects(coord.call({...futureKey,feedback:' '}))
   assert.equal((await coord.call({kind:'revoke',pr:80,tree:repos[0].cwd})).state,'revoked')
   await assert.rejects(coord.call({...oldKey,feedback:'Excluded'}))

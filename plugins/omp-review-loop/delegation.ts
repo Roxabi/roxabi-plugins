@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { ExtensionAPI, ExtensionContext } from '@oh-my-pi/pi-coding-agent'
+import { decisionNumber } from './decisions.ts'
 import { assignedTo, inbox, mandates, targets } from './inbox.ts'
 import { type JournalObserver, journalPaths, observeJournal } from './journal.ts'
 import { type PendingReview, type ProposalKey, pendingReviews } from './loop.ts'
@@ -190,11 +191,13 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
           if (!item.delegationId || seen.has(key) || !assignedTo(item, who) || owns(ctx, item, item.decision)) continue
           seen.add(key)
           if (signalFirst) {
+            const reference = decisionNumber(path, item.decisionId, item.at)
+            const open = reference ? `/review-loop open ${reference}` : '/review-loop inbox'
             pi.sendMessage(
               {
                 customType: 'review-loop',
                 display: true,
-                content: `${item.tree} · PR #${item.pr} · décision ${item.decisionId} : consulte review_loop delegated. ${guidance(item)}`,
+                content: `${item.tree} · PR #${item.pr} · ${open} : consulte review_loop delegated. ${guidance(item)}`,
               },
               { deliverAs: 'nextTurn', triggerTurn: true },
             )

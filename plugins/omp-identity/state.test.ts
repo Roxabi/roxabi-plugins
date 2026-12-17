@@ -1,9 +1,20 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import {
   captureParentBinding,
+  consumeOpenRequests,
   countActiveWip,
   countClaimsWip,
   extractIssueFromBranch,
@@ -444,6 +455,39 @@ describe('identity state', () => {
       expect(() => readFileSync(dead)).toThrow()
       expect(readFileSync(path, 'utf8')).toContain('example-app')
       expect(() => writePaneState(panesDir, { ...owner, procStart: undefined })).toThrow()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('consumes each valid Tern open request of the exact owner once', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'omp-identity-open-'))
+    try {
+      const panes = join(dir, 'panes')
+      const procStart = processStart(process.pid) ?? '1'
+      const owner = { pane: '123', pid: process.pid, procStart }
+      safeDirectory(panes)
+      const stem = `123-${process.pid}-${procStart}`
+      const touch = (name: string, body = '') => {
+        const path = join(panes, name)
+        writeFileSync(path, body)
+        return path
+      }
+      touch(`${stem}.open-D001`)
+      touch(`${stem}.open-history`)
+      touch(`${stem}.open-D002`, 'x')
+      touch(`${stem}.open-D1;rm`)
+      touch(`124-${process.pid}-${procStart}.open-D003`)
+      const old = touch(`${stem}.open-D004`)
+      utimesSync(old, 1, 1)
+      symlinkSync(join(dir, 'target'), join(panes, `${stem}.open-D005`))
+      expect(consumeOpenRequests(panes, owner, false)).toEqual({ references: [], missed: 1 })
+      expect(existsSync(join(panes, `${stem}.open-D001`))).toBe(true)
+      expect(existsSync(old)).toBe(false)
+      expect(consumeOpenRequests(panes, owner).references).toEqual(['D001', 'history'])
+      expect(consumeOpenRequests(panes, owner)).toEqual({ references: [], missed: 0 })
+      expect(existsSync(join(panes, `124-${process.pid}-${procStart}.open-D003`))).toBe(true)
+      expect(consumeOpenRequests(panes, { ...owner, procStart: '0' }).references).toEqual([])
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

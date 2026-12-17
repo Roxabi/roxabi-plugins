@@ -1,7 +1,33 @@
 #!/bin/sh
 # Hold the physical directory as cwd while validating and reading it.
+# `--open DIR PANE PID PROCSTART TOKEN` instead creates one empty request file
+# `<pane>-<pid>-<procstart>.open-<TOKEN>` beside that live pane's record.
+open=
+code=0
+if test "$1" = "--open"; then
+  open=1
+  code=1
+  shift
+fi
 dir=$1
 shift
+if test -n "$open"; then
+  test "$#" -eq 4 && test -n "$dir" || exit 1
+  reqpane=$1 reqpid=$2 reqstart=$3 reqtoken=$4
+  for value in "$reqpane" "$reqpid"; do
+    case $value in [1-9]*) ;; *) exit 1;; esac
+  done
+  case "$reqpane$reqpid$reqstart" in *[!0-9]*|'') exit 1;; esac
+  case $reqstart in ''|*[!0-9]*) exit 1;; esac
+  test "${#reqtoken}" -le 10 || exit 1
+  case $reqtoken in
+    history) ;;
+    D) exit 1 ;;
+    D*[!0-9]*) exit 1 ;;
+    D[0-9][0-9][0-9]*) ;;
+    *) exit 1 ;;
+  esac
+fi
 start() {
   test -r "/proc/$1/stat" || return 1
   IFS= read -r stat < "/proc/$1/stat" || return 1
@@ -13,14 +39,15 @@ start() {
   printf '%s' "$1"
 }
 for pid do
+  test -z "$open" || break
   value=$(start "$pid") || continue
   printf 'P %s %s\n' "$pid" "$value"
 done
 test -n "$dir" || exit 0
 unset CDPATH
 case "$dir" in
-  /*) cd -P / || exit 0; dir=${dir#/} ;;
-  *) cd -P . || exit 0 ;;
+  /*) cd -P / || exit $code; dir=${dir#/} ;;
+  *) cd -P . || exit $code ;;
 esac
 while test -n "$dir"; do
   component=${dir%%/*}
@@ -31,15 +58,29 @@ while test -n "$dir"; do
   fi
   case "$component" in
     '') continue ;;
-    .|..) exit 0 ;;
+    .|..) exit $code ;;
   esac
-  test ! -L "./$component" || exit 0
-  cd -P -- "./$component" 2>/dev/null || exit 0
+  test ! -L "./$component" || exit $code
+  cd -P -- "./$component" 2>/dev/null || exit $code
 done
-owner=$(stat -c '%u' . 2>/dev/null) || exit 0
-mode=$(stat -c '%a' . 2>/dev/null) || exit 0
-test "$owner" = "$(id -u)" || exit 0
-case "$mode" in 700) ;; *) exit 0;; esac
+owner=$(stat -c '%u' . 2>/dev/null) || exit $code
+mode=$(stat -c '%a' . 2>/dev/null) || exit $code
+test "$owner" = "$(id -u)" || exit $code
+case "$mode" in 700) ;; *) exit $code;; esac
+if test -n "$open"; then
+  actual=$(start "$reqpid") || exit 1
+  test "$actual" = "$reqstart" || exit 1
+  record="$reqpane-$reqpid-$reqstart.json"
+  test -f "$record" && test ! -L "$record" || exit 1
+  test "$(stat -c '%u' "$record" 2>/dev/null)" = "$(id -u)" || exit 1
+  request="$reqpane-$reqpid-$reqstart.open-$reqtoken"
+  test ! -L "$request" || exit 1
+  test ! -e "$request" || exit 0
+  umask 077
+  set -C
+  : > "$request" || exit 1
+  exit 0
+fi
 count=0
 for file in *.json; do
   test -f "$file" && test ! -L "$file" || continue

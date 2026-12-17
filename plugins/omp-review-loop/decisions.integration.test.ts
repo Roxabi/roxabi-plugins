@@ -1,0 +1,242 @@
+import { spawn, spawnSync } from 'node:child_process'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { describe, expect, it } from 'vitest'
+
+const src = (name: string) => JSON.stringify(fileURLToPath(new URL(name, import.meta.url)))
+
+// Builds journals in $OMP_REVIEW_LOOP_DIR. `propose(repo, at)` appends a full operator-phase proposal
+// whose decision entry is stamped with `at`; `internal(repo)` appends an in-budget plan.
+const prelude = `
+import assert from 'node:assert/strict'
+import { Database } from 'bun:sqlite'
+import { join } from 'node:path'
+import { journalPath, openJournal, journalDirectory } from ${src('./journal.ts')}
+import * as d from ${src('./decisions.ts')}
+const dir = journalDirectory()
+const sha = 'a'.repeat(40)
+const brief = { goal: 'g', cause: 'confirmed', basis: 'b', evidence: 'e', level: 'l', check: 'c', risk: 'r', likelihood: 'low' }
+const plan = (kind, text) => ({ invariant: 'i', assumption: 'a', choice: 'redesign', plan: text, brief, impact: { kind, criterion: 'c', before: 'b', after: 'a', why: 'w' } })
+function propose(repo, at, kind = 'scope', pr = 1) {
+  const j = openJournal(repo, dir)
+  const tree = '/tree/' + repo
+  const events = [
+    { kind: 'begin', stream: 's', pr, sha, tier: 'S' },
+    { kind: 'verdict', review: j.lastId() + 1, verdict: 'block', findings: [{ invariant: 'i', surface: 's', mechanism: 'm' }] },
+    { kind: 'compared', review: j.lastId() + 1, matches: [] },
+    { kind: 'decision', review: j.lastId() + 1, decision: plan(kind, 'plan ' + repo + at) },
+  ]
+  const first = j.lastId() + 1
+  let last
+  for (const e of events) last = j.append(j.lastId(), tree, e.kind === 'begin' ? e : { ...e, review: first })
+  j.close()
+  const db = new Database(journalPath(repo, dir))
+  db.run('UPDATE entries SET at = ? WHERE id = ?', [at, last.id])
+  db.close()
+  return { path: journalPath(repo, dir), id: last.id }
+}
+`
+
+function run(source: string, root: string, timeout = 30_000) {
+  const child = spawnSync('bun', ['-e', prelude + source], {
+    env: { ...process.env, OMP_REVIEW_LOOP_DIR: join(root, 'state') },
+    encoding: 'utf8',
+    timeout,
+  })
+  expect(child.status, `${child.error ?? ''}\n${child.stderr}\n${child.stdout}`).toBe(0)
+  return child.stdout.trim()
+}
+
+function withRoot<T>(body: (root: string) => T): T {
+  const root = mkdtempSync(join(tmpdir(), 'decision-ledger-'))
+  try {
+    return body(root)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
+describe('decision registry', () => {
+  it('numbers proposals chronologically, survives restart and never reassigns on backfill', () =>
+    withRoot((root) => {
+      run(
+        `
+        const b = propose('repo-b', 2000)
+        const a = propose('repo-a', 1000)
+        // Legacy collision: both journals have the same entry id.
+        assert.equal(a.id, b.id)
+        assert.equal(d.existingDecisionNumber(a.path, a.id), undefined)
+        assert.equal(d.decisionNumber(b.path, b.id), 'D002')
+        assert.equal(d.findDecision('D001').path, a.path)
+        assert.equal(d.findDecision('D002').path, b.path)
+        assert.equal(d.findDecision('D-001'), undefined)
+        assert.equal(d.findDecision('D999'), undefined)
+        assert.equal(d.decisionNumber(a.path, a.id), 'D001')
+        assert.equal(d.existingDecisionNumber(a.path, a.id), 'D001')
+        // A later backfill of an older proposal does not renumber.
+        const c = propose('repo-c', 500)
+        assert.equal(d.decisionNumber(c.path, c.id), 'D003')
+        assert.equal(d.decisionNumber(a.path, a.id), 'D001')
+        `,
+        root,
+      )
+      // Restart: a new process sees the same references, newest first.
+      const out = run(
+        `
+        console.log(JSON.stringify(d.decisionHistory().map((r) => [r.reference, r.at, r.outcome])))
+        `,
+        root,
+      )
+      expect(JSON.parse(out)).toEqual([
+        ['D002', 2000, 'pending'],
+        ['D001', 1000, 'pending'],
+        ['D003', 500, 'pending'],
+      ])
+    }))
+
+  it('breaks identical timestamps by path then entry id', () =>
+    withRoot((root) => {
+      run(
+        `
+        const x = propose('one', 700)
+        const y = propose('two', 700)
+        const [first, second] = [x, y].sort((p, q) => (p.path < q.path ? -1 : 1))
+        d.ensureDecisionNumbers()
+        assert.equal(d.decisionNumber(second.path, second.id), 'D002')
+        assert.equal(d.existingDecisionNumber(first.path, first.id), 'D001')
+        `,
+        root,
+      )
+    }))
+
+  it('gives no number to in-budget plans and rejects stale or foreign bindings', () =>
+    withRoot((root) => {
+      run(
+        `
+        const internal = propose('inner', 100, 'technical')
+        assert.equal(d.decisionNumber(internal.path, internal.id), undefined)
+        const real = propose('real', 200)
+        assert.equal(d.decisionNumber(real.path, real.id), 'D001')
+        // The journal is recreated: same hash and entry id, another instant. New slot, no rebinding.
+        const db = new Database(real.path)
+        db.run('UPDATE entries SET at = at + 1 WHERE id = ?', [real.id])
+        db.close()
+        assert.equal(d.existingDecisionNumber(real.path, real.id), undefined)
+        assert.equal(d.decisionNumber(real.path, real.id), 'D002')
+        assert.equal(d.findDecision('D001'), undefined)
+        assert.equal(d.findDecision('D002').path, real.path)
+        assert.equal(d.existingDecisionNumber(real.path, real.id, 200), 'D001')
+        assert.deepEqual(d.decisionHistory().map((r) => r.reference), ['D002'])
+        // Paths outside the journal directory and non-decision entries never resolve.
+        assert.equal(d.existingDecisionNumber(join(dir, 'x', 'y.sqlite'), 1), undefined)
+        assert.equal(d.existingDecisionNumber(real.path, 1), undefined)
+        `,
+        root,
+      )
+    }))
+
+  it('never creates or writes anything on read-only lookups', () =>
+    withRoot((root) => {
+      run(
+        `
+        const p = propose('quiet', 10)
+        assert.equal(d.existingDecisionNumber(p.path, p.id), undefined)
+        assert.deepEqual(d.existingDecisionNumbers([{ path: p.path, decisionId: p.id }]), [undefined])
+        assert.equal(await Bun.file(join(dir, 'decisions.sqlite')).exists(), false)
+        d.ensureDecisionNumbers()
+        assert.equal(d.existingDecisionNumber(p.path, p.id), 'D001')
+        // Initialised: a new proposal is not numbered by ensure, only on demand.
+        const q = propose('later', 20)
+        d.ensureDecisionNumbers()
+        assert.equal(d.existingDecisionNumber(q.path, q.id), undefined)
+        assert.equal(d.decisionNumber(q.path, q.id), 'D002')
+        `,
+        root,
+      )
+    }))
+
+  it('lists without writing once numbered, and fails closed on a corrupt registry', () =>
+    withRoot((root) => {
+      run(
+        `
+        import { statSync, writeFileSync } from 'node:fs'
+        const p = propose('calm', 10)
+        assert.deepEqual(d.decisionHistory().map((r) => r.reference), ['D001'])
+        const file = join(dir, 'decisions.sqlite')
+        const before = statSync(file).mtimeMs
+        await Bun.sleep(20)
+        d.decisionHistory()
+        d.ensureDecisionNumbers()
+        assert.equal(d.existingDecisionNumber(p.path, p.id, 10), 'D001')
+        assert.equal(statSync(file).mtimeMs, before)
+        // Absent registry or journal: no reference, no throw.
+        assert.equal(d.existingDecisionNumber(join(dir, '0'.repeat(64) + '.sqlite'), 1, 1), undefined)
+        writeFileSync(file, 'not a database')
+        assert.throws(() => d.existingDecisionNumbers([{ path: p.path, decisionId: p.id, at: 10 }]))
+        `,
+        root,
+      )
+    }))
+
+  it('continues from D999 to D1000', () =>
+    withRoot((root) => {
+      run(
+        `
+        const p = propose('limit', 10)
+        const q = propose('limit-2', 20)
+        d.ensureDecisionNumbers()
+        const db = new Database(join(dir, 'decisions.sqlite'))
+        db.run('DELETE FROM decisions')
+        db.run("INSERT INTO decisions (number, journal, entry, at) VALUES (999, ?, 99, 1)", ['f'.repeat(64)])
+        db.close()
+        assert.equal(d.decisionNumber(p.path, p.id), 'D1000')
+        assert.equal(d.decisionNumber(q.path, q.id), 'D1001')
+        `,
+        root,
+      )
+    }))
+
+  it('serialises allocation across concurrent processes', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'decision-ledger-'))
+    try {
+      run(
+        `
+        for (let i = 0; i < 12; i++) propose('repo-' + i, 1000 + (i * 7) % 12)
+        `,
+        root,
+      )
+      const results = await Promise.all(
+        Array.from({ length: 6 }, () => {
+          const child = spawn(
+            'bun',
+            [
+              '-e',
+              `${prelude}\nconsole.log(JSON.stringify(d.decisionHistory().map((r) => [r.path, r.decisionId, r.reference])))`,
+            ],
+            { env: { ...process.env, OMP_REVIEW_LOOP_DIR: join(root, 'state') } },
+          )
+          return new Promise<string>((resolve, reject) => {
+            let out = ''
+            let err = ''
+            child.stdout.on('data', (chunk) => {
+              out += chunk
+            })
+            child.stderr.on('data', (chunk) => {
+              err += chunk
+            })
+            child.on('close', (code) => (code === 0 ? resolve(out) : reject(new Error(err))))
+          })
+        }),
+      )
+      const parsed = results.map((out) => JSON.parse(out.trim()) as [string, number, string][])
+      for (const items of parsed) expect(items).toEqual(parsed[0])
+      const references = parsed[0].map((item) => item[2])
+      expect(new Set(references).size).toBe(12)
+      expect([...references].sort()).toEqual(Array.from({ length: 12 }, (_, i) => `D${String(i + 1).padStart(3, '0')}`))
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  }, 60_000)
+})

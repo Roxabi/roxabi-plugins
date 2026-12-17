@@ -74,6 +74,11 @@ export function reviewWorkspace() {
     isGit(cwd: string) {
       return !!local(cwd)
     },
+    journalPath(cwd: string) {
+      const location = local(cwd)
+      if (!location) throw new Error('No review journal outside a Git checkout')
+      return journalPath(location.repo)
+    },
     get(cwd: string, create = false) {
       const location = local(cwd)
       if (!location) {
