@@ -213,7 +213,6 @@ export { authenticatedAssessResult } from './engine/workflow-spec-authentication
 export { type TerminalMandate, terminalMandate } from './engine/workflow-terminal-mandate.ts'
 export {
   type OmpBuildPrepareCheckoutParameters,
-  ompBuildFramingSubmitFullParametersJsonSchema,
   ompBuildFramingSubmitParametersJsonSchema,
   ompBuildPrepareCheckoutParametersJsonSchema,
   ompBuildPrepareCheckoutParametersSchema,

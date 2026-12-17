@@ -1,7 +1,5 @@
 import type { ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import { describe, expect, it, vi } from 'vitest'
-import { z } from 'zod'
-import { framingFormInputSchema, framingFormSchema } from '../../engine/framing-form-schema.ts'
 import type { ContinueFeatureResult } from '../../roxabi/feature-contract.ts'
 import { FRAMING_SUBMIT_TOOL } from '../../roxabi/feature-framing-contract.ts'
 import { fixtureUwOperations } from '../../testing/action-input-fixtures.ts'
@@ -21,10 +19,6 @@ import { fixture as uwFixture } from '../../testing/uw-operations-fixture.ts'
 import { UW } from '../../testing/uw-operations-fixture-input.ts'
 import * as operatorConfirmation from '../omp-operator-confirmation.ts'
 import { createOperatorConfirmation } from '../omp-operator-confirmation.ts'
-import {
-  ompBuildFramingSubmitFullParametersJsonSchema,
-  ompBuildFramingSubmitParametersJsonSchema,
-} from '../tool-schemas.ts'
 
 const realCreateOperatorConfirmation = operatorConfirmation.createOperatorConfirmation
 
@@ -445,34 +439,5 @@ describe('framing root lifecycle', () => {
 
     expect(await host.emit('context', contextEvent(), root)).toBeUndefined()
     expect(await host.admits('bash', other)).toBe(true)
-  })
-
-  it('registers a compact static submit envelope and projects the full JSON Schema during active framing', async () => {
-    const compactText = JSON.stringify(ompBuildFramingSubmitParametersJsonSchema)
-    expect(compactText.length).toBeLessThan(1024)
-    expect(ompBuildFramingSubmitFullParametersJsonSchema).toEqual(
-      Object.fromEntries(Object.entries(z.toJSONSchema(framingFormInputSchema))),
-    )
-    expect(ompBuildFramingSubmitParametersJsonSchema).toMatchObject({
-      properties: {
-        form: {
-          properties: {
-            kind: { enum: framingFormSchema.options.map((option) => option.shape.kind.value) },
-          },
-        },
-      },
-    })
-
-    const host = installed()
-    const root = contextOf(session())
-    await interviewing(host, root, 'ship the billing export')
-
-    const projected = (await host.emit('context', contextEvent(), root)) as {
-      messages: { customType?: string; content?: string }[]
-    }
-    const framingMessage = projected.messages.find((item) => item.customType === 'omp-build-framing-procedure')
-    expect(framingMessage?.content).toContain(
-      `Form schema (JSON Schema): ${JSON.stringify(ompBuildFramingSubmitFullParametersJsonSchema)}`,
-    )
   })
 })

@@ -319,25 +319,30 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
     },
   })
 
+  function extractText(content: unknown): string {
+    if (typeof content === 'string') return content
+    if (!Array.isArray(content)) return ''
+    return content
+      .map((part) =>
+        part && typeof part === 'object' && 'text' in part && typeof part.text === 'string' ? part.text : '',
+      )
+      .join('')
+  }
+
+  function needsMainPolicy(cwd: string, gate: unknown): boolean {
+    return Boolean(gate || workspace.isGit(cwd) || process.env.TERN_PANE || process.env.OMP_REVIEW_COORDINATOR)
+  }
+
   function policyInContext(branch: readonly { type?: string; customType?: string; content?: unknown }[]): boolean {
     for (let i = branch.length - 1; i >= 0; i--) {
       const entry = branch[i]
       if (entry?.type === 'reset_boundary' || entry?.type === 'compaction') return false
-      if (entry?.type === 'custom_message' && entry.customType === 'review-loop') {
-        const text =
-          typeof entry.content === 'string'
-            ? entry.content
-            : Array.isArray(entry.content)
-              ? entry.content
-                  .map((part) =>
-                    part && typeof part === 'object' && 'text' in part && typeof part.text === 'string'
-                      ? part.text
-                      : '',
-                  )
-                  .join('')
-              : ''
-        if (text.includes(policy)) return true
-      }
+      if (
+        entry?.type === 'custom_message' &&
+        entry.customType === 'review-loop' &&
+        extractText(entry.content).includes(policy)
+      )
+        return true
     }
     return false
   }
@@ -356,7 +361,7 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
         },
       }
     }
-    if (!gate && !workspace.isGit(ctx.cwd) && !process.env.TERN_PANE && !process.env.OMP_REVIEW_COORDINATOR) return
+    if (!needsMainPolicy(ctx.cwd, gate)) return
     const seen = policyInContext(ctx.sessionManager.getBranch())
     if (!gate && seen) return
     const gateNote = gate ? `Review ${gate.review} (${gate.phase}): ${next[gate.phase]}` : ''
@@ -366,6 +371,26 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
         display: false,
         content: seen ? gateNote : gate ? `${policy} ${gateNote}` : policy,
       },
+    }
+  })
+
+  pi.on('context', (event, ctx) => {
+    if (ctx.agent.kind === 'sub') return
+    const gate = workspace.get(ctx.cwd)?.gate()
+    if (!needsMainPolicy(ctx.cwd, gate)) return
+    const hasPolicy = event.messages.some(
+      (msg) =>
+        msg.role === 'custom' &&
+        'customType' in msg &&
+        msg.customType === 'review-loop' &&
+        extractText(msg.content).includes(policy),
+    )
+    if (hasPolicy) return
+    return {
+      messages: [
+        ...event.messages,
+        { role: 'custom', customType: 'review-loop', content: policy, display: false, timestamp: Date.now() },
+      ],
     }
   })
 

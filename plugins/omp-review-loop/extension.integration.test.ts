@@ -1087,15 +1087,17 @@ it('deduplicates policy from live session branch, re-probes non-git dirs, and re
             if (res?.message) branch.push({ type: 'custom_message', customType: res.message.customType, content: res.message.content })
             return res
           },
+          context: (messages) => handlers.context({ messages }, ctx),
           clear: () => branch.push({ type: 'reset_boundary' }),
           compact: () => branch.push({ type: 'compaction' }),
           call: async (action) => (await handlers.review_loop.execute('id', { action }, undefined, undefined, ctx)).details,
           close: () => handlers.session_shutdown(),
         }
       }
-      // Non-git directory outside Tern: no policy noise.
+      // Non-git directory outside Tern: no policy noise in before_agent_start or context.
       const nonGit = mount(${JSON.stringify(plain)}, 'main', 'non-git')
       assert.equal(nonGit.commitTurn(), undefined)
+      assert.equal(nonGit.context([{ role: 'user', content: 'hi' }]), undefined)
       nonGit.close()
 
       // Directory that becomes a Git repo in place is detected immediately on the next turn.
@@ -1126,10 +1128,26 @@ it('deduplicates policy from live session branch, re-probes non-git dirs, and re
       assert.doesNotMatch(gated.message.content, /^Own PR reviews:/)
       assert.match(gated.message.content, /^Review 1 \\(reviewing\\):/)
 
-      // Subagent gets reviewer guidance only while gate is active.
+      // Subagent gets reviewer guidance only while gate is active; context hook skips subagents.
       const gitSub = mount(${JSON.stringify(repo)}, 'sub', 'git-sub')
       assert.match(gitSub.previewStart().message.content, /^Read-only review\\./)
+      assert.equal(gitSub.context([{ role: 'user', content: 'review' }]), undefined)
       gitSub.close()
+
+      // Mid-turn auto-compaction AFTER before_agent_start drops Turn 1's policy from live messages:
+      // context hook restores full policy before provider dispatch, while leaving turns that already carry it untouched.
+      const liveWithPolicy = [
+        { role: 'custom', customType: 'review-loop', content: gitMain.branch[0].content, display: false, timestamp: 1 },
+        { role: 'user', content: 'turn 2' },
+      ]
+      assert.equal(gitMain.context(liveWithPolicy), undefined)
+      const compactedLive = [
+        { role: 'compactionSummary', summary: 'earlier turns' },
+        { role: 'user', content: 'turn k after auto-compaction' },
+      ]
+      const restored = gitMain.context(compactedLive)
+      assert.equal(restored.messages.length, compactedLive.length + 1)
+      assert.match(restored.messages.at(-1).content, /^Own PR reviews:/)
 
       // /clear (reset_boundary) re-arms full policy alongside gate note.
       gitMain.clear()
