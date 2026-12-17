@@ -72,6 +72,7 @@ export type PaneState = {
   pendingDecisionIds?: string[]
   decisions?: DecisionCard[]
   openToken?: string
+  unnumberedDecisions?: number
   updatedAt: number
 }
 
@@ -715,18 +716,22 @@ export function detectPendingOperatorDecisionCards(
   treeFilter?: string,
   env: Env = process.env,
   probe?: (pid: number) => void,
-): { ids: string[]; cards: DecisionCard[] } {
+): { ids: string[]; cards: DecisionCard[]; missing: number } {
   const pending = scanPendingOperatorDecisions(repoKeys, treeFilter, env, probe)
   const ids = operatorIds(pending)
   const cards: DecisionCard[] = []
+  let mapped = 0
   const directory = env.OMP_REVIEW_LOOP_DIR || join(homedir(), '.local', 'state', 'omp-review-loop')
   const file = join(directory, 'decisions.sqlite')
-  if (pending.size === 0 || !existsSync(file)) return { ids, cards }
+  if (pending.size === 0) return { ids, cards, missing: 0 }
+  if (!existsSync(file)) return { ids, cards, missing: pending.size }
   let db: Database | undefined
   try {
     db = new Database(file, { readonly: true })
     db.run('PRAGMA busy_timeout = 500')
-    if (!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='decisions'").get()) return { ids, cards }
+    if (!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='decisions'").get()) {
+      return { ids, cards, missing: pending.size }
+    }
     const lookup = db.query<{ number: number; at: number }, [string, number, number]>(
       'SELECT number, at FROM decisions WHERE journal = ? AND entry = ? AND at = ? ORDER BY number LIMIT 1',
     )
@@ -750,9 +755,10 @@ export function detectPendingOperatorDecisionCards(
         project: item.project,
         delegated: item.delegated,
       })
+      mapped++
     }
   } catch {
-    return { ids, cards: [] }
+    return { ids, cards: [], missing: pending.size }
   } finally {
     db?.close()
   }
@@ -762,7 +768,9 @@ export function detectPendingOperatorDecisionCards(
       a.reference.length - b.reference.length ||
       (a.reference < b.reference ? -1 : 1),
   )
-  return { ids, cards: cards.slice(0, MAX_DECISION_CARDS) }
+  // `missing` counts every pending proposal (coordinator-held included) without a usable number,
+  // independently of the card cap, so the allocator can be asked to reconcile.
+  return { ids, cards: cards.slice(0, MAX_DECISION_CARDS), missing: pending.size - mapped }
 }
 
 export function detectPendingOperatorDecisions(

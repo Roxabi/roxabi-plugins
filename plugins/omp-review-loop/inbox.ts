@@ -1,10 +1,10 @@
 import type { ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import { decisionNumber, existingDecisionNumber, existingDecisionNumbers } from './decisions.ts'
 import { askInbox } from './dialog.ts'
-import { snapshots } from './journal.ts'
+import { readEntries, snapshots } from './journal.ts'
 import { delegationTargets, type PendingReview, type ProposalKey, pendingReviews } from './loop.ts'
 import { dispatcher, type Registry, registry, sameInstance, withRegistry } from './orchestrators.ts'
-import type { Dispatcher } from './types.ts'
+import type { Dispatcher, Entry } from './types.ts'
 import { inReviewedTree, reviewedRepo } from './workspace.ts'
 
 export function assignedTo(row: PendingReview & { reactivationRequired?: boolean }, who: Dispatcher) {
@@ -19,8 +19,12 @@ export function assignedTo(row: PendingReview & { reactivationRequired?: boolean
 }
 
 export function inbox(view = registry(), who?: Dispatcher) {
+  return pendingItems(snapshots(), view, who)
+}
+
+function pendingItems(source: Iterable<{ path: string; entries: Entry[] }>, view: Registry, who?: Dispatcher) {
   const items = []
-  for (const { path, entries } of snapshots()) {
+  for (const { path, entries } of source) {
     for (const proposal of pendingReviews(entries, view.resolve)) {
       const { coordinator: pid, coordinatorSession: session, coordinatorOwner: owner } = proposal
       const stale =
@@ -188,7 +192,9 @@ export async function showInbox(
 ) {
   if (!ctx.hasUI || !ctx.ui.formDialog || (ctx.mode === 'tui' && !ctx.ui.custom))
     throw new Error('Open the inbox in an interactive OMP session with form support')
-  const all = inbox()
+  // A numbered link has already resolved its origin. Other clones cannot affect this decision.
+  const path = target?.reference && target.path
+  const all = path ? pendingItems([{ path, entries: readEntries(path) ?? [] }], registry()) : inbox()
   const items =
     pr === undefined
       ? all

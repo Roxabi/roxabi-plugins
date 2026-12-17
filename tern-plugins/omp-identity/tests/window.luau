@@ -422,7 +422,7 @@ return function(source, json)
 	local c1, c1b = card(B1, 'D001', 'hub', 7), card(B2, 'D001', 'autre', 7)
 	local c2 = card(B3, 'D002', 'hub', 8, { at = nowAt - 7200000, delegated = true })
 	local function node(pane, role, data, parent)
-		data.role, data.sessionId, data.updatedAt = role, 's' .. pane, 100
+		data.role, data.sessionId, data.updatedAt = role, data.sessionId or ('s' .. pane), 100
 		data.repo = data.repo or 'holder-' .. pane
 		if parent then
 			data.orchestratorPane, data.orchestratorPid = tostring(parent), parent * 10
@@ -476,12 +476,18 @@ return function(source, json)
 	assert(click('decision:' .. B1, 'view') == true)
 	local argv = opened()
 	assert(argv == '--open ' .. DIR .. ' 20 200 200 ' .. T20 .. ' D001 ' .. B1, 'view goes to the capable orchestrator holder: ' .. argv)
-	assert(#requests == 1, 'receiving pane is verified before focus')
-	reply('P 200 999\n')
-	assert(target == nil, 'changed identity is not focused')
+	assert(#requests == 1, 'receiving pane is re-read before focus')
+	local switched = node(20, 'orchestrator', { decisions = { c1, c2 }, openToken = T20, sessionId = 'other' })
+		.. node(21, 'bound', { decisions = { c1 }, openToken = T21, pr = 7 }, 20)
+	reply(switched)
+	assert(target == nil, 'request path: another session on the same pid/start is not focused')
 	assert(click('decision:' .. B1, 'view') == true)
 	reply('')
-	reply('P 200 200\n')
+	reply(node(20, 'orchestrator', { decisions = { c2 }, openToken = T20 }))
+	assert(target == nil, 'request path: an expired card is not focused')
+	assert(click('decision:' .. B1, 'view') == true)
+	reply('')
+	reply(text)
 	assert(target == 20, 'receiving orchestrator focused after success')
 	target = nil
 	assert(click('decision:' .. B1, 'view') == true)
@@ -490,19 +496,58 @@ return function(source, json)
 	assert(click('decision:' .. B2, 'view') == true)
 	argv = opened()
 	assert(argv == '--open ' .. DIR .. ' 23 230 230 ' .. T23 .. ' D001 ' .. B2, 'second registry routes to its own holder: ' .. argv)
-	while #requests > 0 do reply('P 230 230\n') end
+	while #requests > 0 do reply(text) end
+	target = nil
 	assert(click('history', 'history') == true)
 	argv = opened()
 	assert(argv == '--open ' .. DIR .. ' 21 210 210 ' .. T21 .. ' history', 'history goes to the focused capable session')
-	assert(#requests == 0, 'focused pane is not refocused')
+	while #requests > 0 do reply(text) end
+	assert(target == nil, 'focused pane is not refocused')
 	target = nil
+	focused = 23
 	assert(click('decision:' .. B1, 'block') == true)
-	reply('P 210 210\n')
+	reply(text)
 	assert(target == 21, 'block action focuses the exact holder')
 	target = nil
 	assert(click('decision:' .. B1, 'orch') == true)
-	reply('P 200 200\n')
+	reply(text)
 	assert(target == 20, 'orchestrator action focuses the holder')
+	-- Fresh JSON decides: a session switch, an expired card or a new overlapping claim within the
+	-- 2.5 s cache window refuses focus, and the cache is left untouched.
+	target = nil
+	assert(click('decision:' .. B1, 'orch') == true)
+	reply(switched)
+	assert(target == nil, 'orchestrator: another session on the same pid/start is refused')
+	assert(click('decision:' .. B1, 'block') == true)
+	reply(node(20, 'orchestrator', { decisions = { c1, c2 }, openToken = T20 })
+		.. node(21, 'bound', { decisions = { c1 }, openToken = T21, pr = 7, sessionId = 'other' }, 20))
+	assert(target == nil, 'block: another session on the same pid/start is refused')
+	assert(click('decision:' .. B1, 'block') == true)
+	reply(node(20, 'orchestrator', { decisions = { c1, c2 }, openToken = T20 })
+		.. node(21, 'bound', { decisions = { c2 }, openToken = T21, pr = 7 }, 20))
+	assert(target == nil, 'block: an expired card is refused')
+	assert(click('decision:' .. B1, 'orch') == true)
+	reply(node(20, 'orchestrator', { decisions = { c2 }, openToken = T20 })
+		.. node(21, 'bound', { decisions = { c1 }, openToken = T21, pr = 7 }, 20))
+	assert(target == nil, 'orchestrator: no longer holding the card (re-resolved) is refused')
+	for _, p in ipairs({ 24, 26 }) do
+		table.insert(panes, { pane = p, tab = 600 })
+		table.insert(agents, { pane = p, state = 'idle' })
+	end
+	assert(click('decision:' .. B1, 'orch') == true)
+	reply(text .. node(24, 'orchestrator', { decisions = { c1 }, openToken = T24 })
+		.. node(26, 'bound', { decisions = { c1 }, openToken = T26, pr = 7 }, 24))
+	assert(target == nil, 'a new overlapping claim with no unique parent refuses the tie')
+	assert(click('decision:' .. B1, 'orch') == true)
+	reply(node(20, 'orchestrator', { decisions = { c1 }, openToken = T20 })
+		.. node(24, 'orchestrator', { decisions = { c1 }, openToken = T24 })
+		.. node(21, 'bound', { openToken = T21, pr = 7 }, 20))
+	assert(target == nil, 'two holders and no holding child voting refuse the tie')
+	panes[#panes], panes[#panes - 1], agents[#agents], agents[#agents - 1] = nil, nil, nil, nil
+	assert(click('decision:' .. B1, 'orch') == true)
+	reply('')
+	assert(target == nil and #requests == 0, 'an unreadable fresh read refuses focus')
+	assert(rowById(chrome.widget({ pane = 21 }), 'decision:' .. B1) ~= nil and actionIds(rowById(chrome.widget({ pane = 21 }), 'decision:' .. B1)) == 'view,orch,block', 'cached state is not mutated by fresh reads')
 	assert(click('decision:' .. B3, 'block') == false and #requests == 0, 'no block holder for D002')
 	assert(click('decision:' .. hex('d'), 'view') == false and click('decision:D001', 'view') == false
 		and click('decision:' .. B1, 'bogus') == false and click('decision:' .. string.upper(B1), 'view') == false and #requests == 0,
@@ -517,7 +562,7 @@ return function(source, json)
 	assert(click('decision:' .. B1, 'block') == false, 'no block routing through the PR number')
 	assert(click('decision:' .. B1, 'view') == true)
 	assert(string.find(opened(), ' 20 200 200 ', 1, true), 'only the holder receives')
-	while #requests > 0 do reply('P 200 200\n') end
+	while #requests > 0 do reply(text) end
 
 	-- Overlapping orchestrators: prefer the unique verified parent; otherwise hide.
 	text = node(20, 'orchestrator', { decisions = { c1 }, openToken = T20 })
@@ -527,7 +572,7 @@ return function(source, json)
 	assert(actionIds(rowById(center, 'decision:' .. B1)) == 'view,orch,block', 'verified parent breaks the tie')
 	assert(click('decision:' .. B1, 'view') == true)
 	assert(string.find(opened(), ' 20 200 200 ', 1, true), 'verified parent receives')
-	while #requests > 0 do reply('P 200 200\n') end
+	while #requests > 0 do reply(text) end
 	text = text .. node(26, 'bound', { decisions = { c1 }, openToken = T26, pr = 7 }, 24)
 	center = world(text, { 20, 24, 21, 26 }, 21)
 	assert(rowById(center, 'decision:' .. B1).actions == nil, 'overlapping claims show no ambiguous actions')
@@ -538,6 +583,18 @@ return function(source, json)
 	center = world(text, { 20, 24 }, 20)
 	assert(rowById(center, 'decision:' .. B1).actions == nil and click('decision:' .. B1, 'view') == false, 'two orchestrators without a parent tie stay hidden')
 
+	-- Unnumbered proposals: informational, not counted, never "none pending".
+	text = node(20, 'orchestrator', { unnumberedDecisions = 2, openToken = T20 })
+		.. node(21, 'bound', { unnumberedDecisions = 1 }, 20)
+	center = world(text, { 20, 21 }, 20)
+	assert(center.card[1].text == 'Numérotation en attente · /review-loop inbox', 'unnumbered info: ' .. center.card[1].text)
+	text = node(20, 'orchestrator', { unnumberedDecisions = 1, decisions = { c1 }, openToken = T20 })
+	center = world(text, { 20 }, 20)
+	assert(string.find(center.card[1].text, '1 décision en attente · numérotation en attente', 1, true), 'unnumbered next to numbered: ' .. center.card[1].text)
+	text = node(20, 'orchestrator', { openToken = T20 })
+	center = world(text, { 20 }, 20)
+	assert(center.card[1].text == 'Aucune décision en attente', 'nothing pending')
+
 	-- Receiver without a usable token falls back to a capable block; no token means no opening.
 	text = node(20, 'orchestrator', { decisions = { c1 } })
 		.. node(21, 'bound', { decisions = { c1 }, openToken = T21, pr = 7 }, 20)
@@ -546,7 +603,8 @@ return function(source, json)
 	assert(click('decision:' .. B1, 'view') == true)
 	argv = opened()
 	assert(argv == '--open ' .. DIR .. ' 21 210 210 ' .. T21 .. ' D001 ' .. B1, 'capable block receives: ' .. argv)
-	assert(#requests == 0, 'focused block needs no focus')
+	while #requests > 0 do reply(text) end
+	assert(target == nil, 'focused block needs no focus')
 	text = node(20, 'orchestrator', { decisions = { c1 }, openToken = 'ABC' })
 		.. node(21, 'bound', { decisions = { c1 }, pr = 7 }, 20)
 	center = world(text, { 20, 21 }, 21)

@@ -207,6 +207,89 @@ describe('decision registry', () => {
       )
     }))
 
+  it('keeps displaying and numbering when registry storage is read-only', () =>
+    withRoot((root) => {
+      run(
+        `
+        import { chmodSync } from 'node:fs'
+        if (process.getuid?.() === 0) process.exit(0)
+        const p = propose('first', 10)
+        d.ensureDecisionNumbers()
+        const file = join(dir, 'decisions.sqlite')
+        const q = propose('second', 20)
+        const bad = propose('own', 30)
+        // Restored mode: read-only registry in a read-only directory. SQLite cannot write.
+        chmodSync(file, 0o400)
+        chmodSync(dir, 0o500)
+        const item = { path: q.path, decisionId: q.id, at: 20 }
+        assert.deepEqual(d.existingDecisionNumbers([item, { path: p.path, decisionId: p.id, at: 10 }]), [undefined, 'D001'])
+        assert.equal(d.decisionNumber(q.path, q.id), undefined)
+        assert.equal(d.decisionNumber(q.path, q.id, 20), undefined)
+        assert.throws(() => d.ensureDecisionNumbers(), (e) => e instanceof d.RegistryUnavailable)
+        assert.throws(() => d.decisionHistory(), (e) => e instanceof d.RegistryUnavailable)
+        assert.throws(() => d.findDecision('D002'), (e) => e instanceof d.RegistryUnavailable)
+        // An own-journal failure is not hidden by the display boundary.
+        await Bun.write(bad.path, 'not a database')
+        assert.throws(() => d.decisionNumber(bad.path, bad.id, 30), (e) => !(e instanceof d.RegistryUnavailable))
+        // Restoring write access recovers numbering without losing the mapping.
+        chmodSync(dir, 0o700)
+        chmodSync(file, 0o600)
+        assert.equal(d.decisionNumber(q.path, q.id), 'D002')
+        assert.equal(d.existingDecisionNumber(p.path, p.id, 10), 'D001')
+        `,
+        root,
+      )
+    }))
+
+  it('skips an unreadable sibling during the first backfill and numbers it once readable', () =>
+    withRoot((root) => {
+      run(
+        `
+        import { rmSync } from 'node:fs'
+        const a = propose('good-a', 10)
+        const bad = propose('bad', 15)
+        const c = propose('good-c', 20)
+        await Bun.write(bad.path, 'not a database')
+        d.ensureDecisionNumbers()
+        assert.equal(d.existingDecisionNumber(a.path, a.id, 10), 'D001')
+        assert.equal(d.existingDecisionNumber(c.path, c.id, 20), 'D002')
+        // The listing says it is incomplete instead of looking complete.
+        const report = d.decisionHistoryReport()
+        assert.deepEqual(report.unreadable, [bad.path])
+        assert.deepEqual(report.records.map((r) => r.reference), ['D002', 'D001'])
+        assert.throws(() => d.decisionHistory(), (e) => e instanceof d.IncompleteHistory)
+        // The sibling was not marked seen: once repaired it is replayed and numbered.
+        rmSync(bad.path)
+        const fixed = propose('bad', 15)
+        assert.equal(fixed.path, bad.path)
+        d.ensureDecisionNumbers()
+        assert.equal(d.existingDecisionNumber(fixed.path, fixed.id, 15), 'D003')
+        assert.deepEqual(d.decisionHistory().map((r) => r.reference), ['D002', 'D003', 'D001'])
+        `,
+        root,
+      )
+    }))
+
+  it('skips an unreadable sibling when other journals moved', () =>
+    withRoot((root) => {
+      run(
+        `
+        const a = propose('stays', 10)
+        const b = propose('breaks', 20)
+        d.ensureDecisionNumbers()
+        await Bun.write(b.path, 'not a database')
+        const c = propose('moves', 30)
+        d.ensureDecisionNumbers()
+        assert.equal(d.existingDecisionNumber(c.path, c.id, 30), 'D003')
+        assert.equal(d.existingDecisionNumber(a.path, a.id, 10), 'D001')
+        // A sibling failure never degrades a healthy journal's own lookup.
+        assert.equal(d.decisionNumber(a.path, a.id, 10), 'D001')
+        assert.throws(() => d.decisionHistory(), (e) => e instanceof d.IncompleteHistory)
+        `,
+        root,
+      )
+    }))
+
   it('recovers a hot registry journal with a targeted writable open', () =>
     withRoot((root) => {
       run(

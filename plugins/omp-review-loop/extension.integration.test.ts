@@ -58,7 +58,7 @@ it('holds owner and child edits until the pinned review is decided, including af
         '-e',
         `
       import assert from 'node:assert/strict'
-      import {realpathSync,readFileSync,writeFileSync} from 'node:fs'
+      import {realpathSync,readFileSync,writeFileSync,unlinkSync,existsSync} from 'node:fs'
       import * as zod from '@oh-my-pi/omptype/zod'
       import {resolveApproval} from '@oh-my-pi/pi-coding-agent/tools/approval'
       import { installLegacyPiSpecifierShim, loadLegacyPiModule } from '@oh-my-pi/pi-coding-agent/extensibility/plugins/legacy-pi-compat'
@@ -228,6 +228,8 @@ it('holds owner and child edits until the pinned review is decided, including af
         const withoutNumber=await resume.call({kind:'status'})
         assert.equal(withoutNumber.phase,'operator')
         assert.equal(withoutNumber.reference,undefined)
+        await resume.command('open D001')
+        assert.match(notice,/Numérotation indisponible/)
         await resume.command('inbox')
         assert.equal(forms.length,4)
         assert.ok(forms.at(-1).includes(change.plan))
@@ -235,7 +237,25 @@ it('holds owner and child edits until the pinned review is decided, including af
       } finally {
         writeFileSync(registry,registryBytes)
       }
-      assert.equal((await resume.call({kind:'status'})).phase,'operator')
+      // An interrupted worker left a journal entry but no index. The already-open UI
+      // requests reconciliation without another command or restart, even with a bad sibling.
+      const damaged=process.env.OMP_REVIEW_LOOP_DIR+'/'+'0'.repeat(64)+'.sqlite'
+      writeFileSync(damaged,'broken sibling')
+      try {
+        unlinkSync(registry)
+        await resume.hooks['omp-review-loop:reconcile']()
+        assert.ok(existsSync(registry))
+        await click(decisionUrl)
+        assert.equal(forms.length,5)
+        assert.ok(forms.at(-1).includes(change.plan))
+        resume.ctx.ui.select=async(_,options)=>options.find(x=>x.startsWith('D001'))
+        await resume.command('history')
+        assert.match(notice,/Historique incomplet/)
+        assert.equal(forms.length,6)
+        assert.equal((await resume.call({kind:'status'})).phase,'operator')
+      } finally {
+        unlinkSync(damaged)
+      }
       resume.close()
 
       const restart=session(next,'main',resume.entries)

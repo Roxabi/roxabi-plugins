@@ -21,6 +21,8 @@ import {
   writePaneState,
 } from './state.ts'
 
+const RECONCILE_INTERVAL_MS = 30_000
+
 export default function ompIdentityExtension(pi: ExtensionAPI) {
   if (process.env.OMP_IDENTITY === '0') return
   const pane = process.env.TERN_PANE || ''
@@ -34,6 +36,7 @@ export default function ompIdentityExtension(pi: ExtensionAPI) {
   let status: string | undefined
   let ui: ExtensionContext['ui'] | undefined
   let claimedOwnerEnv: string | undefined
+  let reconcileAt = 0
 
   function sync(ctx: ExtensionContext) {
     if (ctx.agent.kind === 'sub' || binding === undefined || ctx.hasUI === false) return
@@ -60,13 +63,20 @@ export default function ompIdentityExtension(pi: ExtensionAPI) {
         : git?.repoKey
           ? [git.repoKey]
           : []
-    const { ids: pendingDecisionIds, cards: decisions } = detectPendingOperatorDecisionCards(
-      decisionRepos,
-      resolved.role === 'orchestrator' ? undefined : git?.tree,
-    )
+    const {
+      ids: pendingDecisionIds,
+      cards: decisions,
+      missing,
+    } = detectPendingOperatorDecisionCards(decisionRepos, resolved.role === 'orchestrator' ? undefined : git?.tree)
     const pendingDecisions = pendingDecisionIds.length
     // Tern may only offer clicks while a review-loop listener is active in this session.
     const listening = pi.events.hasListeners('omp-review-loop:open')
+    // Ask the numbering owner to repair unnumbered proposals, at most once per interval; the next tick rescans.
+    if (missing === 0) reconcileAt = 0
+    else if (pi.events.hasListeners('omp-review-loop:reconcile') && Date.now() - reconcileAt >= RECONCILE_INTERVAL_MS) {
+      reconcileAt = Date.now()
+      pi.events.emit('omp-review-loop:reconcile', undefined)
+    }
     const record: Omit<PaneState, 'updatedAt'> = {
       schema: 1,
       pane,
@@ -81,6 +91,7 @@ export default function ompIdentityExtension(pi: ExtensionAPI) {
       pendingDecisions: pendingDecisions > 0 ? pendingDecisions : undefined,
       pendingDecisionIds: pendingDecisions > 0 ? pendingDecisionIds.slice(0, 64) : undefined,
       decisions: decisions.length > 0 ? decisions : undefined,
+      unnumberedDecisions: missing > 0 ? missing : undefined,
       openToken: listening && procStart ? openTokenFor({ pane, pid: process.pid, procStart }, sessionId) : undefined,
       ...roleFields,
     }

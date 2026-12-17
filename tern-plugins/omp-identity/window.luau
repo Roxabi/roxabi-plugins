@@ -52,6 +52,7 @@ type PaneRecord = {
 	pendingDecisionIds: { string }?,
 	decisions: { DecisionRecord }?,
 	openToken: string?,
+	unnumberedDecisions: number?,
 	synthetic: boolean?,
 	baseRepo: string?,
 	claimCount: number?,
@@ -311,6 +312,7 @@ local function parsePaneRecord(raw: any, expectedKey: string): PaneRecord?
 		pendingDecisionIds = if decisionIds and #decisionIds > 0 then decisionIds else nil,
 		decisions = parseDecisions(raw.decisions),
 		openToken = if isHex32(raw.openToken) then raw.openToken else nil,
+		unnumberedDecisions = positiveInt(raw.unnumberedDecisions),
 	}
 end
 
@@ -708,14 +710,14 @@ end
 -- Decision details are part of the visible card; the age bucket refreshes it each minute.
 local function decisionSignature(rec: PaneRecord): string
 	if rec.decisions == nil then
-		return rec.openToken or ""
+		return (rec.openToken or "") .. ":" .. tostring(rec.unnumberedDecisions or "")
 	end
 	local parts: { string } = {}
 	for _, d in ipairs(rec.decisions) do
 		table.insert(parts, string.format("%s:%s:%s:%d:%s:%s:%s", d.binding, d.reference, d.project or "",
 			d.pr, d.goal or "", tostring(d.at or ""), tostring(d.delegated)))
 	end
-	table.insert(parts, rec.openToken or "")
+	table.insert(parts, (rec.openToken or "") .. ":" .. tostring(rec.unnumberedDecisions or ""))
 	local now = nowMs()
 	return table.concat(parts, ",") .. "@" .. tostring(if now then math.floor(now / 60000) else "")
 end
@@ -786,6 +788,33 @@ end
 
 -- The helper validates and reads from a held physical cwd; the path is argv[1].
 
+-- Parses reader output into verified live pane records and process start times.
+-- Pure with respect to cached state, so fresh reads never mutate it.
+local function parseRecords(stdout: string): ({ [string]: PaneRecord }, { [string]: string })
+	local records: { [string]: PaneRecord } = {}
+	local processes: { [string]: string } = {}
+	for line in string.gmatch(stdout, "[^\n]+") do
+		local pid, start = string.match(line, "^P (%d+) (%d+)$")
+		if pid and start then processes[pid] = start end
+		local name, json = string.match(line, "^R ([^ ]+) (.*)$")
+		if name and json then
+			local key, filePid, fileStart = string.match(name, "^([1-9]%d*)%-([1-9]%d*)%-(%d+)%.json$")
+			if key and filePid and fileStart and isOmpPaneAlive(key) then
+				local decoded, raw = pcall(tern.json.decode, json)
+				local rec = if decoded then parsePaneRecord(raw, key) else nil
+				if rec and tostring(rec.pid) == filePid and rec.procStart == fileStart
+					and rec.sessionId and rec.updatedAt and not retiredIdentities[key .. ":" .. filePid .. ":" .. fileStart] then
+					local previous = records[key]
+					if not previous or (rec.updatedAt :: number) > (previous.updatedAt or 0) then
+						records[key] = rec
+					end
+				end
+			end
+		end
+	end
+	return records, processes
+end
+
 local readerInFlight = false
 local resyncPending = false
 
@@ -817,25 +846,7 @@ local function syncState(cx: any)
 			local records: { [string]: PaneRecord } = {}
 			local processes: { [string]: string } = {}
 			if result.status == 0 and not result.timed_out then
-				for line in string.gmatch(result.stdout, "[^\n]+") do
-					local pid, start = string.match(line, "^P (%d+) (%d+)$")
-					if pid and start then processes[pid] = start end
-					local name, json = string.match(line, "^R ([^ ]+) (.*)$")
-					if name and json then
-						local key, filePid, fileStart = string.match(name, "^([1-9]%d*)%-([1-9]%d*)%-(%d+)%.json$")
-						if key and filePid and fileStart and isOmpPaneAlive(key) then
-							local decoded, raw = pcall(tern.json.decode, json)
-							local rec = if decoded then parsePaneRecord(raw, key) else nil
-							if rec and tostring(rec.pid) == filePid and rec.procStart == fileStart
-								and rec.sessionId and rec.updatedAt and not retiredIdentities[key .. ":" .. filePid .. ":" .. fileStart] then
-								local previous = records[key]
-								if not previous or (rec.updatedAt :: number) > (previous.updatedAt or 0) then
-									records[key] = rec
-								end
-							end
-						end
-					end
-				end
+				records, processes = parseRecords(result.stdout)
 				if type(registry) == "table" then
 					for _, entry in ipairs(registry) do
 						if type(entry) == "table" then
@@ -1387,15 +1398,15 @@ end
 
 -- One entry per binding (registry + exact proposal) across every live record:
 -- two registries may both own a "D001", and they stay separate cards.
-local function collectDecisions(): { DecisionEntry }
+local function collectDecisions(records: { [string]: PaneRecord }): { DecisionEntry }
 	local byBinding: { [string]: DecisionEntry } = {}
 	local keys: { string } = {}
-	for key in pairs(stateByPane) do
+	for key in pairs(records) do
 		table.insert(keys, key)
 	end
 	table.sort(keys)
 	for _, key in ipairs(keys) do
-		local rec = stateByPane[key]
+		local rec = records[key]
 		if rec.decisions ~= nil and isOmpPaneAlive(rec.pane) then
 			for _, d in ipairs(rec.decisions) do
 				local entry = byBinding[d.binding]
@@ -1439,9 +1450,9 @@ type DecisionRoute = {
 }
 
 -- Only exact live holders of the card are considered; never the PR number or the repo.
-local function resolveDecision(binding: string): DecisionRoute?
+local function resolveDecision(binding: string, records: { [string]: PaneRecord }): DecisionRoute?
 	local entry: DecisionEntry? = nil
-	for _, candidate in ipairs(collectDecisions()) do
+	for _, candidate in ipairs(collectDecisions(records)) do
 		if candidate.binding == binding then
 			entry = candidate
 			break
@@ -1462,7 +1473,7 @@ local function resolveDecision(binding: string): DecisionRoute?
 				table.insert(orchHolders, rec)
 			else
 				table.insert(blockHolders, rec)
-				if rec.role == "bound" and rec.orchestratorPane and isOrchestratorReachable(rec) then
+				if rec.role == "bound" and rec.orchestratorPane and isOrchestratorReachable(rec, records) then
 					verifiedParents[rec.orchestratorPane] = true
 				end
 			end
@@ -1501,7 +1512,7 @@ local function resolveDecision(binding: string): DecisionRoute?
 		end
 		local under: PaneRecord? = nil
 		for _, rec in ipairs(candidates) do
-			if orch ~= nil and rec.role == "bound" and rec.orchestratorPane == orch.pane and isOrchestratorReachable(rec) then
+			if orch ~= nil and rec.role == "bound" and rec.orchestratorPane == orch.pane and isOrchestratorReachable(rec, records) then
 				if under ~= nil then
 					return nil
 				end
@@ -1512,8 +1523,8 @@ local function resolveDecision(binding: string): DecisionRoute?
 	end
 	local block = chooseBlock(blockHolders)
 	if #orchHolders == 0 and block ~= nil and block.role == "bound" and block.orchestratorPane
-		and isOrchestratorReachable(block) then
-		local parent = stateByPane[block.orchestratorPane]
+		and isOrchestratorReachable(block, records) then
+		local parent = records[block.orchestratorPane]
 		if parent ~= nil and isOmpPaneAlive(parent.pane) and livePaneHandles[parent.pane] ~= nil then
 			orch, orchVia = parent, block.pane
 		end
@@ -1562,11 +1573,22 @@ end
 
 local function buildDecisionRows(): { any }
 	local rows: { any } = {}
-	local decisions = collectDecisions()
+	local decisions = collectDecisions(stateByPane)
+	-- A proposal exists but has no number yet: informational only, never summed across projections.
+	local unnumbered = false
+	for _, rec in pairs(stateByPane) do
+		if (rec.unnumberedDecisions or 0) > 0 and isOmpPaneAlive(rec.pane) then
+			unnumbered = true
+			break
+		end
+	end
 	local summary = if #decisions == 0
-		then "Aucune décision en attente"
+		then (if unnumbered then "Numérotation en attente · /review-loop inbox" else "Aucune décision en attente")
 		elseif #decisions == 1 then "1 décision en attente"
 		else string.format("%d décisions en attente", #decisions)
+	if #decisions > 0 and unnumbered then
+		summary = summary .. " · numérotation en attente"
+	end
 	local historyActions = if historyRequester() ~= nil then { { id = "history", label = "Historique" } } else nil
 	table.insert(rows, {
 		id = "history",
@@ -1586,7 +1608,7 @@ local function buildDecisionRows(): { any }
 			})
 			break
 		end
-		local route = resolveDecision(entry.binding)
+		local route = resolveDecision(entry.binding, stateByPane)
 		if route ~= nil then
 			local parts: { string } = {}
 			if entry.project then
@@ -1625,6 +1647,49 @@ local function buildDecisionRows(): { any }
 	return rows
 end
 
+type PaneIdentity = { pane: string, pid: number?, procStart: string?, sessionId: string?, openToken: string? }
+
+local function identityOf(rec: PaneRecord): PaneIdentity
+	return { pane = rec.pane, pid = rec.pid, procStart = rec.procStart, sessionId = rec.sessionId, openToken = rec.openToken }
+end
+
+local function sameIdentity(cur: PaneRecord?, want: PaneIdentity): boolean
+	return cur ~= nil and cur.pane == want.pane and cur.pid == want.pid and cur.procStart == want.procStart
+		and cur.sessionId == want.sessionId and cur.openToken == want.openToken
+end
+
+-- Focuses `want.pane` only if a fresh read of the pane JSON still shows the same
+-- process, session and token and `check` holds on those fresh records. The cached
+-- state (up to one poll old) is neither trusted nor changed.
+local function focusFresh(want: PaneIdentity, check: ({ [string]: PaneRecord }) -> boolean)
+	local dir = panesDirectory()
+	if dir == nil then
+		return
+	end
+	pcall(function()
+		tern.process.run({ "sh", tern.plugin.dir .. "/reader.sh", dir }, { timeout_ms = 2000 }, function(result, freshCx)
+			if unloaded or result.status ~= 0 or result.timed_out or freshCx == nil then return end
+			captureWindowState(freshCx)
+			local records = parseRecords(result.stdout)
+			if not sameIdentity(records[want.pane], want) or not check(records) then return end
+			if focusedPaneKey == want.pane then return end
+			local handle = livePaneHandles[want.pane]
+			if handle then freshCx.layout:focus(handle) end
+		end)
+	end)
+end
+
+local function holdsCard(rec: PaneRecord?, binding: string): boolean
+	if rec ~= nil and rec.decisions ~= nil then
+		for _, d in ipairs(rec.decisions) do
+			if d.binding == binding then
+				return true
+			end
+		end
+	end
+	return false
+end
+
 -- Asks the TS plugin, through an empty request file named for the exact pane
 -- identity and its session token, to open a decision or the history. Never types into a pane.
 local function requestOpen(rec: PaneRecord?, token: string, binding: string?): boolean
@@ -1642,15 +1707,13 @@ local function requestOpen(rec: PaneRecord?, token: string, binding: string?): b
 	if binding then
 		table.insert(argv, binding)
 	end
-	local pane, pid, procStart, sessionId = rec.pane, rec.pid, rec.procStart, rec.sessionId
+	local want = identityOf(rec)
 	return pcall(function()
 		tern.process.run(argv, { timeout_ms = 2000 }, function(result, freshCx)
 			if unloaded or result.status ~= 0 or result.timed_out or freshCx == nil then return end
-			captureWindowState(freshCx)
-			local current = stateByPane[pane]
-			if focusedPaneKey == pane or not current or current.pid ~= pid
-				or current.procStart ~= procStart or current.sessionId ~= sessionId then return end
-			focusVerified(pane, nil)
+			focusFresh(want, function(records)
+				return binding == nil or holdsCard(records[want.pane], binding)
+			end)
 		end)
 	end)
 end
@@ -1928,7 +1991,7 @@ tern.on("widget_action", function(ev, cx)
 			return false
 		end
 		captureWindowState(cx)
-		local route = resolveDecision(binding)
+		local route = resolveDecision(binding, stateByPane)
 		if route == nil then
 			return false
 		end
@@ -1938,13 +2001,22 @@ tern.on("widget_action", function(ev, cx)
 			if livePaneHandles[route.orch.pane] == nil then
 				return false
 			end
-			focusVerified(route.orch.pane, route.orchVia)
+			local via = route.orchVia
+			local viaWant = if via and stateByPane[via] then identityOf(stateByPane[via]) else nil
+			focusFresh(identityOf(route.orch), function(records)
+				local fresh = resolveDecision(binding, records)
+				return fresh ~= nil and fresh.orch ~= nil and fresh.orch.pane == route.orch.pane
+					and fresh.orchVia == via and (viaWant == nil or sameIdentity(records[via :: string], viaWant))
+			end)
 			return true
 		elseif ev.act == "block" and route.block then
 			if livePaneHandles[route.block.pane] == nil then
 				return false
 			end
-			focusVerified(route.block.pane, nil)
+			focusFresh(identityOf(route.block), function(records)
+				local fresh = resolveDecision(binding, records)
+				return fresh ~= nil and fresh.block ~= nil and fresh.block.pane == route.block.pane
+			end)
 			return true
 		end
 		return false

@@ -13,7 +13,7 @@ vi.mock('./state.ts', () => ({
   })),
   consumeOpenRequests: vi.fn(() => ({ targets: [], missed: 0 })),
   openTokenFor: vi.fn(() => 'a'.repeat(32)),
-  detectPendingOperatorDecisionCards: vi.fn(() => ({ ids: [], cards: [] })),
+  detectPendingOperatorDecisionCards: vi.fn(() => ({ ids: [], cards: [], missing: 0 })),
   removeOpenRequests: vi.fn(),
   detectReviewLoopPr: vi.fn(),
   extractIssueFromBranch: vi.fn(() => 42),
@@ -125,13 +125,17 @@ it('refreshes an idle session after an external commit or stop without republish
     project: 'app',
     delegated: false,
   }
-  vi.mocked(detectPendingOperatorDecisionCards).mockReturnValue({ ids: ['abcdef012345:8:11'], cards: [card] })
+  vi.mocked(detectPendingOperatorDecisionCards).mockReturnValue({
+    ids: ['abcdef012345:8:11'],
+    cards: [card],
+    missing: 0,
+  })
   handlers.tool_execution_end({ toolName: 'review_loop' }, ctx)
   expect(writePaneState).toHaveBeenLastCalledWith(
     '/cache',
     expect.objectContaining({ pendingDecisions: 1, pendingDecisionIds: ['abcdef012345:8:11'], decisions: [card] }),
   )
-  vi.mocked(detectPendingOperatorDecisionCards).mockReturnValue({ ids: [], cards: [] })
+  vi.mocked(detectPendingOperatorDecisionCards).mockReturnValue({ ids: [], cards: [], missing: 0 })
   handlers.tool_execution_end({ toolName: 'review_loop' }, ctx)
   expect(writePaneState).toHaveBeenLastCalledWith(
     '/cache',
@@ -230,7 +234,7 @@ it('dispatches consumed Tern open requests to the review loop listener', () => {
     project: 'app',
     delegated: true,
   }
-  vi.mocked(detectPendingOperatorDecisionCards).mockReturnValue({ ids: [], cards: [card] })
+  vi.mocked(detectPendingOperatorDecisionCards).mockReturnValue({ ids: [], cards: [card], missing: 0 })
   vi.mocked(consumeOpenRequests).mockReturnValueOnce({
     targets: [{ reference: 'D001', binding: card.binding }, { reference: 'history' }],
     missed: 0,
@@ -279,5 +283,47 @@ it('publishes no open token and dispatches nothing while the review-loop listene
   expect(consumeOpenRequests).toHaveBeenLastCalledWith('/cache', expect.anything(), undefined)
   expect(emit).not.toHaveBeenCalled()
   expect(notify).toHaveBeenCalledWith(expect.stringContaining('omp-review-loop'), 'warning')
+  handlers.session_shutdown({}, ctx)
+})
+
+it('signals the reconcile listener at most once per interval while proposals are unnumbered', () => {
+  vi.useFakeTimers()
+  vi.stubEnv('OMP_IDENTITY', '1')
+  vi.stubEnv('TERN_PANE', '123')
+  const handlers: Record<string, (event: unknown, ctx: ExtensionContext) => unknown> = {}
+  const emit = vi.fn()
+  const listening = new Set<string>()
+  const pi = {
+    on: (name: string, handler: (typeof handlers)[string]) => {
+      handlers[name] = handler
+    },
+    registerCommand: vi.fn(),
+    events: { emit, hasListeners: (channel: string) => listening.has(channel) },
+  } as unknown as ExtensionAPI
+  const ctx = {
+    cwd: '/repo',
+    hasUI: true,
+    agent: { kind: 'main' },
+    sessionManager: { getSessionId: () => 'session' },
+    ui: { setStatus: vi.fn(), notify: vi.fn() },
+  } as unknown as ExtensionContext
+  vi.mocked(detectPendingOperatorDecisionCards).mockReturnValue({ ids: [], cards: [], missing: 2 })
+  extension(pi)
+  // The open listener alone is not the reconcile listener.
+  listening.add('omp-review-loop:open')
+  handlers.session_start({}, ctx)
+  expect(emit).not.toHaveBeenCalledWith('omp-review-loop:reconcile', undefined)
+  expect(writePaneState).toHaveBeenLastCalledWith('/cache', expect.objectContaining({ unnumberedDecisions: 2 }))
+  listening.add('omp-review-loop:reconcile')
+  handlers.turn_end({}, ctx)
+  handlers.turn_end({}, ctx)
+  expect(emit.mock.calls.filter(([channel]) => channel === 'omp-review-loop:reconcile')).toEqual([
+    ['omp-review-loop:reconcile', undefined],
+  ])
+  vi.advanceTimersByTime(30_000)
+  expect(emit.mock.calls.filter(([channel]) => channel === 'omp-review-loop:reconcile')).toHaveLength(2)
+  vi.mocked(detectPendingOperatorDecisionCards).mockReturnValue({ ids: [], cards: [], missing: 0 })
+  handlers.turn_end({}, ctx)
+  expect(writePaneState).toHaveBeenLastCalledWith('/cache', expect.objectContaining({ unnumberedDecisions: undefined }))
   handlers.session_shutdown({}, ctx)
 })

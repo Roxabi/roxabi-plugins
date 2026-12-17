@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { resolve } from 'node:path'
 import type { ExtensionAPI, ExtensionContext } from '@oh-my-pi/pi-coding-agent'
-import { decisionHistory, ensureDecisionNumbers, findDecision } from './decisions.ts'
+import { decisionHistoryReport, ensureDecisionNumbers, findDecision, RegistryUnavailable } from './decisions.ts'
 import { showClosed, showHistory } from './history.ts'
 import { showInbox } from './inbox.ts'
 
@@ -50,16 +50,26 @@ export function registerNavigation(pi: ExtensionAPI) {
         await showInbox(ctx, record.pr, record, signal)
       }
       if (target === 'history') {
+        const { records, unreadable } = decisionHistoryReport()
+        if (unreadable.length) {
+          ctx.ui.notify(`Historique incomplet. Journaux illisibles : ${unreadable.length}.`, 'warning')
+          if (!records.length) return
+        }
         await showHistory(
           ctx,
-          decisionHistory(),
+          records,
           (item) => open(item.reference, binding(item.path, item.decisionId, item.at)),
           signal,
         )
       } else await open(target, expected)
     } catch (error) {
-      if (!signal.aborted)
-        ctx.ui.notify(`Ouverture impossible : ${error instanceof Error ? error.message : error}`, 'error')
+      if (signal.aborted) return
+      if (error instanceof RegistryUnavailable)
+        ctx.ui.notify(
+          'Numérotation indisponible. Utilisez /review-loop inbox pour les décisions en attente.',
+          'warning',
+        )
+      else ctx.ui.notify(`Ouverture impossible : ${error instanceof Error ? error.message : error}`, 'error')
     } finally {
       if (active === request) active = undefined
     }
@@ -74,22 +84,32 @@ export function registerNavigation(pi: ExtensionAPI) {
   function attach(ctx: ExtensionContext) {
     detach()
     if (ctx.agent.kind !== 'main' || !ctx.hasUI) return
-    unsubscribe = pi.events.on('omp-review-loop:open', (request) => {
+    const offOpen = pi.events.on('omp-review-loop:open', (request) => {
       if (!request || typeof request !== 'object' || !('reference' in request)) return
       if (request.reference === 'history') return navigate(ctx, 'history')
       if (typeof request.reference === 'string' && 'binding' in request && typeof request.binding === 'string')
         return navigate(ctx, request.reference, request.binding)
     })
-    if (process.env.TERN_PANE) {
+    let warned = false
+    const reconcile = () => {
       try {
         ensureDecisionNumbers()
+        warned = false
       } catch (error) {
+        if (warned) return
+        warned = true
         ctx.ui.notify(
-          `Numérotation des décisions indisponible : ${error instanceof Error ? error.message : error}`,
+          `Numérotation indisponible. Utilisez /review-loop inbox. ${error instanceof Error ? error.message : error}`,
           'warning',
         )
       }
     }
+    const offReconcile = pi.events.on('omp-review-loop:reconcile', reconcile)
+    unsubscribe = () => {
+      offOpen()
+      offReconcile()
+    }
+    if (process.env.TERN_PANE) reconcile()
   }
 
   pi.on('session_start', (_, ctx) => attach(ctx))
