@@ -1050,6 +1050,8 @@ it('deduplicates policy from live session branch, re-probes non-git dirs, and re
         `
       import assert from 'node:assert/strict'
       import { execFileSync } from 'node:child_process'
+      import { rmSync } from 'node:fs'
+      import { join } from 'node:path'
       import * as zod from '@oh-my-pi/omptype/zod'
       import { installLegacyPiSpecifierShim, loadLegacyPiModule } from '@oh-my-pi/pi-coding-agent/extensibility/plugins/legacy-pi-compat'
       delete process.env.TERN_PANE
@@ -1077,6 +1079,7 @@ it('deduplicates policy from live session branch, re-probes non-git dirs, and re
           appendEntry: () => undefined,
           sendMessage: () => undefined,
         })
+        let seq = 0
         return {
           branch,
           // Uncommitted turn (simulates cancelled/discarded before_agent_start): does NOT append to branch.
@@ -1084,12 +1087,19 @@ it('deduplicates policy from live session branch, re-probes non-git dirs, and re
           // Committed turn: appends persisted custom_message entry matching OMP runtime.
           commitTurn: () => {
             const res = handlers.before_agent_start({}, ctx)
-            if (res?.message) branch.push({ type: 'custom_message', customType: res.message.customType, content: res.message.content })
+            if (res?.message)
+              branch.push({
+                id: 'e' + (++seq),
+                type: 'custom_message',
+                customType: res.message.customType,
+                content: res.message.content,
+              })
             return res
           },
           context: (messages) => handlers.context({ messages }, ctx),
-          clear: () => branch.push({ type: 'reset_boundary' }),
-          compact: () => branch.push({ type: 'compaction' }),
+          clear: () => branch.push({ id: 'e' + (++seq), type: 'reset_boundary' }),
+          compact: (firstKeptEntryId = '') =>
+            branch.push({ id: 'e' + (++seq), type: 'compaction', firstKeptEntryId }),
           call: async (action) => (await handlers.review_loop.execute('id', { action }, undefined, undefined, ctx)).details,
           close: () => handlers.session_shutdown(),
         }
@@ -1100,11 +1110,14 @@ it('deduplicates policy from live session branch, re-probes non-git dirs, and re
       assert.equal(nonGit.context([{ role: 'user', content: 'hi' }]), undefined)
       nonGit.close()
 
-      // Directory that becomes a Git repo in place is detected immediately on the next turn.
+      // Directory that becomes a Git repo in place—and later ceases to be Git—updates immediately.
       const laterGit = mount(${JSON.stringify(initializedLater)}, 'main', 'later-git')
       assert.equal(laterGit.commitTurn(), undefined)
       execFileSync('git', ['init', '-q', ${JSON.stringify(initializedLater)}])
       assert.match(laterGit.commitTurn().message.content, /^Own PR reviews:/)
+      assert.equal(laterGit.commitTurn(), undefined)
+      rmSync(join(${JSON.stringify(initializedLater)}, '.git'), { recursive: true, force: true })
+      laterGit.clear()
       assert.equal(laterGit.commitTurn(), undefined)
       laterGit.close()
 
@@ -1134,13 +1147,28 @@ it('deduplicates policy from live session branch, re-probes non-git dirs, and re
       assert.equal(gitSub.context([{ role: 'user', content: 'review' }]), undefined)
       gitSub.close()
 
-      // Mid-turn auto-compaction AFTER before_agent_start drops Turn 1's policy from live messages:
-      // context hook restores full policy before provider dispatch, while leaving turns that already carry it untouched.
-      const liveWithPolicy = [
-        { role: 'custom', customType: 'review-loop', content: gitMain.branch[0].content, display: false, timestamp: 1 },
-        { role: 'user', content: 'turn 2' },
-      ]
-      assert.equal(gitMain.context(liveWithPolicy), undefined)
+      // Partial live-steering batch (no compactionSummary): context hook MUST NOT append a developer/custom message.
+      assert.equal(gitMain.context([{ role: 'user', content: 'live steer while streaming' }]), undefined)
+
+      // Compaction that RETAINS Turn 1's policy via firstKeptEntryId produces no duplicate in before_agent_start or context.
+      const firstPolicyId = gitMain.branch[0].id
+      gitMain.compact(firstPolicyId)
+      const keptTurn = gitMain.commitTurn()
+      assert.doesNotMatch(keptTurn.message.content, /^Own PR reviews:/)
+      assert.match(keptTurn.message.content, /^Review 1 \\(reviewing\\):/)
+      assert.equal(
+        gitMain.context([
+          { role: 'compactionSummary', summary: 'earlier turns' },
+          { role: 'custom', customType: 'review-loop', content: gitMain.branch[0].content, display: false, timestamp: 1 },
+          { role: 'user', content: 'turn after retained compaction' },
+        ]),
+        undefined,
+      )
+
+      // Mid-turn auto-compaction AFTER before_agent_start that EVICTS Turn 1's policy:
+      // context hook restores full policy before provider dispatch, while leaving partial steer batches untouched.
+      gitMain.compact()
+      assert.equal(gitMain.context([{ role: 'user', content: 'steer after eviction' }]), undefined)
       const compactedLive = [
         { role: 'compactionSummary', summary: 'earlier turns' },
         { role: 'user', content: 'turn k after auto-compaction' },
@@ -1149,16 +1177,16 @@ it('deduplicates policy from live session branch, re-probes non-git dirs, and re
       assert.equal(restored.messages.length, compactedLive.length + 1)
       assert.match(restored.messages.at(-1).content, /^Own PR reviews:/)
 
+      // Next turn after evicting compaction re-persists policy cleanly once alongside gate note.
+      const afterCompact = gitMain.commitTurn()
+      assert.match(afterCompact.message.content, /^Own PR reviews:.*Review 1 \\(reviewing\\):/)
+      assert.doesNotMatch(gitMain.commitTurn().message.content, /^Own PR reviews:/)
+
       // /clear (reset_boundary) re-arms full policy alongside gate note.
       gitMain.clear()
       const afterClear = gitMain.commitTurn()
       assert.match(afterClear.message.content, /^Own PR reviews:.*Review 1 \\(reviewing\\):/)
       assert.doesNotMatch(gitMain.commitTurn().message.content, /^Own PR reviews:/)
-
-      // /compact (compaction) re-arms full policy alongside gate note.
-      gitMain.compact()
-      const afterCompact = gitMain.commitTurn()
-      assert.match(afterCompact.message.content, /^Own PR reviews:.*Review 1 \\(reviewing\\):/)
       gitMain.close()
     `,
       ],

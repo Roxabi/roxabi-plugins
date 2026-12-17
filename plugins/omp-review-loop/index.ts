@@ -333,18 +333,51 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
     return Boolean(gate || workspace.isGit(cwd) || process.env.TERN_PANE || process.env.OMP_REVIEW_COORDINATOR)
   }
 
-  function policyInContext(branch: readonly { type?: string; customType?: string; content?: unknown }[]): boolean {
+  function policyInContext(
+    branch: readonly {
+      id?: string
+      type?: string
+      customType?: string
+      content?: unknown
+      firstKeptEntryId?: string
+      providerReplayThroughEntryId?: string
+    }[],
+  ): boolean {
+    let resetIdx = -1
+    let compactIdx = -1
     for (let i = branch.length - 1; i >= 0; i--) {
       const entry = branch[i]
-      if (entry?.type === 'reset_boundary' || entry?.type === 'compaction') return false
-      if (
-        entry?.type === 'custom_message' &&
-        entry.customType === 'review-loop' &&
-        extractText(entry.content).includes(policy)
-      )
-        return true
+      if (resetIdx < 0 && entry?.type === 'reset_boundary') resetIdx = i
+      if (compactIdx < 0 && entry?.type === 'compaction') compactIdx = i
+      if (resetIdx >= 0 && compactIdx >= 0) break
     }
-    return false
+    const isPolicyEntry = (entry: (typeof branch)[number] | undefined): boolean =>
+      entry?.type === 'custom_message' &&
+      entry.customType === 'review-loop' &&
+      extractText(entry.content).includes(policy)
+    const hasInRange = (from: number, to: number): boolean => {
+      for (let i = from; i < to; i++) if (isPolicyEntry(branch[i])) return true
+      return false
+    }
+    if (resetIdx >= 0 && resetIdx > compactIdx) return hasInRange(resetIdx + 1, branch.length)
+    if (compactIdx >= 0) {
+      if (hasInRange(compactIdx + 1, branch.length)) return true
+      const compaction = branch[compactIdx]
+      const keptId = compaction?.firstKeptEntryId
+      if (typeof keptId === 'string' && keptId.length > 0) {
+        const keptIdx = branch.findIndex((entry, idx) => idx > resetIdx && idx < compactIdx && entry?.id === keptId)
+        if (keptIdx >= 0) return hasInRange(keptIdx, compactIdx)
+      } else if (
+        typeof compaction?.providerReplayThroughEntryId === 'string' &&
+        compaction.providerReplayThroughEntryId.length > 0
+      ) {
+        const replayId = compaction.providerReplayThroughEntryId
+        const replayIdx = branch.findIndex((entry, idx) => idx > resetIdx && idx < compactIdx && entry?.id === replayId)
+        if (replayIdx >= 0) return hasInRange(replayIdx + 1, compactIdx)
+      }
+      return false
+    }
+    return hasInRange(0, branch.length)
   }
 
   pi.on('before_agent_start', (_event, ctx) => {
@@ -378,6 +411,9 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
     if (ctx.agent.kind === 'sub') return
     const gate = workspace.get(ctx.cwd)?.gate()
     if (!needsMainPolicy(ctx.cwd, gate)) return
+    // Only recover after mid-turn auto-compaction; never touch partial live-steering batches.
+    if (!event.messages.some((msg) => msg.role === 'compactionSummary')) return
+    if (policyInContext(ctx.sessionManager.getBranch())) return
     const hasPolicy = event.messages.some(
       (msg) =>
         msg.role === 'custom' &&
