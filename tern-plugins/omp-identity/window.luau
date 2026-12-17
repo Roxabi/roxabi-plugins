@@ -1709,21 +1709,27 @@ end
 -- Focuses `want.pane` only if a fresh read of the pane JSON still shows the same
 -- process, session and token and `check` holds on those fresh records. The cached
 -- state (up to one poll old) is neither trusted nor changed.
-local function focusFresh(want: PaneIdentity, check: ({ [string]: PaneRecord }) -> boolean)
+local function freshRead(use: ({ [string]: PaneRecord }, any) -> ()): boolean
 	local dir = panesDirectory()
 	if dir == nil then
-		return
+		return false
 	end
-	pcall(function()
+	local ok = pcall(function()
 		tern.process.run({ "sh", tern.plugin.dir .. "/reader.sh", dir }, { timeout_ms = 2000 }, function(result, freshCx)
 			if unloaded or result.status ~= 0 or result.timed_out or freshCx == nil then return end
 			captureWindowState(freshCx)
-			local records = parseRecords(result.stdout)
-			if not sameIdentity(records[want.pane], want) or not check(records) then return end
-			if focusedPaneKey == want.pane then return end
-			local handle = livePaneHandles[want.pane]
-			if handle then freshCx.layout:focus(handle) end
+			use(parseRecords(result.stdout), freshCx)
 		end)
+	end)
+	return ok
+end
+
+local function focusFresh(want: PaneIdentity, check: ({ [string]: PaneRecord }) -> boolean)
+	freshRead(function(records, freshCx)
+		if not sameIdentity(records[want.pane], want) or not check(records) then return end
+		if focusedPaneKey == want.pane then return end
+		local handle = livePaneHandles[want.pane]
+		if handle then freshCx.layout:focus(handle) end
 	end)
 end
 
@@ -1740,7 +1746,9 @@ end
 
 -- Asks the TS plugin, through an empty request file named for the exact pane
 -- identity and its session token, to open a decision or the history. Never types into a pane.
-local function requestOpen(rec: PaneRecord?, token: string, binding: string?): boolean
+-- `verify` (decision cards) re-checks the rendered target on a fresh read BEFORE the request is
+-- queued and again before the focus that follows it; history passes none.
+local function requestOpen(rec: PaneRecord?, token: string, binding: string?, verify: (({ [string]: PaneRecord }) -> boolean)?): boolean
 	local dir = panesDirectory()
 	if rec == nil or dir == nil or not rec.pid or not rec.procStart or not isHex32(rec.openToken)
 		or livePaneHandles[rec.pane] == nil or not isOmpPaneAlive(rec.pane) or not string.match(rec.procStart, "^%d+$")
@@ -1756,13 +1764,24 @@ local function requestOpen(rec: PaneRecord?, token: string, binding: string?): b
 		table.insert(argv, binding)
 	end
 	local want = identityOf(rec)
-	return pcall(function()
-		tern.process.run(argv, { timeout_ms = 2000 }, function(result, freshCx)
-			if unloaded or result.status ~= 0 or result.timed_out or freshCx == nil then return end
-			focusFresh(want, function(records)
-				return binding == nil or holdsCard(records[want.pane], binding)
+	local function submit(): boolean
+		local ok = pcall(function()
+			tern.process.run(argv, { timeout_ms = 2000 }, function(result, freshCx)
+				if unloaded or result.status ~= 0 or result.timed_out or freshCx == nil then return end
+				focusFresh(want, function(records)
+					return (binding == nil or holdsCard(records[want.pane], binding)) and (verify == nil or verify(records))
+				end)
 			end)
 		end)
+		return ok
+	end
+	if verify == nil then
+		return submit()
+	end
+	return freshRead(function(records)
+		if sameIdentity(records[want.pane], want) and verify(records) then
+			submit()
+		end
 	end)
 end
 
@@ -2056,7 +2075,10 @@ tern.on("widget_action", function(ev, cx)
 			return false
 		end
 		if kind == "view" then
-			return requestOpen(route.receiver, route.entry.reference, binding)
+			return requestOpen(route.receiver, route.entry.reference, binding, function(records)
+				local fresh = resolveDecision(binding, records)
+				return fresh ~= nil and routeToken(fresh, "view") == renderedToken
+			end)
 		elseif kind == "orch" and route.orch then
 			if livePaneHandles[route.orch.pane] == nil then
 				return false

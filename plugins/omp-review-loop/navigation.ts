@@ -7,6 +7,7 @@ import {
   ensureDecisionNumbers,
   findDecision,
   RegistryUnavailable,
+  refreshDecision,
 } from './decisions.ts'
 import { showClosed, showHistory } from './history.ts'
 import { showInbox } from './inbox.ts'
@@ -56,7 +57,17 @@ export function registerNavigation(pi: ExtensionAPI) {
           ctx.ui.notify(`Historique incomplet. Journaux illisibles : ${unreadable.length}.`, 'warning')
           if (!records.length) return
         }
-        await showHistory(ctx, records, open, signal)
+        await showHistory(
+          ctx,
+          records,
+          async (selection) => {
+            // A different session may have answered while the picker was open.
+            const current = refreshDecision(selection)
+            if (current) await open(current)
+            else ctx.ui.notify('Dossier introuvable. Actualisez l’historique.', 'warning')
+          },
+          signal,
+        )
         return
       }
       const record = findDecision(target)

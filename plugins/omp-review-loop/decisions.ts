@@ -168,6 +168,16 @@ function readNumbers(items: Item[], resolved: Resolved): (string | undefined)[] 
   })
 }
 
+// A reconciliation mark `<id>:<at>` is a high-water mark: a journal only grows. One that now ends
+// earlier, is empty or ends elsewhere has lost or replaced entries that were already reconciled.
+function regressed(seen: string | undefined, mark: string | undefined): boolean {
+  if (!seen) return false
+  if (!mark) return true
+  const before = Number(seen.split(':')[0])
+  const now = Number(mark.split(':')[0])
+  return now < before || (now === before && mark !== seen)
+}
+
 // One journal's projection: its last entry (the reconciliation mark) and its operator proposals.
 type Projected = { path: string; journal: string; mark: string | undefined; proposals: Proposal[] }
 
@@ -210,9 +220,11 @@ function allocate(projected: Projected[]): void {
       const insert = db.query<unknown, [string, number, number]>(
         'INSERT OR IGNORE INTO decisions (journal, entry, at) VALUES (?, ?, ?)',
       )
-      const mark = db.query<unknown, []>("INSERT OR IGNORE INTO meta (key, value) VALUES ('backfilled', '1')")
+      const backfilled = db.query<unknown, []>("INSERT OR IGNORE INTO meta (key, value) VALUES ('backfilled', '1')")
       const note = db.query<unknown, [string, string]>('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)')
+      const marks = db.query<{ key: string; value: string }, []>("SELECT key, value FROM meta WHERE key LIKE 'seen:%'")
       db.transaction(() => {
+        const stored = new Map(marks.all().map((row) => [row.key, row.value]))
         const known = new Set(select.all().map((row) => keyOf(row.journal, row.entry, row.at)))
         const missing = projected
           .flatMap(({ path, journal, proposals }) => proposals.map((proposal) => ({ path, journal, proposal })))
@@ -224,9 +236,24 @@ function allocate(projected: Projected[]): void {
               a.proposal.decisionId - b.proposal.decisionId,
           )
         for (const { journal, proposal } of missing) insert.run(journal, proposal.decisionId, proposal.at)
-        for (const { journal, mark } of projected) if (mark) note.run(`seen:${journal}`, mark)
-        mark.run()
+        // Never lower a high-water mark: a regressed journal stays detectable as incomplete.
+        for (const { journal, mark } of projected)
+          if (mark && !regressed(stored.get(`seen:${journal}`), mark)) note.run(`seen:${journal}`, mark)
+        backfilled.run()
       }).immediate()
+    } finally {
+      db.close()
+    }
+  })
+}
+
+function readRows(): Row[] {
+  return registry(() => {
+    if (!existsSync(registryPath())) return []
+    const db = openRegistryReader('decisions')
+    if (!db) return []
+    try {
+      return db.query<Row, []>('SELECT number, journal, entry, at FROM decisions').all()
     } finally {
       db.close()
     }
@@ -347,11 +374,43 @@ export function decisionHistoryReport(): DecisionHistory {
     ...(numbers[i] ? { reference: numbers[i] } : {}),
   }))
   records.sort((a, b) => b.at - a.at || (a.path < b.path ? 1 : a.path > b.path ? -1 : b.decisionId - a.decisionId))
-  const present = new Set([...projected.map((p) => p.journal), ...unreadable.map(journalName)])
-  const indexed = optional(() => [...readMeta('seen:').keys()], [])
-  for (const journal of indexed)
-    if (!present.has(journal)) unreadable.push(join(journalDirectory(), `${journal}.sqlite`))
+  // Completeness is judged against what the registry recorded, not against file names: every
+  // recorded proposal must still exist in the live projection and no journal may have regressed.
+  const index = optional(() => ({ seen: readMeta('seen:'), rows: readRows() }), undefined)
+  if (index) {
+    const byJournal = new Map(projected.map((p) => [p.journal, p]))
+    const known = new Set(projected.flatMap((p) => p.proposals.map((x) => keyOf(p.journal, x.decisionId, x.at))))
+    const broken = new Set(unreadable.map(journalName))
+    const lost = new Set<string>()
+    for (const [journal, seen] of index.seen) {
+      const live = byJournal.get(journal)
+      if (live ? regressed(seen, live.mark) : !broken.has(journal)) lost.add(journal)
+    }
+    for (const row of index.rows)
+      if (!broken.has(row.journal) && !known.has(keyOf(row.journal, row.entry, row.at))) lost.add(row.journal)
+    for (const journal of lost)
+      unreadable.push(byJournal.get(journal)?.path ?? join(journalDirectory(), `${journal}.sqlite`))
+  }
   return { records, unreadable }
+}
+
+// The live proposal behind a listed record, read from its original journal: it must still match
+// path, decision id, time, tree, PR, review and commit. A replaced or recreated one gives undefined.
+// Independent of the registry, which only decorates the result when it can.
+export function refreshDecision(item: DecisionRecord): DecisionRecord | undefined {
+  if (!existsSync(item.path)) return undefined
+  const live = project(item.path)?.proposals.find(
+    (p) =>
+      p.decisionId === item.decisionId &&
+      p.at === item.at &&
+      p.tree === item.tree &&
+      p.pr === item.pr &&
+      p.review === item.review &&
+      p.sha === item.sha,
+  )
+  if (!live) return undefined
+  const reference = existingDecisionNumber(item.path, item.decisionId, item.at)
+  return { ...live, path: item.path, ...(reference ? { reference } : {}) }
 }
 
 // Throws IncompleteHistory (carrying the partial report) when a journal is unreadable.

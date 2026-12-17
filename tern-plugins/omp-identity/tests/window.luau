@@ -463,13 +463,17 @@ return function(source, json)
 	local function click(row, act)
 		return clickId(row, renderedAct(row, act))
 	end
-	local function opened(...)
-		local argv = reply('')
-		return table.concat(argv, ' ', 3), ...
+	local text
+	-- Decision opens first re-read the panes (answered with `fresh`, default the current `text`),
+	-- then queue the --open request.
+	local function opened(fresh)
+		local argv = reply(fresh or text)
+		if argv[3] ~= '--open' then argv = reply('') end
+		return table.concat(argv, ' ', 3)
 	end
 
 	-- Two registries both own D001; a holder's own repo never replaces the card's project.
-	local text = node(20, 'orchestrator', { decisions = { c1, c2 }, openToken = T20 })
+	text = node(20, 'orchestrator', { decisions = { c1, c2 }, openToken = T20 })
 		.. node(21, 'bound', { decisions = { c1 }, openToken = T21, pr = 7 }, 20)
 		.. node(23, 'solo', { decisions = { c1b, { binding = 'zz', reference = 'D12', pr = 1 } }, openToken = T23 })
 	local center = world(text, { 20, 21, 23 }, 21)
@@ -488,22 +492,44 @@ return function(source, json)
 	local argv = opened()
 	assert(argv == '--open ' .. DIR .. ' 20 200 200 ' .. T20 .. ' D001 ' .. B1, 'view goes to the capable orchestrator holder: ' .. argv)
 	assert(#requests == 1, 'receiving pane is re-read before focus')
+	local second = node(24, 'solo', { decisions = { c1 }, openToken = T24 })
 	local switched = node(20, 'orchestrator', { decisions = { c1, c2 }, openToken = T20, sessionId = 'other' })
 		.. node(21, 'bound', { decisions = { c1 }, openToken = T21, pr = 7 }, 20)
 	reply(switched)
 	assert(target == nil, 'request path: another session on the same pid/start is not focused')
+	-- Before queueing: a second holder visible only in the fresh read refuses the click, no --open request.
+	table.insert(panes, { pane = 24, tab = 600 })
+	table.insert(agents, { pane = 24, state = 'idle' })
 	assert(click('decision:' .. B1, 'view') == true)
+	reply(text .. second)
+	assert(#requests == 0 and target == nil, 'second holder before queueing: no request, no focus')
+	-- Between request and focus: the second holder appears after --open was queued.
+	assert(click('decision:' .. B1, 'view') == true)
+	argv = opened()
+	assert(string.find(argv, ' 20 200 200 ', 1, true), 'request queued while the fresh read still agrees')
+	reply(text .. second)
+	assert(target == nil and #requests == 0, 'second holder between request and focus: no focus')
+	table.remove(panes)
+	table.remove(agents)
+	assert(click('decision:' .. B1, 'view') == true)
+	reply(text)
 	reply('')
 	reply(node(20, 'orchestrator', { decisions = { c2 }, openToken = T20 }))
 	assert(target == nil, 'request path: an expired card is not focused')
 	assert(click('decision:' .. B1, 'view') == true)
+	reply(text)
 	reply('')
 	reply(text)
 	assert(target == 20, 'receiving orchestrator focused after success')
 	target = nil
 	assert(click('decision:' .. B1, 'view') == true)
+	reply(text)
 	reply('', 1)
 	assert(#requests == 0 and target == nil, 'failed request focuses nothing')
+	-- A pre-read that changes the session also refuses before queueing.
+	assert(click('decision:' .. B1, 'view') == true)
+	reply(switched)
+	assert(#requests == 0 and target == nil, 'switched session before queueing: nothing')
 	assert(click('decision:' .. B2, 'view') == true)
 	argv = opened()
 	assert(argv == '--open ' .. DIR .. ' 23 230 230 ' .. T23 .. ' D001 ' .. B2, 'second registry routes to its own holder: ' .. argv)
@@ -615,7 +641,7 @@ return function(source, json)
 	assert(#requests == 0 and target == nil, 'refused stale actions start nothing')
 	local fresh = renderedAct('decision:' .. B1, 'view')
 	assert(fresh ~= old.view and clickId('decision:' .. B1, fresh) == true, 'a re-rendered button targets the new holder')
-	assert(string.find(opened(), ' 24 240 240 ', 1, true), 'new render routes to the new orchestrator')
+	assert(string.find(opened(relinquished), ' 24 240 240 ', 1, true), 'new render routes to the new orchestrator')
 	while #requests > 0 do reply(relinquished) end
 	-- Same card, same holders, but the requester session behind Historique changed.
 	local sessionSwitch = node(20, 'orchestrator', { decisions = { c2 }, openToken = T20 })

@@ -315,8 +315,17 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal(pending.length,1)
       assert.ok(pending[0].includes('user account'))
       assert.ok(stale.decision.plan.includes('shared store'))
-      restart.ctx.ui.formDialog=async()=>({data:{action:'confirm'}})
-      assert.equal((await restart.call(reopen)).phase,'correction')
+      restart.ctx.ui.formDialog=async()=>({data:{action:'confirm',feedback:'Réponse pendant la sélection'}})
+      parallel.ctx.ui.select=async(_,options)=>{
+        const selected=options.find(x=>x.startsWith(stale.reference+' · '))
+        assert.ok(selected.includes('En attente'))
+        assert.equal((await restart.call(reopen)).phase,'correction')
+        return selected
+      }
+      await parallel.command('history')
+      assert.equal(pending.length,2)
+      assert.ok(pending[1].includes('Réponse pendant la sélection'))
+      assert.ok(pending[1].includes('Dossier clos') && !pending[1].includes('name="action'))
       parallel.close()
       restart.close()
 

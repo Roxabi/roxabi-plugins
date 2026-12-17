@@ -128,7 +128,10 @@ describe('decision registry', () => {
         assert.equal(d.findDecision('D001'), undefined)
         assert.equal(d.findDecision('D002').path, real.path)
         assert.equal(d.existingDecisionNumber(real.path, real.id, 200), 'D001')
-        assert.deepEqual(d.decisionHistory().map((r) => r.reference), ['D002'])
+        // The recorded proposal is gone from the live journal: listed as new, history flagged incomplete.
+        const recreated = d.decisionHistoryReport()
+        assert.deepEqual(recreated.records.map((r) => r.reference), ['D002'])
+        assert.deepEqual(recreated.unreadable, [real.path])
         // Paths outside the journal directory and non-decision entries never resolve.
         assert.equal(d.existingDecisionNumber(join(dir, 'x', 'y.sqlite'), 1), undefined)
         assert.equal(d.existingDecisionNumber(real.path, 1), undefined)
@@ -260,6 +263,78 @@ describe('decision registry', () => {
         const report = d.decisionHistoryReport()
         assert.deepEqual(report.unreadable, [join(dir, 'e'.repeat(64) + '.sqlite')])
         assert.deepEqual(report.records.map((r) => r.path), [p.path])
+        `,
+        root,
+      )
+    }))
+
+  it('judges completeness against recorded proposals and never lowers a high-water mark', () =>
+    withRoot((root) => {
+      run(
+        `
+        import { truncateSync } from 'node:fs'
+        const keep = propose('keep', 10)
+        const lost = propose('lost', 20)
+        d.ensureDecisionNumbers()
+        assert.deepEqual(d.decisionHistoryReport().unreadable, [])
+        // Normal growth after reconciliation is not a loss: a reply, then a new proposal elsewhere.
+        const k = openJournal('keep', dir)
+        k.append(k.lastId(), '/tree/keep', { kind: 'operator', review: 1, action: 'stop' })
+        k.close()
+        const fresh = propose('fresh', 30)
+        assert.deepEqual(d.decisionHistoryReport().unreadable, [])
+        d.ensureDecisionNumbers()
+        assert.deepEqual(d.decisionHistoryReport().unreadable, [])
+        // Truncation to zero, then a status read recreates a valid empty schema: still a loss.
+        truncateSync(lost.path, 0)
+        openJournal('lost', dir).close()
+        const emptied = d.decisionHistoryReport()
+        assert.deepEqual(emptied.unreadable, [lost.path])
+        assert.deepEqual(emptied.records.map((r) => r.path).sort(), [fresh.path, keep.path].sort())
+        // Reconciliation cannot lower the stored mark and hide it.
+        d.ensureDecisionNumbers()
+        d.decisionNumber(keep.path, keep.id)
+        assert.deepEqual(d.decisionHistoryReport().unreadable, [lost.path])
+        // Rollback: a restored older copy loses the recorded answer; keep is flagged too.
+        const j = openJournal('keep', dir)
+        j.close()
+        const answer = new Database(keep.path)
+        answer.run('DELETE FROM entries WHERE id = (SELECT MAX(id) FROM entries)')
+        answer.close()
+        assert.deepEqual(new Set(d.decisionHistoryReport().unreadable), new Set([lost.path, keep.path]))
+        `,
+        root,
+      )
+    }))
+
+  it('refreshes the exact live proposal from its journal without the registry', () =>
+    withRoot((root) => {
+      run(
+        `
+        const p = propose('live', 10)
+        const [pending] = d.decisionHistoryReport().records
+        assert.equal(pending.outcome, 'pending')
+        // The response lands after the item was listed.
+        const j = openJournal('live', dir)
+        j.append(j.lastId(), '/tree/live', { kind: 'operator', review: 1, action: 'keep', feedback: 'no' })
+        j.close()
+        const closed = d.refreshDecision(pending)
+        assert.deepEqual([closed.outcome, closed.responder, closed.feedback], ['kept', 'operator', 'no'])
+        // The listing numbered it; with a usable registry the live record is decorated.
+        assert.equal(closed.reference, 'D001')
+        // Unusable registry: undecorated, still resolved.
+        await Bun.write(join(dir, 'decisions.sqlite'), 'not a database')
+        assert.equal(d.refreshDecision(pending).reference, undefined)
+        assert.equal(d.refreshDecision(pending).outcome, 'kept')
+        // Stale: any mismatch of the exact proposal, or a vanished journal, gives nothing.
+        assert.equal(d.refreshDecision({ ...pending, sha: 'b'.repeat(40) }), undefined)
+        assert.equal(d.refreshDecision({ ...pending, review: pending.review + 1 }), undefined)
+        assert.equal(d.refreshDecision({ ...pending, tree: '/other' }), undefined)
+        const db = new Database(p.path)
+        db.run('UPDATE entries SET at = at + 1 WHERE id = ?', [p.id])
+        db.close()
+        assert.equal(d.refreshDecision(pending), undefined)
+        assert.equal(d.refreshDecision({ ...pending, path: join(dir, 'a'.repeat(64) + '.sqlite') }), undefined)
         `,
         root,
       )
