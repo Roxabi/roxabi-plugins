@@ -21,7 +21,8 @@ export type OmpBuildExtensionOptions = FeatureCommandOptions & {
   env?: Readonly<Record<string, string | undefined>>
 }
 
-export function registerOmpCommandsAndTools(pi: OmpBuildExtensionApi, options: OmpBuildExtensionOptions): void {
+/** Returns whether framing is enabled, as captured from the environment once for this extension instance. */
+export function registerOmpCommandsAndTools(pi: OmpBuildExtensionApi, options: OmpBuildExtensionOptions): boolean {
   bindHostPluginPin(pi, options.pluginPin)
   const installRoot = options.installRoot ?? INSTALL_ROOT
   const skillsDir = join(installRoot, 'skills')
@@ -34,6 +35,7 @@ export function registerOmpCommandsAndTools(pi: OmpBuildExtensionApi, options: O
     (input) => continueFramedFeature(features, input),
     framingEnabledIn(options.env ?? process.env),
   )
+  const framingEnabled = framing.enabled
   const features = { pi, options, framing, installRoot, skillsDir, exists }
   registerPrepareCheckoutTool(pi)
   registerUwCommand(pi, options.uwOperations ?? hostUwFactory())
@@ -49,4 +51,5 @@ export function registerOmpCommandsAndTools(pi: OmpBuildExtensionApi, options: O
     }
     registerSkillCommand(pi, name, skill, description, requires, installRoot, skillsDir, exists)
   }
+  return framingEnabled
 }

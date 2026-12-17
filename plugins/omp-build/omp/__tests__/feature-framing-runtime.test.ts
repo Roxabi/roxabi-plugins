@@ -218,6 +218,61 @@ describe('framing opt-in', () => {
     expect(await host.emit('context', contextEvent(), root)).toBeUndefined()
   })
 
+  it.each([
+    ['0', true],
+    ['1', false],
+  ] as const)(
+    'with OMP_BUILD_FRAMING=%s, admits an ordinary tool during a blocked classification lookup: %s',
+    async (framingEnv, admitted) => {
+      const entered = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<ContinueFeatureResult>()
+      const host = installed({
+        framingEnv,
+        featureWorkflow: workflow(async () => {
+          entered.resolve()
+          return release.promise
+        }),
+      })
+      const root = contextOf(session())
+
+      const running = host.command('#42', root)
+      await entered.promise
+
+      expect(await host.admits('bash', root)).toBe(admitted)
+      expect(await host.admits('read', root)).toBe(true)
+
+      release.resolve({ kind: 'framing', source: { kind: 'issue', uw: UW } })
+      await running
+
+      if (framingEnv === '0') {
+        expect(host.messages).toEqual([
+          expect.stringMatching(/^feature-stopped: framing-disabled.*OMP_BUILD_FRAMING=1/),
+        ])
+        expect(host.userMessages).toEqual([])
+      }
+      // Enabled: the framing lease (or its refusal) keeps its own hold; disabled: nothing is held.
+      if (framingEnv === '0') expect(await host.admits('bash', root)).toBe(true)
+    },
+  )
+
+  it('frees the intake slot after a disabled refusal so a later /feature runs', async () => {
+    const calls: string[] = []
+    const host = installed({
+      framingEnv: '0',
+      featureWorkflow: workflow(async (input) => {
+        calls.push(input.reference ?? '')
+        return calls.length === 1
+          ? { kind: 'framing', source: { kind: 'issue', uw: UW } }
+          : { kind: 'blocked', reason: 'fixture-blocked' }
+      }),
+    })
+    const root = contextOf(session())
+    await host.command('#42', root)
+    await host.command('#43', root)
+    expect(calls).toHaveLength(2)
+    expect(host.messages.at(-1)).toBe('feature-stopped: fixture-blocked')
+  })
+
   it('refuses free-text framing while off without sending the text to the model', async () => {
     const host = installed({ framingEnv: '0' })
     const root = contextOf(session())

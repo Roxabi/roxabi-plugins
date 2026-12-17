@@ -84,10 +84,14 @@ function evaluateFramingAdmission(pi: OmpBuildExtensionApi, toolName: string): T
   }
 }
 
-export function installOmpToolGuards(pi: OmpBuildExtensionApi): void {
+/**
+ * The framing read-only gate exists only for framing: with framing off an intake never becomes a framing
+ * lease, so tools stay governed by the ordinary guards below while the intake lookup runs.
+ */
+export function installOmpToolGuards(pi: OmpBuildExtensionApi, framingEnabled: boolean): void {
   const warnedMissingContract = new Set<string>()
   pi.on('tool_call', async (event, ctx) => {
-    const framing = evaluateFramingAdmission(pi, event.toolName)
+    const framing = framingEnabled ? evaluateFramingAdmission(pi, event.toolName) : undefined
     if (framing !== undefined) return framing
     if (warnMissingProjectContract(warnedMissingContract, ctx.cwd)) return
     return evaluateOmpToolGuard(event.toolName, event.input, ctx.cwd)
