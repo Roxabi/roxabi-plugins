@@ -91,7 +91,7 @@ export function reviewWorkspace() {
           loop = new ReviewLoop(
             journal,
             location.tree,
-            (launch) => registry().resolve(launch),
+            (launch, session) => registry().resolve(launch, session),
             (target) => registry().reachable(target),
           )
       }

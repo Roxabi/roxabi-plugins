@@ -125,14 +125,20 @@ export function delegated(sessionId: string, owns?: (proposal: PendingReview) =>
     }
   }
   const { blocks, recoverable } = mandates(who, view)
+  const session = view.autonomy.get(who.owner)?.target
+  const autonomy = session && !sameInstance(session, who)
   const prs = recoverable()
   return {
     delegated: actionable,
     arbitrationAlerts,
     unavailable,
-    reactivation: { blocks: blocks !== undefined, prs: prs.map(({ tree, pr }) => ({ tree, pr })) },
+    reactivation: {
+      blocks: blocks !== undefined,
+      ...(autonomy && { autonomy: true }),
+      prs: prs.map(({ tree, pr }) => ({ tree, pr })),
+    },
     next:
-      blocks || prs.length
+      autonomy || blocks || prs.length
         ? 'Délégation à réactiver : /review-loop resume dans cette session. Seule la liste delegated autorise coordinate.'
         : unavailable.length
           ? 'Décisions en attente ailleurs. Réactiver dans la session d’origine ou déléguer explicitement par PR et dépôt.'

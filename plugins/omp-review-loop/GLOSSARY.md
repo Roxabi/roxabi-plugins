@@ -18,13 +18,17 @@
 
 **Withdrawal**: The proposing session abandons an unanswered exception and returns to diagnosis under the same mandate and correction limits. It is not an operator decision.
 
-**Extension**: One additional correction and delta review based on a design decision within the mandate. The first review fixes how many extensions a PR allows. A further refusal requires operator arbitration.
+**Extension**: One additional correction and delta review based on a design decision within the mandate. The first review fixes whether the PR uses a numeric limit or evidence of convergence.
 
-**Coordinator**: The dispatching process entrusted with the final technical extension of a bounded review. It cannot change the mandate.
+**Coordinator**: The dispatching session responsible for delegated technical decisions on supervised work. It cannot change the mandate.
 
 **Technical delegation**: The operator's authorization for an orchestrator to arbitrate technical decisions within the original mandate. It covers one PR or the orchestrator's blocks, and never authorizes approval or merge.
 
 **Block delegation**: A technical delegation covering current and future blocks launched by one orchestrator, across clones. An explicit PR grant or revocation overrides it for that PR.
+
+**Session autonomy**: Explicit, revocable consent to continue technical corrections on new bounded workstreams while each affected obligation is converging. A restart requires confirmation. A new grant does not restore revoked work.
+
+**Independent advice**: A separate assessment of the findings and plan, without the proposing agent's conversation or an ability to edit. It cannot approve a PR. An unresolved assessment requires the operator.
 
 **Reactivation**: The operator's confirmed restoration of recoverable technical delegations in the restored orchestrator session. It does not answer a pending decision.
 
@@ -32,7 +36,7 @@
 
 **Analysis request**: A coordinator's request for the owner to examine architecture and code smells before a technical decision. It leaves the proposal unanswered and edits paused.
 
-**Proposal**: A design decision that reached the operator phase, whether it changes the mandate or asks for arbitration. A plan within budget and mandate is not a proposal.
+**Proposal**: A design decision submitted for arbitration, including one decided independently in standalone OMP. A local correction that required no arbitration is not a proposal.
 
 **Decision reference**: The operator-visible number of a proposal, `D001`, `D002`, ... `D1000`, without hyphen. Numbers increase across all clones of the machine, are never reused or reassigned, and open nothing by themselves.
 

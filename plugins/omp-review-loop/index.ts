@@ -2,14 +2,15 @@ import { completeSimple } from '@oh-my-pi/pi-ai'
 import type { ExtensionAPI, ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import { compare } from './compare.ts'
 import { decisionNumber, existingDecisionNumber } from './decisions.ts'
-import { delegations } from './delegation.ts'
+import { delegations, isWorker } from './delegation.ts'
 import { askOperator } from './dialog.ts'
+import { independentAdvice } from './expert.ts'
 import { coordinate, delegated, showInbox } from './inbox.ts'
 import type { PendingReview } from './loop.ts'
 import { decisionLink, registerNavigation } from './navigation.ts'
-import { dispatcher, dispatcherInstance } from './orchestrators.ts'
+import { dispatcher, dispatcherInstance, registry, sameInstance, withRegistry } from './orchestrators.ts'
 import { continuations } from './resume.ts'
-import { decisionLimits } from './types.ts'
+import { type Arbiter, type Candidate, decisionLimits } from './types.ts'
 import { reviewWorkspace } from './workspace.ts'
 
 const reviewers = ['reviewer', 'security-reviewer', 'R-adversarial', 'R-security-auditor']
@@ -116,6 +117,40 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
       ? dispatcher(origin, instance, coordinator)
       : undefined
   const launchBudget = process.env.OMP_REVIEW_BUDGET
+  const launchConsent = process.env.OMP_REVIEW_COORDINATOR_AUTONOMY
+  const dispatched = isWorker()
+
+  // A worker never grants itself its dispatcher's rights. A standalone author
+  // can only submit the plan: the isolated assessment makes the decision.
+  function arbiter(ctx: ExtensionContext, signal?: AbortSignal): Arbiter {
+    const sessionId = ctx.sessionManager.getSessionId()
+    return {
+      assess: (packet) => independentAdvice(ctx, packet, signal),
+      guarded: (original, expected, commit, standalone) =>
+        withRegistry((view) => {
+          if (standalone === dispatched || signal?.aborted || sessionId !== ctx.sessionManager.getSessionId())
+            return false
+          const current = view.resolve(original, true)
+          if (
+            !expected.autonomy ||
+            current?.autonomy !== expected.autonomy ||
+            current.id !== expected.id ||
+            !current.target ||
+            !sameInstance(expected.target, current.target) ||
+            !view.reachable(current.target)
+          )
+            return false
+          if (
+            dispatched
+              ? !launch || !sameInstance(launch, original)
+              : !sameInstance(current.target, dispatcher(sessionId))
+          )
+            return false
+          commit()
+          return true
+        }),
+    }
+  }
   const z = pi.zod
   const review = z.number().int().positive()
   const sha = z
@@ -141,6 +176,10 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
         tier: z.enum(['S', 'M', 'L']),
         sha,
         from: z.number().int().positive().optional(),
+        prerequisite: z
+          .literal(true)
+          .optional()
+          .describe('Linked prerequisite only: this head implements no predecessor correction'),
         appliedDecision: review
           .optional()
           .describe('Numeric decisionId of the correction implemented on this head, same PR or linked predecessor'),
@@ -299,12 +338,40 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
       if (!loop && action.kind !== 'status') throw new Error('No review here. Begin in the reviewed Git checkout.')
       const parent = action.kind === 'begin' ? workspace.requireCommit(ctx.cwd, action.sha) : undefined
       let budget = action.kind === 'begin' ? action.budget : undefined
+      let autonomy: Candidate['autonomy']
+      let holder = launch
       if (action.kind === 'begin' && !loop?.hasPR(action.pr)) {
         if (launchBudget === 'strict' && budget === 'bounded')
           throw new Error('A strict dispatch cannot be widened to bounded')
         if (launchBudget === 'bounded' && budget !== 'strict') {
           if (!launch) throw new Error('A bounded launch requires the original dispatcher identity')
           budget = 'bounded'
+        }
+        if (budget === 'bounded') {
+          const fresh = !action.from && !loop?.hasStream(action.stream)
+          if (!dispatched && (fresh || action.from)) {
+            const sessionId = ctx.sessionManager.getSessionId()
+            // A linked PR can only inherit its predecessor's consent. No new offer.
+            const offer = fresh ? await manageDelegation.prepareDispatch(ctx, signal) : undefined
+            if (signal?.aborted || sessionId !== ctx.sessionManager.getSessionId())
+              throw new Error('Review session changed during confirmation; check status before starting')
+            if (!offer || offer.state === 'active' || offer.state === 'delegated' || offer.state === 'resumed')
+              holder = dispatcher(sessionId)
+          }
+          if ((fresh || (action.from && dispatched)) && holder) {
+            const view = registry()
+            const grant = view.resolve(holder, true)
+            if (
+              grant?.autonomy &&
+              grant.target &&
+              (sameInstance(grant.target, holder) ||
+                (action.from && dispatched && grant.target.owner === holder.owner)) &&
+              view.reachable(grant.target) &&
+              (!dispatched || launchConsent === String(grant.autonomy))
+            ) {
+              autonomy = { id: grant.autonomy, standalone: !dispatched }
+            } else if (!dispatched) holder = undefined
+          }
         }
       }
       const request =
@@ -314,7 +381,8 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
               budget,
               coordinator: budget === 'bounded' ? coordinator : undefined,
               coordinatorSession: budget === 'bounded' ? launch?.session : undefined,
-              launch,
+              launch: holder,
+              autonomy,
               integrationParent: parent && loop?.approved(action.pr, parent) ? parent : undefined,
             }
           : action.kind === 'arbitrate'
@@ -323,8 +391,10 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
       let status =
         request.kind === 'withdraw'
           ? loop?.withdraw(request, (decision) => resume.owns(ctx, request, decision))
-          : await loop?.run(request, (current, history) =>
-              compare(current, history, (prompt) => infer(ctx, prompt, signal)),
+          : await loop?.run(
+              request,
+              (current, history) => compare(current, history, (prompt) => infer(ctx, prompt, signal)),
+              action.kind === 'decision' ? arbiter(ctx, signal) : undefined,
             )
       if (action.kind === 'arbitrate' && (status?.phase !== 'operator' || status.review !== action.review))
         throw new Error('No question pending for this review. Check review_loop status.')
@@ -438,11 +508,19 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
 
   pi.registerCommand('review-loop', {
     description:
-      'Review decisions: open D001, history, inbox [PR], delegate/revoke <PR> [tree] or blocks, resume, status or stop <review ID>',
+      'Review decisions: open D001, history, inbox [PR], delegate session, delegate/revoke <PR> [tree] or blocks, resume, status or stop <review ID>',
     async handler(args, ctx) {
       if (ctx.agent.kind !== 'main') throw new Error('Operator command only')
       const command = args.trim()
       if (await navigate(ctx, command)) return
+      if (command === 'delegate session') {
+        const result = await manageDelegation.enableSession(ctx)
+        ctx.ui.notify(
+          result.state === 'delegated' ? 'Autonomie activée pour les nouveaux travaux' : 'Opération annulée',
+          'info',
+        )
+        return
+      }
       const delegation = /^(delegate|revoke)\s+#?([1-9]\d*)(?:\s+(.+))?$/.exec(command)
       if (delegation || command === 'delegate blocks' || command === 'revoke blocks' || command === 'resume') {
         const result = await manageDelegation.change(
@@ -512,7 +590,7 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
         !loop.gate()
       )
         throw new Error(
-          'Use /review-loop open D001, history, inbox [PR], delegate/revoke <PR> [tree] or blocks, resume, status or stop <review ID>',
+          'Use /review-loop open D001, history, inbox [PR], delegate session, delegate/revoke <PR> [tree] or blocks, resume, status or stop <review ID>',
         )
       const title = `Arrêter la revue de la PR #${status.pr} ?`
       if (!(await ctx.ui.confirm(title, 'Aucune correction ni fusion ne sera approuvée.'))) return

@@ -81,6 +81,7 @@ if (process.env.TEST_ROLE === 'instance') {
         return true
       }
       else if(req.op==='command') value=await hooks['review-loop'].handler(req.args,ctx)
+      else if(req.op==='consent') value=process.env.OMP_REVIEW_DISPATCH_AUTONOMY
       else if(req.op==='ui') {ui=req.enabled;ctx.hasUI=ui;confirmation=req.confirm;value=confirmations}
       else if(req.op==='tick') {for(const fn of [...timers])fn();value=wakes}
       else if(req.op==='check') value=hooks.tool_call({toolName:'edit'},ctx)
@@ -111,7 +112,10 @@ if (process.env.TEST_ROLE === 'instance') {
     delete env.OMP_REVIEW_COORDINATOR
     delete env.OMP_REVIEW_COORDINATOR_SESSION
     delete env.OMP_REVIEW_COORDINATOR_INSTANCE
+    delete env.OMP_REVIEW_COORDINATOR_AUTONOMY
     if(dispatcher) {
+      const consent=await dispatcher.request({op:'consent'})
+      if(consent) env.OMP_REVIEW_COORDINATOR_AUTONOMY=consent
       env.OMP_REVIEW_COORDINATOR=String(dispatcher.pid)
       env.OMP_REVIEW_COORDINATOR_SESSION=dispatcher.session
       env.OMP_REVIEW_COORDINATOR_INSTANCE=dispatcher.instance
@@ -207,13 +211,57 @@ if (process.env.TEST_ROLE === 'instance') {
   await bare.close()
   renameSync(removed,removed+'-bare')
   renameSync(removed+'-away',removed)
+  // Session autonomy: one consent, restored with consent after a cold restart even outside Tern,
+  // ended for good by revocation. A refusal is never re-offered.
+  const solo=await instance(repos[2],'autonomy-solo')
+  const beforeConsent=await instance(repos[2],'already-started',solo,'bounded')
+  assert.equal((await solo.call(preflight)).state,'delegated')
+  const early=await beforeConsent.call({kind:'begin',pr:97,stream:'already-started',tier:'L',sha:repos[2].sha})
+  assert.equal(early.autonomy,undefined)
+  await beforeConsent.call({kind:'verdict',review:early.review,sha:repos[2].sha,verdict:'approve',findings:[]})
+  await beforeConsent.close()
+  assert.equal((await solo.call(preflight)).state,'active')
+  assert.equal(await solo.ui(true,true),1)
+  const supervised=await instance(repos[2],'supervised',solo,'bounded')
+  const work=await supervised.call({kind:'begin',pr:98,stream:'supervised',tier:'L',sha:repos[2].sha})
+  assert.equal(work.autonomy.standalone,false)
+  assert.equal(await supervised.ui(true,true),0)
+  await supervised.call({kind:'verdict',review:work.review,sha:repos[2].sha,verdict:'block',findings:[finding]})
+  const structural={...decision,assessment:{level:'structural',simplification:'Remove the panel copy',alternative:'Keep the panel alive',progress:'Refresh trace shows the loss on remount'}}
+  const pendingStructure=await supervised.call({kind:'decision',review:work.review,decision:structural})
+  assert.equal(pendingStructure.authority,'coordinator')
+  assert.equal(supervised.pid!==solo.pid,true)
+  const sessionKey={kind:'coordinate',action:'confirm',feedback:'The session survives panel refresh',tree:repos[2].cwd,review:work.review,sha:repos[2].sha,decisionId:pendingStructure.decisionId}
+  await assert.rejects(supervised.call(sessionKey))
+  await solo.close()
+  assert.equal((await supervised.call({kind:'status'})).authority,'operator')
+  const solo2=await instance(repos[2],'autonomy-solo')
+  assert.equal(await solo2.ui(true,true),1)
+  assert.equal((await solo2.call(preflight)).state,'active')
+  assert.equal(await solo2.ui(true,true),1)
+  assert.equal((await solo2.call({kind:'delegated'})).delegated.some(row=>row.pr===98),true)
+  await solo2.call(sessionKey)
+  assert.equal((await supervised.call({kind:'status'})).phase,'correction')
+  await assert.rejects(solo2.call(sessionKey))
+  const restoredSplit=await supervised.call({kind:'begin',pr:99,from:98,prerequisite:true,stream:'supervised',tier:'L',sha:repos[2].sha})
+  assert.deepEqual(restoredSplit.autonomy,work.autonomy)
+  await supervised.call({kind:'verdict',review:restoredSplit.review,sha:repos[2].sha,verdict:'approve',findings:[]})
+  await supervised.close()
+  assert.equal((await solo2.call({kind:'revoke-blocks'})).state,'revoked')
+  assert.equal((await solo2.call(preflight)).state,'revoked')
+  await solo2.close()
+  const solo3=await instance(repos[2],'autonomy-solo')
+  assert.equal(await solo3.ui(true,true),0)
+  assert.equal((await solo3.call(preflight)).state,'revoked')
+  await solo3.close()
   assert.equal((await coord.ui(true,false)),0)
   assert.equal((await coord.call({kind:'delegate-blocks'})).state,'cancelled')
   await coord.ui(false,true)
   await assert.rejects(coord.call({kind:'delegate-blocks'}))
   assert.equal((await coord.call(preflight)).state,'unavailable')
   const beforeLaunch=await coord.ui(true,true)
-  assert.equal((await coord.call(preflight)).state,'delegated')
+  // The preflight grants autonomy only. Blocks already launched need the explicit manual path.
+  assert.equal((await coord.call({kind:'delegate-blocks'})).state,'delegated')
   assert.equal((await coord.call(preflight)).state,'active')
   assert.equal(await coord.ui(true,true),beforeLaunch+1)
   let listing=await coord.call({kind:'delegated'})
