@@ -1027,18 +1027,46 @@ export class ReviewLoop {
   // The all-time display witness can mask the current cycle. Compare only the
   // missing obligations; keep the original indices so replay needs no inference.
   private async cycleWitnesses(r: Review, history: Prior[], found: Match[], compare: Compare) {
-    if (!found.length && !r.charge) return []
+    if (!history.length) return []
     const all = [...this.reviews.values()]
     const cycle = project(all, r.stream, undefined, { review: r, matches: found })
     const card = (f: Finding): Finding => ({ invariant: f.invariant, surface: '', mechanism: '' })
     const extra: Match[] = []
     const current = (m: Match) => (this.reviews.get(m.review)?.verdictId ?? 0) > cycle.cutoff
-    // A surface match can hide a paraphrase of an already failed obligation, even
-    // on a later head that does not implement a new correction. Persist that link.
-    const hasFailures = cycle.reviews.some(cycle.failed)
-    const masked = new Set(
-      found.filter((m) => !current(m) || (hasFailures && m.axis !== 'invariant')).map((m) => m.current),
-    )
+    // Compare against a representative of each failed obligation, not the whole
+    // history: an exact match to a prior paraphrase would shadow the failed target.
+    const targets = new Set<string>()
+    const failed: Prior[] = []
+    const indices = new Map<number, number>()
+    for (const prior of history) {
+      const attempted = this.reviews.get(prior.review)
+      if (!attempted?.charge || !cycle.failed(attempted)) continue
+      const target = cycle.root(attempted.charge.target)
+      if (targets.has(target)) continue
+      const index = prior.findings.findIndex((f) => cycle.root(normalized(f.invariant)) === target)
+      targets.add(target)
+      indices.set(prior.review, index)
+      failed.push({ ...prior, findings: [card(prior.findings[index])] })
+    }
+    if (failed.length) {
+      const unresolved = r.findings.flatMap((f, index) =>
+        targets.has(cycle.root(normalized(f.invariant))) ? [] : [index],
+      )
+      if (unresolved.length) {
+        const links = await compare(
+          unresolved.map((i) => card(r.findings[i])),
+          failed,
+        )
+        for (const m of links) {
+          const previous = indices.get(m.review)
+          if (m.axis === 'invariant' && previous !== undefined)
+            extra.push({ ...m, current: unresolved[m.current], previous })
+        }
+      }
+    }
+
+    // An old display anchor can also hide an ordinary recurrence after a reset.
+    const masked = new Set(found.filter((m) => !current(m)).map((m) => m.current))
     if (masked.size) {
       const active = history.filter((p) => (this.reviews.get(p.review)?.verdictId ?? 0) > cycle.cutoff)
       const missing = [...masked].filter((i) => !cycle.recurs(normalized(r.findings[i].invariant)))

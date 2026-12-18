@@ -615,6 +615,49 @@ describe('convergence', () => {
     ).rejects.toThrow('already failed')
   })
 
+  it.each(['predecessor', 'sibling'])(
+    'links a repeated paraphrase from a %s to the failed split target',
+    async (where) => {
+      const journal = new MemoryJournal()
+      const owner = new ReviewLoop(journal, 'owner')
+      const split = new ReviewLoop(journal, 'split')
+      const alias = { ...reworded, surface: charge.surface }
+      const original = await begin(owner, 1, undefined, 'L')
+      let first = original
+      if (where === 'predecessor') {
+        await block(owner, original, 1, [alias])
+        const next = await owner.run({ kind: 'begin', ...candidate(1), sha: sha('4'), tier: 'L' }, realCompare)
+        if (next.phase === 'idle') throw new Error('Missing second head')
+        first = next.review
+        await block(owner, first, 4, [charge])
+      } else await block(owner, first, 1, [charge])
+      const plan = await decision(owner, first, decide(PLAN, 'structural'))
+      if (plan.phase === 'idle') throw new Error('Missing correction')
+      if (where === 'sibling') {
+        const sibling = new ReviewLoop(journal, 'sibling')
+        await block(sibling, await begin(sibling, 5, 1, 'S', false), 5, [alias])
+      }
+      const applied = await split.run(
+        { kind: 'begin', ...candidate(2, 1), appliedDecision: plan.decisionId },
+        realCompare,
+      )
+      if (applied.phase === 'idle') throw new Error('Missing split')
+      await block(split, applied.review, 2, [stock, charge])
+      const head = await owner.run({ kind: 'begin', ...candidate(1), tier: 'L', sha: sha('3') }, realCompare)
+      if (head.phase === 'idle') throw new Error('Missing returning head')
+      await block(owner, head.review, 3, where === 'sibling' ? [alias, charge] : [alias], (current, history) =>
+        compare(current, history, async () => [
+          { current: 0, review: applied.review, previous: 0, axis: 'invariant', reason: 'one charge per purchase' },
+        ]),
+      )
+      const replay = new ReviewLoop(journal, 'owner')
+      expect(convergence(replay)).toMatchObject({ failures: 1, previousPlan: PLAN })
+      await expect(
+        decision(replay, head.review, decide(PLAN, 'structural', { invariant: alias.invariant })),
+      ).rejects.toThrow('already failed')
+    },
+  )
+
   it('fails the plan a split names, not the one its predecessor recorded later', async () => {
     const journal = new MemoryJournal()
     const left = new ReviewLoop(journal, 'tree-a')
