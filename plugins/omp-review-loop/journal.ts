@@ -30,11 +30,14 @@ function decode({ id, at, tree, payload }: Row): Entry {
 }
 
 // Inbox readers must not bootstrap a checkout, migrate a store or keep a lock during a dialog.
-export function* journalPaths() {
+export function* journalPaths(onIrregular?: (path: string) => void) {
   const root = journalDirectory()
   if (!existsSync(root)) return
   for (const file of readdirSync(root, { withFileTypes: true })) {
-    if (file.isFile() && /^[a-f0-9]{64}\.sqlite$/.test(file.name)) yield join(root, file.name)
+    if (!/^[a-f0-9]{64}\.sqlite$/.test(file.name)) continue
+    const path = join(root, file.name)
+    if (file.isFile()) yield path
+    else onIrregular?.(path)
   }
 }
 

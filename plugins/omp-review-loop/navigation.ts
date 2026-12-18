@@ -1,5 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import {
+  decisionBinding as binding,
   type DecisionRecord,
   decisionHistoryReport,
   ensureDecisionNumbers,
@@ -9,7 +10,6 @@ import {
 } from './decisions.ts'
 import { autonomous, awaitsOperator, type Listed, showClosed, showHistory } from './history.ts'
 import { inboxReport, showInbox } from './inbox.ts'
-import { decisionBinding as binding } from './pane.ts'
 
 const scheme = 'review-decision'
 const destination = /^(?:history|pending|autonomous|D(?:00[1-9]|0[1-9]\d|[1-9]\d{2,}))$/
@@ -46,7 +46,8 @@ export function registerNavigation(pi: ExtensionAPI) {
       if (target === 'pending') {
         // The live inbox is the only authority: a frozen history row never proves a proposal is pending.
         const { items: all, unreadable } = inboxReport()
-        if (unreadable.length) ctx.ui.notify(`Liste incomplète. Journaux illisibles : ${unreadable.length}.`, 'warning')
+        if (unreadable.length)
+          ctx.ui.notify(`Liste incomplète. Journaux absents ou illisibles : ${unreadable.length}.`, 'warning')
         const items = all.filter(awaitsOperator).map((item): Listed => ({ ...item, outcome: 'pending' }))
         await showHistory(ctx, items, open, signal, {
           title: 'Décisions en attente de votre part',

@@ -1,7 +1,7 @@
 import { completeSimple } from '@oh-my-pi/pi-ai'
 import type { ExtensionAPI, ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import { compare } from './compare.ts'
-import { decisionNumber, existingDecisionNumber, existingDecisionNumbers } from './decisions.ts'
+import { decisionBinding, decisionNumber, existingDecisionNumber, existingDecisionNumbers } from './decisions.ts'
 import { delegations, isWorker } from './delegation.ts'
 import { askOperator } from './dialog.ts'
 import { independentAdvice } from './expert.ts'
@@ -218,7 +218,16 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
       .strict(),
     retry: z.object({ review }).strict(),
     arbitrate: z.object({ review }).strict(),
-    present: z.object({ pr: review, ...proposal }).strict(),
+    present: z
+      .object({
+        pr: review,
+        ...proposal,
+        binding: z
+          .string()
+          .regex(/^[0-9a-f]{32}$/)
+          .describe('Original inbox binding. For older requests use /review-loop open D###.'),
+      })
+      .strict(),
     delegate: assignment,
     revoke: assignment,
     coordinate: z
@@ -474,6 +483,11 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
       const details = {
         ...state,
         ...(delivery && { delivery }),
+        ...(state.phase === 'operator' &&
+          state.decisionAt !== undefined &&
+          state.decisionId !== undefined && {
+            binding: decisionBinding(workspace.journalPath(ctx.cwd), state.decisionId, state.decisionAt),
+          }),
         ...(reference &&
           state.phase !== 'idle' &&
           state.decisionId !== undefined &&

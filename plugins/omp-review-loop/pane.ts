@@ -1,8 +1,7 @@
-import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { basename, resolve } from 'node:path'
+import { basename } from 'node:path'
 import type { ExtensionAPI } from '@oh-my-pi/pi-coding-agent'
-import { existingDecisionNumbers } from './decisions.ts'
+import { decisionBinding, existingDecisionNumbers } from './decisions.ts'
 import { launchLost, needsReactivation } from './inbox.ts'
 import { journalPath, readEntries } from './journal.ts'
 import { pendingReviews } from './loop.ts'
@@ -41,14 +40,6 @@ export type PaneCard = {
 }
 
 export type PaneProjection = { version: 1; ids: string[]; cards: PaneCard[]; missing: number }
-
-// Same opaque binding as navigation's: a reference alone must never open a recreated proposal.
-export function decisionBinding(path: string, entry: number, at: number) {
-  return createHash('sha256')
-    .update(`${resolve(path)}:${entry}:${at}`)
-    .digest('hex')
-    .slice(0, 32)
-}
 
 type Item = {
   path: string

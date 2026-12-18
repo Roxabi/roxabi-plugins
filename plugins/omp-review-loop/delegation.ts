@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { ExtensionAPI, ExtensionContext } from '@oh-my-pi/pi-coding-agent'
-import { decisionNumber } from './decisions.ts'
+import { decisionBinding, decisionNumber } from './decisions.ts'
 import { assignedTo, inbox, mandates, targets } from './inbox.ts'
 import { type JournalObserver, journalPaths, observeJournal, UnreadableJournal } from './journal.ts'
 import { type PendingReview, type ProposalKey, pendingReviews } from './loop.ts'
@@ -13,7 +13,6 @@ import {
   sameInstance,
   withRegistry,
 } from './orchestrators.ts'
-import { decisionBinding } from './pane.ts'
 import type { Dispatcher, StoredDecision } from './types.ts'
 import { inReviewedTree } from './workspace.ts'
 

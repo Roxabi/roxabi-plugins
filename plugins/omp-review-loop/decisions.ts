@@ -1,4 +1,5 @@
 import { Database } from 'bun:sqlite'
+import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import {
@@ -286,6 +287,15 @@ function readMeta(prefix: string): Map<string, string> {
   })
 }
 
+// Selection identity shared by relays, links, pane cards and dispatcher wakes.
+// Neither a worktree path nor the local row ID alone survives journal replacement.
+export function decisionBinding(path: string, entry: number, at: number) {
+  return createHash('sha256')
+    .update(`${resolve(path)}:${entry}:${at}`)
+    .digest('hex')
+    .slice(0, 32)
+}
+
 const initialized = () => readMeta('backfilled').has('')
 
 // A file without a schema is normal during a first begin, but not after
@@ -301,7 +311,12 @@ export function* snapshots({
   absent?: string[]
 } = {}) {
   const seen = optional(() => readMeta('seen:'), undefined)
-  for (const path of journalPaths()) {
+  const irregular = (path: string) => {
+    seen?.delete(basename(path, '.sqlite'))
+    if (!unreadable) throw new UnreadableJournal(path, new Error('Review journal is not a regular file'))
+    unreadable.push(path)
+  }
+  for (const path of journalPaths(irregular)) {
     const indexed = seen?.delete(basename(path, '.sqlite'))
     try {
       const entries = readEntries(path, owner, indexed)

@@ -13,8 +13,8 @@ const script = `
 import { Database } from 'bun:sqlite'
 import { realpathSync } from 'node:fs'
 import { openJournal, journalPath, journalDirectory } from ${src('../omp-review-loop/journal.ts')}
-import { ensureDecisionNumbers } from ${src('../omp-review-loop/decisions.ts')}
-import { registerPaneProjection, decisionBinding } from ${src('../omp-review-loop/pane.ts')}
+import { decisionBinding, ensureDecisionNumbers } from ${src('../omp-review-loop/decisions.ts')}
+import { registerPaneProjection } from ${src('../omp-review-loop/pane.ts')}
 import { projectDecisionCards } from ${src('./state.ts')}
 
 const repo = realpathSync(process.env.TEST_ROOT)

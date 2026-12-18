@@ -1,5 +1,11 @@
 import type { ExtensionContext } from '@oh-my-pi/pi-coding-agent'
-import { decisionNumber, existingDecisionNumber, existingDecisionNumbers, snapshots } from './decisions.ts'
+import {
+  decisionBinding,
+  decisionNumber,
+  existingDecisionNumber,
+  existingDecisionNumbers,
+  snapshots,
+} from './decisions.ts'
 import { askInbox } from './dialog.ts'
 import { readEntries } from './journal.ts'
 import { delegationTargets, type PendingReview, type ProposalKey, pendingReviews } from './loop.ts'
@@ -229,29 +235,33 @@ export function coordinate(key: Coordination, sessionId: string, owns?: (proposa
   return { coordinated: { tree, sha, review, decisionId }, action, next: next[action] }
 }
 
-export async function showInbox(
-  ctx: ExtensionContext,
-  pr?: number,
-  target?: ProposalKey & { path?: string; at?: number },
-  signal?: AbortSignal,
-) {
+function incomplete(count: number) {
+  return `Liste incomplète. Journaux absents ou illisibles : ${count}.`
+}
+
+type Selection = ProposalKey & ({ path: string; at: number } | { binding: string })
+
+export async function showInbox(ctx: ExtensionContext, pr?: number, target?: Selection, signal?: AbortSignal) {
   if (!ctx.hasUI || !ctx.ui.formDialog || (ctx.mode === 'tui' && !ctx.ui.custom))
     throw new Error('Open the inbox in an interactive OMP session with form support')
-  // History selections and numbered links already identify the exact origin journal.
-  const path = target?.path
-  const all = path
-    ? pendingItems([{ path, entries: readEntries(path) ?? [] }], registry())
-    : target
-      ? inboxReport().items
-      : inbox()
+  // Numbered links already know the journal. A relay must match its original
+  // selection even if a different clone is now the sole visible match.
+  const path = target && 'path' in target ? target.path : undefined
+  const { items: all, unreadable } = path
+    ? { items: pendingItems([{ path, entries: readEntries(path) ?? [] }], registry()), unreadable: [] }
+    : inboxReport()
+  if (unreadable.length) ctx.ui.notify(incomplete(unreadable.length), 'warning')
   const items =
-    pr === undefined
+    !target && pr === undefined
       ? all
-      : all.filter(
-          (item) =>
-            item.pr === pr &&
-            (!target || (matchesProposal(item, target) && (!path || (path === item.path && target.at === item.at)))),
-        )
+      : all.filter((item) => {
+          if (item.pr !== pr) return false
+          if (!target) return true
+          if (!matchesProposal(item, target)) return false
+          return 'path' in target
+            ? target.path === item.path && target.at === item.at
+            : target.binding === decisionBinding(item.path, item.decisionId, item.at)
+        })
   if (target && !items.length) throw new Error('This decision is no longer pending. Check the review inbox.')
   if (pr !== undefined && items.length > 1) {
     ctx.ui.notify(
@@ -261,10 +271,11 @@ export async function showInbox(
     return { state: 'ambiguous' as const }
   }
   if (!items.length) {
-    ctx.ui.notify(
-      pr === undefined ? 'Aucun arbitrage en attente.' : `Aucun arbitrage en attente pour la PR #${pr}.`,
-      'info',
-    )
+    if (!unreadable.length)
+      ctx.ui.notify(
+        pr === undefined ? 'Aucun arbitrage en attente.' : `Aucun arbitrage en attente pour la PR #${pr}.`,
+        'info',
+      )
     return { state: 'empty' as const }
   }
   const proposals = items.map((item) => ({
@@ -304,7 +315,15 @@ export async function showInbox(
 }
 
 // Read-only bridge for monitors. Only the interactive command records human decisions.
-if (import.meta.main)
+if (import.meta.main) {
+  const { items, unreadable } = inboxReport()
+  if (unreadable.length) console.error(incomplete(unreadable.length))
   console.log(
-    JSON.stringify(inbox().map(({ path: _, coordinatorSession: _session, coordinatorOwner: _owner, ...item }) => item)),
+    JSON.stringify(
+      items.map(({ path, coordinatorSession: _session, coordinatorOwner: _owner, ...item }) => ({
+        ...item,
+        binding: decisionBinding(path, item.decisionId, item.at),
+      })),
+    ),
   )
+}

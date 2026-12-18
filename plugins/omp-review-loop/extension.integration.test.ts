@@ -643,8 +643,13 @@ it('holds owner and child edits until the pinned review is decided, including af
       await retiring.command('stop '+former.review)
       retiring.close()
       unlinkSync(journalPath(realpathSync(independent+'/.git')))
-      const present={kind:'present',tree:realpathSync(cwd),pr:30,sha,review:queued.review,decisionId:queued.decisionId}
+      const selected=list().find(item=>item.pr===30)
+      assert.match(selected.binding,/^[0-9a-f]{32}$/)
+      assert.equal(selected.binding,queued.binding)
+      const present={kind:'present',tree:realpathSync(cwd),pr:30,sha,review:queued.review,decisionId:queued.decisionId,binding:selected.binding}
       relay.ctx.ui.formDialog=async()=>assert.fail('never show a mismatched request')
+      await assert.rejects(relay.call({...present,binding:undefined}),/binding/)
+      await assert.rejects(relay.call({...present,binding:priorHold.binding}),/no longer pending/)
       await assert.rejects(relay.call({...present,action:'confirm'}))
       await assert.rejects(relay.call({...present,tree:independent}),/no longer pending/)
       await assert.rejects(relay.call({...present,decisionId:present.decisionId+1}),/no longer pending/)
@@ -677,7 +682,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal(relay.wakes.length,0)
       assert.equal((await requesting.call({...choose,review:queued.review,decision:sessionPlan})).phase,'correction')
       const anotherQueued=await queue(requesting,34)
-      const anotherPresent={...present,pr:34,review:anotherQueued.review,decisionId:anotherQueued.decisionId}
+      const anotherPresent={...present,pr:34,review:anotherQueued.review,decisionId:anotherQueued.decisionId,binding:anotherQueued.binding}
       relay.ctx.ui.formDialog=async()=>({data:{action0:'pending',feedback0:'Ne pas conserver'}})
       assert.equal((await relay.call(anotherPresent)).state,'not_recorded')
       assert.equal((await requesting.call({kind:'status'})).operatorFeedback,undefined)
@@ -687,6 +692,12 @@ it('holds owner and child edits until the pinned review is decided, including af
       const keepComment='Conserver le périmètre actuel.'
       relay.ctx.ui.formDialog=async()=>({data:{action0:'keep',feedback0:'  '+keepComment+'  '}})
       assert.deepEqual(await relay.call(anotherPresent),{state:'recorded',recorded:[{pr:34,decisionId:anotherPresent.decisionId,action:'keep'}]})
+      await relay.command('inbox')
+      assert.match(relay.notices.at(-1).message,/Liste incomplète.*1/)
+      const emptyPartial=Bun.spawnSync([process.execPath,'--no-install',${JSON.stringify(join(plugin, 'inbox.ts'))}],{env:{...process.env}})
+      assert.equal(emptyPartial.exitCode,0)
+      assert.deepEqual(JSON.parse(emptyPartial.stdout.toString()),[])
+      assert.match(emptyPartial.stderr.toString(),/Liste incomplète.*1/)
       const keptPresent=await requesting.call({kind:'status'})
       assert.equal(keptPresent.phase,'diagnosis')
       assert.equal(keptPresent.operator,'keep')
@@ -711,7 +722,7 @@ it('holds owner and child edits until the pinned review is decided, including af
           assert.notEqual(otherPending.reference,firstPending.reference)
           const targetIndex=surface==='inbox' ? list().findIndex(item=>item.tree===realpathSync(cwd)) : 0
           assert.ok(targetIndex>=0)
-          const exactRequest={kind:'present',tree:realpathSync(cwd),pr:31,sha,review:firstPending.review,decisionId:firstPending.decisionId}
+          const exactRequest={kind:'present',tree:realpathSync(cwd),pr:31,sha,review:firstPending.review,decisionId:firstPending.decisionId,binding:firstPending.binding}
           const open=()=>{
             if(surface==='open') return one.command('open '+firstPending.reference)
             if(surface==='present') return one.call(exactRequest)
