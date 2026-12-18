@@ -599,8 +599,14 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal(secondSolo.autonomy.id,soloReview.autonomy.id)
       await solo.call({kind:'verdict',review:secondSolo.review,sha,verdict:'approve',findings:[]})
       await solo.command('revoke blocks')
+      const linked=await solo.call({...bounded,pr:27,stream:'second',from:25,sha:sha2})
+      await solo.call({...block,review:linked.review,sha:sha2})
+      const excludedPlan=await solo.call({...structural,review:linked.review})
+      assert.equal(excludedPlan.phase,'operator')
+      assert.equal(excludedPlan.authority,'operator')
+      await solo.command('stop '+linked.review)
       assert.equal((await solo.call({...bounded,pr:26,stream:'after-revoke'})).autonomy,undefined)
-      assert.equal(offers,3)
+      assert.equal(offers,4)
       solo.close()
       // An interactive relay can present an exact pending request but cannot supply a vote.
       process.env.OMP_REVIEW_LOOP_DIR=${JSON.stringify(dir)}+'/present'

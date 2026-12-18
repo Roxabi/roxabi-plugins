@@ -63,7 +63,10 @@ const vetoes = ['unrelated_problems', 'real_tradeoff'] as const
 
 function unfitForAdvice(r: AdviceRequest) {
   if (r.findings.length > maxFindings) return 'Too many findings for an independent opinion; ask the operator'
-  if (r.failures > 0 && !r.previousPlan) return 'No prior plan to compare against; ask the operator'
+  if (r.failures > 0 && (!r.previousPlan || !r.failedPlans?.includes(r.previousPlan)))
+    return 'Incomplete evidence of failed corrections; ask the operator'
+  if (r.failedPlans && r.failedPlans.length > maxFindings)
+    return 'Too many earlier plans for one assessment; ask the operator'
   if (!r.decision.assessment) return 'No assessment to review; ask the operator'
   if (r.decision.brief.cause !== 'confirmed') return 'Cause is not confirmed; ask the operator'
   if (r.decision.assessment.level === 'tradeoff') return 'A tradeoff needs the operator'

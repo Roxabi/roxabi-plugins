@@ -84,6 +84,8 @@ Accepting authorizes only the displayed proposal. Keeping the original mandate r
 
 `bun --no-install ./inbox.ts` prints the pending list as JSON for a local monitor. It reads journals without opening a Git checkout or writing to them. Keep the output private. Dispatchers pass their OMP process ID, session ID and `OMP_REVIEW_DISPATCH_INSTANCE` as `OMP_REVIEW_COORDINATOR`, `OMP_REVIEW_COORDINATOR_SESSION` and `OMP_REVIEW_COORDINATOR_INSTANCE`. Keep the original values when resuming workers. This launch identity is distinct from an explicit grant. The orchestrator checks `delegated` before using `coordinate` on an exact proposal.
 
+For new supervised work only, snapshot `OMP_REVIEW_DISPATCH_AUTONOMY` at launch as `OMP_REVIEW_COORDINATOR_AUTONOMY` in the worker. Preserve absence too. This number is not authority: the original dispatch fingerprint and live grant must also match. An old launcher without this field keeps its prior rules. A later opt-in cannot enroll an already launched worker.
+
 While held, the hook admits inspection, waiting and the owner's checkpoint. Only read-only reviewer/scout dispatches are admitted during review. Shell, evaluation, writes and other tools are held in that worktree, including in extension-enabled children. Use OMP `read` on `git://` and `pr://` for diffs. The guard applies at tool dispatch, not to independent processes, already running commands or edits from another session rooted elsewhere. Do not start a review alongside edits.
 
 ## Matching and limits

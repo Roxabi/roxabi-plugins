@@ -7,7 +7,7 @@ export type Compare = (current: Finding[], history: Prior[]) => Promise<Match[]>
 export type Dispatcher = { pid: number; session: string; owner?: string }
 // `id` changes on reactivation; `autonomy` identifies the original consent.
 export type BlockGrant = { id: number; target?: Dispatcher; autonomy?: number }
-export type ResolveBlocks = (launch: Dispatcher) => BlockGrant | undefined
+export type ResolveBlocks = (launch: Dispatcher, session?: boolean) => BlockGrant | undefined
 
 export type Candidate = {
   stream: string
@@ -83,6 +83,7 @@ export type AdviceRequest = {
   findings: Finding[]
   failures: number
   previousPlan?: string
+  failedPlans?: string[]
   expertRequired: boolean
 }
 export type Arbiter = {

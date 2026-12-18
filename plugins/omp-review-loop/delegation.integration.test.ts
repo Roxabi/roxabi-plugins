@@ -81,6 +81,7 @@ if (process.env.TEST_ROLE === 'instance') {
         return true
       }
       else if(req.op==='command') value=await hooks['review-loop'].handler(req.args,ctx)
+      else if(req.op==='consent') value=process.env.OMP_REVIEW_DISPATCH_AUTONOMY
       else if(req.op==='ui') {ui=req.enabled;ctx.hasUI=ui;confirmation=req.confirm;value=confirmations}
       else if(req.op==='tick') {for(const fn of [...timers])fn();value=wakes}
       else if(req.op==='check') value=hooks.tool_call({toolName:'edit'},ctx)
@@ -111,7 +112,10 @@ if (process.env.TEST_ROLE === 'instance') {
     delete env.OMP_REVIEW_COORDINATOR
     delete env.OMP_REVIEW_COORDINATOR_SESSION
     delete env.OMP_REVIEW_COORDINATOR_INSTANCE
+    delete env.OMP_REVIEW_COORDINATOR_AUTONOMY
     if(dispatcher) {
+      const consent=await dispatcher.request({op:'consent'})
+      if(consent) env.OMP_REVIEW_COORDINATOR_AUTONOMY=consent
       env.OMP_REVIEW_COORDINATOR=String(dispatcher.pid)
       env.OMP_REVIEW_COORDINATOR_SESSION=dispatcher.session
       env.OMP_REVIEW_COORDINATOR_INSTANCE=dispatcher.instance
@@ -210,7 +214,12 @@ if (process.env.TEST_ROLE === 'instance') {
   // Session autonomy: one consent, restored with consent after a cold restart even outside Tern,
   // ended for good by revocation. A refusal is never re-offered.
   const solo=await instance(repos[2],'autonomy-solo')
+  const beforeConsent=await instance(repos[2],'already-started',solo,'bounded')
   assert.equal((await solo.call(preflight)).state,'delegated')
+  const early=await beforeConsent.call({kind:'begin',pr:97,stream:'already-started',tier:'L',sha:repos[2].sha})
+  assert.equal(early.autonomy,undefined)
+  await beforeConsent.call({kind:'verdict',review:early.review,sha:repos[2].sha,verdict:'approve',findings:[]})
+  await beforeConsent.close()
   assert.equal((await solo.call(preflight)).state,'active')
   assert.equal(await solo.ui(true,true),1)
   const supervised=await instance(repos[2],'supervised',solo,'bounded')

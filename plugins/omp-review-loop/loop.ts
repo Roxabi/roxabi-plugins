@@ -53,7 +53,10 @@ type Review = Candidate & {
   arbitration?: Arbitration
   escalations?: { id: number; target: string }[]
   unreceipted?: boolean
-  converging?: boolean
+  // Set once a plan on this review needed a decider: later plans never fall back to local.
+  needsDecider?: boolean
+  // Descends from an explicitly excluded opted-in PR: the operator keeps every decision.
+  excluded?: boolean
   analysisReplyId?: number
   analyzed?: { id: number; decision: StoredDecision }
   rejectedPlans?: string[]
@@ -95,7 +98,7 @@ function phase(r: Review): Phase {
   // An independently agreed extension authorizes itself; the tier limit no longer holds it.
   if (r.decision && r.arbitration?.actor === 'independent') return 'correction'
   if (r.decision && r.blocks > limit[r.tier]) {
-    const extra = r.budget === 'bounded' && r.blocks === limit[r.tier] + 1 && !r.rejected
+    const extra = !r.autonomy && !r.excluded && r.budget === 'bounded' && r.blocks === limit[r.tier] + 1 && !r.rejected
     if (!extra || r.coordinator !== undefined) return 'operator'
   }
   return 'correction'
@@ -169,25 +172,28 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
     const source =
       applied ?? (prior?.decision && 'assessment' in prior.decision && prior.decision.assessment ? undefined : prior)
     const budget = latest?.budget ?? candidate.budget ?? 'strict'
-    // A split of an explicitly excluded opted-in PR never revives the launch coordinator.
-    const excluded = !latest && isExcluded(predecessor)
-    const base = latest ?? predecessor
+    // Exclusion follows the PR and its descendants; it never revives the launch coordinator.
     const launch = latest
       ? latest.launch
       : (candidate.launch ??
         (candidate.budget === 'bounded' && candidate.coordinator !== undefined && candidate.coordinatorSession
           ? { pid: candidate.coordinator, session: candidate.coordinatorSession }
           : undefined))
+    const autonomy = frozenAutonomy(reviews, candidate, budget, launch, latest, predecessor)
+    // Exclusion (or a descendant that did not keep its predecessor's opt-in) stays with the
+    // operator; it never gains the legacy coordinator or the legacy extension.
+    const excluded = isExcluded(latest) || isExcluded(predecessor) || (!latest && !autonomy && !!predecessor?.autonomy)
     reviews.set(id, {
       ...candidate,
-      autonomy: frozenAutonomy(reviews, candidate, budget, launch, latest, predecessor),
+      autonomy,
       budget,
-      coordinator: latest ? latest.coordinator : excluded ? undefined : candidate.coordinator,
-      coordinatorSession: latest ? latest.coordinatorSession : excluded ? undefined : candidate.coordinatorSession,
+      coordinator: latest ? latest.coordinator : candidate.coordinator,
+      coordinatorSession: latest ? latest.coordinatorSession : candidate.coordinatorSession,
       launch,
+      excluded: excluded || undefined,
       // The head of an opted-in stream that does not apply the plan it follows hides its failure
       // from the convergence evidence, so every later plan in the cycle reaches the operator.
-      unreceipted: owesReceipt(base, applied) || undefined,
+      unreceipted: owesReceipt(latest, applied) || undefined,
       binding: latest?.binding ?? {},
       id,
       tree,
@@ -244,10 +250,7 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
         r.escalations ??= []
         r.escalations.push({ id, target: normalized(event.decision.invariant) })
       }
-      if (r.autonomy) {
-        const c = converge(r, [...reviews.values()])
-        r.converging = !!c && !c.operatorRequired
-      }
+      if (r.arbitration && r.arbitration.actor !== 'local') r.needsDecider = true
       if (phase(r) === 'operator' && !changesMandate(event.decision)) {
         r.binding.arbitrations ??= []
         const requests = r.binding.arbitrations
@@ -369,7 +372,7 @@ function owesReceipt(base: Review | undefined, applied: Review | undefined) {
 }
 
 function isExcluded(r: Review | undefined) {
-  return !!r?.autonomy && !!r.binding.delegation && !r.binding.delegation.target
+  return !!r && (r.excluded || (!!r.autonomy && !!r.binding.delegation && !r.binding.delegation.target))
 }
 
 // The same dispatcher, or the same owner across a confirmed restart.
@@ -395,8 +398,13 @@ function frozenAutonomy(
   if (latest) return latest.autonomy
   if ([...reviews.values()].some((x) => x.stream === c.stream)) {
     const from = predecessor?.stream === c.stream ? predecessor : undefined
-    return from?.autonomy && budget === 'bounded' && launch && !isExcluded(from) && sameLineage(from.launch, launch)
-      ? { id: from.autonomy.id, standalone: from.autonomy.standalone }
+    if (!from?.autonomy || budget !== 'bounded' || !launch || isExcluded(from) || !sameLineage(from.launch, launch))
+      return undefined
+    // A standalone stream continues for its owner; a supervised one only when the host confirmed
+    // the same live opt-in for this dispatcher (work dispatched before consent never joins).
+    if (from.autonomy.standalone) return { id: from.autonomy.id, standalone: true }
+    return c.autonomy?.id === from.autonomy.id && !c.autonomy.standalone
+      ? { id: from.autonomy.id, standalone: false }
       : undefined
   }
   return budget === 'bounded' && launch && validAutonomy(c.autonomy)
@@ -416,7 +424,7 @@ function validAdvice(a: Advice | undefined): a is Advice {
 // beyond the tier limit. Everything else stays a local correction.
 function decideLevel(all: Review[], r: Review, d: StoredDecision, upTo: number) {
   const level = decisionLevel(d, project(all, r.stream, upTo).recurs(normalized(d.invariant)))
-  return { level, needs: r.blocks > limit[r.tier] || level !== 'local' }
+  return { level, needs: !!r.needsDecider || r.blocks > limit[r.tier] || level !== 'local' }
 }
 
 // Conditions that always reach the operator before any correction, whoever else could decide.
@@ -427,12 +435,7 @@ function forcedOperator(all: Review[], r: Review, d: StoredDecision, conv: Conve
   const progress = (x: StoredDecision) =>
     'impact' in x && x.assessment ? normalized(x.assessment.progress) : undefined
   // Only an unresolved escalation on the same obligation taints it; unrelated ones do not.
-  if (
-    all.some(
-      (x) => x.stream === r.stream && x.escalations?.some((e) => e.id > now.cutoff && now.same(e.target, target)),
-    )
-  )
-    return 'An earlier autonomous assessment of this obligation escalated; the operator decides'
+  if (escalated(all, r, d)) return 'An earlier autonomous assessment of this obligation escalated; the operator decides'
   if (all.some((x) => x.stream === r.stream && x.unreceipted && x.id > now.cutoff))
     return 'A head did not name the plan it follows; the operator decides'
   if (conv?.operatorRequired) return 'Convergence evidence requires the operator'
@@ -448,6 +451,26 @@ function forcedOperator(all: Review[], r: Review, d: StoredDecision, conv: Conve
       return 'The reported progress repeats the failed attempt'
   }
   if (!('brief' in d) || d.brief.cause !== 'confirmed') return 'The cause is not confirmed'
+}
+
+// An obligation whose autonomous assessment already reached the operator stays with the operator.
+function escalated(all: Review[], r: Review, d: StoredDecision) {
+  const now = project(all, r.stream)
+  const target = normalized(d.invariant)
+  return all.some(
+    (x) => x.stream === r.stream && x.escalations?.some((e) => e.id > now.cutoff && now.same(e.target, target)),
+  )
+}
+
+// Every failed attempt, on any obligation the review currently blocks on, in journal order.
+function failedPlans(all: Review[], r: Review, d: StoredDecision) {
+  const now = project(all, r.stream)
+  const obligations = new Set([d.invariant, ...r.findings.map((f) => f.invariant)].map((k) => now.root(normalized(k))))
+  const plans = new Map<number, string>()
+  for (const attempt of now.firstFailure.values())
+    if (attempt.charge && obligations.has(now.root(attempt.charge.target)))
+      plans.set(attempt.charge.decisionId, attempt.charge.plan)
+  return [...plans.entries()].sort((a, b) => a[0] - b[0]).map(([, plan]) => plan)
 }
 
 // Evidence that arrived after a coordinator hold was recorded (a late link, a sibling's failure)
@@ -490,7 +513,7 @@ function replayArbitration(
   if (!('impact' in d) || changesMandate(d)) return closed
   const all = [...reviews.values()]
   const { level, needs } = decideLevel(all, r, d, id)
-  if (a.actor === 'local') return !needs && !a.advice ? clean : closed
+  if (a.actor === 'local') return !needs && !a.advice && !escalated(all, r, d) ? clean : closed
   if (!needs || forcedOperator(all, r, d, converge(r, all))) return closed
   const expert = expertNeeded(converge(r, all), level)
   if (a.actor === 'independent') return r.autonomy.standalone && a.advice?.verdict === 'agree' ? clean : closed
@@ -546,12 +569,13 @@ function validBlockGrant(launch: Dispatcher | undefined, grant: BlockGrant) {
 
 // A session grant opted in one stream at launch; it never reaches legacy, existing or excluded work.
 function grantApplies(r: Review, grant: BlockGrant) {
-  return grant.autonomy === undefined || sessionGrant(r, grant)
+  return r.autonomy ? sessionGrant(r, grant) : grant.autonomy === undefined
 }
 
 function effectiveGrant(r: Review, resolveBlocks?: ResolveBlocks) {
   if (r.binding.delegation) return { ...r.binding.delegation, scope: 'pr' as const }
-  const grant = r.launch && resolveBlocks?.(r.launch)
+  // Only the grant family this review belongs to is consulted, so one never masks the other.
+  const grant = r.launch && resolveBlocks?.(r.launch, !!r.autonomy)
   return grant && validBlockGrant(r.launch, grant) && grantApplies(r, grant)
     ? { ...grant, scope: 'blocks' as const }
     : undefined
@@ -712,15 +736,23 @@ function validateCandidate(c: Candidate, all: Review[]) {
   // sends every later plan of the cycle to the operator (see `unreceipted`).
   const base = previous.at(-1) ?? (c.from !== undefined ? all.findLast((x) => x.pr === c.from) : undefined)
   if (!previous.length && all.some((x) => x.stream === c.stream && x.autonomy)) {
-    if (!base?.autonomy) throw new Error('Link the predecessor PR of an opted-in stream')
-    if (c.budget === 'bounded' && !isExcluded(base) && (!c.launch || !sameLineage(base.launch, c.launch)))
+    // Any linked successor is allowed, including a strict chain; only a bounded continuation
+    // of an opted-in predecessor must come from its original dispatcher.
+    if (!base) throw new Error('Link the predecessor PR of an opted-in stream')
+    if (
+      base.autonomy &&
+      c.budget === 'bounded' &&
+      !isExcluded(base) &&
+      (!c.launch || !sameLineage(base.launch, c.launch))
+    )
       throw new Error('An opted-in stream continues only from its original dispatcher')
   }
+  const latest = previous.at(-1)
   if (
-    base?.autonomy &&
+    latest?.autonomy &&
     c.appliedDecision !== undefined &&
-    base.decisionId !== undefined &&
-    c.appliedDecision !== base.decisionId
+    latest.decisionId !== undefined &&
+    c.appliedDecision !== latest.decisionId
   )
     throw new Error('Name the latest plan of this PR, not an earlier one')
 }
@@ -742,8 +774,8 @@ function previousBlockers(r: Review, all: Review[]): Prior[] {
 }
 
 function delegatedCapReached(r: Review, grant?: { id: number; autonomy?: number }) {
-  // The session opt-in has no single-confirm cap while its stream keeps converging.
-  if (sessionGrant(r, grant) && r.converging) return false
+  // The session opt-in has no single-confirm cap: the engine escalates on evidence instead.
+  if (sessionGrant(r, grant)) return false
   return (
     phase(r) === 'operator' &&
     !!r.decision &&
@@ -758,7 +790,8 @@ function authority(r: Review, grant = r.binding.delegation, replay = false): 'op
   if (r.autonomy && !sessionGrant(r, grant)) return 'operator'
   if (!replay && delegatedCapReached(r, grant)) return 'operator'
   if (grant !== undefined) return grant.target && r.decision && !changesMandate(r.decision) ? 'coordinator' : 'operator'
-  return r.budget === 'bounded' &&
+  return !r.excluded &&
+    r.budget === 'bounded' &&
     r.blocks === limit[r.tier] + 1 &&
     r.coordinator !== undefined &&
     r.coordinatorSession !== undefined &&
@@ -787,7 +820,8 @@ function analysisRequired(r: Review, grant = r.binding.delegation) {
 
 function canCoordinate(r: Review, action: string | undefined, grant = r.binding.delegation, replay = false) {
   if (reviewRiskOnly(r, grant)) return action === 'revise'
-  if (!replay && delegatedCapReached(r, grant)) return !!grant?.target && (action === 'revise' || action === 'stop')
+  if (!replay && delegatedCapReached(r, grant))
+    return authority(r, grant, true) === 'coordinator' && !!grant?.target && (action === 'revise' || action === 'stop')
   return (
     authority(r, grant, replay) === 'coordinator' &&
     (action === 'confirm' || action === 'revise' || action === 'stop' || action === 'analyze')
@@ -1036,6 +1070,12 @@ export class ReviewLoop {
     this.version = entry.id
   }
 
+  // Another worktree may have opened a newer head of the same PR since this review began.
+  private superseded(r: Review) {
+    for (const x of this.reviews.values()) if (x.pr === r.pr && x.id > r.id) return true
+    return false
+  }
+
   hasStream(stream: string): boolean {
     this.current()
     return [...this.reviews.values()].some((r) => r.stream === stream)
@@ -1231,6 +1271,7 @@ export class ReviewLoop {
     const grant = effectiveGrant(r, this.resolveBlocks)
     if (
       phase(r) !== 'operator' ||
+      (r.autonomy && this.superseded(r)) ||
       !canCoordinate(r, action, grant) ||
       r.decisionId !== decisionId ||
       (action === 'confirm' && outdated(r, this.reviews.values()))
@@ -1361,13 +1402,16 @@ export class ReviewLoop {
   // Candidate metadata is host-only: build the event from known fields and freeze autonomy
   // only for a new bounded stream that matches the live session grant.
   private beginEvent(c: Candidate, all: Review[]): Candidate {
+    // A new bounded stream freezes the live opt-in; a supervised continuation re-proves it for
+    // the same epoch. A standalone continuation needs no grant (its owner is the lineage).
+    const known = all.some((x) => x.stream === c.stream)
     const autonomy =
       validAutonomy(c.autonomy) &&
       c.budget === 'bounded' &&
       c.launch !== undefined &&
-      !all.some((x) => x.stream === c.stream)
+      (!known || !c.autonomy.standalone)
         ? (() => {
-            const grant = this.resolveBlocks?.(c.launch)
+            const grant = this.resolveBlocks?.(c.launch, true)
             return grant && validBlockGrant(c.launch, grant) && grant.autonomy === c.autonomy.id
               ? { id: c.autonomy.id, standalone: c.autonomy.standalone }
               : undefined
@@ -1389,7 +1433,14 @@ export class ReviewLoop {
     }
   }
 
-  private async advise(r: Review, d: Decision, conv: Convergence | undefined, expert: boolean, arbiter?: Arbiter) {
+  private async advise(
+    r: Review,
+    d: Decision,
+    conv: Convergence | undefined,
+    expert: boolean,
+    failedPlans: string[],
+    arbiter?: Arbiter,
+  ) {
     if (!arbiter) return 'No independent advisor is available'
     let advice: Advice
     try {
@@ -1397,6 +1448,7 @@ export class ReviewLoop {
         decision: d,
         findings: r.findings,
         failures: conv?.failures ?? 0,
+        ...(failedPlans.length && { failedPlans }),
         ...(conv?.previousPlan !== undefined && { previousPlan: conv.previousPlan }),
         expertRequired: expert,
       })
@@ -1432,7 +1484,7 @@ export class ReviewLoop {
     const expert = expertNeeded(conv, level)
     if (!standalone && !expert)
       return { actor: 'coordinator', reason: 'A structural correction awaits its coordinator' } satisfies Arbitration
-    const advice = await this.advise(r, d, conv, expert, arbiter)
+    const advice = await this.advise(r, d, conv, expert, failedPlans(all, r, d), arbiter)
     if (typeof advice === 'string') return operator(advice)
     if (advice.verdict === 'escalate') return operator(advice.reason, advice)
     return { actor: standalone ? 'independent' : 'coordinator', reason: advice.reason, advice } satisfies Arbitration
@@ -1455,6 +1507,7 @@ export class ReviewLoop {
       const change = changesMandate(action.decision)
       if (r.coordinatorAction === 'analyze') validateAnalysisDecision(action.decision)
       const live = this.live(r)
+      if (r.autonomy && this.superseded(r)) throw new Error('A newer head of this PR exists; use its review')
       if (r.autonomy && !action.decision.assessment && (r.matches?.length || r.blocks >= limit[r.tier]))
         throw new Error('An opted-in stream requires an assessment for a recurring or threshold diagnosis')
       if (action.decision.impact.kind === 'integration' && (!r.integrationParent || r.matches?.length !== 0))
@@ -1488,11 +1541,16 @@ export class ReviewLoop {
       const version = this.version
       const repeated = await repeatsFailedPlan(this.reviews, r, action.decision, compare)
       if (version !== this.version) throw new Error('Review state changed during comparison; check status and retry')
-      if (repeated)
+      // An opted-in stream hands an exact repeat to the operator instead of rejecting it.
+      if (repeated && !r.autonomy)
         throw new Error(
           'This correction plan already failed for a matched finding; propose a materially different plan',
         )
-      const arbitration = r.autonomy ? await this.arbitrate(r, live, action.decision, arbiter) : undefined
+      const arbitration = !r.autonomy
+        ? undefined
+        : repeated
+          ? ({ actor: 'operator', reason: 'This plan already failed for a matched finding' } satisfies Arbitration)
+          : await this.arbitrate(r, live, action.decision, arbiter)
       if (version !== this.version || this.journal.lastId() !== version)
         throw new Error('Review state changed during arbitration; check status and retry')
       const event: ReviewEvent = {

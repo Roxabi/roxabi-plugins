@@ -438,8 +438,16 @@ describe('convergence end to end (Tern)', () => {
     expect(confirmed).toBe(3)
     // The expert was consulted once, when two failed receipts existed; the fourth plan reaches the operator.
     expect(a.assess).toHaveBeenCalledTimes(1)
-    expect(a.assess).toHaveBeenCalledWith(expect.objectContaining({ failures: 2, expertRequired: true }))
+    expect(a.assess).toHaveBeenCalledWith(
+      expect.objectContaining({ failures: 2, expertRequired: true, failedPlans: [design(1).plan, design(2).plan] }),
+    )
     expect(state).toMatchObject({ phase: 'operator', authority: 'operator', arbitration: { actor: 'operator' } })
+    const pending = pendingReviews(t.journal.read(), () => ({ id: 100, target, autonomy: 5 }))[0]
+    expect(pending.delegatedCapReached).toBe(false)
+    for (const action of ['revise', 'stop'] as const) {
+      expect(() => t.loop.coordinate(pending.review, decisionId, 7, 'launch', action, 'Change direction')).toThrow()
+      expect(pendingReviews(t.journal.read())).toMatchObject([{ authority: 'operator', decisionId }])
+    }
   })
 
   it('sends an unconfirmed cause to the operator', async () => {
@@ -449,5 +457,124 @@ describe('convergence end to end (Tern)', () => {
     expect(await t.loop.run({ kind: 'decision', review, decision: suspected }, none, arbiter())).toMatchObject({
       arbitration: { actor: 'operator' },
     })
+  })
+})
+
+describe('authority edge cases', () => {
+  it.each(['analyze', 'keep'] as const)(
+    'does not make the structural decision local after %s without assessment',
+    async (action) => {
+      const t = setup({ standalone: action === 'keep' })
+      const review = await t.reviewing(1, 'a')
+      const s = await t.loop.run({ kind: 'decision', review, decision: plan }, none, arbiter(new Error('unavailable')))
+      if (s.phase !== 'operator' || !s.decisionId) throw new Error('Expected a pending proposal')
+      if (action === 'analyze') t.loop.coordinate(review, s.decisionId, 7, 'launch', action, 'Which callers?')
+      else t.loop.operator(review, action, s.decisionId, 'Try another approach')
+      const revised: Decision = {
+        ...plan,
+        assessment: undefined,
+        plan: action === 'keep' ? 'Store retries by order id' : plan.plan,
+        designReview: {
+          basis: 'Payment attempts race',
+          likelihood: 'high',
+          failedApproach: 'Read before write',
+          callers: 'Checkout and retry',
+          codeSmell: 'Duplicate ownership',
+        },
+      }
+      const result = await t.loop.run({ kind: 'decision', review, decision: revised }, none, arbiter())
+      expect(result.phase).toBe('operator')
+      expect(t.loop.gate('edit')).toMatchObject({ phase: 'operator' })
+      expect(pendingReviews(t.journal.read(), () => ({ id: 100, target, autonomy: 5 }))).toMatchObject([
+        { authority: action === 'keep' ? 'operator' : 'coordinator' },
+      ])
+    },
+  )
+  it('hands an exact repeat of a failed plan to the operator instead of rejecting it', async () => {
+    const t = setup({ standalone: false })
+    const real: Compare = (current, history) => compare(current, history, async () => [])
+    const open = (digit: string, extra: Partial<Candidate> = {}) =>
+      t.loop.run(
+        {
+          kind: 'begin',
+          stream: 'checkout',
+          pr: 1,
+          sha: sha(digit),
+          tier: 'L',
+          budget: 'bounded',
+          launch,
+          autonomy: { id: 5, standalone: false },
+          ...extra,
+        },
+        real,
+      )
+    const review = ((await open('a')) as { review: number }).review
+    await t.loop.run({ kind: 'verdict', review, sha: sha('a'), verdict: 'block', findings: [first] }, real)
+    const s = await t.loop.run({ kind: 'decision', review, decision: plan }, real, arbiter())
+    const id = (s as { decisionId: number }).decisionId
+    t.loop.coordinate(review, id, 7, 'launch', 'confirm', 'Go')
+    const next = ((await open('b', { appliedDecision: id })) as { review: number }).review
+    await t.loop.run({ kind: 'verdict', review: next, sha: sha('b'), verdict: 'block', findings: [first] }, real)
+    expect(
+      await t.loop.run(
+        {
+          kind: 'decision',
+          review: next,
+          decision: {
+            ...plan,
+            designReview: { likelihood: 'medium', basis: 'Evidence', failedApproach: 'Purchase key' },
+          },
+        },
+        real,
+        arbiter(),
+      ),
+    ).toMatchObject({
+      phase: 'operator',
+      authority: 'operator',
+      arbitration: { actor: 'operator' },
+    })
+  })
+
+  it('never upgrades a strict or pre-consent split and keeps the operator on its structural plan', async () => {
+    const t = setup({ standalone: false })
+    const review = (await t.open(1, 'a')) as { review: number }
+    await t.loop.run({ kind: 'verdict', review: review.review, sha: sha('a'), verdict: 'approve', findings: [] }, none)
+    const strict = (await t.open(2, 'b', { from: 1, budget: 'strict', launch: undefined })) as { autonomy?: unknown }
+    expect(strict.autonomy).toBeUndefined()
+    await t.loop.run(
+      {
+        kind: 'verdict',
+        review: (strict as { review: number }).review,
+        sha: sha('b'),
+        verdict: 'approve',
+        findings: [],
+      },
+      none,
+    )
+    const loose = (await t.open(3, 'c', { from: 1, autonomy: undefined })) as { autonomy?: unknown }
+    expect(loose.autonomy).toBeUndefined()
+  })
+
+  it('refuses a decision and a confirm on a head superseded in another worktree', async () => {
+    const t = setup({ standalone: false })
+    const review = await t.reviewing(1, 'a')
+    const other = new ReviewLoop(t.journal, 'other', () => ({ id: 100, target, autonomy: 5 }))
+    await other.run({ kind: 'begin', stream: 'checkout', pr: 1, sha: sha('b'), tier: 'L' }, none)
+    await expect(t.loop.run({ kind: 'decision', review, decision: plan }, none, arbiter())).rejects.toThrow(
+      'newer head',
+    )
+  })
+
+  it('does not journal a coordinator stop under a PR delegation that replay would refuse', async () => {
+    const t = setup({ standalone: false })
+    const review = await t.reviewing(1, 'a')
+    const s = await t.loop.run({ kind: 'decision', review, decision: plan }, none, arbiter())
+    const before = t.journal.lastId()
+    t.loop.setDelegation(1, review, 100, { pid: 9, session: 'x' }, 'blocks')
+    const after = t.journal.lastId()
+    expect(() => t.loop.coordinate(review, (s as { decisionId: number }).decisionId, 9, 'x', 'stop', 'No')).toThrow()
+    expect(t.journal.lastId()).toBe(after)
+    expect(after).toBeGreaterThanOrEqual(before)
+    expect(() => new ReviewLoop(t.journal, 'tree').status()).not.toThrow()
   })
 })

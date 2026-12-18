@@ -117,6 +117,7 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
       ? dispatcher(origin, instance, coordinator)
       : undefined
   const launchBudget = process.env.OMP_REVIEW_BUDGET
+  const launchConsent = process.env.OMP_REVIEW_COORDINATOR_AUTONOMY
   const dispatched = isWorker()
 
   // A worker never grants itself its dispatcher's rights. A standalone author
@@ -129,7 +130,7 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
         withRegistry((view) => {
           if (standalone === dispatched || signal?.aborted || sessionId !== ctx.sessionManager.getSessionId())
             return false
-          const current = view.resolve(original)
+          const current = view.resolve(original, true)
           if (
             !expected.autonomy ||
             current?.autonomy !== expected.autonomy ||
@@ -353,11 +354,17 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
             if (!offer || offer.state === 'active' || offer.state === 'delegated' || offer.state === 'resumed')
               holder = dispatcher(sessionId)
           }
-          if (holder) {
+          if ((fresh || (action.from && dispatched)) && holder) {
             const view = registry()
-            const grant = view.resolve(holder)
-            if (grant?.autonomy && grant.target && sameInstance(grant.target, holder) && view.reachable(holder)) {
-              if (fresh) autonomy = { id: grant.autonomy, standalone: !dispatched }
+            const grant = view.resolve(holder, true)
+            if (
+              grant?.autonomy &&
+              grant.target &&
+              sameInstance(grant.target, holder) &&
+              view.reachable(holder) &&
+              (!dispatched || launchConsent === String(grant.autonomy))
+            ) {
+              autonomy = { id: grant.autonomy, standalone: !dispatched }
             } else if (!dispatched) holder = undefined
           }
         }

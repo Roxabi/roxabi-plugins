@@ -28,8 +28,13 @@ it('keeps one autonomy epoch across rebinds and never revives it after revocatio
         record('autonomy-revoke', first)
         assert.equal(registry().resolve(first), undefined)
 
+        record('delegate-blocks', first)
+        record('revoke-blocks', first)
+        const revokedManual = registry().resolve(first, false)
         record('autonomy', first)
         const opened = registry().resolve(first)
+        assert.deepEqual(registry().resolve(first, false), revokedManual)
+        assert.equal(registry().resolve(first, false).target, undefined)
         assert.ok(opened?.target && opened.autonomy === opened.id)
         assert.equal(registry().resolve(stranger), undefined)
 

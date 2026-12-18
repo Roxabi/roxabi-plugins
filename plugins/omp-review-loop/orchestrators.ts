@@ -82,14 +82,17 @@ function project(db?: Database): Registry {
   }
   // A manual block grant keeps its legacy meaning. An autonomy grant carries its original id so that
   // the loop only honors it for reviews frozen under that id. They are never active together.
-  const resolve: ResolveBlocks = (launch) => {
+  const resolve: ResolveBlocks = (launch, session) => {
     const owner = launch.owner ?? byInstance.get(launch.session)
     if (!owner) return undefined
     const manual = blocks.get(owner)
+    // A session opt-in must never replace a legacy review's revocation.
+    if (session === false) return manual
     const own = autonomy.get(owner)
-    if (manual?.target) return manual
+    if (session && !own) return undefined
+    if (manual?.target && !session) return manual
     if (own?.target) return { id: own.event, target: own.target, autonomy: own.id }
-    if (own && (!manual || own.event > manual.id)) return { id: own.event, autonomy: own.id }
+    if (own && (session || !manual || own.event > manual.id)) return { id: own.event, autonomy: own.id }
     return manual
   }
   function reachable(target: Dispatcher) {

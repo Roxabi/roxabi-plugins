@@ -221,6 +221,7 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
   const seen = new Set<string>()
 
   function clear() {
+    delete process.env.OMP_REVIEW_DISPATCH_AUTONOMY
     epoch++
     stop?.()
     seen.clear()
@@ -232,6 +233,12 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
   function watch(ctx: ExtensionContext, who: Identity, signalFirst: boolean) {
     stop?.()
     const initial = registry()
+    // Launched workers carry the consent that existed at dispatch, not at
+    // first review. It is an identifier, never proof of a live authorization.
+    const sessionGrant = initial.autonomy.get(who.owner)
+    if (sessionGrant && sameInstance(sessionGrant.target, who))
+      process.env.OMP_REVIEW_DISPATCH_AUTONOMY = String(sessionGrant.id)
+    else delete process.env.OMP_REVIEW_DISPATCH_AUTONOMY
     // Returning to this exact instance restores presence even without explicit grants:
     // it may still be responsible for a separate bounded launch.
     if (initial.offline.has(who.session)) withRegistry((_, record) => record('online', who))
