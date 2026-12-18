@@ -764,17 +764,17 @@ return function(source, json)
 	-- Before numbering the proposal is counted like the badge, never "Aucune à trancher".
 	text = node(20, 'orchestrator', { pendingDecisions = 1, pendingDecisionIds = staleIds, unnumberedDecisions = 1, openToken = T20 })
 	center = world(text, { 20 }, 20)
-	assert(center.card[1].text == '1 à trancher (dont 1 sans numéro)' and center.card[1].tone == 'warn', 'unnumbered counted: ' .. center.card[1].text)
+	assert(center.card[1].text == '1 à trancher (dont 1 non listée) · numérotation en attente' and center.card[1].tone == 'warn', 'unnumbered counted: ' .. center.card[1].text)
 	assert(string.find(chrome.widget({ pane = 20 }).text or '', '⚠ 1', 1, true), 'badge agrees with the summary')
 	text = node(20, 'orchestrator', { decisions = { c1 }, pendingDecisions = 2, pendingDecisionIds = { staleIds[1], '111122223333:5:9' }, openToken = T20 })
 	center = world(text, { 20 }, 20)
 	assert(center.card[1].text == '2 à trancher (dont 1 non listée)', 'numbered beyond the list is not unnumbered: ' .. center.card[1].text)
 
-	-- Cards beyond the list cap are not "sans numéro"; only unnumberedDecisions says that.
+	-- A delegated unnumbered proposal (unnumberedDecisions) never relabels operator cards beyond the list.
 	text = node(20, 'orchestrator', { decisions = { c1 }, pendingDecisions = 3,
 		pendingDecisionIds = { staleIds[1], '111122223333:5:9', '111122223333:6:9' }, unnumberedDecisions = 1, openToken = T20 })
 	center = world(text, { 20 }, 20)
-	assert(center.card[1].text == '3 à trancher (dont 1 sans numéro, 1 non listée)', 'mixed unknowns: ' .. center.card[1].text)
+	assert(center.card[1].text == '3 à trancher (dont 2 non listées) · numérotation en attente', 'a delegated unnumbered proposal never relabels operator cards: ' .. center.card[1].text)
 
 	-- Receiver without a usable token falls back to a capable block; no token means no opening.
 	text = node(20, 'orchestrator', { decisions = { c1 } })

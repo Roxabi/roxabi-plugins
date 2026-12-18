@@ -13,6 +13,7 @@ import {
   sameInstance,
   withRegistry,
 } from './orchestrators.ts'
+import { decisionBinding } from './pane.ts'
 import type { Dispatcher, StoredDecision } from './types.ts'
 import { inReviewedTree } from './workspace.ts'
 
@@ -224,7 +225,9 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
   const seen = new Set<string>()
   // An unreadable journal is reported once; healthy ones keep being watched.
   const reported = new Set<string>()
-  const rowKey = (row: ProposalKey) => `${row.tree}:${row.sha}:${row.review}:${row.decisionId}`
+  // One exact proposal of one journal file: a recreated journal at a reused path never collides.
+  const rowKey = (path: string, row: { decisionId: number; at: number }) =>
+    decisionBinding(path, row.decisionId, row.at)
 
   function clear() {
     delete process.env.OMP_REVIEW_DISPATCH_AUTONOMY
@@ -237,7 +240,7 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
     if (who) withRegistry((_, record) => record('offline', who))
   }
 
-  function watch(ctx: ExtensionContext, who: Identity, signalFirst: boolean) {
+  function watch(ctx: ExtensionContext, who: Identity) {
     stop?.()
     const initial = registry()
     // Launched workers carry the consent that existed at dispatch, not at
@@ -264,33 +267,38 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
       view = registry(view)
       const all = holds(view, who) || launchers.has(who.session)
       if (!all && !activePaths.size) return stop?.()
-      for (const path of all ? journalPaths() : activePaths) {
+      const paths = new Set(all ? journalPaths() : activePaths)
+      // A removed journal releases its handle; the observer itself detects a replaced file.
+      for (const [path, reader] of readers) {
+        if (paths.has(path)) continue
+        reader.close()
+        readers.delete(path)
+      }
+      for (const path of paths) {
         try {
           let reader = readers.get(path)
           if (!reader) {
             reader = observeJournal(path)
-            if (!reader) continue
             readers.set(path, reader)
           }
           const entries = reader.changes()
           if (!entries) continue
           for (const item of pendingReviews(entries, view.resolve)) {
-            const key = rowKey(item)
             // assignedTo matches the exact pid and session of the launch or grant: a wake grants nothing.
-            if (seen.has(key) || !assignedTo(item, who) || owns(ctx, item, item.decision)) continue
+            if (!assignedTo(item, who) || owns(ctx, item, item.decision)) continue
+            const key = rowKey(path, item)
+            if (seen.has(key)) continue
+            const reference = decisionNumber(path, item.decisionId, item.at)
+            const command = reference ? `/review-loop open ${reference}` : '/review-loop inbox'
+            pi.sendMessage(
+              {
+                customType: 'review-loop',
+                display: false,
+                content: `${item.tree} · PR #${item.pr} · ${command} : consulte review_loop delegated. ${guidance(item)}`,
+              },
+              { deliverAs: 'nextTurn', triggerTurn: true },
+            )
             seen.add(key)
-            if (signalFirst) {
-              const reference = decisionNumber(path, item.decisionId, item.at)
-              const open = reference ? `/review-loop open ${reference}` : '/review-loop inbox'
-              pi.sendMessage(
-                {
-                  customType: 'review-loop',
-                  display: false,
-                  content: `${item.tree} · PR #${item.pr} · ${open} : consulte review_loop delegated. ${guidance(item)}`,
-                },
-                { deliverAs: 'nextTurn', triggerTurn: true },
-              )
-            }
           }
         } catch {
           // Retry from a fresh handle on the next tick; never let one journal blind the others.
@@ -302,7 +310,6 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
           }
         }
       }
-      signalFirst = true
     }
     const timer = ctx.setInterval(check, 2000)
     stop = () => {
@@ -314,39 +321,35 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
     return inventory
   }
 
-  async function change(ctx: ExtensionContext, request: Request, fromCommand: boolean, signal?: AbortSignal) {
+  async function change(ctx: ExtensionContext, request: Request, signal?: AbortSignal) {
     if (!ctx.hasUI || !ctx.ui.confirm) throw new Error('Delegation requires interactive operator confirmation')
     const who = dispatcher(ctx.sessionManager.getSessionId())
     const plan = prepare(request, who, (item, decision) => owns(ctx, item, decision))
-    return confirm(ctx, who, plan, fromCommand, signal)
+    return confirm(ctx, who, plan, signal)
   }
 
-  async function confirm(
-    ctx: ExtensionContext,
-    who: Identity,
-    plan: ReturnType<typeof prepare>,
-    fromCommand: boolean,
-    signal?: AbortSignal,
-  ) {
+  async function confirm(ctx: ExtensionContext, who: Identity, plan: ReturnType<typeof prepare>, signal?: AbortSignal) {
     const sessionId = ctx.sessionManager.getSessionId()
     const opened = epoch
     const confirmed = await ctx.ui.confirm(plan.title, plan.description, { signal })
     if (confirmed !== true || signal?.aborted || opened !== epoch || sessionId !== ctx.sessionManager.getSessionId())
       return { state: 'cancelled' as const }
     const result = withRegistry((view, record) => plan.apply(view, record))
-    watch(ctx, who, fromCommand)
+    watch(ctx, who)
     return result
   }
 
   // Arming never grants anything. `delivered` are the exact rows the caller already returned:
   // only those are not signalled again. A row that appeared meanwhile still wakes the dispatcher.
-  function observeLaunches(ctx: ExtensionContext, delivered: Iterable<ProposalKey> = []) {
+  function observeLaunches(
+    ctx: ExtensionContext,
+    delivered: Iterable<{ path: string; decisionId: number; at: number }> = [],
+  ) {
     if (isWorker() || ctx.agent.kind !== 'main') return
     const who = dispatcher(ctx.sessionManager.getSessionId())
     launchers.add(who.session)
-    if (stop) return
-    for (const row of delivered) seen.add(rowKey(row))
-    watch(ctx, who, true)
+    for (const row of delivered) seen.add(rowKey(row.path, row))
+    if (!stop) watch(ctx, who)
   }
 
   // Cancellation, refusal, revocation or no UI leave the dispatcher answerable for the bounded workers it launches.
@@ -370,7 +373,7 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
     if (!ctx.hasUI || !ctx.ui.confirm) return { state: 'unavailable' as const }
     offered.add(who.session)
     try {
-      return await change(ctx, { kind: prior ? 'resume-delegations' : 'autonomy' }, false, signal)
+      return await change(ctx, { kind: prior ? 'resume-delegations' : 'autonomy' }, signal)
     } catch (error) {
       // An unreadable journal blocks a grant change, never the preparation itself.
       if (!(error instanceof UnreadableJournal)) throw error
@@ -384,13 +387,13 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
   async function enableSession(ctx: ExtensionContext, signal?: AbortSignal) {
     if (isWorker() || ctx.agent.kind !== 'main')
       throw new Error('Activez la délégation dans la session d’origine, pas dans un bloc.')
-    return change(ctx, { kind: 'autonomy' }, true, signal)
+    return change(ctx, { kind: 'autonomy' }, signal)
   }
 
   async function restore(ctx: ExtensionContext) {
     if (ctx.agent.kind !== 'main') return
     const who = dispatcher(ctx.sessionManager.getSessionId())
-    const inventory = watch(ctx, who, true)
+    const inventory = watch(ctx, who)
     if (!ctx.hasUI) return
     if (inventory.partial) {
       ctx.ui.notify('Un journal de revue est illisible : délégations non vérifiées · /review-loop resume', 'warning')
@@ -405,7 +408,7 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
     }
     // A restart offers only the existing set, never a new blanket grant for a PR-only holder.
     recoveryOffers.add(who.session)
-    const result = await confirm(ctx, who, plan, true)
+    const result = await confirm(ctx, who, plan)
     if (result.state === 'resumed') ctx.ui.notify('Délégations réactivées', 'info')
     else if (result.state === 'incomplete') {
       const missing = result.failed.map((item) => `${item.tree} #${item.pr}`).join(' · ')

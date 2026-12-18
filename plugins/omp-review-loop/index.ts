@@ -347,16 +347,19 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
         const details =
           action.kind === 'prepare-dispatch'
             ? await manageDelegation.prepareDispatch(ctx, signal)
-            : await manageDelegation.change(ctx, action, false, signal)
+            : await manageDelegation.change(ctx, action, signal)
         return { content: [{ type: 'text', text: JSON.stringify(details) }], details }
       }
       if (action.kind === 'coordinate' || action.kind === 'delegated') {
         const session = ctx.sessionManager.getSessionId()
         const owns = (item: PendingReview) => resume.owns(ctx, item, item.decision)
-        const details = action.kind === 'coordinate' ? coordinate(action, session, owns) : delegated(session, owns)
+        const returned: { path: string; decisionId: number; at: number }[] = []
+        const details =
+          action.kind === 'coordinate'
+            ? coordinate(action, session, owns)
+            : delegated(session, owns, (row) => returned.push(row))
         // Any non-worker dispatcher checking delegated is armed; only the rows returned here are not signalled again.
-        if (action.kind === 'delegated' && 'delegated' in details)
-          manageDelegation.observeLaunches(ctx, details.delegated)
+        if (action.kind === 'delegated') manageDelegation.observeLaunches(ctx, returned)
         return { content: [{ type: 'text', text: JSON.stringify(details) }], details }
       }
       const loop = workspace.get(ctx.cwd, action.kind === 'begin')
@@ -572,7 +575,6 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
                       ? 'delegate-blocks'
                       : 'revoke-blocks',
               },
-          true,
         )
         const labels = {
           cancelled: 'Opération annulée',

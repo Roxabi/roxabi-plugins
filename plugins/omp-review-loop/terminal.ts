@@ -68,6 +68,9 @@ function wrap(text: string, width: number): string[] {
   return lines.length ? lines : ['']
 }
 
+// Shown on a restored form: the keyboard cannot choose or answer until F4.
+const lockedHint = 'F4 : réactiver les choix · Échap : laisser en attente · F2 : réduire · ↑ ↓ / Pg : défiler'
+
 function layout(
   columns: number,
   height: number,
@@ -78,6 +81,7 @@ function layout(
   offset: number,
   draft: string,
   noted: boolean,
+  locked: boolean,
 ) {
   const width = Math.max(1, columns)
   let actions: string[] = []
@@ -92,9 +96,11 @@ function layout(
   })
   const heading = wrap(title, width)
   const hints = wrap(
-    noted
-      ? 'Tab / ← → : choisir · Entrée : valider · ↑ ↓ / Pg : défiler · F2 : réduire · Échap : fermer'
-      : '↑ ↓ / Pg : défiler · F2 : réduire · Entrée ou Échap : fermer',
+    locked
+      ? lockedHint
+      : noted
+        ? 'Tab / ← → : choisir · Entrée : valider · ↑ ↓ / Pg : défiler · F2 : réduire · Échap : fermer'
+        : '↑ ↓ / Pg : défiler · F2 : réduire · Entrée ou Échap : fermer',
     width,
   )
   const note = noted ? [wrap(`Note facultative (600 max) : ${draft || '—'}`, width)[0]] : []
@@ -273,6 +279,9 @@ function form(
     let nativeWidth: number | undefined
     let nativeHeight: number | undefined
     let closed = false
+    // A restored form ignores Tab, ← → and Enter until F4: repeats of a key held across the
+    // switch can look like fresh presses (legacy terminals), so only a deliberate F4 re-enables choices.
+    let locked = memo.restored
     let pasted = false
     let armed = false
     const { line } = memo
@@ -317,7 +326,19 @@ function form(
     const onKey = (key: KeyEvent) => {
       if (closed || signal?.aborted || key.kind === 'release') return true
       if (keys.matches(key, 'tui.select.cancel')) {
-        finish(undefined)
+        // Only a fresh press leaves the decision pending; a repeat or paste cannot discard the draft.
+        if (key.afterPaste) {
+          pasted = true
+          armed = false
+        } else if (key.kind === 'press') finish(undefined)
+        return true
+      }
+      if (key.id === 'f4') {
+        // Unlocking neither answers nor arms: a later Tab or arrow must still choose.
+        if (locked && key.kind === 'press' && !key.afterPaste) {
+          locked = false
+          refresh()
+        }
         return true
       }
       if (key.id === 'f2') {
@@ -336,6 +357,12 @@ function form(
         armed = false
       }
       if (!ready(native)) return true
+      const choosing =
+        keys.matches(key, 'tui.select.confirm') ||
+        keys.matches(key, 'tui.input.tab') ||
+        (!native && (keys.matches(key, 'tui.editor.cursorRight') || keys.matches(key, 'tui.editor.cursorLeft')))
+      // Swallowed, not passed on: the host must not move focus to a button or activate one.
+      if (choosing && (locked || key.kind !== 'press')) return true
       if (keys.matches(key, 'tui.select.confirm')) {
         if (key.kind === 'press' && !pasted && (armed || (selected === 0 && !memo.restored)))
           finish((native ? options : ansiOptions)[selected]?.[0])
@@ -373,7 +400,18 @@ function form(
             return wrap('heading' in row ? `── ${row.heading} ──` : `${row[0]} ${row[1]}`, width)
           })
         }
-        const result = layout(columns, height, title, body, ansiOptions, selected, offset, line.peek().text, noted)
+        const result = layout(
+          columns,
+          height,
+          title,
+          body,
+          ansiOptions,
+          selected,
+          offset,
+          line.peek().text,
+          noted,
+          locked,
+        )
         offset = result.offset
         maxOffset = result.maxOffset
         bodyHeight = result.bodyHeight
@@ -471,9 +509,13 @@ function form(
           jsx(
             'text',
             {
-              text: noted
-                ? '↑ ↓ : défiler · Tab : choisir · Entrée : valider · F2 : réduire · Échap : laisser en attente'
-                : '↑ ↓ : défiler · F2 : réduire · Entrée ou Échap : fermer',
+              text: () => {
+                revision()
+                if (locked) return lockedHint
+                return noted
+                  ? '↑ ↓ : défiler · Tab : choisir · Entrée : valider · F2 : réduire · Échap : laisser en attente'
+                  : '↑ ↓ : défiler · F2 : réduire · Entrée ou Échap : fermer'
+              },
               wrap: 'word',
             },
             'hints',

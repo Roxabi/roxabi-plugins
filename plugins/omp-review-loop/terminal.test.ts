@@ -286,6 +286,16 @@ describe('terminal review dossier', () => {
       dialog.key('f2', { kind: 'repeat' })
       expect(dialog.done).toHaveBeenCalledTimes(2)
       dialog.key('enter')
+      dialog.key('tab')
+      dialog.key('enter')
+      expect(dialog.done).toHaveBeenCalledTimes(2)
+      // Only a deliberate F4 press unlocks; it neither answers nor selects.
+      for (const extra of [{ kind: 'repeat' }, { afterPaste: true }] as const) dialog.key('f4', extra)
+      dialog.key('tab')
+      dialog.key('enter')
+      expect(dialog.done).toHaveBeenCalledTimes(2)
+      dialog.key('f4')
+      dialog.key('enter')
       expect(dialog.done).toHaveBeenCalledTimes(2)
       dialog.key('tab')
       dialog.key('enter')
@@ -323,6 +333,9 @@ describe('terminal review dossier', () => {
         for (const kind of ['press', 'repeat', 'press', 'release'] as const) dialog.key('enter', { kind })
         dialog.key('enter', { afterPaste: true })
         expect(dialog.done).toHaveBeenCalledTimes(2)
+        dialog.key('f4')
+        dialog.key('enter')
+        expect(dialog.done).toHaveBeenCalledTimes(2)
         dialog.key('tab')
         if (!native) dialog.paint()
         dialog.key('shift+tab', { raw: 'tab' })
@@ -330,6 +343,43 @@ describe('terminal review dossier', () => {
         dialog.key('enter')
         await expect(dialog.choice).resolves.toEqual({ key: 'pending', feedback: 'brouillon' })
       }
+    })
+
+    it('does not answer from a Tab held across the restore, repeated as press or repeat', async () => {
+      for (const native of [true, false]) {
+        const dialog = mount(native, ['Contexte'], 'brouillon')
+        if (native) dialog.nativeParts()
+        else dialog.paint()
+        await switchTo(dialog, 'f2')
+        await switchTo(dialog, 'f3')
+        if (native) dialog.nativeParts()
+        else dialog.paint()
+        if (!native) expect(dialog.paint().join(' ')).toContain('F4 : réactiver les choix')
+        // Legacy terminals send each repeat as a press; native ones mark it, and Enter follows.
+        for (const kind of ['press', 'press', 'repeat', 'press'] as const) {
+          dialog.key('tab', { kind })
+          if (!native) dialog.paint()
+        }
+        if (!native) {
+          dialog.key('right')
+          dialog.paint()
+        }
+        dialog.key('enter')
+        dialog.key('enter', { kind: 'repeat' })
+        expect(dialog.done).toHaveBeenCalledTimes(2)
+        dialog.key('escape')
+        await expect(dialog.choice).resolves.toBeUndefined()
+      }
+    })
+
+    it('ignores a repeated or pasted Escape in the form so the draft survives', async () => {
+      const dialog = mount(true, ['Contexte'], 'brouillon')
+      dialog.nativeParts()
+      dialog.key('escape', { kind: 'repeat' })
+      dialog.key('escape', { afterPaste: true })
+      expect(dialog.done).not.toHaveBeenCalled()
+      dialog.key('escape')
+      await expect(dialog.choice).resolves.toBeUndefined()
     })
 
     it('minimizes from the clickable button without answering', async () => {
@@ -376,8 +426,16 @@ describe('terminal review dossier', () => {
       dialog.paint()
       expect(dialog.paint().join(' ')).toContain('brouillon')
       dialog.key('enter')
-      expect(dialog.done).toHaveBeenCalledTimes(2)
+      dialog.key('right')
+      dialog.key('left')
       dialog.key('tab')
+      dialog.paint()
+      dialog.key('enter')
+      expect(dialog.done).toHaveBeenCalledTimes(2)
+      dialog.key('f4')
+      dialog.paint()
+      expect(dialog.paint().join(' ')).toContain('Tab / ← →')
+      dialog.key('right')
       dialog.paint()
       dialog.key('enter')
       await expect(dialog.choice).resolves.toEqual({ key: 'keep', feedback: 'brouillon' })

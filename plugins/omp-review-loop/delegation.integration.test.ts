@@ -8,7 +8,20 @@ import { expect, it } from 'vitest'
 it('keeps a confirmed blocks mandate scoped to its launcher and requires grouped reactivation after restart', () => {
   const dir = mkdtempSync(join(tmpdir(), 'review-delegation-'))
   try {
-    const repos = ['first', 'second', 'foreign', 'bounded', 'healthy', 'early', 'late'].map((name) => {
+    const repos = [
+      'first',
+      'second',
+      'foreign',
+      'bounded',
+      'healthy',
+      'early',
+      'late',
+      'reused',
+      'race-a',
+      'race-b',
+      'listed',
+      'notified',
+    ].map((name) => {
       const cwd = join(dir, name)
       execFileSync('git', ['init', '-q', cwd])
       const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
@@ -28,7 +41,7 @@ it('keeps a confirmed blocks mandate scoped to its launcher and requires grouped
       `
 import assert from 'node:assert/strict'
 import {createInterface} from 'node:readline'
-import {readFileSync,renameSync,truncateSync,writeFileSync} from 'node:fs'
+import {readFileSync,renameSync,rmSync,truncateSync,writeFileSync} from 'node:fs'
 import * as zod from '@oh-my-pi/omptype/zod'
 import {validateToolArguments} from '@oh-my-pi/pi-ai'
 import {installLegacyPiSpecifierShim,loadLegacyPiModule} from '@oh-my-pi/pi-coding-agent/extensibility/plugins/legacy-pi-compat'
@@ -59,6 +72,7 @@ if (process.env.TEST_ROLE === 'instance') {
     return ctx
   }
   let ctx=await open()
+  let consent,accept
   console.log(JSON.stringify({pid:process.pid,instance:process.env.OMP_REVIEW_DISPATCH_INSTANCE}))
   for await (const line of createInterface({input:process.stdin})) {
     try {
@@ -79,6 +93,18 @@ if (process.env.TEST_ROLE === 'instance') {
       else if(req.op==='removeAtConfirmation') ctx.ui.confirm=async()=>{
         renameSync(req.tree,req.tree+'-away')
         return true
+      }
+      else if(req.op==='holdConfirmation') {
+        const opened=Promise.withResolvers()
+        const response=Promise.withResolvers()
+        accept=response.resolve
+        ctx.ui.confirm=()=>{opened.resolve();return response.promise}
+        consent=hooks.review_loop.execute('test',{action:{kind:'delegate-blocks',argsJson:'{}'}},undefined,undefined,ctx)
+        await Promise.race([opened.promise,consent])
+      }
+      else if(req.op==='acceptConfirmation') {
+        accept(true)
+        value=(await consent).details
       }
       else if(req.op==='command') value=await hooks['review-loop'].handler(req.args,ctx)
       else if(req.op==='consent') value=process.env.OMP_REVIEW_DISPATCH_AUTONOMY
@@ -347,12 +373,12 @@ if (process.env.TEST_ROLE === 'instance') {
   await strictWorker.close()
   const outsider=await instance(repos[2],'foreign-worker',stranger)
   const outsiderKey=await queue(outsider,repos[2],81,'strict','unrelated')
+  // The wake comes first: a listing returned before the tick would legitimately suppress it.
+  const signals=await coord.tick()
   listing=await coord.call({kind:'delegated'})
   assert.ok(listing.delegated.some(x=>x.tree===futureKey.tree && x.decisionId===futureKey.decisionId))
   assert.ok(!listing.delegated.some(x=>x.tree===outsiderKey.tree))
   assert.ok(listing.delegated.every(x=>x.delegationScope==='blocks' && Number.isInteger(x.delegationId)))
-  await coord.tick()
-  const signals=await coord.tick()
   const futureRef=listing.delegated.find(x=>x.tree===futureKey.tree && x.decisionId===futureKey.decisionId).reference
   assert.match(futureRef,/^D[0-9]{3,}$/)
   assert.equal(signals.filter(x=>x.message.content.includes(futureKey.tree) && x.message.content.includes('/review-loop open '+futureRef+' :')).length,1)
@@ -418,11 +444,11 @@ if (process.env.TEST_ROLE === 'instance') {
   const revised=await outsider.call({kind:'decision',review:outsiderKey.review,decision:{...decision,
     plan:'Retain the draft with the common session owner'}})
   const revisedKey={...outsiderKey,decisionId:revised.decisionId}
+  const chainNotices=await resumed.tick()
   const chain=(await resumed.call({kind:'delegated'})).delegated.find(x=>x.tree===revisedKey.tree && x.decisionId===revisedKey.decisionId)
   assert.equal(chain.arbitrationCount,2)
   assert.equal(chain.arbitrationChain,true)
   assert.equal(chain.analysisRequired,true)
-  const chainNotices=await resumed.tick()
   assert.ok(chainNotices.some(x=>x.message.content.includes('Arbitrages en chaîne') && x.message.content.includes('analyze')))
   await assert.rejects(resumed.call({...revisedKey,action:undefined,feedback:'Missing intent'}),/action/)
   for(const action of ['confirm','revise'])
@@ -523,8 +549,46 @@ if (process.env.TEST_ROLE === 'instance') {
   await late.call(firstKey)
   assert.equal((await firstWorker.call({kind:'status'})).phase,'correction')
   assert.equal((await secondWorker.call({kind:'status'})).phase,'operator')
-  for(const p of [late,firstWorker,secondWorker,broken,brokenWorker]) await p.close()
-  for(const p of [legacy,old,future,outsider,stranger,other,afterRevoke,interrupted]) await p.close()
+  for(const p of [late,firstWorker,secondWorker,broken,brokenWorker,legacy,old,future,outsider,stranger,other,afterRevoke,interrupted]) await p.close()
+  rmSync(journalPath(repos[1].cwd+'/broken-sibling'))
+  // The watch restarts while worker decisions committed during the consent dialog are still unseen.
+  const racer=await instance(repos[1],'race-dispatcher',undefined,undefined,true)
+  await racer.call({kind:'delegated'})
+  await racer.request({op:'holdConfirmation'})
+  const raceWorkers=[]
+  for(const [index,pr] of [90,91].entries()) {
+    const repo=repos[8+index]
+    const worker=await instance(repo,'race-worker-'+index,racer,'bounded')
+    await queue(worker,repo,pr,undefined,'race-'+index)
+    raceWorkers.push(worker)
+  }
+  assert.equal((await racer.request({op:'acceptConfirmation'})).state,'delegated')
+  let raced=await racer.tick()
+  for(const pr of [90,91]) assert.equal(raced.filter(x=>x.message.content.includes('PR #'+pr)).length,1)
+  // Already watching: rows returned by delegated are not signalled again; a later row still is.
+  const third=await instance(repos[10],'race-worker-2',racer,'bounded')
+  await queue(third,repos[10],92,undefined,'race-2')
+  assert.equal((await racer.call({kind:'delegated'})).delegated.some(x=>x.pr===92),true)
+  raced=await racer.tick()
+  assert.equal(raced.filter(x=>x.message.content.includes('PR #92')).length,0)
+  const fourth=await instance(repos[11],'race-worker-3',racer,'bounded')
+  await queue(fourth,repos[11],93,undefined,'race-3')
+  raced=await racer.tick()
+  assert.equal(raced.filter(x=>x.message.content.includes('PR #93')).length,1)
+  assert.equal(raced.filter(x=>x.message.content.includes('PR #92')).length,0)
+  // A checkout path reused with a fresh journal: same ids and shas as before, a distinct proposal.
+  const reuse=repos.find(x=>x.cwd.endsWith('/reused'))
+  const reuser=await instance(reuse,'reuse-dispatcher',undefined,undefined,false)
+  assert.equal((await reuser.call(preflight)).state,'cancelled')
+  const reusedFirst=await instance(reuse,'reuse-worker-1',reuser,'bounded')
+  await queue(reusedFirst,reuse,95,undefined,'reuse-1')
+  assert.equal((await reuser.tick()).filter(x=>x.message.content.includes('PR #95')).length,1)
+  await reusedFirst.close()
+  rmSync(journalPath(reuse.cwd+'/.git'))
+  const reusedSecond=await instance(reuse,'reuse-worker-2',reuser,'bounded')
+  await queue(reusedSecond,reuse,96,undefined,'reuse-2')
+  assert.equal((await reuser.tick()).filter(x=>x.message.content.includes('PR #96')).length,1)
+  for(const p of [reusedSecond,reuser,third,fourth,...raceWorkers,racer]) await p.close()
 }
 `,
     )

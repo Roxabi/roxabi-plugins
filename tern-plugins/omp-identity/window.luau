@@ -1698,26 +1698,14 @@ local function buildDecisionRows(): { any }
 		end
 	end
 	local todo = math.max(reviewDecisionCount(liveRecords), counts[1])
-	local gap = todo - counts[1]
-	-- `unnumberedDecisions` is the explicit signal; any other gap is a numbered card beyond the card cap.
-	local maxUnnumbered = 0
-	for _, rec in ipairs(liveRecords) do
-		maxUnnumbered = math.max(maxUnnumbered, rec.unnumberedDecisions or 0)
-	end
-	local unknown = math.min(gap, maxUnnumbered)
-	local unlisted = gap - unknown
+	-- `unnumberedDecisions` also counts delegated proposals, so it never labels an operator card:
+	-- whatever the operator count exceeds the listed cards by is only "non listée".
+	local unlisted = todo - counts[1]
 	local pieces: { string } = {}
 	if todo > 0 then
 		local piece = string.format("%d à trancher", todo)
-		local details: { string } = {}
-		if unknown > 0 then
-			table.insert(details, string.format("%d sans numéro", unknown))
-		end
 		if unlisted > 0 then
-			table.insert(details, string.format("%d non listée%s", unlisted, if unlisted == 1 then "" else "s"))
-		end
-		if #details > 0 then
-			piece = piece .. " (dont " .. table.concat(details, ", ") .. ")"
+			piece = piece .. string.format(" (dont %d non listée%s)", unlisted, if unlisted == 1 then "" else "s")
 		end
 		table.insert(pieces, piece)
 	elseif counts[2] + counts[3] > 0 then
@@ -1734,7 +1722,7 @@ local function buildDecisionRows(): { any }
 		summary = if unnumbered then "Numérotation en attente · /review-loop inbox" else "Aucune décision à trancher"
 	else
 		summary = table.concat(pieces, " · ")
-		if unnumbered and unknown == 0 then
+		if unnumbered then
 			summary = summary .. " · numérotation en attente"
 		end
 	end

@@ -1,7 +1,7 @@
 import type { ExtensionContext } from '@oh-my-pi/pi-coding-agent'
-import { decisionNumber, existingDecisionNumber, existingDecisionNumbers } from './decisions.ts'
+import { decisionNumber, existingDecisionNumber, existingDecisionNumbers, snapshots } from './decisions.ts'
 import { askInbox } from './dialog.ts'
-import { readEntries, snapshots } from './journal.ts'
+import { readEntries } from './journal.ts'
 import { delegationTargets, type PendingReview, type ProposalKey, pendingReviews } from './loop.ts'
 import { dispatcher, type Registry, registry, sameInstance, withRegistry } from './orchestrators.ts'
 import type { Dispatcher, Entry } from './types.ts'
@@ -111,7 +111,12 @@ export function mandates(who: Required<Dispatcher>, view: Registry, unreadable?:
 }
 
 // Observing a held proposal, including one in a different clone, never grants a right to answer it.
-export function delegated(sessionId: string, owns?: (proposal: PendingReview) => boolean) {
+export function delegated(
+  sessionId: string,
+  owns?: (proposal: PendingReview) => boolean,
+  // Exact origin of each returned row, for the caller's wake bookkeeping. Never part of the result.
+  delivered?: (row: { path: string; decisionId: number; at: number }) => void,
+) {
   const who = dispatcher(sessionId)
   const view = registry()
   const actionable = []
@@ -149,6 +154,7 @@ export function delegated(sessionId: string, owns?: (proposal: PendingReview) =>
     } else if (assignedTo(row, who) && !owns?.(row)) {
       const { path: _, coordinatorSession: _session, coordinatorOwner: _owner, ...item } = row
       actionable.push(item)
+      delivered?.({ path: row.path, decisionId: row.decisionId, at: row.at })
     }
   }
   const grants: string[] = []

@@ -1,7 +1,14 @@
 import { Database } from 'bun:sqlite'
 import { existsSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
-import { journalDirectory, journalPaths, openReader, prepareJournal, readEntries } from './journal.ts'
+import {
+  journalDirectory,
+  journalPaths,
+  openReader,
+  prepareJournal,
+  readEntries,
+  UnreadableJournal,
+} from './journal.ts'
 import { type Proposal, proposalHistory } from './loop.ts'
 import type { Entry } from './types.ts'
 
@@ -280,6 +287,29 @@ function readMeta(prefix: string): Map<string, string> {
 }
 
 const initialized = () => readMeta('backfilled').has('')
+
+// A file without a schema is normal during a first begin, but not after
+// numbering observed entries. A missing clone also makes recovery incomplete.
+export function* snapshots(delegatedOwner?: string, unreadable?: string[]) {
+  const seen = optional(() => readMeta('seen:'), undefined)
+  for (const path of journalPaths()) {
+    const indexed = seen?.delete(basename(path, '.sqlite'))
+    try {
+      const entries = readEntries(path, delegatedOwner, indexed)
+      if (entries) yield { path, entries }
+    } catch (error) {
+      if (!unreadable) throw new UnreadableJournal(path, error)
+      unreadable.push(path)
+    }
+  }
+  if (seen)
+    for (const journal of seen.keys()) {
+      if (!/^[a-f0-9]{64}$/.test(journal)) continue
+      const path = join(journalDirectory(), `${journal}.sqlite`)
+      if (!unreadable) throw new UnreadableJournal(path, new Error('Missing indexed review journal'))
+      unreadable.push(path)
+    }
+}
 
 // A journal whose last entry differs from its reconciled mark may hold a committed decision that
 // was never numbered. Probe one row per journal; replay only the journals that moved. An
