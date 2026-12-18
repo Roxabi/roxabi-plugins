@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite'
 import { createHash } from 'node:crypto'
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync } from 'node:fs'
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { Entry, Journal, ReviewEvent } from './types.ts'
@@ -30,11 +30,14 @@ function decode({ id, at, tree, payload }: Row): Entry {
 }
 
 // Inbox readers must not bootstrap a checkout, migrate a store or keep a lock during a dialog.
-export function* journalPaths() {
+export function* journalPaths(onIrregular?: (path: string) => void) {
   const root = journalDirectory()
   if (!existsSync(root)) return
   for (const file of readdirSync(root, { withFileTypes: true })) {
-    if (file.isFile() && /^[a-f0-9]{64}\.sqlite$/.test(file.name)) yield join(root, file.name)
+    if (!/^[a-f0-9]{64}\.sqlite$/.test(file.name)) continue
+    const path = join(root, file.name)
+    if (file.isFile()) yield path
+    else onIrregular?.(path)
   }
 }
 
@@ -52,46 +55,86 @@ export function openReader(path: string, table: 'entries' | 'events' | 'decision
   }
 }
 
-export function readEntries(path: string, delegatedOwner?: string) {
+export function readEntries(path: string, delegatedOwner?: string, indexed = false) {
   const db = openReader(path, 'entries')
-  if (!db) return
+  if (!db) {
+    if (indexed) throw new Error('Indexed review journal lost its entries table')
+    return
+  }
   try {
     // A hash hit is only a prefilter: the latest per-PR binding determines recovery.
-    if (delegatedOwner && !db.query('SELECT 1 FROM entries WHERE instr(payload, ?) LIMIT 1').get(delegatedOwner)) return
-    return db.query<Row, []>(selectEntries).all().map(decode)
+    if (delegatedOwner && !db.query('SELECT 1 FROM entries WHERE instr(payload, ?) LIMIT 1').get(delegatedOwner)) {
+      if (!indexed || db.query('SELECT 1 FROM entries LIMIT 1').get()) return
+      throw new Error('Indexed review journal has been emptied')
+    }
+    const rows = db.query<Row, []>(selectEntries).all()
+    if (indexed && !rows.length) throw new Error('Indexed review journal has been emptied')
+    return rows.map(decode)
   } finally {
     db.close()
   }
 }
 
-export function* snapshots(delegatedOwner?: string) {
-  for (const path of journalPaths()) {
-    const entries = readEntries(path, delegatedOwner)
-    if (entries) yield { path, entries }
+// Selection across clones and grant recovery require a complete inventory.
+// Discovery can opt into a partial result with the paths that could not be read.
+export class UnreadableJournal extends Error {
+  constructor(
+    readonly path: string,
+    cause: unknown,
+  ) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause })
+    this.name = 'UnreadableJournal'
   }
 }
 
-// Only an explicitly delegated session watches a journal. Check its append
+// Dispatchers and grant holders watch for exact assignments. Check the append
 // cursor before replaying, without acquiring a write handle or running Git.
 export type JournalObserver = {
   changes: () => Entry[] | undefined
   close: () => void
 }
 
-export function observeJournal(path: string) {
+function openCursor(path: string) {
+  const file = statSync(path)
   const db = openReader(path, 'entries')
   if (!db) return
-  const last = db.query<{ id: number | null }, []>('SELECT MAX(id) AS id FROM entries')
-  const rows = db.query<Row, []>(selectEntries)
-  let cursor = 0
+  try {
+    return {
+      file,
+      db,
+      last: db.query<{ id: number; at: number }, []>('SELECT id, at FROM entries ORDER BY id DESC LIMIT 1'),
+      rows: db.query<Row, []>(selectEntries),
+    }
+  } catch (error) {
+    db.close()
+    throw error
+  }
+}
+
+export function observeJournal(path: string): JournalObserver {
+  let reader: ReturnType<typeof openCursor>
+  let cursor: Pick<Row, 'id' | 'at'> | undefined
   return {
     changes() {
-      if (last.get()?.id === cursor) return
-      const entries = rows.all().map(decode)
-      cursor = entries.at(-1)?.id ?? 0
+      // A clone can be recreated at the same path. A handle to the unlinked
+      // inode would keep returning the old journal and miss the new proposals.
+      if (reader) {
+        const file = statSync(path)
+        if (reader.file.dev !== file.dev || reader.file.ino !== file.ino) {
+          reader.db.close()
+          reader = undefined
+          cursor = undefined
+        }
+      }
+      reader ??= openCursor(path)
+      if (!reader) return
+      const last = reader.last.get()
+      if (!last || (last.id === cursor?.id && last.at === cursor.at)) return
+      const entries = reader.rows.all().map(decode)
+      cursor = last
       return entries
     },
-    close: () => db.close(),
+    close: () => reader?.db.close(),
   }
 }
 

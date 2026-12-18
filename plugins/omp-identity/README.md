@@ -32,7 +32,7 @@ The cache directory must be owned by the current user, have mode `0700`, and con
 
 ## Decision cards and opening from Tern
 
-Pending decision proposals that have a global number in the read-only `decisions.sqlite` of `OMP_REVIEW_LOOP_DIR` (`decisions(number, journal, entry, at)`) are listed in the pane JSON as an optional `decisions` array of at most 16 cards, operator-held first. A row only labels the journal entry with the same `journal`, `entry` and `at`, so a stale number never labels a recreated database. Card fields:
+Proposals that have a global number in the read-only `decisions.sqlite` of `OMP_REVIEW_LOOP_DIR` (`decisions(number, journal, entry, at)`) are listed in the pane JSON as an optional `decisions` array of at most 16 cards, always in this order: pending proposals awaiting the operator, pending proposals held by a coordinator, then proposals already confirmed autonomously (newest first). A row only labels the journal entry with the same `journal`, `entry` and `at`, so a stale number never labels a recreated database. Card fields:
 
 | Field | Meaning |
 | --- | --- |
@@ -40,13 +40,20 @@ Pending decision proposals that have a global number in the read-only `decisions
 | `pr`, `at` | Pull request number; assignment time in milliseconds |
 | `goal` | Single-line text, at most 80 characters and 240 bytes |
 | `project` | Repository name, never a path |
-| `delegated` | `true` while the coordinator holds the proposal |
+| `delegated` | `true` while a coordinator holds the proposal, and on every confirmed autonomous card |
+| `responder` | Optional, `coordinator` or `independent`: who confirmed the proposal. Present only on a closed autonomous card, which always has `delegated: true` |
 | `binding` | First 32 hex of `sha256("<journal path>:<entry>:<at>")` |
 
-Cards never carry paths or notes. Coordinator-held proposals appear as cards but are excluded from `pendingDecisions` and `pendingDecisionIds`, which keep counting operator decisions only. Cards never grant authority.
+Cards never carry paths or notes and never grant authority. `pendingDecisions` and `pendingDecisionIds` count only proposals whose live authority is the operator: coordinator-held and autonomously confirmed ones are never counted, while a proposal whose coordinator grant is revoked, offline, unreachable or bound to another instance of the session counts again. A closed autonomous card is read-only: opening it by reference and binding shows the closed record, and the proposal is never answerable from it.
+
+### Live projection
+
+When omp-review-loop is active in the same session, omp-identity asks it for the cards instead of re-reading journals itself, so authority (delegation, autonomy epochs, stale grants) follows the review loop exactly. The exchange is a synchronous, read-only request on `pi.events` channel `omp-review-loop:projection`: the asker emits `{ version: 1, repos: [{ repo, project }], tree?, sessionId?, result? }` and the listener sets `result` to `{ version: 1, ids, cards, missing }` before `emit` returns. The reply is revalidated field by field (reference, binding, bounded goal, project name without path, `responder` only with `delegated: true`), reordered into the three groups, deduplicated and capped. Nothing is written or granted through this channel.
+
+Without a listener (identity alone, an older or disabled review loop) or when the reply is missing or invalid, identity falls back to its own read-only journal scan. That scan reports operator and coordinator-held proposals only and has no autonomous cards.
 
 `openToken` (32 hex, a hash of session ID, pane, PID and process start) is published only while `pi.events.hasListeners('omp-review-loop:open')` is true, and changes on every session switch. Tern asks to open something by creating an empty regular file in the same private pane directory: `<pane>-<pid>-<procStart>.open-<openToken>-D001-<binding>` or `.open-<openToken>-history`. The owning interactive session (never a nested or headless one) unlinks every such file for its exact owner on each sync. It dispatches only a regular, empty, single-link file owned by the current user and younger than 30 s whose token equals the published one, and for a decision whose reference and binding match a published card. The dispatch is `pi.events.emit('omp-review-loop:open', { reference, binding })` or `{ reference: 'history' }`. Everything else (wrong session or token, unknown card, malformed name) is discarded. Input is never executed. Requests made while no listener is active are discarded with a warning. Starting or switching a session removes earlier requests, and shutdown and stale-owner pruning remove leftovers.
 
 ### Unnumbered proposals
 
-`unnumberedDecisions` (integer, omitted at 0) counts every pending proposal, coordinator-held included, that has no usable number in `decisions.sqlite` (missing registry or table, interrupted allocation). It is independent of the card cap and of `pendingDecisions`, which keep counting operator decisions only. The count comes from the normal sync scan, with no extra read. While it is positive and `pi.events.hasListeners('omp-review-loop:reconcile')` is true (the `omp-review-loop:open` listener does not count), the session emits `pi.events.emit('omp-review-loop:reconcile', undefined)` at most once every 30 s. The listener allocates the missing numbers, and the next 3 s tick publishes the cards and clears the count.
+`unnumberedDecisions` (integer, omitted at 0) counts every pending proposal, coordinator-held included (never a confirmed autonomous one), that has no usable number in `decisions.sqlite` (missing registry or table, interrupted allocation). It is independent of the card cap and of `pendingDecisions`, which keep counting operator decisions only. The count comes from the normal sync scan, with no extra read. While it is positive and `pi.events.hasListeners('omp-review-loop:reconcile')` is true (the `omp-review-loop:open` listener does not count), the session emits `pi.events.emit('omp-review-loop:reconcile', undefined)` at most once every 30 s. The listener allocates the missing numbers, and the next 3 s tick publishes the cards and clears the count.

@@ -14,6 +14,7 @@ vi.mock('./state.ts', () => ({
   consumeOpenRequests: vi.fn(() => ({ targets: [], missed: 0 })),
   openTokenFor: vi.fn(() => 'a'.repeat(32)),
   detectPendingOperatorDecisionCards: vi.fn(() => ({ ids: [], cards: [], missing: 0 })),
+  projectDecisionCards: vi.fn(),
   removeOpenRequests: vi.fn(),
   detectReviewLoopPr: vi.fn(),
   extractIssueFromBranch: vi.fn(() => 42),
@@ -36,6 +37,7 @@ import {
   detectPendingOperatorDecisionCards,
   detectReviewLoopPr,
   isNestedPaneProcess,
+  projectDecisionCards,
   pruneStalePaneStates,
   removePaneState,
   resolveRole,
@@ -199,6 +201,61 @@ it('prefers claimedRepo for multi-claim orchestrators and blocks headless or nes
   handlers.session_shutdown({}, nested)
 })
 
+it('keeps a review-only wake quiet independently of human requests on other PRs', () => {
+  vi.useFakeTimers()
+  vi.stubEnv('OMP_IDENTITY', '1')
+  vi.stubEnv('TERN_PANE', '123')
+  vi.mocked(resolveRole).mockReturnValue({
+    role: 'orchestrator',
+    claimedRepo: 'alpha',
+    claimedRepoKey: '/repo/.git',
+    claimedRepoKeys: ['/repo/.git'],
+    claimCount: 1,
+    matchesCwdRepo: true,
+    wipActive: 1,
+    wipDone: 0,
+    wipPanes: ['10'],
+    wipDonePanes: [],
+    wipLimit: 5,
+  })
+  const handlers: Record<string, (event: unknown, ctx: ExtensionContext) => unknown> = {}
+  extension({
+    on: (name: string, handler: (typeof handlers)[string]) => {
+      handlers[name] = handler
+    },
+    registerCommand: vi.fn(),
+    events: { emit: vi.fn(), hasListeners: () => true },
+  } as unknown as ExtensionAPI)
+  const ctx = {
+    cwd: '/repo',
+    hasUI: true,
+    agent: { kind: 'main' },
+    sessionManager: { getSessionId: () => 'session' },
+    ui: { setStatus: vi.fn(), notify: vi.fn() },
+  } as unknown as ExtensionContext
+  const quiet = () => vi.mocked(writePaneState).mock.calls.at(-1)?.[1].quietReview
+  const wake = { message: { role: 'custom', customType: 'review-loop', display: false } }
+  handlers.session_start({}, ctx)
+  handlers.agent_start({}, ctx)
+  handlers.message_start(wake, ctx)
+  handlers.message_start({ message: { role: 'assistant' } }, ctx)
+  expect(quiet()).toBe(true)
+  handlers.message_start({ message: { role: 'user' } }, ctx)
+  expect(quiet()).toBeUndefined()
+  handlers.message_start(wake, ctx)
+  expect(quiet()).toBeUndefined()
+  handlers.agent_start({}, ctx)
+  handlers.message_start(wake, ctx)
+  expect(quiet()).toBe(true)
+  vi.mocked(projectDecisionCards).mockReturnValue({ ids: ['abcdef012345:8:12'], cards: [], missing: 1 })
+  handlers.turn_end({}, ctx)
+  expect(quiet()).toBe(true)
+  expect(vi.mocked(writePaneState).mock.calls.at(-1)?.[1].pendingDecisions).toBe(1)
+  handlers.agent_start({}, ctx)
+  expect(quiet()).toBeUndefined()
+  handlers.session_shutdown({}, ctx)
+})
+
 it('registers nothing when disabled', () => {
   vi.stubEnv('OMP_IDENTITY', '0')
   const pi = { on: vi.fn(), registerCommand: vi.fn() } as unknown as ExtensionAPI
@@ -326,4 +383,35 @@ it('signals the reconcile listener at most once per interval while proposals are
   handlers.turn_end({}, ctx)
   expect(writePaneState).toHaveBeenLastCalledWith('/cache', expect.objectContaining({ unnumberedDecisions: undefined }))
   handlers.session_shutdown({}, ctx)
+})
+
+it('publishes the live review-loop projection instead of the journal scan, counting only operator proposals', () => {
+  vi.stubEnv('OMP_IDENTITY', '1')
+  vi.stubEnv('TERN_PANE', '123')
+  const handlers: Record<string, (event: unknown, ctx: ExtensionContext) => unknown> = {}
+  const pi = {
+    on: (name: string, handler: (typeof handlers)[string]) => {
+      handlers[name] = handler
+    },
+    registerCommand: vi.fn(),
+    events: { emit: vi.fn(), hasListeners: () => true },
+  } as unknown as ExtensionAPI
+  const ctx = {
+    cwd: '/repo',
+    hasUI: true,
+    agent: { kind: 'main' },
+    sessionManager: { getSessionId: () => 'session' },
+    ui: { setStatus: vi.fn(), notify: vi.fn() },
+  } as unknown as ExtensionContext
+  const card = { reference: 'D009', pr: 3, goal: 'Clos', at: 4, binding: 'c'.repeat(32), project: 'app' }
+  const closed = { ...card, delegated: true, responder: 'independent' as const }
+  vi.mocked(projectDecisionCards).mockReturnValue({ ids: [], cards: [closed], missing: 0 })
+  extension(pi)
+  handlers.session_start({}, ctx)
+  expect(projectDecisionCards).toHaveBeenCalledWith(pi.events, ['/repo/.git'], '/repo', 'session')
+  expect(detectPendingOperatorDecisionCards).not.toHaveBeenCalled()
+  expect(writePaneState).toHaveBeenLastCalledWith(
+    '/cache',
+    expect.objectContaining({ pendingDecisions: undefined, pendingDecisionIds: undefined, decisions: [closed] }),
+  )
 })

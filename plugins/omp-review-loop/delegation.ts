@@ -1,8 +1,8 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { ExtensionAPI, ExtensionContext } from '@oh-my-pi/pi-coding-agent'
-import { decisionNumber } from './decisions.ts'
+import { decisionBinding, decisionNumber } from './decisions.ts'
 import { assignedTo, inbox, mandates, targets } from './inbox.ts'
-import { type JournalObserver, journalPaths, observeJournal } from './journal.ts'
+import { type JournalObserver, journalPaths, observeJournal, UnreadableJournal } from './journal.ts'
 import { type PendingReview, type ProposalKey, pendingReviews } from './loop.ts'
 import {
   type Autonomy,
@@ -34,6 +34,9 @@ const next =
 // Prompt history is not authority. The fingerprint changes on cold restart, not on a session switch.
 const launchOffers = new Set<string>()
 const recoveryOffers = new Set<string>()
+// Dispatchers that announced a launch with prepare-dispatch, whatever the answer. Only these
+// watch journals for the exact pid and session of their bounded workers without holding a grant.
+const launchers = new Set<string>()
 
 // A dispatched worker never grants itself its dispatcher's rights.
 export function isWorker() {
@@ -72,7 +75,10 @@ function guidance(item: PendingReview) {
 
 function targetFor(view: Registry, pr: number, tree?: string) {
   const matches = []
-  for (const item of targets(view)) if (item.pr === pr && (!tree || item.tree === tree)) matches.push(item)
+  // A PR alone needs the full active inventory. An explicit tree is also
+  // checked against the selected journal inside the locked write.
+  for (const item of targets(view, undefined, tree ? [] : undefined))
+    if (item.pr === pr && (!tree || item.tree === tree)) matches.push(item)
   if (!matches.length) throw new Error(`Aucune revue locale pour la PR #${pr} dans ce dépôt.`)
   if (matches.length > 1)
     throw new Error(
@@ -219,18 +225,24 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
   // Bumped on shutdown or switch: a confirmation opened before cannot commit afterwards.
   let epoch = 0
   const seen = new Set<string>()
+  // An unreadable journal is reported once; healthy ones keep being watched.
+  const reported = new Set<string>()
+  // One exact proposal of one journal file: a recreated journal at a reused path never collides.
+  const rowKey = (path: string, row: { decisionId: number; at: number }) =>
+    decisionBinding(path, row.decisionId, row.at)
 
   function clear() {
     delete process.env.OMP_REVIEW_DISPATCH_AUTONOMY
     epoch++
     stop?.()
     seen.clear()
+    reported.clear()
     const who = holder
     holder = undefined
     if (who) withRegistry((_, record) => record('offline', who))
   }
 
-  function watch(ctx: ExtensionContext, who: Identity, signalFirst: boolean) {
+  function watch(ctx: ExtensionContext, who: Identity) {
     stop?.()
     const initial = registry()
     // Launched workers carry the consent that existed at dispatch, not at
@@ -242,9 +254,12 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
     // Returning to this exact instance restores presence even without explicit grants:
     // it may still be responsible for a separate bounded launch.
     if (initial.offline.has(who.session)) withRegistry((_, record) => record('online', who))
-    const inventory = mandates(who, initial)
+    // The subscription needs only readable journals. Grant changes re-read every journal and fail closed.
+    const unreadable: string[] = []
+    const inventory = { ...mandates(who, initial, unreadable), partial: false }
+    inventory.partial = unreadable.length > 0
     const { activePaths } = inventory
-    if (!activePaths.size && !holds(initial, who)) return inventory
+    if (!activePaths.size && !holds(initial, who) && !launchers.has(who.session)) return inventory
     holder = who
     const readers = new Map<string, JournalObserver>()
     const sessionId = ctx.sessionManager.getSessionId()
@@ -252,36 +267,51 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
     const check = () => {
       if (ctx.sessionManager.getSessionId() !== sessionId) return clear()
       view = registry(view)
-      const all = holds(view, who)
+      const all = holds(view, who) || launchers.has(who.session)
       if (!all && !activePaths.size) return stop?.()
-      for (const path of all ? journalPaths() : activePaths) {
-        let reader = readers.get(path)
-        if (!reader) {
-          reader = observeJournal(path)
-          if (!reader) continue
-          readers.set(path, reader)
-        }
-        const entries = reader.changes()
-        if (!entries) continue
-        for (const item of pendingReviews(entries, view.resolve)) {
-          const key = `${path}:${item.decisionId}`
-          if (!item.delegationId || seen.has(key) || !assignedTo(item, who) || owns(ctx, item, item.decision)) continue
-          seen.add(key)
-          if (signalFirst) {
+      const paths = new Set(all ? journalPaths() : activePaths)
+      // A removed journal releases its handle; the observer itself detects a replaced file.
+      for (const [path, reader] of readers) {
+        if (paths.has(path)) continue
+        reader.close()
+        readers.delete(path)
+      }
+      for (const path of paths) {
+        try {
+          let reader = readers.get(path)
+          if (!reader) {
+            reader = observeJournal(path)
+            readers.set(path, reader)
+          }
+          const entries = reader.changes()
+          if (!entries) continue
+          for (const item of pendingReviews(entries, view.resolve)) {
+            // assignedTo matches the exact pid and session of the launch or grant: a wake grants nothing.
+            if (!assignedTo(item, who) || owns(ctx, item, item.decision)) continue
+            const key = rowKey(path, item)
+            if (seen.has(key)) continue
             const reference = decisionNumber(path, item.decisionId, item.at)
-            const open = reference ? `/review-loop open ${reference}` : '/review-loop inbox'
+            const command = reference ? `/review-loop open ${reference}` : '/review-loop inbox'
             pi.sendMessage(
               {
                 customType: 'review-loop',
-                display: true,
-                content: `${item.tree} · PR #${item.pr} · ${open} : consulte review_loop delegated. ${guidance(item)}`,
+                display: false,
+                content: `${item.tree} · PR #${item.pr} · ${command} : consulte review_loop delegated. ${guidance(item)}`,
               },
               { deliverAs: 'nextTurn', triggerTurn: true },
             )
+            seen.add(key)
+          }
+        } catch {
+          // Retry from a fresh handle on the next tick; never let one journal blind the others.
+          readers.get(path)?.close()
+          readers.delete(path)
+          if (!reported.has(path) && ctx.hasUI) {
+            reported.add(path)
+            ctx.ui.notify('Un journal de revue est illisible : surveillance partielle.', 'warning')
           }
         }
       }
-      signalFirst = true
     }
     const timer = ctx.setInterval(check, 2000)
     stop = () => {
@@ -293,33 +323,46 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
     return inventory
   }
 
-  async function change(ctx: ExtensionContext, request: Request, fromCommand: boolean, signal?: AbortSignal) {
+  async function change(ctx: ExtensionContext, request: Request, signal?: AbortSignal) {
     if (!ctx.hasUI || !ctx.ui.confirm) throw new Error('Delegation requires interactive operator confirmation')
     const who = dispatcher(ctx.sessionManager.getSessionId())
     const plan = prepare(request, who, (item, decision) => owns(ctx, item, decision))
-    return confirm(ctx, who, plan, fromCommand, signal)
+    return confirm(ctx, who, plan, signal)
   }
 
-  async function confirm(
-    ctx: ExtensionContext,
-    who: Identity,
-    plan: ReturnType<typeof prepare>,
-    fromCommand: boolean,
-    signal?: AbortSignal,
-  ) {
+  async function confirm(ctx: ExtensionContext, who: Identity, plan: ReturnType<typeof prepare>, signal?: AbortSignal) {
     const sessionId = ctx.sessionManager.getSessionId()
     const opened = epoch
     const confirmed = await ctx.ui.confirm(plan.title, plan.description, { signal })
     if (confirmed !== true || signal?.aborted || opened !== epoch || sessionId !== ctx.sessionManager.getSessionId())
       return { state: 'cancelled' as const }
     const result = withRegistry((view, record) => plan.apply(view, record))
-    watch(ctx, who, fromCommand)
+    watch(ctx, who)
     return result
   }
 
+  // Arming never grants anything. `delivered` are the exact rows the caller already returned:
+  // only those are not signalled again. A row that appeared meanwhile still wakes the dispatcher.
+  function observeLaunches(
+    ctx: ExtensionContext,
+    delivered: Iterable<{ path: string; decisionId: number; at: number }> = [],
+  ) {
+    if (isWorker() || ctx.agent.kind !== 'main') return
+    const who = dispatcher(ctx.sessionManager.getSessionId())
+    launchers.add(who.session)
+    for (const row of delivered) seen.add(rowKey(row.path, row))
+    if (!stop) watch(ctx, who)
+  }
+
+  // Cancellation, refusal, revocation or no UI leave the dispatcher answerable for the bounded workers it launches.
   async function prepareDispatch(ctx: ExtensionContext, signal?: AbortSignal) {
     if (isWorker()) return { state: 'unavailable' as const }
     const who = dispatcher(ctx.sessionManager.getSessionId())
+    observeLaunches(ctx)
+    return offerDispatch(ctx, who, signal)
+  }
+
+  async function offerDispatch(ctx: ExtensionContext, who: Identity, signal?: AbortSignal) {
     const view = registry()
     if (holds(view, who)) return { state: 'active' as const }
     const manual = view.blocks.get(who.owner)
@@ -331,21 +374,33 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
     if (offered.has(who.session)) return { state: 'already-offered' as const }
     if (!ctx.hasUI || !ctx.ui.confirm) return { state: 'unavailable' as const }
     offered.add(who.session)
-    return change(ctx, { kind: prior ? 'resume-delegations' : 'autonomy' }, false, signal)
+    try {
+      return await change(ctx, { kind: prior ? 'resume-delegations' : 'autonomy' }, signal)
+    } catch (error) {
+      // An unreadable journal blocks a grant change, never the preparation itself.
+      if (!(error instanceof UnreadableJournal)) throw error
+      offered.delete(who.session)
+      ctx.ui.notify('Un journal de revue est illisible : délégation non modifiée.', 'warning')
+      return { state: 'unavailable' as const }
+    }
   }
 
   // Explicit opt-in after a refusal or revocation. It opens a new epoch for new work only.
   async function enableSession(ctx: ExtensionContext, signal?: AbortSignal) {
     if (isWorker() || ctx.agent.kind !== 'main')
       throw new Error('Activez la délégation dans la session d’origine, pas dans un bloc.')
-    return change(ctx, { kind: 'autonomy' }, true, signal)
+    return change(ctx, { kind: 'autonomy' }, signal)
   }
 
   async function restore(ctx: ExtensionContext) {
     if (ctx.agent.kind !== 'main') return
     const who = dispatcher(ctx.sessionManager.getSessionId())
-    const inventory = watch(ctx, who, true)
+    const inventory = watch(ctx, who)
     if (!ctx.hasUI) return
+    if (inventory.partial) {
+      ctx.ui.notify('Un journal de revue est illisible : délégations non vérifiées · /review-loop resume', 'warning')
+      return
+    }
     const plan = recoveryPlan(who, inventory, staleAutonomy(registry(), who))
     if (!plan) return
     // Autonomy asks for consent outside Tern too; legacy-only grants stay on request there.
@@ -355,7 +410,7 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
     }
     // A restart offers only the existing set, never a new blanket grant for a PR-only holder.
     recoveryOffers.add(who.session)
-    const result = await confirm(ctx, who, plan, true)
+    const result = await confirm(ctx, who, plan)
     if (result.state === 'resumed') ctx.ui.notify('Délégations réactivées', 'info')
     else if (result.state === 'incomplete') {
       const missing = result.failed.map((item) => `${item.tree} #${item.pr}`).join(' · ')
@@ -370,5 +425,5 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
   })
   pi.on('session_shutdown', clear)
 
-  return { change, prepareDispatch, enableSession }
+  return { change, prepareDispatch, enableSession, observeLaunches, offerDispatch }
 }

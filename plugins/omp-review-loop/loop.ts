@@ -29,6 +29,17 @@ export type Action =
   | { kind: 'decision'; review: number; decision: Decision }
   | { kind: 'status' }
 
+type Confirmation = {
+  id: number
+  answeredAt: number
+  decisionId: number
+  at: number
+  pr: number
+  actor: 'independent' | 'coordinator'
+  decision: StoredDecision
+  reason?: string
+}
+
 type Review = Candidate & {
   id: number
   tree: string
@@ -45,6 +56,7 @@ type Review = Candidate & {
   coordinatorConfirmed?: boolean
   coordinatorAction?: 'confirm' | 'revise' | 'stop' | 'analyze'
   coordinatorFeedback?: string
+  confirmations?: Confirmation[]
   binding: {
     delegation?: { id: number; target?: Dispatcher }
     arbitrations?: { review: number; decisionId: number; plan: string }[]
@@ -367,6 +379,27 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
     case 'guard':
       r.guarded = true
       break
+  }
+  // An exception can replace a proposal on the same review. Keep the decision
+  // actually authorized, with the journal position of its confirmation.
+  if (
+    r.decision &&
+    r.decisionId !== undefined &&
+    r.decisionAt !== undefined &&
+    ((event.kind === 'decision' && r.arbitration?.actor === 'independent') ||
+      (event.kind === 'coordinator' && r.coordinatorConfirmed))
+  ) {
+    r.confirmations ??= []
+    r.confirmations.push({
+      id,
+      answeredAt: at,
+      decisionId: r.decisionId,
+      at: r.decisionAt,
+      pr: r.pr,
+      actor: event.kind === 'coordinator' ? 'coordinator' : 'independent',
+      decision: r.decision,
+      reason: event.kind === 'coordinator' ? event.feedback : r.arbitration?.reason,
+    })
   }
 }
 
@@ -954,10 +987,20 @@ function toPending(
   }
 }
 
-export function pendingReviews(entries: Entry[], resolveBlocks?: ResolveBlocks): PendingReview[] {
+export function pendingReviews(
+  entries: Entry[],
+  resolveBlocks?: ResolveBlocks,
+  onConfirmation?: (item: Confirmation, tree: string, review: number) => void,
+): PendingReview[] {
   const reviews = new Map<number, Review>()
   for (const entry of entries) apply(reviews, entry)
-  return [...reviews.values()].flatMap((r) => toPending(r, reviews, resolveBlocks) ?? [])
+  const pending: PendingReview[] = []
+  for (const r of reviews.values()) {
+    const item = toPending(r, reviews, resolveBlocks)
+    if (item) pending.push(item)
+    if (onConfirmation && r.confirmations) for (const settled of r.confirmations) onConfirmation(settled, r.tree, r.id)
+  }
+  return pending
 }
 
 export type DecisionOutcome =
@@ -1162,6 +1205,34 @@ export class ReviewLoop {
     return this.snapshot(this.current())
   }
 
+  // A prerequisite can finish before its parent. Each PR has its own delivery
+  // cycle; only an explicit receipt imports a predecessor's confirmation.
+  delivery(review: number) {
+    this.current()
+    const end = this.reviews.get(review)
+    if (end?.verdict !== 'approve' || !end.verdictId) return []
+    let start = 0
+    for (const r of this.reviews.values()) {
+      if (r.pr !== end.pr) continue
+      const boundary = r.verdict === 'approve' ? r.verdictId : r.stopId
+      if (boundary && boundary < end.verdictId && boundary > start) start = boundary
+    }
+    const decisions = new Map<number, Confirmation>()
+    for (const r of this.reviews.values()) {
+      if (r.id >= end.verdictId) break
+      if (r.pr !== end.pr) continue
+      if (r.confirmations)
+        for (const item of r.confirmations)
+          if (item.id > start && item.id < end.verdictId) decisions.set(item.decisionId, item)
+      if (r.id <= start || !r.from || !r.attempt || r.appliedDecision !== r.attempt.decisionId) continue
+      const source = this.reviews.get(r.attempt.review)
+      if (source?.pr !== r.from) continue
+      const carried = source.confirmations?.find((item) => item.decisionId === r.appliedDecision)
+      if (carried) decisions.set(carried.decisionId, carried)
+    }
+    return [...decisions.values()].sort((a, b) => a.id - b.id)
+  }
+
   private snapshot(r: Review | undefined) {
     const all = [...this.reviews.values()]
     const bindings = new Map(all.map((x) => [x.pr, { pr: x.pr, stream: x.stream, tier: x.tier }]))
@@ -1178,6 +1249,16 @@ export class ReviewLoop {
       !!this.reachable &&
       !this.reachable(grant.target) &&
       (authority(r, grant) === 'coordinator' || reviewRiskOnly(r, grant) || delegatedCapReached(r, grant))
+    // A bounded launch without grant has nothing to reactivate: its dead dispatcher leaves the operator.
+    const lost =
+      !stale &&
+      phase(r) === 'operator' &&
+      !grant &&
+      authority(r, grant) === 'coordinator' &&
+      r.coordinator !== undefined &&
+      r.coordinatorSession !== undefined &&
+      !!this.reachable &&
+      !this.reachable({ pid: r.coordinator, session: r.coordinatorSession })
     return {
       ...base,
       phase: phase(r),
@@ -1204,7 +1285,7 @@ export class ReviewLoop {
             : r.integrationParent
               ? ('integration' as const)
               : ('new' as const),
-      authority: stale || outdated(r, all) ? ('operator' as const) : authority(r, grant),
+      authority: stale || lost || outdated(r, all) ? ('operator' as const) : authority(r, grant),
       reviewRiskOnly: !stale && phase(r) === 'operator' && reviewRiskOnly(r, grant),
       reactivationRequired: stale ? (true as const) : undefined,
       decisionAt: r.decisionAt,
@@ -1229,7 +1310,7 @@ export class ReviewLoop {
       analyzedDecision: r.analyzed?.decision,
       arbitrationCount: r.binding.arbitrations?.length ?? 0,
       arbitrationChain: (r.binding.arbitrations?.length ?? 0) >= 2,
-      analysisRequired: !stale && analysisRequired(r, grant),
+      analysisRequired: !stale && !lost && analysisRequired(r, grant),
       previousArbitration: r.binding.arbitrations?.findLast((item) => item.decisionId !== r.arbitrationId),
       operator: r.operator,
       operatorFeedback: r.operatorFeedback,

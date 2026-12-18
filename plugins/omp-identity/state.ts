@@ -41,6 +41,8 @@ export type DecisionCard = {
   binding: string
   project: string
   delegated: boolean
+  // Present only on a proposal already confirmed by an autonomous responder; always with `delegated: true`.
+  responder?: 'coordinator' | 'independent'
 }
 
 export type PaneState = {
@@ -70,6 +72,7 @@ export type PaneState = {
   wipLimit?: number | null
   pendingDecisions?: number
   pendingDecisionIds?: string[]
+  quietReview?: true
   decisions?: DecisionCard[]
   openToken?: string
   unnumberedDecisions?: number
@@ -692,7 +695,10 @@ const MAX_GOAL_BYTES = 240
 
 function decisionGoal(decision: unknown): string {
   const brief = decision && typeof decision === 'object' ? (decision as { brief?: unknown }).brief : undefined
-  const raw = brief && typeof brief === 'object' ? (brief as { goal?: unknown }).goal : undefined
+  return boundedGoal(brief && typeof brief === 'object' ? (brief as { goal?: unknown }).goal : undefined)
+}
+
+function boundedGoal(raw: unknown): string {
   let goal = ''
   if (typeof raw === 'string') {
     for (const char of raw) {
@@ -771,6 +777,114 @@ export function detectPendingOperatorDecisionCards(
   // `missing` counts every pending proposal (coordinator-held included) without a usable number,
   // independently of the card cap, so the allocator can be asked to reconcile.
   return { ids, cards: cards.slice(0, MAX_DECISION_CARDS), missing: pending.size - mapped }
+}
+
+// Live projection: an active review-loop answers this request synchronously from its own replay, so the
+// pane never re-implements its authority rules. The reply is data only and is revalidated here.
+export const DECISION_PROJECTION_CHANNEL = 'omp-review-loop:projection'
+
+export type DecisionProjection = { ids: string[]; cards: DecisionCard[]; missing: number }
+
+export type DecisionProjectionRequest = {
+  version: 1
+  repos: { repo: string; project: string }[]
+  tree?: string
+  sessionId?: string
+  // Set synchronously by the listener.
+  result?: unknown
+}
+
+type ProjectionBus = {
+  hasListeners(channel: string): boolean
+  emit(channel: string, data: unknown): void
+}
+
+const PENDING_ID = /^[a-f0-9]{12}:[1-9]\d*:[1-9]\d*$/
+const CARD_REFERENCE = /^D(?:00[1-9]|0[1-9]\d|[1-9]\d{2,})$/
+const CARD_BINDING = /^[a-f0-9]{32}$/
+
+function cleanCard(raw: unknown): DecisionCard | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const c: Record<string, unknown> = { ...raw }
+  const { pr, at } = c
+  if (typeof c.reference !== 'string' || !CARD_REFERENCE.test(c.reference)) return undefined
+  if (typeof pr !== 'number' || !Number.isSafeInteger(pr) || pr < 1) return undefined
+  if (typeof at !== 'number' || !Number.isSafeInteger(at) || at < 0) return undefined
+  if (typeof c.binding !== 'string' || !CARD_BINDING.test(c.binding)) return undefined
+  if (typeof c.project !== 'string' || !c.project || c.project.includes('/') || Buffer.byteLength(c.project) > 255)
+    return undefined
+  if (typeof c.delegated !== 'boolean') return undefined
+  if (c.responder !== undefined && c.responder !== 'coordinator' && c.responder !== 'independent') return undefined
+  if (c.responder !== undefined && !c.delegated) return undefined
+  return {
+    reference: c.reference,
+    pr,
+    goal: boundedGoal(c.goal) || 'Décision à prendre',
+    at,
+    binding: c.binding,
+    project: boundedGoal(c.project) || c.project,
+    delegated: c.delegated,
+    ...(c.responder !== undefined && { responder: c.responder }),
+  }
+}
+
+// Order is operator-held, coordinator-held, then confirmed autonomous; the projection's own order holds
+// inside each group. Duplicates and anything beyond the cap are dropped.
+export function acceptDecisionProjection(value: unknown): DecisionProjection | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const v: Record<string, unknown> = { ...value }
+  const { missing } = v
+  if (v.version !== 1 || !Array.isArray(v.ids) || !Array.isArray(v.cards)) return undefined
+  if (typeof missing !== 'number' || !Number.isSafeInteger(missing) || missing < 0) return undefined
+  const ids = new Set<string>()
+  for (const id of v.ids) {
+    if (typeof id !== 'string' || !PENDING_ID.test(id)) return undefined
+    ids.add(id)
+  }
+  const groups: DecisionCard[][] = [[], [], []]
+  const references = new Set<string>()
+  const bindings = new Set<string>()
+  for (const raw of v.cards) {
+    const card = cleanCard(raw)
+    if (!card || references.has(card.reference) || bindings.has(card.binding)) continue
+    references.add(card.reference)
+    bindings.add(card.binding)
+    groups[card.responder ? 2 : card.delegated ? 1 : 0].push(card)
+  }
+  return {
+    ids: [...ids].sort(),
+    cards: groups.flat().slice(0, MAX_DECISION_CARDS),
+    missing,
+  }
+}
+
+// undefined: no live review-loop answered (absent, disabled, older, or failed); the caller falls back to
+// the journal scan. Nothing here writes or grants authority.
+export function projectDecisionCards(
+  bus: ProjectionBus,
+  repoKeys: string[],
+  tree: string | undefined,
+  sessionId: string | undefined,
+): DecisionProjection | undefined {
+  const repos = new Map<string, string>()
+  for (const key of repoKeys) {
+    if (!key) continue
+    let real = key
+    try {
+      real = realpathSync(key)
+    } catch {}
+    repos.set(real, repoNameFromCommonDir(real))
+  }
+  if (repos.size === 0) return { ids: [], cards: [], missing: 0 }
+  if (!bus.hasListeners(DECISION_PROJECTION_CHANNEL)) return undefined
+  const request: DecisionProjectionRequest = {
+    version: 1,
+    repos: [...repos].map(([repo, project]) => ({ repo, project })),
+    ...(tree && { tree }),
+    ...(sessionId && { sessionId }),
+  }
+  bus.emit(DECISION_PROJECTION_CHANNEL, request)
+  return acceptDecisionProjection(request.result)
 }
 
 export function detectPendingOperatorDecisions(

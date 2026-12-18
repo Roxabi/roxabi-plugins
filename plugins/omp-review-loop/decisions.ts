@@ -1,7 +1,15 @@
 import { Database } from 'bun:sqlite'
+import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
-import { journalDirectory, journalPaths, openReader, prepareJournal, readEntries } from './journal.ts'
+import {
+  journalDirectory,
+  journalPaths,
+  openReader,
+  prepareJournal,
+  readEntries,
+  UnreadableJournal,
+} from './journal.ts'
 import { type Proposal, proposalHistory } from './loop.ts'
 import type { Entry } from './types.ts'
 
@@ -279,7 +287,50 @@ function readMeta(prefix: string): Map<string, string> {
   })
 }
 
+// Selection identity shared by relays, links, pane cards and dispatcher wakes.
+// Neither a worktree path nor the local row ID alone survives journal replacement.
+export function decisionBinding(path: string, entry: number, at: number) {
+  return createHash('sha256')
+    .update(`${resolve(path)}:${entry}:${at}`)
+    .digest('hex')
+    .slice(0, 32)
+}
+
 const initialized = () => readMeta('backfilled').has('')
+
+// A file without a schema is normal during a first begin, but not after
+// numbering observed entries. Only files on disk are active. An absent
+// historical entry might be an archive; report it without requiring it.
+export function* snapshots({
+  owner,
+  unreadable,
+  absent,
+}: {
+  owner?: string
+  unreadable?: string[]
+  absent?: string[]
+} = {}) {
+  const seen = optional(() => readMeta('seen:'), undefined)
+  const irregular = (path: string) => {
+    seen?.delete(basename(path, '.sqlite'))
+    if (!unreadable) throw new UnreadableJournal(path, new Error('Review journal is not a regular file'))
+    unreadable.push(path)
+  }
+  for (const path of journalPaths(irregular)) {
+    const indexed = seen?.delete(basename(path, '.sqlite'))
+    try {
+      const entries = readEntries(path, owner, indexed)
+      if (entries) yield { path, entries }
+    } catch (error) {
+      if (!unreadable) throw new UnreadableJournal(path, error)
+      unreadable.push(path)
+    }
+  }
+  if (absent && seen)
+    for (const journal of seen.keys()) {
+      if (/^[a-f0-9]{64}$/.test(journal)) absent.push(join(journalDirectory(), `${journal}.sqlite`))
+    }
+}
 
 // A journal whose last entry differs from its reconciled mark may hold a committed decision that
 // was never numbered. Probe one row per journal; replay only the journals that moved. An

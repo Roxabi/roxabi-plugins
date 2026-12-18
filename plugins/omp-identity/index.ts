@@ -14,6 +14,7 @@ import {
   type ParentBinding,
   paneDirectory,
   processStart,
+  projectDecisionCards,
   pruneStalePaneStates,
   removeOpenRequests,
   removePaneState,
@@ -37,6 +38,7 @@ export default function ompIdentityExtension(pi: ExtensionAPI) {
   let ui: ExtensionContext['ui'] | undefined
   let claimedOwnerEnv: string | undefined
   let reconcileAt = 0
+  let origin: 'review' | 'other' | undefined
 
   function sync(ctx: ExtensionContext) {
     if (ctx.agent.kind === 'sub' || binding === undefined || ctx.hasUI === false) return
@@ -67,7 +69,12 @@ export default function ompIdentityExtension(pi: ExtensionAPI) {
       ids: pendingDecisionIds,
       cards: decisions,
       missing,
-    } = detectPendingOperatorDecisionCards(decisionRepos, resolved.role === 'orchestrator' ? undefined : git?.tree)
+    } = projectDecisionCards(
+      pi.events,
+      decisionRepos,
+      resolved.role === 'orchestrator' ? undefined : git?.tree,
+      sessionId,
+    ) ?? detectPendingOperatorDecisionCards(decisionRepos, resolved.role === 'orchestrator' ? undefined : git?.tree)
     const pendingDecisions = pendingDecisionIds.length
     // Tern may only offer clicks while a review-loop listener is active in this session.
     const listening = pi.events.hasListeners('omp-review-loop:open')
@@ -89,6 +96,7 @@ export default function ompIdentityExtension(pi: ExtensionAPI) {
       issue: git ? extractIssueFromBranch(git.branch) : undefined,
       pr: git ? detectReviewLoopPr(git.repoKey, git.tree, git.headSha) : undefined,
       pendingDecisions: pendingDecisions > 0 ? pendingDecisions : undefined,
+      quietReview: origin === 'review' && resolved.role === 'orchestrator' ? true : undefined,
       pendingDecisionIds: pendingDecisions > 0 ? pendingDecisionIds.slice(0, 64) : undefined,
       decisions: decisions.length > 0 ? decisions : undefined,
       unnumberedDecisions: missing > 0 ? missing : undefined,
@@ -145,6 +153,25 @@ export default function ompIdentityExtension(pi: ExtensionAPI) {
       if (current) sync(current)
     }, 3_000).unref()
   })
+  // Only an internal review wake may silence a completion. Never infer the
+  // origin from a pending card: a prompt can arrive while a decision is open.
+  pi.on('agent_start', (_event, ctx) => {
+    if (ctx.agent.kind === 'sub') return
+    origin = undefined
+    if (last?.quietReview) sync(ctx)
+  })
+  pi.on('message_start', ({ message }, ctx) => {
+    if (ctx.agent.kind === 'sub' || !dir || origin === 'other') return
+    if (message.role === 'custom' && message.customType === 'review-loop' && message.display === false) {
+      if (!origin) {
+        origin = 'review'
+        sync(ctx)
+      }
+    } else if (!origin || message.role === 'user' || message.role === 'custom') {
+      origin = 'other'
+      if (last?.quietReview) sync(ctx)
+    }
+  })
   pi.on('before_agent_start', (_event, ctx) => sync(ctx))
   pi.on('turn_end', (_event, ctx) => sync(ctx))
   // Clicks made in the previous session must not reach the new one.
@@ -152,6 +179,7 @@ export default function ompIdentityExtension(pi: ExtensionAPI) {
     if (dir && procStart) removeOpenRequests(dir, { pane, pid: process.pid, procStart })
   }
   pi.on('session_switch', (_event, ctx) => {
+    origin = undefined
     discardOpenRequests()
     sync(ctx)
   })

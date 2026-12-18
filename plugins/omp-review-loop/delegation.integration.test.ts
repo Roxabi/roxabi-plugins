@@ -8,7 +8,20 @@ import { expect, it } from 'vitest'
 it('keeps a confirmed blocks mandate scoped to its launcher and requires grouped reactivation after restart', () => {
   const dir = mkdtempSync(join(tmpdir(), 'review-delegation-'))
   try {
-    const repos = ['first', 'second', 'foreign'].map((name) => {
+    const repos = [
+      'first',
+      'second',
+      'foreign',
+      'bounded',
+      'healthy',
+      'early',
+      'late',
+      'reused',
+      'race-a',
+      'race-b',
+      'listed',
+      'notified',
+    ].map((name) => {
       const cwd = join(dir, name)
       execFileSync('git', ['init', '-q', cwd])
       const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
@@ -28,7 +41,7 @@ it('keeps a confirmed blocks mandate scoped to its launcher and requires grouped
       `
 import assert from 'node:assert/strict'
 import {createInterface} from 'node:readline'
-import {readFileSync,renameSync,truncateSync} from 'node:fs'
+import {readFileSync,renameSync,rmSync,truncateSync,writeFileSync} from 'node:fs'
 import * as zod from '@oh-my-pi/omptype/zod'
 import {validateToolArguments} from '@oh-my-pi/pi-ai'
 import {installLegacyPiSpecifierShim,loadLegacyPiModule} from '@oh-my-pi/pi-coding-agent/extensibility/plugins/legacy-pi-compat'
@@ -59,6 +72,7 @@ if (process.env.TEST_ROLE === 'instance') {
     return ctx
   }
   let ctx=await open()
+  let consent,accept
   console.log(JSON.stringify({pid:process.pid,instance:process.env.OMP_REVIEW_DISPATCH_INSTANCE}))
   for await (const line of createInterface({input:process.stdin})) {
     try {
@@ -79,6 +93,18 @@ if (process.env.TEST_ROLE === 'instance') {
       else if(req.op==='removeAtConfirmation') ctx.ui.confirm=async()=>{
         renameSync(req.tree,req.tree+'-away')
         return true
+      }
+      else if(req.op==='holdConfirmation') {
+        const opened=Promise.withResolvers()
+        const response=Promise.withResolvers()
+        accept=response.resolve
+        ctx.ui.confirm=()=>{opened.resolve();return response.promise}
+        consent=hooks.review_loop.execute('test',{action:{kind:'delegate-blocks',argsJson:'{}'}},undefined,undefined,ctx)
+        await Promise.race([opened.promise,consent])
+      }
+      else if(req.op==='acceptConfirmation') {
+        accept(true)
+        value=(await consent).details
       }
       else if(req.op==='command') value=await hooks['review-loop'].handler(req.args,ctx)
       else if(req.op==='consent') value=process.env.OMP_REVIEW_DISPATCH_AUTONOMY
@@ -185,17 +211,30 @@ if (process.env.TEST_ROLE === 'instance') {
   // the live watcher must ignore it now and pick up the first decision once it is ready.
   prepareJournal(journalPath(repos[1].cwd+'/.git'))
   assert.ok((await coord.request({op:'inbox'})).some(x=>x.pr===80 && x.tree===oldKey.tree))
+  // Retiring a completed clone leaves its historical index entry, not a live mandate.
+  const retired=await instance(repos[7],'retired')
+  const retiredKey=await queue(retired,repos[7],79,'strict','retirement')
+  await retired.ui(true,true)
+  await retired.command('stop '+retiredKey.review)
+  await retired.close()
+  const retiredPath=journalPath(repos[7].cwd+'/.git')
+  renameSync(retiredPath,retiredPath+'.archive')
   const unindexed=await instance(repos[2],'unindexed',undefined,undefined,true)
   assert.equal(await unindexed.ui(true,true),1)
   const partial=await unindexed.call({kind:'delegated'})
   assert.deepEqual(partial.reactivation.prs,[])
+  assert.equal(partial.unreadable,1)
+  await assert.rejects(unindexed.call({kind:'revoke',pr:89,tree:repos[7].cwd}),/Aucune revue/)
   await assert.rejects(unindexed.call({kind:'revoke-blocks'}),/Aucun mandat/)
   // Restoring just a PR does not answer the first launch's separate consent question.
   await unindexed.ui(true,false)
   assert.equal((await unindexed.call(preflight)).state,'cancelled')
   assert.equal((await unindexed.call(preflight)).state,'already-offered')
   assert.equal(await unindexed.ui(true,true),2)
+  assert.equal((await unindexed.call({kind:'revoke',pr:89,tree:repos[2].cwd})).state,'revoked')
+  assert.equal((await unindexed.call({kind:'delegate',pr:89,tree:repos[2].cwd})).state,'delegated')
   await unindexed.close()
+  renameSync(retiredPath+'.archive',retiredPath)
   // The PR journal outlives its checkout. It cannot be offered for recovery while absent.
   const removed=repos[2].cwd
   renameSync(removed,removed+'-away')
@@ -347,12 +386,12 @@ if (process.env.TEST_ROLE === 'instance') {
   await strictWorker.close()
   const outsider=await instance(repos[2],'foreign-worker',stranger)
   const outsiderKey=await queue(outsider,repos[2],81,'strict','unrelated')
+  // The wake comes first: a listing returned before the tick would legitimately suppress it.
+  const signals=await coord.tick()
   listing=await coord.call({kind:'delegated'})
   assert.ok(listing.delegated.some(x=>x.tree===futureKey.tree && x.decisionId===futureKey.decisionId))
   assert.ok(!listing.delegated.some(x=>x.tree===outsiderKey.tree))
   assert.ok(listing.delegated.every(x=>x.delegationScope==='blocks' && Number.isInteger(x.delegationId)))
-  await coord.tick()
-  const signals=await coord.tick()
   const futureRef=listing.delegated.find(x=>x.tree===futureKey.tree && x.decisionId===futureKey.decisionId).reference
   assert.match(futureRef,/^D[0-9]{3,}$/)
   assert.equal(signals.filter(x=>x.message.content.includes(futureKey.tree) && x.message.content.includes('/review-loop open '+futureRef+' :')).length,1)
@@ -418,11 +457,11 @@ if (process.env.TEST_ROLE === 'instance') {
   const revised=await outsider.call({kind:'decision',review:outsiderKey.review,decision:{...decision,
     plan:'Retain the draft with the common session owner'}})
   const revisedKey={...outsiderKey,decisionId:revised.decisionId}
+  const chainNotices=await resumed.tick()
   const chain=(await resumed.call({kind:'delegated'})).delegated.find(x=>x.tree===revisedKey.tree && x.decisionId===revisedKey.decisionId)
   assert.equal(chain.arbitrationCount,2)
   assert.equal(chain.arbitrationChain,true)
   assert.equal(chain.analysisRequired,true)
-  const chainNotices=await resumed.tick()
   assert.ok(chainNotices.some(x=>x.message.content.includes('Arbitrages en chaîne') && x.message.content.includes('analyze')))
   await assert.rejects(resumed.call({...revisedKey,action:undefined,feedback:'Missing intent'}),/action/)
   for(const action of ['confirm','revise'])
@@ -472,7 +511,97 @@ if (process.env.TEST_ROLE === 'instance') {
   renameSync(removed+'-away',removed)
   const back=await interrupted.call({kind:'delegated'})
   assert.deepEqual(back.reactivation.prs,[{tree:removed,pr:81}])
-  for(const p of [old,future,outsider,stranger,other,afterRevoke,interrupted]) await p.close()
+  // A bounded launch without any grant: a refused prepare-dispatch still leaves the dispatcher
+  // answerable. Its watch wakes it for the exact worker proposal, and its disappearance
+  // leaves a proposal the operator can see, with nothing to resume.
+  const launcher=await instance(repos[1],'legacy-dispatcher',undefined,undefined,false)
+  assert.equal((await launcher.call(preflight)).state,'cancelled')
+  const legacy=await instance(repos[3],'legacy-worker',launcher,'bounded')
+  const legacyKey=await queue(legacy,repos[3],86,undefined,'legacy-launch')
+  assert.equal((await legacy.call({kind:'status'})).authority,'coordinator')
+  const legacyWakes=(await launcher.tick()).filter(x=>x.message.content.includes(legacyKey.tree) && x.message.content.includes('PR #86'))
+  assert.equal(legacyWakes.length,1)
+  assert.equal(legacyWakes[0].options.triggerTurn,true)
+  assert.equal((await launcher.tick()).filter(x=>x.message.content.includes('PR #86')).length,1)
+  await launcher.close()
+  const lost=await legacy.call({kind:'status'})
+  assert.equal(lost.authority,'operator')
+  assert.equal(lost.reactivationRequired,undefined)
+  const lostItem=(await legacy.request({op:'inbox'})).find(x=>x.pr===86 && x.tree===legacyKey.tree)
+  assert.equal(lostItem.state,'awaiting_operator')
+  assert.equal(lostItem.reactivationRequired,undefined)
+  // A sibling journal that turns unreadable after startup must neither abort preparation nor blind
+  // the healthy journals: the watch still wakes, delegated reports a partial read, and no grant exists.
+  const broken=await instance(repos[1],'broken-dispatcher',undefined,undefined,false)
+  writeFileSync(journalPath(repos[1].cwd+'/broken-sibling'),'not a database')
+  assert.equal((await broken.call(preflight)).state,'cancelled')
+  const brokenWorker=await instance(repos[4],'broken-worker',broken,'bounded')
+  const brokenKey=await queue(brokenWorker,repos[4],87,undefined,'broken-sibling')
+  assert.equal((await broken.tick()).filter(x=>x.message.content.includes('PR #87')).length,1)
+  assert.equal((await broken.call({kind:'delegated'})).delegated.some(x=>x.pr===87 && x.tree===brokenKey.tree),true)
+  // Without prepare-dispatch the delegated listing arms the watch. Its rows are not signalled again,
+  // a later row and a repeated check still are, and the unreadable journal is reported.
+  const late=await instance(repos[1],'late-dispatcher',undefined,undefined,false)
+  const firstWorker=await instance(repos[5],'late-worker-1',late,'bounded')
+  const firstKey=await queue(firstWorker,repos[5],88,undefined,'late-1')
+  const firstList=await late.call({kind:'delegated'})
+  assert.equal(firstList.delegated.some(x=>x.pr===88 && x.tree===firstKey.tree),true)
+  assert.equal(firstList.unreadable,1)
+  assert.match(firstList.next,/Lecture partielle/)
+  assert.equal((await late.tick()).filter(x=>x.message.content.includes('PR #88')).length,0)
+  const secondWorker=await instance(repos[6],'late-worker-2',late,'bounded')
+  await queue(secondWorker,repos[6],89,undefined,'late-2')
+  assert.equal((await late.tick()).filter(x=>x.message.content.includes('PR #89')).length,1)
+  assert.equal((await late.call({kind:'delegated'})).delegated.filter(x=>x.pr===88 || x.pr===89).length,2)
+  const afterRepeat=await late.tick()
+  assert.equal(afterRepeat.filter(x=>x.message.content.includes('PR #89')).length,1)
+  assert.equal(afterRepeat.filter(x=>x.message.content.includes('PR #88')).length,0)
+  // The target journal and its assignment are authoritative, not the partial read.
+  await assert.rejects(broken.call(firstKey),/No matching/)
+  await assert.rejects(late.call({...firstKey,sha:repos[5].sha}),/No matching/)
+  await late.call(firstKey)
+  assert.equal((await firstWorker.call({kind:'status'})).phase,'correction')
+  assert.equal((await secondWorker.call({kind:'status'})).phase,'operator')
+  for(const p of [late,firstWorker,secondWorker,broken,brokenWorker,legacy,old,future,outsider,stranger,other,afterRevoke,interrupted]) await p.close()
+  rmSync(journalPath(repos[1].cwd+'/broken-sibling'))
+  // The watch restarts while worker decisions committed during the consent dialog are still unseen.
+  const racer=await instance(repos[1],'race-dispatcher',undefined,undefined,true)
+  await racer.call({kind:'delegated'})
+  await racer.request({op:'holdConfirmation'})
+  const raceWorkers=[]
+  for(const [index,pr] of [90,91].entries()) {
+    const repo=repos[8+index]
+    const worker=await instance(repo,'race-worker-'+index,racer,'bounded')
+    await queue(worker,repo,pr,undefined,'race-'+index)
+    raceWorkers.push(worker)
+  }
+  assert.equal((await racer.request({op:'acceptConfirmation'})).state,'delegated')
+  let raced=await racer.tick()
+  for(const pr of [90,91]) assert.equal(raced.filter(x=>x.message.content.includes('PR #'+pr)).length,1)
+  // Already watching: rows returned by delegated are not signalled again; a later row still is.
+  const third=await instance(repos[10],'race-worker-2',racer,'bounded')
+  await queue(third,repos[10],92,undefined,'race-2')
+  assert.equal((await racer.call({kind:'delegated'})).delegated.some(x=>x.pr===92),true)
+  raced=await racer.tick()
+  assert.equal(raced.filter(x=>x.message.content.includes('PR #92')).length,0)
+  const fourth=await instance(repos[11],'race-worker-3',racer,'bounded')
+  await queue(fourth,repos[11],93,undefined,'race-3')
+  raced=await racer.tick()
+  assert.equal(raced.filter(x=>x.message.content.includes('PR #93')).length,1)
+  assert.equal(raced.filter(x=>x.message.content.includes('PR #92')).length,0)
+  // A checkout path reused with a fresh journal: same ids and shas as before, a distinct proposal.
+  const reuse=repos.find(x=>x.cwd.endsWith('/reused'))
+  const reuser=await instance(reuse,'reuse-dispatcher',undefined,undefined,false)
+  assert.equal((await reuser.call(preflight)).state,'cancelled')
+  const reusedFirst=await instance(reuse,'reuse-worker-1',reuser,'bounded')
+  await queue(reusedFirst,reuse,95,undefined,'reuse-1')
+  assert.equal((await reuser.tick()).filter(x=>x.message.content.includes('PR #95')).length,1)
+  await reusedFirst.close()
+  rmSync(journalPath(reuse.cwd+'/.git'))
+  const reusedSecond=await instance(reuse,'reuse-worker-2',reuser,'bounded')
+  await queue(reusedSecond,reuse,96,undefined,'reuse-2')
+  assert.equal((await reuser.tick()).filter(x=>x.message.content.includes('PR #96')).length,1)
+  for(const p of [reusedSecond,reuser,third,fourth,...raceWorkers,racer]) await p.close()
 }
 `,
     )

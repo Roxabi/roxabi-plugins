@@ -210,6 +210,65 @@ describe('decision registry', () => {
       )
     }))
 
+  it('distinguishes an initializing clone from a lost indexed journal during dispatch and recovery', () =>
+    withRoot((root) => {
+      run(
+        `
+        import { truncateSync, renameSync, symlinkSync, unlinkSync } from 'node:fs'
+        import { prepareJournal, observeJournal } from ${src('./journal.ts')}
+        import { delegated, mandates, showInbox } from ${src('./inbox.ts')}
+        import { dispatcher, registry } from ${src('./orchestrators.ts')}
+        const healthy = propose('healthy', 1)
+        const prior = propose('prior', 10)
+        d.ensureDecisionNumbers()
+        prepareJournal(journalPath('new', dir))
+        const observe = observeJournal(prior.path)
+        assert.equal(observe.changes().at(-1).at, 10)
+        assert.equal(delegated('dispatcher').unreadable, undefined)
+        const who = dispatcher('dispatcher')
+        mandates(who, registry())
+        renameSync(prior.path, prior.path + '.old')
+        assert.equal(delegated('dispatcher').unreadable, 1)
+        assert.deepEqual([...d.snapshots()].map(x => x.path), [healthy.path])
+        assert.deepEqual(mandates(who, registry()).prs, [])
+        for (const destination of [prior.path + '.old', prior.path + '.missing']) {
+          symlinkSync(destination, prior.path)
+          assert.throws(() => mandates(who, registry()), /not a regular file/)
+          assert.equal(delegated('dispatcher').unreadable, 1)
+          unlinkSync(prior.path)
+        }
+        prepareJournal(prior.path)
+        const partial = delegated('dispatcher')
+        assert.equal(partial.unreadable, 1)
+        assert.match(partial.next, /Lecture partielle/)
+        assert.throws(() => mandates(who, registry()), /Indexed review journal/)
+        openJournal('prior', dir).close()
+        assert.throws(() => mandates(who, registry()), /emptied/)
+        const replacement = propose('prior', 20)
+        assert.equal(replacement.id, prior.id)
+        // Same worktree, PR, commit and numeric identifiers. Neither the old
+        // timestamp nor another journal with the new timestamp can select it.
+        const ctx = { hasUI: true, ui: { formDialog: async () => assert.fail('stale request reached the operator'), notify() {} } }
+        const target = { tree: '/tree/prior', sha, review: 1, decisionId: prior.id }
+        for (const binding of [d.decisionBinding(prior.path, prior.id, 10), d.decisionBinding(healthy.path, prior.id, 20)]) {
+          await assert.rejects(showInbox(ctx, 1, { ...target, binding }), /no longer pending/)
+        }
+        let shown = 0
+        ctx.ui.formDialog = async () => { shown++ }
+        await showInbox(ctx, 1, { ...target, binding: d.decisionBinding(replacement.path, replacement.id, 20) })
+        assert.equal(shown, 1)
+        assert.equal(observe.changes().at(-1).at, 20)
+        assert.equal(observe.changes(), undefined)
+        observe.close()
+        truncateSync(prior.path, 0)
+        const missing = []
+        assert.deepEqual([...d.snapshots({ unreadable: missing })].map(x => x.path), [healthy.path])
+        assert.deepEqual(missing, [prior.path])
+        `,
+        root,
+      )
+    }))
+
   it('builds history from journals alone, flagging zeroed, missing and truncated indexed journals', () =>
     withRoot((root) => {
       run(

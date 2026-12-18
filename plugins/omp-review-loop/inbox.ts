@@ -1,7 +1,13 @@
 import type { ExtensionContext } from '@oh-my-pi/pi-coding-agent'
-import { decisionNumber, existingDecisionNumber, existingDecisionNumbers } from './decisions.ts'
+import {
+  decisionBinding,
+  decisionNumber,
+  existingDecisionNumber,
+  existingDecisionNumbers,
+  snapshots,
+} from './decisions.ts'
 import { askInbox } from './dialog.ts'
-import { readEntries, snapshots } from './journal.ts'
+import { readEntries } from './journal.ts'
 import { delegationTargets, type PendingReview, type ProposalKey, pendingReviews } from './loop.ts'
 import { dispatcher, type Registry, registry, sameInstance, withRegistry } from './orchestrators.ts'
 import type { Dispatcher, Entry } from './types.ts'
@@ -22,18 +28,43 @@ export function inbox(view = registry(), who?: Dispatcher) {
   return pendingItems(snapshots(), view, who)
 }
 
+export function needsReactivation(proposal: PendingReview, view: Registry, who?: Dispatcher) {
+  const { coordinator: pid, coordinatorSession: session, coordinatorOwner: owner } = proposal
+  return (
+    proposal.delegationId !== undefined &&
+    (proposal.authority === 'coordinator' || proposal.reviewRiskOnly || proposal.delegatedCapReached) &&
+    pid !== undefined &&
+    session !== undefined &&
+    (!view.reachable({ pid, session }) ||
+      (who !== undefined && owner === who.owner && !sameInstance({ pid, session }, who)))
+  )
+}
+
+// A bounded launch has no grant to resume: once its dispatcher is gone, only the operator can answer.
+export function launchLost(proposal: PendingReview, view: Registry) {
+  const { coordinator: pid, coordinatorSession: session } = proposal
+  return (
+    proposal.delegationId === undefined &&
+    proposal.authority === 'coordinator' &&
+    pid !== undefined &&
+    session !== undefined &&
+    !view.reachable({ pid, session })
+  )
+}
+
+// Discovery is not authority: the original clone and exact active proposal
+// must still be verified before an answer can be recorded.
+export function inboxReport(view = registry(), who?: Dispatcher) {
+  const unreadable: string[] = []
+  return { items: pendingItems(snapshots({ unreadable, absent: unreadable }), view, who), unreadable }
+}
+
 function pendingItems(source: Iterable<{ path: string; entries: Entry[] }>, view: Registry, who?: Dispatcher) {
   const items = []
   for (const { path, entries } of source) {
     for (const proposal of pendingReviews(entries, view.resolve)) {
-      const { coordinator: pid, coordinatorSession: session, coordinatorOwner: owner } = proposal
-      const stale =
-        proposal.delegationId !== undefined &&
-        (proposal.authority === 'coordinator' || proposal.reviewRiskOnly || proposal.delegatedCapReached) &&
-        pid !== undefined &&
-        session !== undefined &&
-        (!view.reachable({ pid, session }) || (who && owner === who.owner && !sameInstance({ pid, session }, who)))
-      if (stale) {
+      const stale = needsReactivation(proposal, view, who)
+      if (stale || launchLost(proposal, view)) {
         proposal.authority = 'operator'
         proposal.reviewRiskOnly = false
         proposal.analysisRequired = false
@@ -54,18 +85,18 @@ function pendingItems(source: Iterable<{ path: string; entries: Entry[] }>, view
   return items.sort((a, b) => a.at - b.at)
 }
 
-export function* targets(view: Registry, delegatedOwner?: string) {
-  for (const { path, entries } of snapshots(delegatedOwner)) {
+export function* targets(view: Registry, delegatedOwner?: string, unreadable?: string[]) {
+  for (const { path, entries } of snapshots({ owner: delegatedOwner, unreadable })) {
     for (const item of delegationTargets(entries, view.resolve)) yield { ...item, path }
   }
 }
 
-export function mandates(who: Required<Dispatcher>, view: Registry) {
+export function mandates(who: Required<Dispatcher>, view: Registry, unreadable?: string[]) {
   const blocks = view.blocks.get(who.owner)
   const prs: { path: string; tree: string; pr: number; review: number; delegationId?: number }[] = []
   const activePaths = new Set<string>()
   // Per-PR grants commit to the clone journal, independently of the block registry.
-  for (const item of targets(view, who.owner)) {
+  for (const item of targets(view, who.owner, unreadable)) {
     if (item.delegationScope !== 'pr' || item.delegateOwner !== who.owner) continue
     if (item.delegateSession === who.session && item.delegate === who.pid) activePaths.add(item.path)
     else
@@ -86,13 +117,20 @@ export function mandates(who: Required<Dispatcher>, view: Registry) {
 }
 
 // Observing a held proposal, including one in a different clone, never grants a right to answer it.
-export function delegated(sessionId: string, owns?: (proposal: PendingReview) => boolean) {
+export function delegated(
+  sessionId: string,
+  owns?: (proposal: PendingReview) => boolean,
+  // Exact origin of each returned row, for the caller's wake bookkeeping. Never part of the result.
+  delivered?: (row: { path: string; decisionId: number; at: number }) => void,
+) {
   const who = dispatcher(sessionId)
   const view = registry()
   const actionable = []
   const unavailable = []
   const arbitrationAlerts = []
-  for (const row of inbox(view, who)) {
+  const report = inboxReport(view, who)
+  const missed = new Set(report.unreadable)
+  for (const row of report.items) {
     if (row.arbitrationChain && row.coordinator === who.pid && row.coordinatorSession === who.session) {
       const { tree, pr, review, decisionId, reference, arbitrationCount, previousArbitration, authority } = row
       arbitrationAlerts.push({
@@ -122,12 +160,21 @@ export function delegated(sessionId: string, owns?: (proposal: PendingReview) =>
     } else if (assignedTo(row, who) && !owns?.(row)) {
       const { path: _, coordinatorSession: _session, coordinatorOwner: _owner, ...item } = row
       actionable.push(item)
+      delivered?.({ path: row.path, decisionId: row.decisionId, at: row.at })
     }
   }
-  const { blocks, recoverable } = mandates(who, view)
+  const grants: string[] = []
+  const { blocks, recoverable } = mandates(who, view, grants)
+  for (const path of grants) missed.add(path)
   const session = view.autonomy.get(who.owner)?.target
   const autonomy = session && !sameInstance(session, who)
   const prs = recoverable()
+  const next =
+    autonomy || blocks || prs.length
+      ? 'Délégation à réactiver : /review-loop resume dans cette session. Seule la liste delegated autorise coordinate.'
+      : unavailable.length
+        ? 'Décisions en attente ailleurs. Réactiver dans la session d’origine ou déléguer explicitement par PR et dépôt.'
+        : undefined
   return {
     delegated: actionable,
     arbitrationAlerts,
@@ -137,12 +184,10 @@ export function delegated(sessionId: string, owns?: (proposal: PendingReview) =>
       ...(autonomy && { autonomy: true }),
       prs: prs.map(({ tree, pr }) => ({ tree, pr })),
     },
-    next:
-      autonomy || blocks || prs.length
-        ? 'Délégation à réactiver : /review-loop resume dans cette session. Seule la liste delegated autorise coordinate.'
-        : unavailable.length
-          ? 'Décisions en attente ailleurs. Réactiver dans la session d’origine ou déléguer explicitement par PR et dépôt.'
-          : undefined,
+    ...(missed.size > 0 && { unreadable: missed.size }),
+    next: missed.size
+      ? `Lecture partielle : journaux absents ou illisibles (${missed.size}). ${next ?? 'Des décisions peuvent manquer.'}`
+      : next,
   }
 }
 
@@ -154,7 +199,7 @@ type Coordination = ProposalKey & { action: 'confirm' | 'revise' | 'stop' | 'ana
 
 export function coordinate(key: Coordination, sessionId: string, owns?: (proposal: PendingReview) => boolean) {
   const who = dispatcher(sessionId)
-  const item = inbox().find((row) => matchesProposal(row, key) && assignedTo(row, who))
+  const item = inboxReport(registry(), who).items.find((row) => matchesProposal(row, key) && assignedTo(row, who))
   if (!item || owns?.(item)) throw new Error('No matching technical decision delegated to this session')
   const { tree, sha, review, decisionId, action, feedback } = key
   withRegistry((view) => {
@@ -190,25 +235,33 @@ export function coordinate(key: Coordination, sessionId: string, owns?: (proposa
   return { coordinated: { tree, sha, review, decisionId }, action, next: next[action] }
 }
 
-export async function showInbox(
-  ctx: ExtensionContext,
-  pr?: number,
-  target?: ProposalKey & { path?: string; at?: number },
-  signal?: AbortSignal,
-) {
+function incomplete(count: number) {
+  return `Liste incomplète. Journaux absents ou illisibles : ${count}.`
+}
+
+type Selection = ProposalKey & ({ path: string; at: number } | { binding: string })
+
+export async function showInbox(ctx: ExtensionContext, pr?: number, target?: Selection, signal?: AbortSignal) {
   if (!ctx.hasUI || !ctx.ui.formDialog || (ctx.mode === 'tui' && !ctx.ui.custom))
     throw new Error('Open the inbox in an interactive OMP session with form support')
-  // History selections and numbered links already identify the exact origin journal.
-  const path = target?.path
-  const all = path ? pendingItems([{ path, entries: readEntries(path) ?? [] }], registry()) : inbox()
+  // Numbered links already know the journal. A relay must match its original
+  // selection even if a different clone is now the sole visible match.
+  const path = target && 'path' in target ? target.path : undefined
+  const { items: all, unreadable } = path
+    ? { items: pendingItems([{ path, entries: readEntries(path) ?? [] }], registry()), unreadable: [] }
+    : inboxReport()
+  if (unreadable.length) ctx.ui.notify(incomplete(unreadable.length), 'warning')
   const items =
-    pr === undefined
+    !target && pr === undefined
       ? all
-      : all.filter(
-          (item) =>
-            item.pr === pr &&
-            (!target || (matchesProposal(item, target) && (!path || (path === item.path && target.at === item.at)))),
-        )
+      : all.filter((item) => {
+          if (item.pr !== pr) return false
+          if (!target) return true
+          if (!matchesProposal(item, target)) return false
+          return 'path' in target
+            ? target.path === item.path && target.at === item.at
+            : target.binding === decisionBinding(item.path, item.decisionId, item.at)
+        })
   if (target && !items.length) throw new Error('This decision is no longer pending. Check the review inbox.')
   if (pr !== undefined && items.length > 1) {
     ctx.ui.notify(
@@ -218,10 +271,11 @@ export async function showInbox(
     return { state: 'ambiguous' as const }
   }
   if (!items.length) {
-    ctx.ui.notify(
-      pr === undefined ? 'Aucun arbitrage en attente.' : `Aucun arbitrage en attente pour la PR #${pr}.`,
-      'info',
-    )
+    if (!unreadable.length)
+      ctx.ui.notify(
+        pr === undefined ? 'Aucun arbitrage en attente.' : `Aucun arbitrage en attente pour la PR #${pr}.`,
+        'info',
+      )
     return { state: 'empty' as const }
   }
   const proposals = items.map((item) => ({
@@ -261,7 +315,15 @@ export async function showInbox(
 }
 
 // Read-only bridge for monitors. Only the interactive command records human decisions.
-if (import.meta.main)
+if (import.meta.main) {
+  const { items, unreadable } = inboxReport()
+  if (unreadable.length) console.error(incomplete(unreadable.length))
   console.log(
-    JSON.stringify(inbox().map(({ path: _, coordinatorSession: _session, coordinatorOwner: _owner, ...item }) => item)),
+    JSON.stringify(
+      items.map(({ path, coordinatorSession: _session, coordinatorOwner: _owner, ...item }) => ({
+        ...item,
+        binding: decisionBinding(path, item.decisionId, item.at),
+      })),
+    ),
   )
+}

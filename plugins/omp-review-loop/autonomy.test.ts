@@ -462,6 +462,72 @@ describe('convergence end to end (Tern)', () => {
   })
 })
 
+describe('delivery recap', () => {
+  it('does not consume another PR’s decisions when a parallel prerequisite lands first', async () => {
+    const t = setup()
+    const review = await t.reviewing(1, 'a')
+    const confirmed = await t.loop.run({ kind: 'decision', review, decision: plan }, none, arbiter())
+    const appliedDecision = (confirmed as { decisionId: number }).decisionId
+    const parent = (await t.open(1, 'b', { appliedDecision })) as { review: number }
+    const split = new ReviewLoop(t.journal, 'parallel', () => ({ id: 100, autonomy: 5 }))
+    const child = await split.run(
+      {
+        kind: 'begin',
+        pr: 2,
+        from: 1,
+        prerequisite: true,
+        stream: 'checkout',
+        tier: 'L',
+        sha: sha('c'),
+        launch,
+        budget: 'bounded',
+      },
+      none,
+    )
+    if (!('review' in child)) throw new Error('Expected review')
+    await split.run({ kind: 'verdict', review: child.review, sha: sha('c'), verdict: 'approve', findings: [] }, none)
+    expect(split.delivery(child.review)).toEqual([])
+    await t.loop.run({ kind: 'verdict', review: parent.review, sha: sha('b'), verdict: 'approve', findings: [] }, none)
+    expect(t.loop.delivery(parent.review)).toMatchObject([{ pr: 1, decisionId: appliedDecision }])
+  })
+
+  it('includes the exact correction a replacement PR ships, only in its first delivery', async () => {
+    const t = setup()
+    const review = await t.reviewing(1, 'a')
+    const confirmed = await t.loop.run({ kind: 'decision', review, decision: plan }, none, arbiter())
+    const appliedDecision = (confirmed as { decisionId: number }).decisionId
+    const replacement = (await t.open(2, 'b', { from: 1, appliedDecision })) as { review: number }
+    await t.loop.run(
+      { kind: 'verdict', review: replacement.review, sha: sha('b'), verdict: 'approve', findings: [] },
+      none,
+    )
+    const replay = new ReviewLoop(t.journal, 'tree')
+    expect(replay.delivery(replacement.review)).toMatchObject([
+      { pr: 1, decisionId: appliedDecision, actor: 'independent' },
+    ])
+    const next = (await t.open(2, 'c')) as { review: number }
+    await t.loop.run({ kind: 'verdict', review: next.review, sha: sha('c'), verdict: 'approve', findings: [] }, none)
+    expect(replay.delivery(next.review)).toEqual([])
+  })
+
+  it('only includes autonomous confirmations since the previous approval of this PR', async () => {
+    const t = setup()
+    const review = await t.reviewing(1, 'a')
+    const confirmed = await t.loop.run({ kind: 'decision', review, decision: plan }, none, arbiter())
+    const appliedDecision = (confirmed as { decisionId: number }).decisionId
+    const open = await t.open(1, 'b', { appliedDecision })
+    const approval = (open as { review: number }).review
+    await t.loop.run({ kind: 'verdict', review: approval, sha: sha('b'), verdict: 'approve', findings: [] }, none)
+    expect(t.loop.delivery(approval)).toMatchObject([
+      { actor: 'independent', decisionId: appliedDecision, reason: agree.reason },
+    ])
+    const after = await t.open(1, 'c')
+    const next = (after as { review: number }).review
+    await t.loop.run({ kind: 'verdict', review: next, sha: sha('c'), verdict: 'approve', findings: [] }, none)
+    expect(new ReviewLoop(t.journal, 'tree').delivery(next)).toEqual([])
+  })
+})
+
 describe('authority edge cases', () => {
   it('requires fresh major-design advice after analysis, but not after a rejected risk exception', async () => {
     const t = setup({ standalone: false })

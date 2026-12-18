@@ -23,8 +23,8 @@
     },
     {
       "name": "omp-review-loop",
-      "version": "0.12.0",
-      "description": "Delegate technical corrections for new reviews by session. Escalate unresolved trade-offs and browse numbered decisions. No GitHub writes.",
+      "version": "0.13.0",
+      "description": "Delegate technical corrections by session, inspect autonomous decisions and minimize a pending decision to read the chat. No GitHub writes.",
       "source": "./plugins/omp-review-loop",
       "category": "development"
     },
@@ -37,8 +37,8 @@
     },
     {
       "name": "omp-identity",
-      "version": "0.3.0",
-      "description": "Show repository and orchestrator identity in OMP and open review decisions from the Tern widget.",
+      "version": "0.4.0",
+      "description": "Show repository and orchestrator identity in OMP. Distinguish human decisions from automatic confirmations in Tern.",
       "source": "./plugins/omp-identity",
       "category": "development"
     }

@@ -119,3 +119,66 @@ describe('decision history', () => {
     expect(html).not.toMatch(/<input|<textarea|<script/)
   })
 })
+
+describe('closed dossier authorship', () => {
+  const text = async (item: DecisionRecord) => {
+    pick.mockResolvedValue(undefined)
+    pick.mockClear()
+    await showClosed(context({}), item)
+    return (pick.mock.calls[0][2] as Row[])
+      .flatMap((row) => (typeof row === 'string' ? [row] : 'heading' in row ? [row.heading] : row))
+      .join(' ')
+  }
+
+  it('tells operator, coordinator (including legacy) and independent decisions apart', async () => {
+    const operator = await text(record(1, { responder: 'operator', feedback: 'ok' }))
+    const coordinator = await text(record(2, { responder: 'coordinator', feedback: 'Cause établie' }))
+    const independent = await text(record(3, { responder: 'independent', feedback: 'Avis concordant' }))
+    expect(operator).toContain('Vous (décision humaine)')
+    expect(coordinator).toContain('Orchestrateur (autonome, sans intervention humaine)')
+    expect(coordinator).toContain('Justification de l’orchestrateur : Cause établie')
+    expect(independent).toContain('Arbitre indépendant (autonome, sans intervention humaine)')
+    expect(independent).toContain('Justification de l’arbitre : Avis concordant')
+    expect(coordinator).not.toContain('Vous (')
+  })
+
+  it('states a missing autonomous rationale and who did not answer a withdrawn dossier', async () => {
+    expect(await text(record(4, { responder: 'independent' }))).toContain('Aucune justification enregistrée')
+    expect(await text(record(5, { outcome: 'withdrawn' }))).toContain('Personne : dossier retiré')
+  })
+
+  it('shows the discarded alternative when the assessment recorded one', async () => {
+    const decision = {
+      invariant: 'i',
+      assumption: 'h',
+      choice: 'redesign',
+      plan: 'p',
+      changesScope: false,
+      assessment: { level: 'local', simplification: 'Moins de code', alternative: 'Garder le helper', progress: 'x' },
+    } as unknown as DecisionRecord['decision']
+    const out = await text(record(6, { decision }))
+    expect(out).toContain('Alternative écartée : Garder le helper')
+  })
+
+  it('labels a returned delegation and the autonomous author in lists, with a custom view', async () => {
+    let labels: string[] = []
+    const select = vi.fn(async (title: string, items: string[]) => {
+      labels = [title, ...items]
+      return undefined
+    })
+    const stale = { ...record(1, { outcome: 'pending' }), reactivationRequired: true }
+    await showHistory(context({ select }), [stale, record(2, { responder: 'independent' })], vi.fn(), undefined, {
+      title: 'T',
+      empty: 'E',
+    })
+    expect(labels[0]).toBe('T')
+    expect(labels[1]).toContain('Délégation à réactiver')
+    expect(labels[2]).toContain('Arbitre indépendant')
+  })
+
+  it('uses the view message when the list is empty', async () => {
+    const notify = vi.fn()
+    await showHistory(context({ notify }), [], vi.fn(), undefined, { title: 'T', empty: 'Rien' })
+    expect(notify).toHaveBeenCalledWith('Rien', 'info')
+  })
+})

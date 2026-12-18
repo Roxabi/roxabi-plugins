@@ -351,6 +351,63 @@ return function(source, json)
 	assert(#clearedAlerts == 0, 'orchestrator and solo turn-end keep their alerts')
 	while #requests > 0 do reply(singleTabSnap) end
 
+	-- Always check the completed turn against a fresh snapshot, not the cached marker.
+	do
+		local quiet = record(4, 40, 40, {
+			role = 'orchestrator', sessionId = 'live-orch', quietReview = true, updatedAt = 72,
+		})
+		agents[1].state = 'idle'
+		callbacks.agent_finished({ pane = 4, result = 'done' }, context)
+		reply(quiet)
+		assert(#clearedAlerts == 1 and clearedAlerts[1] == 4, 'quiet review completion clears its own alert')
+		while #requests > 0 do reply(singleTabSnap) end
+		callbacks.agent_finished({ pane = 4, result = 'done' }, context)
+		callbacks.agent_finished({ pane = 4, result = 'failed' }, context)
+		reply(quiet)
+		assert(#clearedAlerts == 1, 'late completion cannot clear a new failure')
+		while #requests > 0 do reply(singleTabSnap) end
+		-- The idle transition may land after the verifying read, before it, or never.
+		local unrelated = record(4, 40, 40, {
+			role = 'orchestrator', sessionId = 'live-orch', quietReview = true, updatedAt = 73,
+			pendingDecisions = 1, pendingDecisionIds = { '111122223333:4:9' },
+		})
+		clearedAlerts = {}
+		agents[1].state = 'working'
+		callbacks.agent_finished({ pane = 4, result = 'done' }, context)
+		reply(unrelated)
+		assert(#clearedAlerts == 0, 'still working: nothing to clear yet')
+		callbacks.agent_state({ pane = 4, old = 'working', new = 'idle' }, context)
+		assert(#clearedAlerts == 1 and clearedAlerts[1] == 4, 'idle after the read clears; unrelated pending PR keeps it quiet')
+		while #requests > 0 do reply(singleTabSnap) end
+		clearedAlerts = {}
+		agents[1].state = 'working'
+		callbacks.agent_finished({ pane = 4, result = 'done' }, context)
+		callbacks.agent_state({ pane = 4, old = 'working', new = 'idle' }, context)
+		assert(#clearedAlerts == 0, 'idle before the read waits for verification')
+		agents[1].state = 'idle'
+		reply(unrelated)
+		assert(#clearedAlerts == 1 and clearedAlerts[1] == 4, 'read after idle clears')
+		while #requests > 0 do reply(singleTabSnap) end
+		for _, other in ipairs({ 'working', 'waiting_input', 'failed' }) do
+			clearedAlerts = {}
+			agents[1].state = 'working'
+			callbacks.agent_finished({ pane = 4, result = 'done' }, context)
+			callbacks.agent_state({ pane = 4, old = 'working', new = other }, context)
+			reply(quiet)
+			callbacks.agent_state({ pane = 4, old = other, new = 'idle' }, context)
+			assert(#clearedAlerts == 0, other .. ' invalidates the pending quiet completion')
+			while #requests > 0 do reply(singleTabSnap) end
+		end
+		clearedAlerts = {}
+		agents[1].state = 'idle'
+		callbacks.agent_finished({ pane = 4, result = 'done' }, context)
+		reply(record(4, 40, 40, { role = 'orchestrator', sessionId = 'live-orch', updatedAt = 74 }))
+		callbacks.agent_state({ pane = 4, old = 'working', new = 'idle' }, context)
+		assert(#clearedAlerts == 0, 'no quiet marker keeps the alert')
+		while #requests > 0 do reply(singleTabSnap) end
+		agents[1].state = 'waiting_input'
+	end
+
 	-- Gather rejects a changed child process identity (no move, no even, no focus).
 	assert(gatherCmd.available(context), 'gather-blocks command is available from a bound child when off-tab siblings exist')
 	target = nil
@@ -661,10 +718,63 @@ return function(source, json)
 	assert(center.card[1].text == 'Numérotation en attente · /review-loop inbox', 'unnumbered info: ' .. center.card[1].text)
 	text = node(20, 'orchestrator', { unnumberedDecisions = 1, decisions = { c1 }, openToken = T20 })
 	center = world(text, { 20 }, 20)
-	assert(string.find(center.card[1].text, '1 décision en attente · numérotation en attente', 1, true), 'unnumbered next to numbered: ' .. center.card[1].text)
+	assert(string.find(center.card[1].text, '1 à trancher · numérotation en attente', 1, true), 'unnumbered next to numbered: ' .. center.card[1].text)
 	text = node(20, 'orchestrator', { openToken = T20 })
 	center = world(text, { 20 }, 20)
-	assert(center.card[1].text == 'Aucune décision en attente', 'nothing pending')
+	assert(center.card[1].text == 'Aucune décision à trancher', 'nothing pending')
+
+	-- Autonomous cards: closed, read-only, never attention; history stays reachable.
+	local auto1 = card(hex('e'), 'D010', 'hub', 9, { delegated = true, responder = 'independent' })
+	local auto2 = card(hex('f'), 'D011', 'hub', 9, { responder = 'coordinator' })
+	text = node(20, 'orchestrator', { decisions = { auto1, auto2 }, openToken = T20 })
+		.. node(21, 'bound', { decisions = { auto1 }, openToken = T21, pr = 9 }, 20)
+	center = world(text, { 20, 21 }, 21)
+	assert(center.card[1].text == 'Aucune à trancher · 2 automatiques' and center.card[1].tone == 'muted', 'autos only: ' .. center.card[1].text)
+	assert(actionIds(center.card[1]) == 'history', 'history stays with nothing pending')
+	assert(center.card[2].label == 'D011' and string.find(center.card[2].text, 'Auto · coordinateur', 1, true), 'most recent first, coordinator named')
+	assert(string.find(rowById(center, 'decision:' .. hex('e')).text, 'Auto · indépendant', 1, true) and rowById(center, 'decision:' .. hex('e')).tone == 'muted')
+	assert(actionIds(rowById(center, 'decision:' .. hex('e'))) == 'view,orch,block', 'closed card opens like any other')
+	assert(click('decision:' .. hex('e'), 'view') == true)
+	argv = opened()
+	assert(argv == '--open ' .. DIR .. ' 20 200 200 ' .. T20 .. ' D010 ' .. hex('e'), 'closed card opens on its orchestrator by D### and binding: ' .. argv)
+	while #requests > 0 do reply(text) end
+	assert(string.find(chrome.widget({ pane = 21 }).text or '', '⚠', 1, true) == nil, 'autos alone raise no attention')
+	-- Mixed: groups ordered, a closed report settles a stale pending copy, unknown responders are ignored.
+	local stale = card(hex('e'), 'D010', 'hub', 9)
+	local bogus = card(hex('d'), 'D012', 'hub', 9, { responder = 'human' })
+	text = node(20, 'orchestrator', { decisions = { c1, c2, auto1, bogus }, openToken = T20 })
+		.. node(21, 'bound', { decisions = { stale }, openToken = T21, pr = 9 }, 20)
+	center = world(text, { 20, 21 }, 21)
+	assert(center.card[1].text == '1 à trancher · 1 déléguée en cours · 1 automatique' and center.card[1].tone == 'warn', 'mixed summary: ' .. center.card[1].text)
+	local order = {}
+	for _, row in ipairs(center.card) do
+		if string.sub(row.id, 1, 9) == 'decision:' then table.insert(order, row.label) end
+	end
+	assert(table.concat(order, ',') == 'D001,D002,D010', 'groups ordered, bogus responder dropped: ' .. table.concat(order, ','))
+
+	-- A confirmed card removes its stale pending id from every count, not only from the center.
+	local staleIds = { '111122223333:4:9' }
+	text = node(20, 'orchestrator', { decisions = { auto1 }, openToken = T20 })
+		.. node(21, 'bound', { decisions = { stale }, pendingDecisions = 1, pendingDecisionIds = staleIds, openToken = T21, pr = 9 }, 20)
+	center = world(text, { 20, 21 }, 21)
+	assert(center.card[1].text == 'Aucune à trancher · 1 automatique' and center.card[1].tone == 'muted', 'stale copy settled: ' .. center.card[1].text)
+	local settled = chrome.widget({ pane = 21 })
+	assert(settled.tone ~= 'warn' and not string.find(settled.text or '', '⚠', 1, true), 'footer ignores the settled stale id: ' .. tostring(settled.text))
+	assert(not statusHasFor(21, '⚠') and not statusHasFor(20, '⚠'), 'status segments ignore the settled stale id')
+	-- Before numbering the proposal is counted like the badge, never "Aucune à trancher".
+	text = node(20, 'orchestrator', { pendingDecisions = 1, pendingDecisionIds = staleIds, unnumberedDecisions = 1, openToken = T20 })
+	center = world(text, { 20 }, 20)
+	assert(center.card[1].text == '1 à trancher (dont 1 non listée) · numérotation en attente' and center.card[1].tone == 'warn', 'unnumbered counted: ' .. center.card[1].text)
+	assert(string.find(chrome.widget({ pane = 20 }).text or '', '⚠ 1', 1, true), 'badge agrees with the summary')
+	text = node(20, 'orchestrator', { decisions = { c1 }, pendingDecisions = 2, pendingDecisionIds = { staleIds[1], '111122223333:5:9' }, openToken = T20 })
+	center = world(text, { 20 }, 20)
+	assert(center.card[1].text == '2 à trancher (dont 1 non listée)', 'numbered beyond the list is not unnumbered: ' .. center.card[1].text)
+
+	-- A delegated unnumbered proposal (unnumberedDecisions) never relabels operator cards beyond the list.
+	text = node(20, 'orchestrator', { decisions = { c1 }, pendingDecisions = 3,
+		pendingDecisionIds = { staleIds[1], '111122223333:5:9', '111122223333:6:9' }, unnumberedDecisions = 1, openToken = T20 })
+	center = world(text, { 20 }, 20)
+	assert(center.card[1].text == '3 à trancher (dont 2 non listées) · numérotation en attente', 'a delegated unnumbered proposal never relabels operator cards: ' .. center.card[1].text)
 
 	-- Receiver without a usable token falls back to a capable block; no token means no opening.
 	text = node(20, 'orchestrator', { decisions = { c1 } })

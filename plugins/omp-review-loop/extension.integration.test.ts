@@ -62,7 +62,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       import * as zod from '@oh-my-pi/omptype/zod'
       import {resolveApproval} from '@oh-my-pi/pi-coding-agent/tools/approval'
       import { installLegacyPiSpecifierShim, loadLegacyPiModule } from '@oh-my-pi/pi-coding-agent/extensibility/plugins/legacy-pi-compat'
-      import {openJournal} from ${JSON.stringify(join(plugin, 'journal.ts'))}
+      import {journalPath,openJournal} from ${JSON.stringify(join(plugin, 'journal.ts'))}
       // This fixture exercises manual, non-Tern coordination, regardless of the parent terminal.
       delete process.env.TERN_PANE
       delete process.env.OMP_REVIEW_BUDGET
@@ -259,6 +259,10 @@ it('holds owner and child edits until the pinned review is decided, including af
         await resume.command('history')
         assert.match(notice,/Historique incomplet/)
         assert.equal(forms.length,6)
+        await resume.command('pending')
+        assert.match(notice,/Liste incomplète.*1/)
+        assert.equal(forms.length,7)
+        assert.ok(forms.at(-1).includes(change.plan))
         assert.equal((await resume.call({kind:'status'})).phase,'operator')
       } finally {
         unlinkSync(damaged)
@@ -488,7 +492,10 @@ it('holds owner and child edits until the pinned review is decided, including af
       await coordinatorOwner.call({...choose,review:original.review})
       const second=await coordinatorOwner.call({...another,sha:sha2})
       await coordinatorOwner.call({...block,sha:sha2,review:second.review})
+      const beforeCoordination=coordinatorOwner.notices.length
       const extra=await coordinatorOwner.call({...choose,review:second.review,decision:{...decision,plan:'Store drafts in a durable session ledger'}})
+      assert.equal(coordinatorOwner.notices.length,beforeCoordination)
+      assert.match(extra.next,/silently/)
       const delegatedKey={...exact,review:extra.review,decisionId:extra.decisionId,tree:cwd}
       assert.ok(list().every(item=>!('coordinatorSession' in item)))
       coordinator.stdin.write(JSON.stringify([exact,delegatedKey])+'\\n')
@@ -497,6 +504,20 @@ it('holds owner and child edits until the pinned review is decided, including af
       coordinatorOwner.tick()
       assert.equal(coordinatorOwner.wakes.length,1)
       assert.equal((await coordinatorOwner.call({kind:'status'})).coordinatorConfirmed,true)
+      assert.equal(coordinatorOwner.wakes[0].message.display,false)
+      const delivered=await coordinatorOwner.call({...another,sha:merge})
+      const recap=await coordinatorOwner.call({kind:'verdict',review:delivered.review,sha:merge,verdict:'approve',findings:[]})
+      assert.equal(recap.delivery.count,1)
+      assert.equal(recap.delivery.decisions[0].reference,extra.reference)
+      assert.equal(recap.delivery.decisions[0].actor,'coordinator')
+      assert.equal(recap.delivery.decisions[0].risk,brief.risk)
+      assert.equal(recap.delivery.decisions[0].plan,extra.decision.plan)
+      assert.equal((await coordinatorOwner.call({kind:'status'})).delivery,undefined)
+      let closedDossier
+      coordinatorOwner.ctx.ui.select=async(_,options)=>options.find(x=>x.startsWith(extra.reference))
+      coordinatorOwner.ctx.ui.formDialog=async html=>{closedDossier=html}
+      await coordinatorOwner.command('autonomous')
+      assert.ok(closedDossier.includes(extra.decision.plan) && !closedDossier.includes('name="action'))
       coordinatorOwner.close()
       dispatcher.ctx.ui.formDialog=async()=>({data:{action0:'confirm'}})
       await dispatcher.command('inbox')
@@ -613,16 +634,34 @@ it('holds owner and child edits until the pinned review is decided, including af
       const requesting=session(cwd)
       const relay=session(independent)
       const queued=await queue(requesting,30)
-      const present={kind:'present',tree:realpathSync(cwd),pr:30,sha,review:queued.review,decisionId:queued.decisionId}
+      const retiring=session(independent)
+      const former=await retiring.call({...startSmall,pr:29,sha:independentSha})
+      await retiring.call({...block,review:former.review,sha:independentSha})
+      const priorHold=await retiring.call({...revised,review:former.review})
+      assert.ok(priorHold.reference)
+      retiring.ctx.ui.confirm=async()=>true
+      await retiring.command('stop '+former.review)
+      retiring.close()
+      unlinkSync(journalPath(realpathSync(independent+'/.git')))
+      const selected=list().find(item=>item.pr===30)
+      assert.match(selected.binding,/^[0-9a-f]{32}$/)
+      assert.equal(selected.binding,queued.binding)
+      const present={kind:'present',tree:realpathSync(cwd),pr:30,sha,review:queued.review,decisionId:queued.decisionId,binding:selected.binding}
       relay.ctx.ui.formDialog=async()=>assert.fail('never show a mismatched request')
+      await assert.rejects(relay.call({...present,binding:undefined}),/binding/)
+      await assert.rejects(relay.call({...present,binding:priorHold.binding}),/no longer pending/)
       await assert.rejects(relay.call({...present,action:'confirm'}))
       await assert.rejects(relay.call({...present,tree:independent}),/no longer pending/)
       await assert.rejects(relay.call({...present,decisionId:present.decisionId+1}),/no longer pending/)
       relay.ctx.hasUI=false
       await assert.rejects(relay.call(present),/interactive/)
       relay.ctx.hasUI=true
-      relay.ctx.ui.formDialog=async()=>undefined
+      const relayForms=[]
+      relay.ctx.ui.formDialog=async html=>{relayForms.push(html)}
+      await relay.command('inbox 30')
       assert.equal((await relay.call(present)).state,'not_recorded')
+      assert.equal(relayForms.length,2)
+      assert.ok(relayForms.every(html=>html.includes('PR #30') && !html.includes('PR #29')))
       assert.equal((await requesting.call({kind:'status'})).phase,'operator')
       const comment='Limiter la conservation à cette session.'
       relay.ctx.ui.formDialog=async html=>{
@@ -643,7 +682,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal(relay.wakes.length,0)
       assert.equal((await requesting.call({...choose,review:queued.review,decision:sessionPlan})).phase,'correction')
       const anotherQueued=await queue(requesting,34)
-      const anotherPresent={...present,pr:34,review:anotherQueued.review,decisionId:anotherQueued.decisionId}
+      const anotherPresent={...present,pr:34,review:anotherQueued.review,decisionId:anotherQueued.decisionId,binding:anotherQueued.binding}
       relay.ctx.ui.formDialog=async()=>({data:{action0:'pending',feedback0:'Ne pas conserver'}})
       assert.equal((await relay.call(anotherPresent)).state,'not_recorded')
       assert.equal((await requesting.call({kind:'status'})).operatorFeedback,undefined)
@@ -653,6 +692,12 @@ it('holds owner and child edits until the pinned review is decided, including af
       const keepComment='Conserver le périmètre actuel.'
       relay.ctx.ui.formDialog=async()=>({data:{action0:'keep',feedback0:'  '+keepComment+'  '}})
       assert.deepEqual(await relay.call(anotherPresent),{state:'recorded',recorded:[{pr:34,decisionId:anotherPresent.decisionId,action:'keep'}]})
+      await relay.command('inbox')
+      assert.match(relay.notices.at(-1).message,/Liste incomplète.*1/)
+      const emptyPartial=Bun.spawnSync([process.execPath,'--no-install',${JSON.stringify(join(plugin, 'inbox.ts'))}],{env:{...process.env}})
+      assert.equal(emptyPartial.exitCode,0)
+      assert.deepEqual(JSON.parse(emptyPartial.stdout.toString()),[])
+      assert.match(emptyPartial.stderr.toString(),/Liste incomplète.*1/)
       const keptPresent=await requesting.call({kind:'status'})
       assert.equal(keptPresent.phase,'diagnosis')
       assert.equal(keptPresent.operator,'keep')
@@ -677,7 +722,7 @@ it('holds owner and child edits until the pinned review is decided, including af
           assert.notEqual(otherPending.reference,firstPending.reference)
           const targetIndex=surface==='inbox' ? list().findIndex(item=>item.tree===realpathSync(cwd)) : 0
           assert.ok(targetIndex>=0)
-          const exactRequest={kind:'present',tree:realpathSync(cwd),pr:31,sha,review:firstPending.review,decisionId:firstPending.decisionId}
+          const exactRequest={kind:'present',tree:realpathSync(cwd),pr:31,sha,review:firstPending.review,decisionId:firstPending.decisionId,binding:firstPending.binding}
           const open=()=>{
             if(surface==='open') return one.command('open '+firstPending.reference)
             if(surface==='present') return one.call(exactRequest)
@@ -821,6 +866,8 @@ it('holds owner and child edits until the pinned review is decided, including af
       const pendingExplicit=(await orchestrator.call({kind:'delegated'})).delegated
       assert.equal(pendingExplicit.length,1)
       assert.equal(pendingExplicit[0].decisionId,technical.decisionId)
+      assert.equal(orchestrator.wakes.length,1)
+      assert.ok(orchestrator.wakes[0].message.content.includes(technical.openCommand))
       assert.ok(!('coordinatorSession' in pendingExplicit[0]))
       assert.deepEqual((await impostor.call({kind:'delegated'})).delegated,[])
       await assert.rejects(impostor.call({...technicalKey,feedback:'Wrong session'}))
@@ -832,6 +879,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.ok(!JSON.stringify(receipt).includes(feedback))
       explicitWorker.tick()
       assert.equal(explicitWorker.wakes.length,1)
+      assert.equal(explicitWorker.wakes[0].message.display,false)
       assert.ok(!explicitWorker.wakes[0].message.content.includes(feedback))
       const revisedTechnical=await explicitWorker.call({kind:'status'})
       assert.equal(revisedTechnical.phase,'diagnosis')
@@ -845,10 +893,15 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal(replanned.authority,'coordinator')
       orchestrator.tick()
       orchestrator.tick()
-      assert.equal(orchestrator.wakes.length,1)
-      assert.match(orchestrator.wakes[0].message.content,/delegated/)
-      assert.match(orchestrator.wakes[0].message.content,/analyse facultative/)
-      assert.ok(!orchestrator.wakes[0].message.content.includes(feedback))
+      assert.equal(orchestrator.wakes.length,2)
+      const replanWake=orchestrator.wakes[1]
+      assert.notEqual(replanned.openCommand,technical.openCommand)
+      assert.ok(replanWake.message.content.includes(replanned.openCommand))
+      assert.equal(replanWake.message.display,false)
+      assert.equal(replanWake.options.triggerTurn,true)
+      assert.match(replanWake.message.content,/delegated/)
+      assert.match(replanWake.message.content,/analyse facultative/)
+      assert.ok(!replanWake.message.content.includes(feedback))
       assert.equal((await explicitWorker.call({kind:'status'})).authority,'coordinator')
       const replanKey={...technicalKey,decisionId:replanned.decisionId}
       await assert.rejects(orchestrator.command('revoke 70'))
@@ -869,6 +922,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       const scopePending=await explicitWorker.call({...choose,review:technical.review,decision:change})
       assert.equal(scopePending.phase,'operator')
       assert.equal(scopePending.authority,'operator')
+      assert.ok(explicitWorker.notices.at(-1).message.includes(scopePending.openCommand))
       await assert.rejects(orchestrator.call({...technicalKey,decisionId:scopePending.decisionId,feedback:'Approve scope'}))
       assert.equal((await explicitWorker.call({kind:'status'})).phase,'operator')
       await orchestrator.command('revoke 70 '+realpathSync(cwd))
