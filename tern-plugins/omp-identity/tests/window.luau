@@ -1,6 +1,6 @@
 -- Run in an isolated Tern window using Carly's Luau tool. Supply the plugin source
 -- and Tern's actual JSON codec; inject only the host I/O and window snapshots.
-return function(source, json)
+return function(source, json, viewSource)
 	local env = { XDG_STATE_HOME = '/state', HOME = '/home/example', TMPDIR = '/scratch' }
 	local callbacks, chrome, reads, requests, commands = {}, {}, {}, {}, {}
 	local panel, panelModel, panelEvent, mounts, updates, unmounts = nil, nil, nil, 0, 0, 0
@@ -147,7 +147,8 @@ return function(source, json)
 	local refresh = table.remove(requests, 2)
 	assert(refresh, 'expected refresh while Focus is pending')
 	refresh.reply({ stdout = snapshot, status = 0, timed_out = false }, context)
-	reply('P 10 10\n')
+	local focusArgv = reply(snapshot)
+	assert(focusArgv[3] == '/state/omp-identity/panes', 'Focus verifies fresh pane records')
 	assert(target == 1, 'Focus survives a refresh with the same parent identity')
 
 	target = nil
@@ -156,8 +157,8 @@ return function(source, json)
 	refresh = table.remove(requests, 2)
 	local changedSession = record(1, 10, 10, { role = 'orchestrator', repo = 'original', updatedAt = 10, sessionId = 'other' })
 	refresh.reply({ stdout = changedSession .. child, status = 0, timed_out = false }, context)
-	reply('P 10 10\n')
-	assert(target == nil, 'Focus rejects a changed parent session')
+	reply(snapshot)
+	assert(target == nil, 'Focus rejects a changed parent session during refresh')
 	callbacks.focus({ pane = 2 }, context)
 	while #requests > 0 do reply(snapshot) end
 
@@ -166,10 +167,26 @@ return function(source, json)
 	refresh = table.remove(requests, 2)
 	local changedChild = record(2, 20, 20, { role = 'solo', repo = 'example-app', updatedAt = 20, sessionId = 'child' })
 	refresh.reply({ stdout = oldParent .. changedChild, status = 0, timed_out = false }, context)
-	reply('P 10 10\n')
-	assert(target == nil, 'Focus rejects a lost caller relationship')
+	reply(snapshot)
+	assert(target == nil, 'Focus rejects a lost caller relationship during refresh')
 	callbacks.focus({ pane = 2 }, context)
 	while #requests > 0 do reply(snapshot) end
+
+	-- Without any cache refresh, fresh JSON must reject same-process replacement and rebinding.
+	command.run(context)
+	reply(changedSession .. child)
+	assert(target == nil, 'Focus refuses a replaced parent session without a prior refresh')
+	command.run(context)
+	reply(oldParent .. changedChild)
+	assert(target == nil, 'Focus refuses a caller that lost its bound role without a prior refresh')
+	local rebound = record(2, 20, 20, {
+		role = 'bound', repo = 'example-app', updatedAt = 20, sessionId = 'child',
+		orchestratorPane = '99', orchestratorPid = 990, orchestratorSessionId = 'other',
+		orchestratorProcStart = '990', orchestratorAlive = true,
+	})
+	command.run(context)
+	reply(oldParent .. rebound)
+	assert(target == nil, 'Focus refuses a rebound caller without a prior refresh')
 
 	callbacks.agent_finished({ pane = 1, result = 'done' }, context)
 	while #requests > 0 do reply(snapshot) end
@@ -367,12 +384,19 @@ return function(source, json)
 	local singleUnnamedOverflow = chrome.title({ id = 200, pane = 6, name = nil, panes = 1 })
 	assert(singleUnnamedOverflow == '↳ etherOs · 1 (⚠ 1⚡)', 'unnamed single-block overflow tab shows count + badges: ' .. tostring(singleUnnamedOverflow))
 
-	-- Clicking a row link via tern.route.link jumps to the pane after verifying live identity.
+	-- The actual waiting-pane hover link carries the rendered identity.
 	target = nil
-	local routeRes = linkRoute({ url = 'tern-omp-identity://focus/6', pane = 4, mods = {} }, context)
-	assert(routeRes and routeRes.handled == true, 'link route claims tern-omp-identity://focus/<pane>')
-	reply('P 60 60\n')
-	assert(target == 6, 'row link click focuses verified target pane')
+	local hoverPane = rowById(chrome.widget({ pane = 5 }), 'pane:4')
+	assert(hoverPane and hoverPane.href and string.match(hoverPane.href, '^tern%-omp%-identity://focus/4/%x+$'), 'waiting hover link contains an identity digest')
+	local routeRes = linkRoute({ url = hoverPane.href, pane = 5, mods = {} }, context)
+	assert(routeRes and routeRes.handled == true, 'link route claims the rendered link')
+	local routeArgv = reply(singleTabSnap)
+	assert(routeArgv[3] == '/state/omp-identity/panes' and target == 4, 'hover link focuses the freshly verified session')
+	target = nil
+	linkRoute({ url = hoverPane.href, pane = 5, mods = {} }, context)
+	local switchedOrch = record(4, 40, 40, { role = 'orchestrator', repo = 'etherOs', updatedAt = 60, sessionId = 'replacement' })
+	reply(switchedOrch .. doneChild .. decisionChild .. soloRec)
+	assert(target == nil, 'hover link refuses a same-process replacement not yet reflected in cache')
 
 	-- Supervised bound turn completion clears alerts; failed turns, solo, and orchestrator alerts stay untouched.
 	clearedAlerts = {}
@@ -450,19 +474,61 @@ return function(source, json)
 	target = nil
 	movedOps, evenedTabs = {}, {}
 	panelAction('pane:4', panelRow(openPanel(), 'pane:4').gatherId)
-	reply('P 40 40\nP 60 999\n')
+	local wrongStart = record(6, 60, 999, {
+		role = 'bound', repo = 'etherOs', updatedAt = 62, sessionId = 'extra-child',
+		orchestratorPane = '4', orchestratorPid = 40, orchestratorSessionId = 'live-orch',
+		orchestratorProcStart = '40', orchestratorAlive = true,
+	})
+	local gatherArgv = reply(decisionOrch .. doneChild .. wrongStart .. soloRec)
+	assert(gatherArgv[3] == '/state/omp-identity/panes', 'Gather verifies fresh pane records')
 	assert(#movedOps == 0 and #evenedTabs == 0 and target == nil, 'Gather rejects a mismatched child procStart')
+
+	local replacedChild = record(6, 60, 60, {
+		role = 'bound', repo = 'etherOs', updatedAt = 62, sessionId = 'replacement',
+		orchestratorPane = '4', orchestratorPid = 40, orchestratorSessionId = 'live-orch',
+		orchestratorProcStart = '40', orchestratorAlive = true,
+	})
+	local lostChild = record(6, 60, 60, { role = 'solo', repo = 'etherOs', updatedAt = 62, sessionId = 'extra-child' })
+	local reboundChild = record(6, 60, 60, {
+		role = 'bound', repo = 'etherOs', updatedAt = 62, sessionId = 'extra-child',
+		orchestratorPane = '99', orchestratorPid = 990, orchestratorSessionId = 'other',
+		orchestratorProcStart = '990', orchestratorAlive = true,
+	})
+	for _, fresh in ipairs({
+		switchedOrch .. doneChild .. decisionChild .. soloRec,
+		decisionOrch .. doneChild .. replacedChild .. soloRec,
+		decisionOrch .. doneChild .. lostChild .. soloRec,
+		decisionOrch .. doneChild .. reboundChild .. soloRec,
+	}) do
+		local id = if string.sub(fresh, 1, #switchedOrch) == switchedOrch then 'pane:4' else 'pane:6'
+		panelAction(id, panelRow(openPanel(), id).focusId)
+		reply(fresh)
+		assert(target == nil, 'panel focus rejects replaced or rebound session before cache refresh')
+	end
+	for _, fresh in ipairs({
+		switchedOrch .. doneChild .. decisionChild .. soloRec,
+		decisionOrch .. doneChild .. replacedChild .. soloRec,
+		decisionOrch .. doneChild .. lostChild .. soloRec,
+		decisionOrch .. doneChild .. reboundChild .. soloRec,
+	}) do
+		panelAction('pane:4', panelRow(openPanel(), 'pane:4').gatherId)
+		reply(fresh)
+		assert(#movedOps == 0 and #evenedTabs == 0 and target == nil, 'panel Gather refuses replacement or lost binding without a cache refresh')
+	end
+	gatherCmd.run(context)
+	reply(decisionOrch .. doneChild .. replacedChild .. soloRec)
+	assert(#movedOps == 0 and #evenedTabs == 0 and target == nil, 'Gather command also refuses a replaced child')
 
 	-- Gather handles refused move_to_tab without equalizing or stealing focus.
 	allowMove = false
 	panelAction('pane:4', panelRow(openPanel(), 'pane:4').gatherId)
-	reply('P 40 40\nP 60 60\n')
+	reply(singleTabSnap)
 	assert(#movedOps == 0 and #evenedTabs == 0 and target == nil, 'Gather skips even/focus when move_to_tab is refused')
 	allowMove = true
 
 	-- Gather moves verified off-tab child back into orchestrator tab, equalizes splits, and focuses orchestrator.
 	panelAction('pane:4', panelRow(openPanel(), 'pane:4').gatherId)
-	reply('P 40 40\nP 60 60\n')
+	reply(singleTabSnap)
 	assert(#movedOps == 1 and movedOps[1].pane == 6 and movedOps[1].tab == 100 and movedOps[1].focus == false, 'Gather moves stray child into orchestrator tab without stealing focus mid-move')
 	assert(#evenedTabs == 1 and evenedTabs[1] == 100, 'Gather equalizes splits in orchestrator tab')
 	assert(target == 4, 'Gather focuses orchestrator pane after moving children')
@@ -723,12 +789,17 @@ return function(source, json)
 	target = nil
 	local paneFocus = model.panes[1].focusId
 	panelAction('pane:20', paneFocus)
-	reply('P 200 200\n')
-	assert(target == 20, 'single pane action focuses the verified identity')
+	local paneArgv = reply(text)
+	assert(paneArgv[3] == '/state/omp-identity/panes' and target == 20, 'single pane action focuses the freshly verified identity')
 	target = nil
 	model = openPanel()
 	local paneEvent = panelEvent
 	local replaced = record(20, 200, 200, { role = 'orchestrator', repo = 'alpha', sessionId = 'replacement', updatedAt = 200 })
+	panelAction('pane:20', paneFocus, paneEvent)
+	reply(replaced)
+	assert(target == nil, 'panel focus rejects same-process replacement without a prior cache refresh')
+	model = openPanel()
+	paneEvent = panelEvent
 	callbacks.focus({ pane = 23 }, context)
 	while #requests > 0 do reply(replaced .. text) end
 	panelAction('pane:20', paneFocus, paneEvent)
@@ -811,6 +882,64 @@ return function(source, json)
 	model = world(text, { 20 }, 20)
 	assert(model.pending == 3 and model.unlisted == 2 and model.unnumbered
 		and panelRow(model, 'decision:' .. B1).group == 1, 'delegated unnumbered proposal does not relabel or subtract unlisted operator decisions')
+
+	-- A waiting operator cannot be crowded out by six blocked children.
+	local crowded = node(30, 'orchestrator', { repo = 'z-waiting' })
+	local crowdLive = { 30 }
+	for p = 31, 36 do
+		crowded ..= node(p, 'bound', { repo = 'a-blocked', dispatchState = 'blocked' }, 30)
+		table.insert(crowdLive, p)
+	end
+	model = world(crowded, crowdLive, 30)
+	agents[1].state = 'waiting_input'
+	callbacks.agent_state({ pane = 30, old = 'idle', new = 'waiting_input' }, context)
+	while #requests > 0 do reply(crowded) end
+	hover = chrome.widget({ pane = 30 })
+	local firstPane, visiblePanes = nil, 0
+	for _, row in ipairs(hover.card) do
+		if string.sub(row.id, 1, 5) == 'pane:' then
+			firstPane = firstPane or row.id
+			visiblePanes += 1
+		end
+	end
+	assert(firstPane == 'pane:30' and visiblePanes == 6, 'waiting session precedes five visible blocked children')
+	assert(rowById(hover, 'panel') and string.find(rowById(hover, 'panel').text, '+1', 1, true), 'preview reports one omitted blocked child')
+
+	-- Render the actual view with same-repository offline workers; both names and
+	-- accessible navigation details must distinguish their subjects.
+	if viewSource then
+		local offlineA = record(40, 400, 400, { role = 'bound', repo = 'shared-project',
+			subject = 'Import orders', sessionId = 'offline-a', updatedAt = 100,
+			orchestratorPane = '99', orchestratorPid = 990, orchestratorProcStart = '990',
+			orchestratorSessionId = 'gone', orchestratorAlive = false })
+		local offlineB = record(41, 410, 410, { role = 'bound', repo = 'shared-project',
+			subject = 'Export invoices', sessionId = 'offline-b', updatedAt = 100,
+			orchestratorPane = '99', orchestratorPid = 990, orchestratorProcStart = '990',
+			orchestratorSessionId = 'gone', orchestratorAlive = false })
+		model = world(offlineA .. offlineB, { 40, 41 }, 40)
+		local texts, attributes = {}, {}
+		local ui = {
+			el = function() end,
+			classes = function() end,
+			text = function(key, value) texts[key] = value end,
+			attr = function(key, name, value)
+				attributes[key] = attributes[key] or {}
+				attributes[key][name] = value
+			end,
+			bind = function() end,
+			remove = function() end,
+			focus = function() end,
+		}
+		local view = assert(loadstring(viewSource))()
+		view.mount(ui, model)
+		assert(texts['pane:40/name'] == 'Import orders' and texts['pane:41/name'] == 'Export invoices', 'offline worker labels show their distinct subjects')
+		for _, pane in ipairs(model.panes) do
+			local details = attributes[pane.id .. '/' .. pane.focusId]
+			assert(details and details['aria-label']
+				and string.find(details['aria-label'], pane.subject, 1, true)
+				and string.find(details['aria-label'], 'shared-project', 1, true), 'offline worker navigation names subject and repository')
+		end
+	end
 
 	-- The panel is not limited by the compact hover preview.
 	local many = {}

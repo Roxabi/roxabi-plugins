@@ -116,14 +116,14 @@ local function paneRow(ui, pane, group)
 		element(ui, id .. "/pad", row, "span", "pad")
 	end
 	local detail = pane.repo
-	if pane.parent and pane.subject ~= pane.repo then detail ..= " · " .. pane.subject end
+	if pane.role == "bound" and pane.subject ~= pane.repo then detail ..= " · " .. pane.subject end
 	if pane.branch then detail ..= " · " .. pane.branch end
 	if pane.budget then detail ..= " · " .. pane.budget end
 	if pane.done and pane.done > 0 then detail ..= " · Terminés : " .. pane.done end
 	local line = action(ui, row, id, pane.focusId, "line jump", nil, detail)
 	ui.attr(line, "aria-label", detail .. " · " .. (pane.ticket or "") .. " " .. pane.status)
 	if pane.ticket then element(ui, id .. "/ticket", line, "span", "ticket", pane.ticket) end
-	local name = if pane.parent then pane.subject else pane.repo
+	local name = if pane.role == "bound" then pane.subject else pane.repo
 	element(ui, id .. "/name", line, "span", "name", name)
 	if not pane.parent and pane.branch and pane.branch ~= name then
 		element(ui, id .. "/branch", line, "span", "branch subtle", pane.branch)
