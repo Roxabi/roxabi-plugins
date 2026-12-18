@@ -658,6 +658,47 @@ describe('convergence', () => {
     },
   )
 
+  it.each([2, 3])('separates failed and ordinary obligations on a returning head at commit %i', async (commit) => {
+    const journal = new MemoryJournal()
+    const owner = new ReviewLoop(journal, 'owner')
+    const split = new ReviewLoop(journal, 'split')
+    const sibling = new ReviewLoop(journal, 'stock')
+    const first = await begin(owner, 1, undefined, 'L')
+    await block(owner, first, 1, [charge])
+    const plan = await decision(owner, first, decide(PLAN, 'structural'))
+    if (plan.phase === 'idle') throw new Error('Missing correction')
+    const applied = await split.run(
+      { kind: 'begin', ...candidate(2, 1), appliedDecision: plan.decisionId },
+      realCompare,
+    )
+    if (applied.phase === 'idle') throw new Error('Missing split')
+    await block(split, applied.review, 2, [charge])
+    const reservation = await begin(sibling, 4, 1, 'S', false)
+    await block(sibling, reservation, 4, [stock])
+    const head = await owner.run({ kind: 'begin', ...candidate(1), sha: sha(String(commit)), tier: 'L' }, realCompare)
+    if (head.phase === 'idle') throw new Error('Missing returning head')
+    const invoice = { ...reworded, surface: charge.surface }
+    const reserve = { ...stock, invariant: 'Reservations retain their stock' }
+    const restatements: Compare = (current, history) =>
+      compare(current, history, async () =>
+        current.flatMap((f, index) => {
+          const previous = f.invariant === invoice.invariant ? charge : stock
+          const prior = history.find((p) => p.findings.some((v) => v.invariant === previous.invariant))
+          return prior
+            ? [{ current: index, review: prior.review, previous: 0, axis: 'invariant', reason: 'same duty' }]
+            : []
+        }),
+      )
+    await block(owner, head.review, commit, [invoice, reserve], restatements)
+    const replay = new ReviewLoop(journal, 'owner')
+    expect(convergence(replay)).toMatchObject({ failures: 1, previousPlan: PLAN })
+    await expect(
+      decision(replay, head.review, decide(PLAN, 'structural', { invariant: invoice.invariant })),
+    ).rejects.toThrow('already failed')
+    await decision(replay, head.review, decide('Persist stock reservation', 'local', { invariant: reserve.invariant }))
+    expect(convergence(replay)).toMatchObject({ level: 'structural', failures: 1, expertRequired: false })
+  })
+
   it('fails the plan a split names, not the one its predecessor recorded later', async () => {
     const journal = new MemoryJournal()
     const left = new ReviewLoop(journal, 'tree-a')

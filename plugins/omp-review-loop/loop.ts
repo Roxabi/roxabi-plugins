@@ -1027,8 +1027,8 @@ export class ReviewLoop {
   // The all-time display witness can mask the current cycle. Compare only the
   // missing obligations; keep the original indices so replay needs no inference.
   private async cycleWitnesses(r: Review, history: Prior[], found: Match[], compare: Compare) {
-    if (!history.length) return []
     const all = [...this.reviews.values()]
+    if (!history.length && !all.some((x) => x.stream === r.stream && x.charge)) return []
     const cycle = project(all, r.stream, undefined, { review: r, matches: found })
     const card = (f: Finding): Finding => ({ invariant: f.invariant, surface: '', mechanism: '' })
     const extra: Match[] = []
@@ -1038,15 +1038,16 @@ export class ReviewLoop {
     const targets = new Set<string>()
     const failed: Prior[] = []
     const indices = new Map<number, number>()
-    for (const prior of history) {
-      const attempted = this.reviews.get(prior.review)
-      if (!attempted?.charge || !cycle.failed(attempted)) continue
-      const target = cycle.root(attempted.charge.target)
+    // Unlike display history, the failure index includes the same SHA on a sibling PR.
+    // Looking up a receipt does not count another attempt.
+    for (const attempt of all) {
+      if (attempt.stream !== r.stream || !attempt.charge || !cycle.failed(attempt)) continue
+      const target = cycle.root(attempt.charge.target)
       if (targets.has(target)) continue
-      const index = prior.findings.findIndex((f) => cycle.root(normalized(f.invariant)) === target)
+      const index = attempt.findings.findIndex((f) => cycle.root(normalized(f.invariant)) === target)
       targets.add(target)
-      indices.set(prior.review, index)
-      failed.push({ ...prior, findings: [card(prior.findings[index])] })
+      indices.set(attempt.id, index)
+      failed.push({ review: attempt.id, pr: attempt.pr, sha: attempt.sha, findings: [card(attempt.findings[index])] })
     }
     if (failed.length) {
       const unresolved = r.findings.flatMap((f, index) =>
@@ -1065,11 +1066,16 @@ export class ReviewLoop {
       }
     }
 
-    // An old display anchor can also hide an ordinary recurrence after a reset.
-    const masked = new Set(found.filter((m) => !current(m)).map((m) => m.current))
+    // Independently recover ordinary recurrence behind an old or surface-only
+    // display witness. A failed checkout plan says nothing about a stock rule.
+    const masked = new Set(
+      found.filter((m) => !current(m) || (failed.length && m.axis !== 'invariant')).map((m) => m.current),
+    )
     if (masked.size) {
       const active = history.filter((p) => (this.reviews.get(p.review)?.verdictId ?? 0) > cycle.cutoff)
-      const missing = [...masked].filter((i) => !cycle.recurs(normalized(r.findings[i].invariant)))
+      const missing = [...masked].filter(
+        (i) => !extra.some((m) => m.current === i) && !cycle.recurs(normalized(r.findings[i].invariant)),
+      )
       if (active.length && missing.length) {
         const matches = await compare(
           missing.map((i) => card(r.findings[i])),
