@@ -16,6 +16,7 @@ export type Candidate = {
   tier: 'S' | 'M' | 'L'
   from?: number
   appliedDecision?: number
+  prerequisite?: true
   budget?: 'strict' | 'bounded'
   coordinator?: number
   coordinatorSession?: string

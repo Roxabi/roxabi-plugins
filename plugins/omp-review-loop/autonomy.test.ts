@@ -461,6 +461,127 @@ describe('convergence end to end (Tern)', () => {
 })
 
 describe('authority edge cases', () => {
+  it('requires fresh major-design advice after analysis, but not after a rejected risk exception', async () => {
+    const t = setup({ standalone: false })
+    const review = await t.reviewing(1, 'a')
+    const major = { ...plan, assessment: { ...assessed, level: 'architecture' as const } }
+    const s = await t.loop.run({ kind: 'decision', review, decision: major }, none, arbiter())
+    t.loop.coordinate(review, (s as { decisionId: number }).decisionId, 7, 'launch', 'analyze', 'Inspect ownership')
+    const revision = {
+      ...major,
+      plan: 'Move idempotency into payments',
+      designReview: {
+        basis: 'Payment attempts race',
+        likelihood: 'high' as const,
+        failedApproach: 'Read before write',
+        callers: 'Checkout and retry',
+        codeSmell: 'Duplicate ownership',
+      },
+    }
+    await expect(
+      t.loop.run({ kind: 'decision', review, decision: { ...revision, assessment: assessed } }, none, arbiter()),
+    ).rejects.toThrow('original level')
+    const a = arbiter(new Error('offline'))
+    expect(await t.loop.run({ kind: 'decision', review, decision: revision }, none, a)).toMatchObject({
+      authority: 'operator',
+      phase: 'operator',
+    })
+    expect(a.assess).toHaveBeenCalledWith(expect.objectContaining({ expertRequired: true }))
+    const u = setup()
+    const other = await u.reviewing(1, 'b')
+    const risk = await u.loop.run(
+      { kind: 'decision', review: other, decision: { ...plan, impact: { ...plan.impact, kind: 'risk' } } },
+      none,
+    )
+    u.loop.operator(other, 'keep', (risk as { decisionId: number }).decisionId, 'Stay within scope')
+    const local = { ...plan, plan: 'Fix the local retry flag', assessment: { ...assessed, level: 'local' as const } }
+    expect(await u.loop.run({ kind: 'decision', review: other, decision: local }, none, a)).toMatchObject({
+      phase: 'correction',
+      arbitration: { actor: 'local' },
+    })
+    expect(a.assess).toHaveBeenCalledTimes(1)
+  })
+  it.each([true, false])(
+    'distinguishes a declared prerequisite (%s) from a missing replacement receipt',
+    async (prerequisite) => {
+      const t = setup()
+      const review = await t.reviewing(1, 'a')
+      await t.loop.run({ kind: 'decision', review, decision: plan }, none, arbiter())
+      const other = await t.reviewing(2, 'b', { from: 1, prerequisite: prerequisite || undefined })
+      const answer = await t.loop.run({ kind: 'decision', review: other, decision: plan }, none, arbiter())
+      expect(answer).toMatchObject({
+        phase: prerequisite ? 'correction' : 'operator',
+        arbitration: { actor: prerequisite ? 'independent' : 'operator' },
+      })
+    },
+  )
+  it('keeps an excluded successor at the operator even below its tier limit', async () => {
+    const t = setup({ standalone: false })
+    const review = await t.reviewing(1, 'a')
+    const original = await t.loop.run({ kind: 'decision', review, decision: plan }, none, arbiter())
+    t.loop.coordinate(review, (original as { decisionId: number }).decisionId, 7, 'launch', 'confirm', 'Yes')
+    t.loop.setDelegation(1, review, 100, undefined, 'blocks')
+    const other = await t.reviewing(2, 'b', { from: 1 })
+    expect(await t.loop.run({ kind: 'decision', review: other, decision: plan }, none, arbiter())).toMatchObject({
+      phase: 'operator',
+      authority: 'operator',
+    })
+    expect(pendingReviews(t.journal.read())).toMatchObject([{ review: other, authority: 'operator' }])
+  })
+  it('includes local failures without charging them, and invalidates a held agreement on new evidence', async () => {
+    const real: Compare = (current, history) => compare(current, history, async () => [])
+    const local = { ...plan, assessment: { ...assessed, level: 'local' as const } }
+    const t = setup()
+    const review = await t.reviewing(1, 'a')
+    const firstDecision = await t.loop.run({ kind: 'decision', review, decision: local }, none, arbiter())
+    const next = await t.open(1, 'b', { appliedDecision: (firstDecision as { decisionId: number }).decisionId })
+    const second = (next as { review: number }).review
+    await t.loop.run({ kind: 'verdict', review: second, sha: sha('b'), verdict: 'block', findings: [first] }, real)
+    const a = arbiter()
+    const design = {
+      ...plan,
+      plan: 'Store a purchase identifier before submitting',
+      designReview: { basis: 'Retries fail', likelihood: 'medium' as const, failedApproach: plan.plan },
+    }
+    await t.loop.run({ kind: 'decision', review: second, decision: design }, real, a)
+    expect(a.assess).toHaveBeenCalledWith(expect.objectContaining({ failures: 0, failedPlans: [plan.plan] }))
+    const u = setup({ standalone: false })
+    const prior = await u.reviewing(1, 'a')
+    const source = await u.loop.run({ kind: 'decision', review: prior, decision: local }, none)
+    const linked = await u.reviewing(2, 'b', { from: 1, prerequisite: true })
+    const held = await u.loop.run(
+      { kind: 'decision', review: linked, decision: { ...design, assessment: { ...assessed, level: 'architecture' } } },
+      none,
+      arbiter(),
+    )
+    expect(held).toMatchObject({ authority: 'coordinator', arbitration: { advice: agree } })
+    const sibling = new ReviewLoop(u.journal, 'sibling', () => ({ id: 100, target, autonomy: 5 }))
+    const opened = await sibling.run(
+      {
+        kind: 'begin',
+        pr: 1,
+        tier: 'L',
+        sha: sha('c'),
+        stream: 'checkout',
+        appliedDecision: (source as { decisionId: number }).decisionId,
+      },
+      real,
+    )
+    await sibling.run(
+      {
+        kind: 'verdict',
+        review: (opened as { review: number }).review,
+        sha: sha('c'),
+        verdict: 'block',
+        findings: [first],
+      },
+      real,
+    )
+    expect(u.loop.status()).toMatchObject({ phase: 'operator', authority: 'operator' })
+    expect(() =>
+      u.loop.coordinate(linked, (held as { decisionId: number }).decisionId, 7, 'launch', 'confirm', 'Go'),
+    ).toThrow()
+  })
   it.each(['analyze', 'keep'] as const)(
     'does not make the structural decision local after %s without assessment',
     async (action) => {
@@ -482,7 +603,15 @@ describe('authority edge cases', () => {
           codeSmell: 'Duplicate ownership',
         },
       }
-      const result = await t.loop.run({ kind: 'decision', review, decision: revised }, none, arbiter())
+      await expect(t.loop.run({ kind: 'decision', review, decision: revised }, none, arbiter())).rejects.toThrow(
+        'original level',
+      )
+      expect(t.loop.gate()).toMatchObject({ phase: 'diagnosis' })
+      const result = await t.loop.run(
+        { kind: 'decision', review, decision: { ...revised, assessment: assessed } },
+        none,
+        arbiter(),
+      )
       expect(result.phase).toBe('operator')
       expect(t.loop.gate('edit')).toMatchObject({ phase: 'operator' })
       expect(pendingReviews(t.journal.read(), () => ({ id: 100, target, autonomy: 5 }))).toMatchObject([

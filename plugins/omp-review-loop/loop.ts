@@ -53,8 +53,9 @@ type Review = Candidate & {
   arbitration?: Arbitration
   escalations?: { id: number; target: string }[]
   unreceipted?: boolean
-  // Set once a plan on this review needed a decider: later plans never fall back to local.
-  needsDecider?: boolean
+  // Revisions inherit technical obligations, not a rejected mandate exception.
+  minimumLevel?: 'structural' | 'architecture'
+  evidence?: number[]
   // Descends from an explicitly excluded opted-in PR: the operator keeps every decision.
   excluded?: boolean
   analysisReplyId?: number
@@ -193,7 +194,7 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       excluded: excluded || undefined,
       // The head of an opted-in stream that does not apply the plan it follows hides its failure
       // from the convergence evidence, so every later plan in the cycle reaches the operator.
-      unreceipted: owesReceipt(latest, applied) || undefined,
+      unreceipted: (!candidate.prerequisite && owesReceipt(prior, applied)) || undefined,
       binding: latest?.binding ?? {},
       id,
       tree,
@@ -250,7 +251,12 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
         r.escalations ??= []
         r.escalations.push({ id, target: normalized(event.decision.invariant) })
       }
-      if (r.arbitration && r.arbitration.actor !== 'local') r.needsDecider = true
+      if (r.autonomy && !changesMandate(event.decision)) {
+        const all = [...reviews.values()]
+        const { level } = decideLevel(all, r, event.decision, id)
+        if (level === 'architecture' || level === 'structural') r.minimumLevel = level
+        r.evidence = r.arbitration?.actor === 'coordinator' ? [...failedPlans(all, r).keys()] : undefined
+      }
       if (phase(r) === 'operator' && !changesMandate(event.decision)) {
         r.binding.arbitrations ??= []
         const requests = r.binding.arbitrations
@@ -423,8 +429,9 @@ function validAdvice(a: Advice | undefined): a is Advice {
 // The level a plan carries and whether it needs a decider: a structural claim or an extension
 // beyond the tier limit. Everything else stays a local correction.
 function decideLevel(all: Review[], r: Review, d: StoredDecision, upTo: number) {
-  const level = decisionLevel(d, project(all, r.stream, upTo).recurs(normalized(d.invariant)))
-  return { level, needs: !!r.needsDecider || r.blocks > limit[r.tier] || level !== 'local' }
+  const stated = decisionLevel(d, project(all, r.stream, upTo).recurs(normalized(d.invariant)))
+  const level = stated === 'tradeoff' || stated === 'architecture' ? stated : (r.minimumLevel ?? stated)
+  return { level, needs: r.blocks > limit[r.tier] || level !== 'local' }
 }
 
 // Conditions that always reach the operator before any correction, whoever else could decide.
@@ -463,14 +470,29 @@ function escalated(all: Review[], r: Review, d: StoredDecision) {
 }
 
 // Every failed attempt, on any obligation the review currently blocks on, in journal order.
-function failedPlans(all: Review[], r: Review, d: StoredDecision) {
+function failedPlans(all: Review[], r: Review) {
   const now = project(all, r.stream)
-  const obligations = new Set([d.invariant, ...r.findings.map((f) => f.invariant)].map((k) => now.root(normalized(k))))
+  const obligations = new Set(r.findings.map((f) => now.root(normalized(f.invariant))))
   const plans = new Map<number, string>()
-  for (const attempt of now.firstFailure.values())
-    if (attempt.charge && obligations.has(now.root(attempt.charge.target)))
-      plans.set(attempt.charge.decisionId, attempt.charge.plan)
-  return [...plans.entries()].sort((a, b) => a[0] - b[0]).map(([, plan]) => plan)
+  for (const attempt of all) {
+    if (attempt.stream !== r.stream || !attempt.comparedId || attempt.comparedId <= now.cutoff) continue
+    if (attempt.charge) {
+      if (now.failed(attempt) && obligations.has(now.root(attempt.charge.target)))
+        plans.set(attempt.charge.decisionId, attempt.charge.plan)
+      continue
+    }
+    // A failed local correction informs the next assessment without spending
+    // a structural attempt. Use the same direct witnesses as plan rejection.
+    if (
+      !attempt.attempt ||
+      !attempt.failedFindings?.some((i) => obligations.has(now.root(normalized(attempt.findings[i].invariant))))
+    )
+      continue
+    const source = all.find((x) => x.id === attempt.attempt?.review)
+    if (source?.decision && source.decisionId && source.decisionId > now.cutoff)
+      plans.set(source.decisionId, source.decision.plan)
+  }
+  return plans
 }
 
 // Evidence that arrived after a coordinator hold was recorded (a late link, a sibling's failure)
@@ -478,6 +500,10 @@ function failedPlans(all: Review[], r: Review, d: StoredDecision) {
 function outdated(r: Review, reviews: Iterable<Review>) {
   if (!r.autonomy || r.arbitration?.actor !== 'coordinator' || !r.decision || r.decisionId === undefined) return false
   const all = [...reviews]
+  // Reconstruct the evidence at proposal time during replay. New failures
+  // invalidate an answer even if the numeric threshold has not changed.
+  const current = failedPlans(all, r)
+  if (current.size !== r.evidence?.length || r.evidence.some((id) => !current.has(id))) return true
   const conv = converge(r, all)
   const { level } = decideLevel(all, r, r.decision, Number.POSITIVE_INFINITY)
   return (
@@ -498,6 +524,11 @@ function replayArbitration(
   event: Extract<ReviewEvent, { kind: 'decision' }>,
 ) {
   const a = event.arbitration
+  if (r.excluded && decideLevel([...reviews.values()], r, event.decision, id).needs)
+    return {
+      actor: 'operator',
+      reason: 'The predecessor did not delegate this technical correction',
+    } satisfies Arbitration
   if (!r.autonomy) return undefined
   const closed: Arbitration = { actor: 'operator', reason: 'Unverifiable autonomous arbitration' }
   if (a === undefined) {
@@ -729,6 +760,8 @@ function validateCandidate(c: Candidate, all: Review[]) {
     throw new Error('Already reviewed: consolidate all axes once per PR and SHA')
   if (c.from !== undefined && (c.from === c.pr || !all.some((x) => x.pr === c.from && x.stream === c.stream)))
     throw new Error('Link a known predecessor PR from the same workstream')
+  if (c.prerequisite && (!c.from || previous.length || c.appliedDecision !== undefined))
+    throw new Error('A prerequisite is a new linked PR without an applied decision')
   if (c.appliedDecision !== undefined && !receipt(all, c))
     throw new Error('Applied decision is not an authorized correction on this PR or its predecessor')
   // An opted-in stream cannot be continued through an unlinked PR or by another dispatcher, and
@@ -747,12 +780,11 @@ function validateCandidate(c: Candidate, all: Review[]) {
     )
       throw new Error('An opted-in stream continues only from its original dispatcher')
   }
-  const latest = previous.at(-1)
   if (
-    latest?.autonomy &&
+    base?.autonomy &&
     c.appliedDecision !== undefined &&
-    latest.decisionId !== undefined &&
-    c.appliedDecision !== latest.decisionId
+    base.decisionId !== undefined &&
+    c.appliedDecision !== base.decisionId
   )
     throw new Error('Name the latest plan of this PR, not an earlier one')
 }
@@ -1274,7 +1306,7 @@ export class ReviewLoop {
       (r.autonomy && this.superseded(r)) ||
       !canCoordinate(r, action, grant) ||
       r.decisionId !== decisionId ||
-      (action === 'confirm' && outdated(r, this.reviews.values()))
+      outdated(r, this.reviews.values())
     )
       throw new Error('No matching coordinator proposal is pending')
     if (grant?.target) {
@@ -1424,6 +1456,7 @@ export class ReviewLoop {
       tier: c.tier,
       ...(c.from !== undefined && { from: c.from }),
       ...(c.appliedDecision !== undefined && { appliedDecision: c.appliedDecision }),
+      ...(c.prerequisite && { prerequisite: true as const }),
       ...(c.budget !== undefined && { budget: c.budget }),
       ...(c.coordinator !== undefined && { coordinator: c.coordinator }),
       ...(c.coordinatorSession !== undefined && { coordinatorSession: c.coordinatorSession }),
@@ -1484,7 +1517,7 @@ export class ReviewLoop {
     const expert = expertNeeded(conv, level)
     if (!standalone && !expert)
       return { actor: 'coordinator', reason: 'A structural correction awaits its coordinator' } satisfies Arbitration
-    const advice = await this.advise(r, d, conv, expert, failedPlans(all, r, d), arbiter)
+    const advice = await this.advise(r, d, conv, expert, [...failedPlans(all, r).values()], arbiter)
     if (typeof advice === 'string') return operator(advice)
     if (advice.verdict === 'escalate') return operator(advice.reason, advice)
     return { actor: standalone ? 'independent' : 'coordinator', reason: advice.reason, advice } satisfies Arbitration
@@ -1508,6 +1541,11 @@ export class ReviewLoop {
       if (r.coordinatorAction === 'analyze') validateAnalysisDecision(action.decision)
       const live = this.live(r)
       if (r.autonomy && this.superseded(r)) throw new Error('A newer head of this PR exists; use its review')
+      if (!change && r.minimumLevel) {
+        const next = action.decision.assessment?.level
+        if (!next || next === 'local' || (r.minimumLevel === 'architecture' && next !== 'architecture'))
+          throw new Error(`Reassess the technical plan at its original level (${r.minimumLevel}) or higher`)
+      }
       if (r.autonomy && !action.decision.assessment && (r.matches?.length || r.blocks >= limit[r.tier]))
         throw new Error('An opted-in stream requires an assessment for a recurring or threshold diagnosis')
       if (action.decision.impact.kind === 'integration' && (!r.integrationParent || r.matches?.length !== 0))

@@ -176,6 +176,10 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
         tier: z.enum(['S', 'M', 'L']),
         sha,
         from: z.number().int().positive().optional(),
+        prerequisite: z
+          .literal(true)
+          .optional()
+          .describe('Linked prerequisite only: this head implements no predecessor correction'),
         appliedDecision: review
           .optional()
           .describe('Numeric decisionId of the correction implemented on this head, same PR or linked predecessor'),
@@ -360,8 +364,9 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
             if (
               grant?.autonomy &&
               grant.target &&
-              sameInstance(grant.target, holder) &&
-              view.reachable(holder) &&
+              (sameInstance(grant.target, holder) ||
+                (action.from && dispatched && grant.target.owner === holder.owner)) &&
+              view.reachable(grant.target) &&
               (!dispatched || launchConsent === String(grant.autonomy))
             ) {
               autonomy = { id: grant.autonomy, standalone: !dispatched }
