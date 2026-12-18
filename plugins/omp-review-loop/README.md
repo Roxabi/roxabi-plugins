@@ -88,6 +88,8 @@ While held, the hook admits inspection, waiting and the owner's checkpoint. Only
 
 `failures` is the highest count on a single current invariant, not a sum across blockers. Copy the target finding’s invariant into an assessed technical decision. When a head implements that plan, pass its numeric `decisionId` as `appliedDecision` on `begin`, whether on the same PR or a linked PR. A receipt counts at its first failed comparison only. Several plans that fail on the same commit for one obligation count once, but none may be repeated. A shared prerequisite or integration without the fix does not count.
 
+The first proof in journal order fixes the failed commit for a receipt. A later comparison can establish that two findings express the same obligation. It cannot move an already counted attempt to an earlier commit.
+
 Seek independent expertise for major architecture choices and after two failures. Give the alternative, what the new plan removes and the observation supporting a different hypothesis. If no clear solution emerges, declare the operator choice and its impact before editing. The assessment is diagnostic: use the actual phase and authority for permissions.
 
 Use one stable workstream across worktrees of the same clone. Pass the predecessor PR as `from` when replacing or splitting. A new PR has a fresh tier budget but inherits the workstream’s evidence. Only refusals consume the PR budget: S one, M two, L three. Approval never resets it. A merge whose first parent was approved on this PR and whose findings do not recur is classified as an integration, not a recurrence. This does not reset the budget either.

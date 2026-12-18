@@ -736,6 +736,56 @@ describe('convergence', () => {
     }
   })
 
+  it.each([false, true])(
+    'pins the first proof when a sibling links an earlier comparison, late link: %s',
+    async (late) => {
+      const journal = new MemoryJournal()
+      const plans: number[] = []
+      for (const pr of [1, 2]) {
+        const owner = new ReviewLoop(journal, `owner-${pr}`)
+        const first = await begin(owner, pr, pr === 2 ? 1 : undefined, 'S', false)
+        await block(owner, first, pr, [charge])
+        const result = await decision(owner, first, decide(`Serialize checkout through owner ${pr}`, 'structural'))
+        if (result.phase === 'idle' || !result.decisionId) throw new Error('Missing correction')
+        plans.push(result.decisionId)
+      }
+      const apply = async (pr: number, source: number, commit: number, finding: Finding) => {
+        const loop = new ReviewLoop(journal, `split-${pr}`)
+        const head = await loop.run(
+          { kind: 'begin', ...candidate(pr, source), sha: sha(String(commit)), appliedDecision: plans[source - 1] },
+          realCompare,
+        )
+        if (head.phase === 'idle') throw new Error('Missing split')
+        await block(loop, head.review, commit, [finding])
+        return loop
+      }
+      const alias = { ...reworded, surface: charge.surface }
+      const x = await apply(3, 1, 7, alias)
+      expect(convergence(x)).toBeUndefined()
+      const sameCommit = await apply(4, 2, 7, charge)
+      const assertCount = (n: number) => {
+        const expected = { failures: n, expertRequired: n >= 2 }
+        expect(convergence(sameCommit)).toMatchObject(expected)
+        expect(convergence(new ReviewLoop(journal, 'split-4'))).toMatchObject(expected)
+      }
+      assertCount(1)
+      const link = async () => {
+        const sibling = new ReviewLoop(journal, 'link')
+        await block(sibling, await begin(sibling, 6, 1, 'S', false), 6, [alias], (current, history) =>
+          compare(current, history, async () => [
+            { current: 0, review: history[0].review, previous: 0, axis: 'invariant', reason: 'same duty' },
+          ]),
+        )
+        expect(convergence(new ReviewLoop(journal, 'split-3'))).toMatchObject({ failures: late ? 2 : 1 })
+      }
+      if (!late) await link()
+      await apply(5, 1, 8, charge)
+      assertCount(late ? 2 : 1)
+      if (late) await link()
+      assertCount(late ? 2 : 1)
+    },
+  )
+
   it('finds a distinct recurring commit even after linking the failed receipt on the same SHA', async () => {
     const journal = new MemoryJournal()
     const owner = new ReviewLoop(journal, 'tree')

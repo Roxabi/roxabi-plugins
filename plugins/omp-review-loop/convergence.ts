@@ -66,6 +66,7 @@ export function project(all: Traced[], stream: string, upTo = Number.POSITIVE_IN
     return top
   }
   const link = (x: Traced, matches: Match[]) => {
+    let changed = false
     for (const m of matches) {
       const current = x.findings[m.current]
       const anchor = byId.get(m.review)
@@ -84,34 +85,55 @@ export function project(all: Traced[], stream: string, upTo = Number.POSITIVE_IN
       )
         continue
       const [a, b] = [root(normalized(current.invariant)), root(normalized(previous.invariant))]
-      if (a !== b) parent.set(a, b)
+      if (a !== b) {
+        parent.set(a, b)
+        changed = true
+      }
     }
+    return changed
   }
-  for (const x of reviews) {
-    if (x.comparedId !== undefined && x.comparedId > cutoff && x.comparedId <= upTo) link(x, x.witnesses ?? [])
+  const same = (a: string, b: string) => root(a) === root(b)
+  const failed = (y: Traced) =>
+    !!y.charge &&
+    y.verdict === 'block' &&
+    y.comparedId !== undefined &&
+    y.charge.decisionId > cutoff &&
+    y.findings.some((f) => same(normalized(f.invariant), y.charge?.target ?? ''))
+
+  // Compare in journal order, not review-open order. Each new link may prove
+  // a previously unresolved attempt, but cannot move a consumed receipt.
+  const firstFailure = new Map<number, Traced>()
+  const unresolved = new Set<Traced>()
+  const observe = (attempt: Traced) => {
+    const receipt = attempt.charge?.decisionId
+    if (receipt === undefined || receipt <= cutoff || firstFailure.has(receipt)) return true
+    if (!failed(attempt)) return false
+    firstFailure.set(receipt, attempt)
+    return true
+  }
+  const compared = reviews.filter((x) => x.comparedId !== undefined && x.comparedId > cutoff && x.comparedId <= upTo)
+  compared.sort((a, b) => (a.comparedId ?? 0) - (b.comparedId ?? 0))
+  for (const x of compared) {
+    if (link(x, x.witnesses ?? [])) {
+      for (const attempt of unresolved) if (observe(attempt)) unresolved.delete(attempt)
+    }
+    if (x.charge && !observe(x)) unresolved.add(x)
   }
   if (pending) link(pending.review, pending.matches)
   const blockers = reviews.filter(
     (x) => x.verdict === 'block' && (x.verdictId ?? 0) > cutoff && (x.verdictId ?? 0) <= upTo,
   )
-  const same = (a: string, b: string) => root(a) === root(b)
   return {
     cutoff,
-    reviews,
+    firstFailure,
     root,
     same,
+    failed,
     // The invariant has blocked two different commits in this cycle.
     recurs: (invariant: string) =>
       new Set(
         blockers.filter((x) => x.findings.some((f) => same(normalized(f.invariant), invariant))).map((x) => x.sha),
       ).size >= 2,
-    // The frozen correction's own invariant still blocks its head, on the evidence recorded so far.
-    failed: (y: Traced) =>
-      !!y.charge &&
-      y.verdict === 'block' &&
-      y.comparedId !== undefined &&
-      y.charge.decisionId > cutoff &&
-      y.findings.some((f) => same(normalized(f.invariant), y.charge?.target ?? '')),
   }
 }
 
@@ -122,17 +144,11 @@ export function converge(r: Traced, all: Traced[]): Convergence | undefined {
   // A receipt's first failed comparison consumes it. Several receipts can share
   // one commit. Keep every failure in the projection for plan rejection.
   const obligations = new Set(r.findings.map((f) => now.root(normalized(f.invariant))))
-  const firstFailure = new Map<number, Traced>()
-  for (const attempt of now.reviews) {
-    const { charge } = attempt
-    if (!charge || !obligations.has(now.root(charge.target)) || !now.failed(attempt)) continue
-    const first = firstFailure.get(charge.decisionId)
-    if (!first || (attempt.comparedId ?? 0) < (first.comparedId ?? 0)) firstFailure.set(charge.decisionId, attempt)
-  }
   const chains = new Map<string, { commits: Set<string>; latest: Traced }>()
-  for (const attempt of firstFailure.values()) {
+  for (const attempt of now.firstFailure.values()) {
     if (!attempt.charge) continue
     const key = now.root(attempt.charge.target)
+    if (!obligations.has(key)) continue
     const chain = chains.get(key)
     if (!chain) chains.set(key, { commits: new Set([attempt.sha]), latest: attempt })
     else {
