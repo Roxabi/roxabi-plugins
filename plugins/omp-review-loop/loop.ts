@@ -1,3 +1,5 @@
+import type { Convergence, Failure } from './convergence.ts'
+import { chargeable, converge, decisionLevel, normalized, sameInvariant } from './convergence.ts'
 import type {
   BlockGrant,
   Candidate,
@@ -14,6 +16,8 @@ import type {
   StoredDecision,
 } from './types.ts'
 import { changesMandate, decisionLimits } from './types.ts'
+
+export type { Convergence } from './convergence.ts'
 
 export type Action =
   | ({ kind: 'begin' } & Candidate)
@@ -52,6 +56,7 @@ type Review = Candidate & {
   delegatedConfirms: number
   attempt?: { review: number; plan: string }
   failedFindings?: number[]
+  failures?: Failure[]
 }
 
 const limit = { S: 1, M: 2, L: 3 }
@@ -88,12 +93,31 @@ function held(r: Review) {
 }
 
 // Only a direct witness against the frozen source proves failure on this changed head.
-function markFailures(review: Review, matches: Match[]) {
+function markFailures(reviews: Map<number, Review>, review: Review, matches: Match[]) {
   if (!review.attempt) return
+  const source = reviews.get(review.attempt.review)
   for (const match of matches) {
     if (match.review !== review.attempt.review) continue
     review.failedFindings ??= []
     review.failedFindings.push(match.current)
+    // Charge one attempt only for the same invariant, at a structural level or above.
+    const current = review.findings[match.current]
+    const previous = source?.findings[match.previous]
+    if (
+      !source?.decision ||
+      !current ||
+      !previous ||
+      !sameInvariant(current, previous, match.axis) ||
+      !chargeable(decisionLevel(source.decision, !!source.matches?.length))
+    )
+      continue
+    review.failures ??= []
+    review.failures.push({
+      source: source.id,
+      plan: source.decision.plan,
+      current: normalized(current.invariant),
+      previous: normalized(previous.invariant),
+    })
   }
 }
 
@@ -164,8 +188,8 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       break
     case 'compared':
       r.matches = event.matches
-      markFailures(r, event.matches)
-      if (event.additionalWitnesses) markFailures(r, event.additionalWitnesses)
+      markFailures(reviews, r, event.matches)
+      if (event.additionalWitnesses) markFailures(reviews, r, event.additionalWitnesses)
       break
     case 'decision': {
       const afterAnalysis = r.coordinatorAction === 'analyze'
@@ -282,7 +306,6 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
 
 const text = (value: unknown, max = 600): value is string =>
   typeof value === 'string' && value.trim().length > 0 && value.length <= max
-const normalized = (value: string) => value.trim().replace(/\s+/g, ' ').toLowerCase()
 
 function analyzePlan(r: Review) {
   if (!r.decision || r.decisionId === undefined) throw new Error('No decision to analyze')
@@ -374,6 +397,12 @@ async function additionalWitnesses(r: Review, matches: Match[], history: Prior[]
 }
 
 function validateDecision(d: Decision, requiresDesignReview: boolean) {
+  if (
+    d.assessment !== undefined &&
+    (!['local', 'structural', 'architecture', 'tradeoff'].includes(d.assessment.level) ||
+      ![d.assessment.simplification, d.assessment.alternative, d.assessment.progress].every((value) => text(value)))
+  )
+    throw new Error('Assess the level with a simplification, an alternative and the progress made')
   const assessment = d.designReview
   if (
     (requiresDesignReview && !assessment) ||
@@ -553,14 +582,16 @@ export type PendingReview = {
   arbitrationChain: boolean
   analysisRequired: boolean
   previousArbitration?: { review: number; decisionId: number; plan: string }
+  convergence?: Convergence
 }
 
 export type ProposalKey = Pick<PendingReview, 'tree' | 'review' | 'sha' | 'decisionId'>
 
-function toPending(r: Review, resolveBlocks?: ResolveBlocks): PendingReview | undefined {
+function toPending(r: Review, all: Map<number, Review>, resolveBlocks?: ResolveBlocks): PendingReview | undefined {
   if (phase(r) !== 'operator' || r.decision === undefined || r.decisionId === undefined || r.decisionAt === undefined)
     return undefined
   const grant = effectiveGrant(r, resolveBlocks)
+  const convergence = converge(r, [...all.values()])
   return {
     tree: r.tree,
     stream: r.stream,
@@ -589,13 +620,14 @@ function toPending(r: Review, resolveBlocks?: ResolveBlocks): PendingReview | un
     arbitrationChain: (r.binding.arbitrations?.length ?? 0) >= 2,
     analysisRequired: analysisRequired(r, grant),
     previousArbitration: r.binding.arbitrations?.findLast((item) => item.decisionId !== r.arbitrationId),
+    ...(convergence && { convergence }),
   }
 }
 
 export function pendingReviews(entries: Entry[], resolveBlocks?: ResolveBlocks): PendingReview[] {
   const reviews = new Map<number, Review>()
   for (const entry of entries) apply(reviews, entry)
-  return [...reviews.values()].flatMap((r) => toPending(r, resolveBlocks) ?? [])
+  return [...reviews.values()].flatMap((r) => toPending(r, reviews, resolveBlocks) ?? [])
 }
 
 export type DecisionOutcome =
@@ -642,7 +674,7 @@ export function proposalHistory(entries: Entry[]): Proposal[] {
       case 'decision': {
         close('replaced')
         const r = reviews.get(event.review)
-        const proposal = r && toPending(r)
+        const proposal = r && toPending(r, reviews)
         if (proposal) {
           const item: Proposal = { ...proposal, outcome: 'pending' }
           history.push(item)
@@ -782,6 +814,7 @@ export class ReviewLoop {
       (x) => x.stream === r.stream && x.id !== r.id && x.decision && phase(x) === 'correction',
     )
     const grant = effectiveGrant(r, this.resolveBlocks)
+    const convergence = converge(r, all)
     const stale =
       phase(r) === 'operator' &&
       !!grant?.target &&
@@ -842,6 +875,7 @@ export class ReviewLoop {
       operator: r.operator,
       operatorFeedback: r.operatorFeedback,
       priorDecision: previous?.decision,
+      ...(convergence && { convergence }),
     } as const
   }
 

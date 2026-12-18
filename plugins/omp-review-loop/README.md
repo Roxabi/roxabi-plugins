@@ -84,6 +84,10 @@ While held, the hook admits inspection, waiting and the owner's checkpoint. Only
 
 ## Matching and limits
 
+`review_loop` reports `convergence` alongside the checkpoint. An optional `decision.assessment` distinguishes a local omission, structural correction, major redesign or human trade-off. The most demanding finding governs the proposal. A change to the mandate always belongs to the operator. Diff size is not a decision criterion.
+
+`failures` tracks failed structural corrections on the same invariant, not reviews, findings or requests for analysis. Independent expertise is indicated for major architecture choices and after two failures. Changing the PR number does not demonstrate progress. Give the alternative, what the new plan removes and the observation supporting a different hypothesis. The assessment is diagnostic: use the actual phase and authority for permissions.
+
 Use one stable workstream across worktrees of the same clone. Pass the predecessor PR as `from` when replacing or splitting. A new PR has a fresh tier budget but inherits the workstream’s evidence. Only refusals consume the PR budget: S one, M two, L three. Approval never resets it. A merge whose first parent was approved on this PR and whose findings do not recur is classified as an integration, not a recurrence. This does not reset the budget either.
 
 On recurrence or at the tier limit, avoid stacking client state machines on the same invariant: prefer simplifying away the race surface, splitting, or removing it. Data loss/corruption, security/ACL/isolation failures, crashes and broken normal flow block even at unmeasured frequency. Transient sub-second UI concurrency artifacts protected by an existing server/write guard belong in `Known limits` and a follow-up issue.

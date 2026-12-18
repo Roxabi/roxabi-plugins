@@ -174,6 +174,15 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
             assumption: text,
             choice: z.enum(['redesign', 'remove', 'split']),
             plan: text,
+            assessment: z
+              .object({
+                level: z.enum(['local', 'structural', 'architecture', 'tradeoff']),
+                simplification: text,
+                alternative: text,
+                progress: text,
+              })
+              .strict()
+              .optional(),
             designReview: z
               .object({
                 likelihood: grade,
