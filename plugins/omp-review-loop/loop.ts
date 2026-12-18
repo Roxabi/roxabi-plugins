@@ -1,4 +1,4 @@
-import type { Charge, Convergence } from './convergence.ts'
+import type { Charge, Convergence, Traced } from './convergence.ts'
 import { chargeable, converge, decisionLevel, normalized, project } from './convergence.ts'
 import type {
   Advice,
@@ -65,7 +65,7 @@ type Review = Candidate & {
   guarded: boolean
   blocks: number
   delegatedConfirms: number
-  attempt?: { review: number; plan: string }
+  attempt?: Traced['attempt']
   charge?: Charge
   stopId?: number
   comparedId?: number
@@ -166,12 +166,12 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       if (prior.pr === candidate.pr) latest = prior
       else if (prior.pr === candidate.from) predecessor = prior
     }
-    // Freeze the plan under review before parallel checkouts can authorize or replace it.
+    // Resolve the receipt once, on this journal prefix. Never consult the mutable
+    // source review again: a later exception can replace or withdraw its decision.
     const applied = receipt(reviews.values(), candidate)
     const prior = latest ?? predecessor
-    // Journals without assessed plans predate receipts and retain their original guard.
-    const source =
-      applied ?? (prior?.decision && 'assessment' in prior.decision && prior.decision.assessment ? undefined : prior)
+    const legacy = prior?.decision && !('assessment' in prior.decision && prior.decision.assessment)
+    const source = applied ?? (legacy && !candidate.prerequisite && !event.unresolvedLink ? prior : undefined)
     const budget = latest?.budget ?? candidate.budget ?? 'strict'
     // Exclusion follows the PR and its descendants; it never revives the launch coordinator.
     const launch = latest
@@ -194,7 +194,7 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       excluded: excluded || undefined,
       // The head of an opted-in stream that does not apply the plan it follows hides its failure
       // from the convergence evidence, so every later plan in the cycle reaches the operator.
-      unreceipted: (!candidate.prerequisite && owesReceipt(prior, applied)) || undefined,
+      unreceipted: event.unresolvedLink || owesReceipt(latest, applied) || undefined,
       binding: latest?.binding ?? {},
       id,
       tree,
@@ -205,8 +205,11 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
         [...reviews.values()].findLast((item) => item.stream === candidate.stream)?.delegatedConfirms ?? 0,
       charge: freezeCharge(reviews, applied),
       attempt:
-        source?.decision && source.sha !== candidate.sha && phase(source) === 'correction'
-          ? { review: source.id, plan: normalized(source.decision.plan) }
+        source?.decision &&
+        source.decisionId !== undefined &&
+        source.sha !== candidate.sha &&
+        phase(source) === 'correction'
+          ? { review: source.id, decisionId: source.decisionId, decision: source.decision }
           : undefined,
     })
     return
@@ -251,7 +254,7 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
         r.escalations ??= []
         r.escalations.push({ id, target: normalized(event.decision.invariant) })
       }
-      if (r.autonomy && !changesMandate(event.decision)) {
+      if ((r.autonomy || r.excluded) && !changesMandate(event.decision)) {
         const all = [...reviews.values()]
         const { level } = decideLevel(all, r, event.decision, id)
         if (level === 'architecture' || level === 'structural') r.minimumLevel = level
@@ -451,7 +454,7 @@ function forcedOperator(all: Review[], r: Review, d: StoredDecision, conv: Conve
     if (!charge || !obligations.has(now.root(charge.target))) continue
     if (charge.level === 'architecture') return 'A major redesign already failed on this obligation'
     if (!now.same(charge.target, target)) continue
-    const source = all.find((x) => x.id === charge.review)?.decision
+    const source = attempt.attempt?.decision
     if (source && normalized(source.assumption) === normalized(d.assumption))
       return 'The failed design assumption is unchanged'
     if (source && progress(source) !== undefined && progress(source) === progress(d))
@@ -488,9 +491,8 @@ function failedPlans(all: Review[], r: Review) {
       !attempt.failedFindings?.some((i) => obligations.has(now.root(normalized(attempt.findings[i].invariant))))
     )
       continue
-    const source = all.find((x) => x.id === attempt.attempt?.review)
-    if (source?.decision && source.decisionId && source.decisionId > now.cutoff)
-      plans.set(source.decisionId, source.decision.plan)
+    const { decisionId, decision } = attempt.attempt
+    if (decisionId > now.cutoff) plans.set(decisionId, decision.plan)
   }
   return plans
 }
@@ -620,7 +622,8 @@ async function repeatsFailedPlan(reviews: Map<number, Review>, review: Review, d
   const failures: Prior[] = []
   let cycle: ReturnType<typeof project> | undefined
   for (const prior of reviews.values()) {
-    if (prior.stream !== review.stream || prior.attempt?.plan !== proposed) continue
+    if (prior.stream !== review.stream || !prior.attempt || normalized(prior.attempt.decision.plan) !== proposed)
+      continue
     // Structural rejection and the expertise threshold must see exactly the same failures,
     // including semantic links learned from a sibling after the attempt was recorded.
     if (prior.charge) {
@@ -781,6 +784,7 @@ function validateCandidate(c: Candidate, all: Review[]) {
       throw new Error('An opted-in stream continues only from its original dispatcher')
   }
   if (
+    previous.length &&
     base?.autonomy &&
     c.appliedDecision !== undefined &&
     base.decisionId !== undefined &&
@@ -1433,7 +1437,19 @@ export class ReviewLoop {
 
   // Candidate metadata is host-only: build the event from known fields and freeze autonomy
   // only for a new bounded stream that matches the live session grant.
-  private beginEvent(c: Candidate, all: Review[]): Candidate {
+  private beginEvent(c: Candidate, all: Review[]): Omit<Extract<ReviewEvent, { kind: 'begin' }>, 'kind'> {
+    // Older linked heads without a receipt could be shared prerequisites. Only
+    // a new, unresolved link incurs debt; an explicit receipt names the actual
+    // plan implemented, even when the predecessor has advanced to another head.
+    const unresolvedLink =
+      c.from !== undefined &&
+      !c.prerequisite &&
+      c.appliedDecision === undefined &&
+      !all.some((x) => x.pr === c.pr) &&
+      owesReceipt(
+        all.findLast((x) => x.pr === c.from),
+        undefined,
+      )
     // A new bounded stream freezes the live opt-in; a supervised continuation re-proves it for
     // the same epoch. A standalone continuation needs no grant (its owner is the lineage).
     const known = all.some((x) => x.stream === c.stream)
@@ -1457,6 +1473,7 @@ export class ReviewLoop {
       ...(c.from !== undefined && { from: c.from }),
       ...(c.appliedDecision !== undefined && { appliedDecision: c.appliedDecision }),
       ...(c.prerequisite && { prerequisite: true as const }),
+      ...(unresolvedLink && { unresolvedLink: true as const }),
       ...(c.budget !== undefined && { budget: c.budget }),
       ...(c.coordinator !== undefined && { coordinator: c.coordinator }),
       ...(c.coordinatorSession !== undefined && { coordinatorSession: c.coordinatorSession }),
@@ -1546,7 +1563,7 @@ export class ReviewLoop {
         if (!next || next === 'local' || (r.minimumLevel === 'architecture' && next !== 'architecture'))
           throw new Error(`Reassess the technical plan at its original level (${r.minimumLevel}) or higher`)
       }
-      if (r.autonomy && !action.decision.assessment && (r.matches?.length || r.blocks >= limit[r.tier]))
+      if ((r.autonomy || r.excluded) && !action.decision.assessment && (r.matches?.length || r.blocks >= limit[r.tier]))
         throw new Error('An opted-in stream requires an assessment for a recurring or threshold diagnosis')
       if (action.decision.impact.kind === 'integration' && (!r.integrationParent || r.matches?.length !== 0))
         throw new Error('Integration impact requires an approved integration parent and no recurrence matches')

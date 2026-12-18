@@ -27,6 +27,7 @@ export type Traced = {
   witnesses?: Match[]
   decision?: StoredDecision
   decisionId?: number
+  attempt?: { review: number; decisionId: number; decision: StoredDecision }
   charge?: Charge
 }
 

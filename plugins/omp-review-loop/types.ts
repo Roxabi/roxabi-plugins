@@ -107,7 +107,7 @@ export function changesMandate(d: StoredDecision): boolean {
   return 'impact' in d ? !['technical', 'integration'].includes(d.impact.kind) : d.changesScope
 }
 export type ReviewEvent =
-  | ({ kind: 'begin' } & Candidate)
+  | ({ kind: 'begin'; unresolvedLink?: true } & Candidate)
   | { kind: 'verdict'; review: number; verdict: 'approve' | 'block'; findings: Finding[] }
   | { kind: 'compared'; review: number; matches: Match[]; additionalWitnesses?: Match[] }
   | { kind: 'decision'; review: number; decision: StoredDecision; arbitration?: Arbitration }
