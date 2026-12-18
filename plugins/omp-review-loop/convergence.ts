@@ -119,25 +119,37 @@ export type Pending = { review: Traced; matches: Match[] }
 
 export function converge(r: Traced, all: Traced[]): Convergence | undefined {
   const now = project(all, r.stream)
-  // Count each invariant's failed attempts apart, then take the worst of every current obligation.
-  const chains = new Map<string, Map<number, Traced>>()
-  for (const y of now.reviews) {
-    if (!now.failed(y) || !y.charge) continue
-    const key = now.root(y.charge.target)
-    const chain = chains.get(key) ?? new Map<number, Traced>()
-    chain.set(y.charge.decisionId, y)
-    chains.set(key, chain)
+  // A receipt's first failed comparison consumes it. Several receipts can share
+  // one commit. Keep every failure in the projection for plan rejection.
+  const obligations = new Set(r.findings.map((f) => now.root(normalized(f.invariant))))
+  const firstFailure = new Map<number, Traced>()
+  for (const attempt of now.reviews) {
+    const { charge } = attempt
+    if (!charge || !obligations.has(now.root(charge.target)) || !now.failed(attempt)) continue
+    const first = firstFailure.get(charge.decisionId)
+    if (!first || (attempt.comparedId ?? 0) < (first.comparedId ?? 0)) firstFailure.set(charge.decisionId, attempt)
+  }
+  const chains = new Map<string, { commits: Set<string>; latest: Traced }>()
+  for (const attempt of firstFailure.values()) {
+    if (!attempt.charge) continue
+    const key = now.root(attempt.charge.target)
+    const chain = chains.get(key)
+    if (!chain) chains.set(key, { commits: new Set([attempt.sha]), latest: attempt })
+    else {
+      chain.commits.add(attempt.sha)
+      if ((attempt.comparedId ?? 0) > (chain.latest.comparedId ?? 0)) chain.latest = attempt
+    }
   }
   let failures = 0
   let latest: Traced | undefined
-  for (const key of new Set(r.findings.map((f) => now.root(normalized(f.invariant))))) {
-    const chain = chains.get(key)
-    if (!chain || chain.size < failures) continue
-    if (chain.size > failures) {
-      failures = chain.size
-      latest = undefined
+  for (const chain of chains.values()) {
+    if (
+      chain.commits.size > failures ||
+      (chain.commits.size === failures && (chain.latest.comparedId ?? 0) > (latest?.comparedId ?? 0))
+    ) {
+      failures = chain.commits.size
+      latest = chain.latest
     }
-    for (const y of chain.values()) if (!latest || (y.comparedId ?? 0) > (latest.comparedId ?? 0)) latest = y
   }
 
   const assessed = !!r.decision && 'impact' in r.decision && r.decision.assessment !== undefined

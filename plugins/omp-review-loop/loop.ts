@@ -1073,9 +1073,12 @@ export class ReviewLoop {
     )
     if (masked.size) {
       const active = history.filter((p) => (this.reviews.get(p.review)?.verdictId ?? 0) > cycle.cutoff)
-      const missing = [...masked].filter(
-        (i) => !extra.some((m) => m.current === i) && !cycle.recurs(normalized(r.findings[i].invariant)),
-      )
+      // An inferred identity on the same SHA proves no recurrence. Only skip
+      // the ordinary comparison when we already have two distinct commits.
+      const linked = extra.length
+        ? project(all, r.stream, undefined, { review: r, matches: [...found, ...extra] })
+        : cycle
+      const missing = [...masked].filter((i) => !linked.recurs(normalized(r.findings[i].invariant)))
       if (active.length && missing.length) {
         const matches = await compare(
           missing.map((i) => card(r.findings[i])),

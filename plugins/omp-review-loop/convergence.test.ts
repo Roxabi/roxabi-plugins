@@ -699,6 +699,72 @@ describe('convergence', () => {
     expect(convergence(replay)).toMatchObject({ level: 'structural', failures: 1, expertRequired: false })
   })
 
+  it.each([false, true])('rejects both plans but counts one failed commit, reversed reviews: %s', async (reverse) => {
+    const journal = new MemoryJournal()
+    const plans = [PLAN, 'Serialize purchase retries']
+    const heads = []
+    for (const [i, finding] of [charge, reworded].entries()) {
+      const owner = new ReviewLoop(journal, `owner-${i}`)
+      const first = await begin(owner, i + 1, i ? 1 : undefined, 'S', false)
+      await block(owner, first, i + 1, [finding])
+      const result = await decision(owner, first, decide(plans[i], 'structural', { invariant: finding.invariant }))
+      if (result.phase === 'idle') throw new Error('Missing correction')
+      const tree = `split-${i}`
+      const split = new ReviewLoop(journal, tree)
+      const head = await split.run(
+        { kind: 'begin', ...candidate(3 + i, 1 + i), sha: sha('7'), appliedDecision: result.decisionId },
+        realCompare,
+      )
+      if (head.phase === 'idle') throw new Error('Missing split')
+      heads.push({ tree, split, review: head.review, finding })
+    }
+    if (reverse) heads.reverse()
+    for (const { split, review, finding } of heads) {
+      await block(split, review, 7, [finding], (current, history) =>
+        compare(current, history, async () => [
+          { current: 0, review: history[0].review, previous: 0, axis: 'invariant', reason: 'one charge per purchase' },
+        ]),
+      )
+    }
+    for (const { tree, review, finding } of heads) {
+      const replay = new ReviewLoop(journal, tree)
+      expect(convergence(replay)).toMatchObject({ failures: 1, expertRequired: false })
+      for (const plan of plans)
+        await expect(
+          decision(replay, review, decide(plan, 'structural', { invariant: finding.invariant })),
+        ).rejects.toThrow('already failed')
+    }
+  })
+
+  it('finds a distinct recurring commit even after linking the failed receipt on the same SHA', async () => {
+    const journal = new MemoryJournal()
+    const owner = new ReviewLoop(journal, 'tree')
+    const first = await begin(owner, 1, undefined, 'L')
+    await block(owner, first, 1, [charge])
+    const sibling = new ReviewLoop(journal, 'approved')
+    const reset = await begin(sibling, 9, 1, 'S', false)
+    await sibling.run({ kind: 'verdict', review: reset, sha: sha('9'), verdict: 'approve', findings: [] }, realCompare)
+    const plan = await decision(owner, first, decide(PLAN, 'structural'))
+    if (plan.phase === 'idle') throw new Error('Missing correction')
+    const other = new ReviewLoop(journal, 'sibling')
+    await block(other, await begin(other, 4, 1, 'S', false), 4, [{ ...reworded, surface: charge.surface }])
+    const split = new ReviewLoop(journal, 'split')
+    const linked = await split.run({ kind: 'begin', ...candidate(2, 1), appliedDecision: plan.decisionId }, realCompare)
+    if (linked.phase === 'idle') throw new Error('Missing split')
+    await block(split, linked.review, 2, [charge])
+    const head = await owner.run({ kind: 'begin', ...candidate(1), sha: sha('2'), tier: 'L' }, realCompare)
+    if (head.phase === 'idle') throw new Error('Missing head')
+    const alias = { ...charge, invariant: 'A retry cannot charge twice' }
+    await block(owner, head.review, 2, [alias], (current, history) =>
+      compare(current, history, async () => [
+        { current: 0, review: history[0].review, previous: 0, axis: 'invariant', reason: 'same duty' },
+      ]),
+    )
+    const replay = new ReviewLoop(journal, 'tree')
+    await decision(replay, head.review, decide('Serialize retries', 'local', { invariant: alias.invariant }))
+    expect(convergence(replay)).toMatchObject({ level: 'structural', failures: 1, expertRequired: false })
+  })
+
   it('fails the plan a split names, not the one its predecessor recorded later', async () => {
     const journal = new MemoryJournal()
     const left = new ReviewLoop(journal, 'tree-a')
