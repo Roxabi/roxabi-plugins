@@ -578,13 +578,41 @@ describe('convergence', () => {
     if (next.phase === 'idle') throw new Error('Expected a review')
     const finding = { ...reworded, surface: charge.surface }
     await owner.run(
-      { kind: 'verdict', review: next.review, sha: sha2, verdict: 'block', findings: [finding] },
+      { kind: 'verdict', review: next.review, sha: sha2, verdict: 'block', findings: [finding, stock] },
       realCompare,
     )
     const reopened = new ReviewLoop(journal, 'owner')
     expect(convergence(reopened)).toMatchObject({ failures: 1, previousPlan: PLAN })
     const repeated = decide(PLAN, 'structural', { invariant: finding.invariant })
     await expect(decision(reopened, next.review, repeated)).rejects.toThrow('already failed')
+    const unrelated = decide(PLAN, 'structural', { invariant: stock.invariant })
+    expect(await decision(reopened, next.review, unrelated)).toMatchObject({ decision: unrelated })
+  })
+
+  it('keeps a failed split plan rejected when a later same-PR surface hides the reworded invariant', async () => {
+    const journal = new MemoryJournal()
+    const owner = new ReviewLoop(journal, 'tree')
+    const split = new ReviewLoop(journal, 'split')
+    const first = await begin(owner, 1, undefined, 'L')
+    await block(owner, first, 1, [charge])
+    const plan = await decision(owner, first, decide(PLAN, 'structural'))
+    if (plan.phase === 'idle') throw new Error('Missing correction')
+    const linked = await split.run({ kind: 'begin', ...candidate(2, 1), appliedDecision: plan.decisionId }, realCompare)
+    if (linked.phase === 'idle') throw new Error('Missing split')
+    await block(split, linked.review, 2, [{ ...reworded, invariant: charge.invariant }])
+    const head = await owner.run({ kind: 'begin', ...candidate(1), tier: 'L', sha: sha('3') }, realCompare)
+    if (head.phase === 'idle') throw new Error('Missing head')
+    const finding = { ...reworded, surface: charge.surface }
+    await block(owner, head.review, 3, [finding], (current, history) =>
+      compare(current, history, async () => [
+        { current: 0, review: linked.review, previous: 0, axis: 'invariant', reason: 'one charge' },
+      ]),
+    )
+    const replay = new ReviewLoop(journal, 'tree')
+    expect(convergence(replay)).toMatchObject({ failures: 1, previousPlan: PLAN })
+    await expect(
+      decision(replay, head.review, decide(PLAN, 'structural', { invariant: finding.invariant })),
+    ).rejects.toThrow('already failed')
   })
 
   it('fails the plan a split names, not the one its predecessor recorded later', async () => {

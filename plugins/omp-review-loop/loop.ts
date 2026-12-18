@@ -376,8 +376,11 @@ function effectiveGrant(r: Review, resolveBlocks?: ResolveBlocks) {
   return grant && validBlockGrant(r.launch, grant) ? { ...grant, scope: 'blocks' as const } : undefined
 }
 
-async function repeatsFailedPlan(reviews: Map<number, Review>, review: Review, plan: string, compare: Compare) {
-  const proposed = normalized(plan)
+async function repeatsFailedPlan(reviews: Map<number, Review>, review: Review, decision: Decision, compare: Compare) {
+  const proposed = normalized(decision.plan)
+  const obligation = normalized(decision.invariant)
+  // Assessed plans have a validated target; older plans may instead summarize a group of blockers.
+  const targeted = review.findings.some((f) => normalized(f.invariant) === obligation)
   const failures: Prior[] = []
   let cycle: ReturnType<typeof project> | undefined
   for (const prior of reviews.values()) {
@@ -388,7 +391,11 @@ async function repeatsFailedPlan(reviews: Map<number, Review>, review: Review, p
       cycle ??= project([...reviews.values()], review.stream)
       const { failed, same } = cycle
       const { target } = prior.charge
-      if (failed(prior) && review.findings.some((f) => same(normalized(f.invariant), target))) return true
+      if (
+        failed(prior) &&
+        (targeted ? same(obligation, target) : review.findings.some((f) => same(normalized(f.invariant), target)))
+      )
+        return true
       continue
     }
     // Legacy plans have no target. Only their direct witnesses establish a failed attempt.
@@ -1026,11 +1033,15 @@ export class ReviewLoop {
     const card = (f: Finding): Finding => ({ invariant: f.invariant, surface: '', mechanism: '' })
     const extra: Match[] = []
     const current = (m: Match) => (this.reviews.get(m.review)?.verdictId ?? 0) > cycle.cutoff
-    if (cycle.cutoff && found.some((m) => !current(m))) {
+    // A surface match can hide a paraphrase of an already failed obligation, even
+    // on a later head that does not implement a new correction. Persist that link.
+    const hasFailures = cycle.reviews.some(cycle.failed)
+    const masked = new Set(
+      found.filter((m) => !current(m) || (hasFailures && m.axis !== 'invariant')).map((m) => m.current),
+    )
+    if (masked.size) {
       const active = history.filter((p) => (this.reviews.get(p.review)?.verdictId ?? 0) > cycle.cutoff)
-      const missing = r.findings.flatMap((f, index) =>
-        found.some((m) => m.current === index && !current(m)) && !cycle.recurs(normalized(f.invariant)) ? [index] : [],
-      )
+      const missing = [...masked].filter((i) => !cycle.recurs(normalized(r.findings[i].invariant)))
       if (active.length && missing.length) {
         const matches = await compare(
           missing.map((i) => card(r.findings[i])),
@@ -1097,7 +1108,7 @@ export class ReviewLoop {
       if (r.rejectedPlans?.includes(normalized(action.decision.plan)))
         throw new Error('The rejected plan requires a different plan')
       const version = this.version
-      const repeated = await repeatsFailedPlan(this.reviews, r, action.decision.plan, compare)
+      const repeated = await repeatsFailedPlan(this.reviews, r, action.decision, compare)
       if (version !== this.version) throw new Error('Review state changed during comparison; check status and retry')
       if (repeated)
         throw new Error(
