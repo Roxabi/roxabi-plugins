@@ -141,6 +141,9 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
         tier: z.enum(['S', 'M', 'L']),
         sha,
         from: z.number().int().positive().optional(),
+        appliedDecision: review
+          .optional()
+          .describe('Predecessor decisionId actually implemented by this split or replacement'),
         budget: z.enum(['strict', 'bounded']).optional(),
       })
       .strict(),

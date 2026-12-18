@@ -86,7 +86,9 @@ While held, the hook admits inspection, waiting and the owner's checkpoint. Only
 
 `review_loop` reports `convergence` alongside the checkpoint. An optional `decision.assessment` distinguishes a local omission, structural correction, major redesign or human trade-off. The most demanding finding governs the proposal. A change to the mandate always belongs to the operator. Diff size is not a decision criterion.
 
-`failures` tracks failed structural corrections on the same invariant, not reviews, findings or requests for analysis. Independent expertise is indicated for major architecture choices and after two failures. Changing the PR number does not demonstrate progress. Give the alternative, what the new plan removes and the observation supporting a different hypothesis. The assessment is diagnostic: use the actual phase and authority for permissions.
+`failures` is the highest count on a single current invariant, not a sum across blockers. Copy the target finding’s invariant into an assessed technical decision. On the first head of a linked PR, pass the predecessor’s numeric `decisionId` as `appliedDecision` only when the change implements that correction. A shared prerequisite alone is not a failed structural attempt. The failed-plan safeguard below remains separate.
+
+Seek independent expertise for major architecture choices and after two failures. Give the alternative, what the new plan removes and the observation supporting a different hypothesis. If no clear solution emerges, declare the operator choice and its impact before editing. The assessment is diagnostic: use the actual phase and authority for permissions.
 
 Use one stable workstream across worktrees of the same clone. Pass the predecessor PR as `from` when replacing or splitting. A new PR has a fresh tier budget but inherits the workstream’s evidence. Only refusals consume the PR budget: S one, M two, L three. Approval never resets it. A merge whose first parent was approved on this PR and whose findings do not recur is classified as an integration, not a recurrence. This does not reset the budget either.
 

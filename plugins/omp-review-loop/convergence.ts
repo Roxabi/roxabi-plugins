@@ -12,16 +12,20 @@ export type Convergence = {
   previousPlan?: string
 }
 
-// One correction that directly failed on its own invariant. Strings are normalized.
-export type Failure = { source: number; plan: string; current: string; previous: string }
+// The assessed correction frozen when a head is opened on top of it.
+export type Charge = { decisionId: number; level: Level; target: string; plan: string }
+
+// One assessed correction whose target invariant still blocks. Strings are normalized,
+// except the plan. `id` is the journal event of the failing comparison.
+export type Failure = { id: number; decisionId: number; plan: string; current: string; previous: string }
 
 export type Traced = {
   id: number
   stream: string
+  sha?: string
   verdict?: 'approve' | 'block'
   verdictId?: number
-  operator?: string
-  coordinatorAction?: string
+  stopId?: number
   findings: Finding[]
   matches?: Match[]
   decision?: StoredDecision
@@ -37,7 +41,7 @@ export const normalized = (value: string) => value.trim().replace(/\s+/g, ' ').t
 export const sameInvariant = (a: Finding, b: Finding, axis?: Match['axis']) =>
   axis === 'invariant' || normalized(a.invariant) === normalized(b.invariant)
 
-// A local claim never overrides a recurrence already demonstrated for the invariant.
+// A local claim never overrides a demonstrated recurrence of the invariant.
 export function decisionLevel(d: StoredDecision, recurrence: boolean): Level {
   let level: Level = changesMandate(d) ? 'tradeoff' : (('impact' in d ? d.assessment?.level : undefined) ?? 'local')
   if (recurrence && rank[level] < rank.structural) level = 'structural'
@@ -47,56 +51,98 @@ export function decisionLevel(d: StoredDecision, recurrence: boolean): Level {
 // Only a real failed structural or architecture correction consumes an attempt.
 export const chargeable = (level: Level) => level === 'structural' || level === 'architecture'
 
-// Attempts reach back to the last approval or stop in the same stream.
-function epochStart(r: Traced, all: Traced[]) {
-  let start = 0
-  for (const x of all) {
-    if (x.stream !== r.stream || x.id >= r.id) continue
-    if (x.verdict === 'approve') start = Math.max(start, x.verdictId ?? x.id)
-    else if (x.operator === 'stop' || x.coordinatorAction === 'stop') start = Math.max(start, x.id)
-  }
-  return start
+// A symptom shared on the same operation is not a recurrence of the invariant.
+export function invariantRecurrence(r: Traced, all: Traced[]) {
+  const byId = new Map(all.map((x) => [x.id, x]))
+  if (
+    r.matches?.some((m) => {
+      const previous = byId.get(m.review)?.findings[m.previous]
+      return !!previous && !!r.findings[m.current] && sameInvariant(r.findings[m.current], previous, m.axis)
+    })
+  )
+    return true
+  const seen = new Set(
+    all
+      .filter(
+        (x) =>
+          x.stream === r.stream &&
+          x.id !== r.id &&
+          x.verdict === 'block' &&
+          x.verdictId !== undefined &&
+          r.verdictId !== undefined &&
+          x.verdictId < r.verdictId,
+      )
+      .flatMap((x) => x.findings.map((f) => normalized(f.invariant))),
+  )
+  return r.findings.some((f) => seen.has(normalized(f.invariant)))
 }
 
 export function converge(r: Traced, all: Traced[]): Convergence | undefined {
-  const start = epochStart(r, all)
-  const byId = new Map(all.map((x) => [x.id, x]))
+  // Approval and stop are journal events: they end every attempt decided before them.
+  let boundary = 0
+  for (const x of all) {
+    if (x.stream !== r.stream) continue
+    if (x.verdict === 'approve') boundary = Math.max(boundary, x.verdictId ?? 0)
+    boundary = Math.max(boundary, x.stopId ?? 0)
+  }
+  const pool = all
+    .filter((x) => x.stream === r.stream)
+    .flatMap((x) => x.failures ?? [])
+    .filter((f) => f.decisionId > boundary)
+
+  // Failures on one invariant chain through shared wording. Each chain counts apart.
+  const parent = new Map<string, string>()
+  const root = (key: string): string => {
+    const up = parent.get(key)
+    if (up === undefined) return key
+    const top = root(up)
+    parent.set(key, top)
+    return top
+  }
+  for (const f of pool) {
+    const [a, b] = [root(f.current), root(f.previous)]
+    if (a !== b) parent.set(a, b)
+  }
+  const attempts = new Map<string, Map<number, Failure>>()
+  for (const f of pool) {
+    const key = root(f.previous)
+    const chain = attempts.get(key) ?? new Map<number, Failure>()
+    chain.set(f.decisionId, f)
+    attempts.set(key, chain)
+  }
+
+  const assessed = !!r.decision && 'impact' in r.decision && r.decision.assessment !== undefined
   const seeds = new Set<string>()
-  for (const f of r.failures ?? []) {
-    seeds.add(f.current)
-    seeds.add(f.previous)
-  }
-  for (const m of r.matches ?? []) {
-    const current = r.findings[m.current]
-    const previous = byId.get(m.review)?.findings[m.previous]
-    if (!current || !previous || !sameInvariant(current, previous, m.axis)) continue
-    seeds.add(normalized(current.invariant))
-    seeds.add(normalized(previous.invariant))
-  }
-  const pool = all.filter((x) => x.stream === r.stream && x.id > start && x.id <= r.id).flatMap((x) => x.failures ?? [])
-  // Failures on one invariant chain through shared wording, whatever the wording of later blockers.
-  const taken = new Set<Failure>()
-  for (let grown = true; grown; ) {
-    grown = false
-    for (const f of pool) {
-      if (taken.has(f) || !(seeds.has(f.current) || seeds.has(f.previous))) continue
-      taken.add(f)
-      seeds.add(f.current)
-      seeds.add(f.previous)
-      grown = true
+  if (assessed && r.decision) seeds.add(normalized(r.decision.invariant))
+  else {
+    for (const f of r.failures ?? []) seeds.add(f.previous)
+    const byId = new Map(all.map((x) => [x.id, x]))
+    for (const m of r.matches ?? []) {
+      const previous = byId.get(m.review)?.findings[m.previous]
+      const current = r.findings[m.current]
+      if (previous && current && sameInvariant(current, previous, m.axis)) seeds.add(normalized(previous.invariant))
     }
   }
-  const attempts = new Map<number, Failure>()
-  for (const f of taken) attempts.set(f.source, f)
-  const failures = attempts.size
-  const recurrence = !!r.matches?.length || failures > 0
+  let failures = 0
+  let latest: Failure | undefined
+  for (const seed of seeds) {
+    const chain = attempts.get(root(seed))
+    if (!chain) continue
+    failures = Math.max(failures, chain.size)
+    for (const f of chain.values()) if (!latest || f.id > latest.id) latest = f
+  }
+
+  const recurrence = failures > 0 || invariantRecurrence(r, all)
   const level = r.decision ? decisionLevel(r.decision, recurrence) : recurrence ? 'structural' : undefined
-  if (!level) return undefined
-  const assessed = !!r.decision && 'impact' in r.decision && r.decision.assessment !== undefined
-  if (!failures && !assessed) return undefined
+  if (!level || (!failures && !assessed)) return undefined
   const expertRequired = level === 'architecture' || failures >= EXPERT_FAILURES
   const operatorRequired =
     level === 'tradeoff' || (!!r.decision && changesMandate(r.decision)) || failures >= OPERATOR_FAILURES
-  const previousPlan = [...attempts.values()].sort((a, b) => b.source - a.source)[0]?.plan
-  return { level, failures, expertRequired, operatorRequired, ...(previousPlan === undefined ? {} : { previousPlan }) }
+  return {
+    level,
+    failures,
+    expertRequired,
+    operatorRequired,
+    ...(latest === undefined ? {} : { previousPlan: latest.plan }),
+  }
 }

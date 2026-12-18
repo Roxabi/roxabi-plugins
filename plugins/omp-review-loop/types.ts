@@ -14,6 +14,7 @@ export type Candidate = {
   sha: string
   tier: 'S' | 'M' | 'L'
   from?: number
+  appliedDecision?: number
   budget?: 'strict' | 'bounded'
   coordinator?: number
   coordinatorSession?: string
