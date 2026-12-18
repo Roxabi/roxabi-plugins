@@ -140,6 +140,10 @@ export function project(all: Traced[], stream: string, upTo = Number.POSITIVE_IN
 export type Pending = { review: Traced; matches: Match[] }
 
 export function converge(r: Traced, all: Traced[]): Convergence | undefined {
+  const assessed = !!r.decision && 'impact' in r.decision && r.decision.assessment !== undefined
+  // Legacy inbox entries without assessments or implemented structural plans
+  // have no convergence evidence. Their display does not require finding cards.
+  if (!assessed && !all.some((x) => x.stream === r.stream && x.charge)) return undefined
   const now = project(all, r.stream)
   // A receipt's first failed comparison consumes it. Several receipts can share
   // one commit. Keep every failure in the projection for plan rejection.
@@ -168,7 +172,6 @@ export function converge(r: Traced, all: Traced[]): Convergence | undefined {
     }
   }
 
-  const assessed = !!r.decision && 'impact' in r.decision && r.decision.assessment !== undefined
   let level: Level | undefined
   if (r.decision) {
     // The target's own recurrence, on the evidence available when the plan was proposed.
