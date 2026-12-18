@@ -62,7 +62,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       import * as zod from '@oh-my-pi/omptype/zod'
       import {resolveApproval} from '@oh-my-pi/pi-coding-agent/tools/approval'
       import { installLegacyPiSpecifierShim, loadLegacyPiModule } from '@oh-my-pi/pi-coding-agent/extensibility/plugins/legacy-pi-compat'
-      import {openJournal} from ${JSON.stringify(join(plugin, 'journal.ts'))}
+      import {journalPath,openJournal} from ${JSON.stringify(join(plugin, 'journal.ts'))}
       // This fixture exercises manual, non-Tern coordination, regardless of the parent terminal.
       delete process.env.TERN_PANE
       delete process.env.OMP_REVIEW_BUDGET
@@ -634,6 +634,15 @@ it('holds owner and child edits until the pinned review is decided, including af
       const requesting=session(cwd)
       const relay=session(independent)
       const queued=await queue(requesting,30)
+      const retiring=session(independent)
+      const former=await retiring.call({...startSmall,pr:29,sha:independentSha})
+      await retiring.call({...block,review:former.review,sha:independentSha})
+      const priorHold=await retiring.call({...revised,review:former.review})
+      assert.ok(priorHold.reference)
+      retiring.ctx.ui.confirm=async()=>true
+      await retiring.command('stop '+former.review)
+      retiring.close()
+      unlinkSync(journalPath(realpathSync(independent+'/.git')))
       const present={kind:'present',tree:realpathSync(cwd),pr:30,sha,review:queued.review,decisionId:queued.decisionId}
       relay.ctx.ui.formDialog=async()=>assert.fail('never show a mismatched request')
       await assert.rejects(relay.call({...present,action:'confirm'}))
@@ -642,8 +651,12 @@ it('holds owner and child edits until the pinned review is decided, including af
       relay.ctx.hasUI=false
       await assert.rejects(relay.call(present),/interactive/)
       relay.ctx.hasUI=true
-      relay.ctx.ui.formDialog=async()=>undefined
+      const relayForms=[]
+      relay.ctx.ui.formDialog=async html=>{relayForms.push(html)}
+      await relay.command('inbox 30')
       assert.equal((await relay.call(present)).state,'not_recorded')
+      assert.equal(relayForms.length,2)
+      assert.ok(relayForms.every(html=>html.includes('PR #30') && !html.includes('PR #29')))
       assert.equal((await requesting.call({kind:'status'})).phase,'operator')
       const comment='Limiter la conservation à cette session.'
       relay.ctx.ui.formDialog=async html=>{

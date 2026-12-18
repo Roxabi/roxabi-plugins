@@ -50,7 +50,7 @@ export function launchLost(proposal: PendingReview, view: Registry) {
 // must still be verified before an answer can be recorded.
 export function inboxReport(view = registry(), who?: Dispatcher) {
   const unreadable: string[] = []
-  return { items: pendingItems(snapshots(undefined, unreadable), view, who), unreadable }
+  return { items: pendingItems(snapshots({ unreadable, absent: unreadable }), view, who), unreadable }
 }
 
 function pendingItems(source: Iterable<{ path: string; entries: Entry[] }>, view: Registry, who?: Dispatcher) {
@@ -80,7 +80,7 @@ function pendingItems(source: Iterable<{ path: string; entries: Entry[] }>, view
 }
 
 export function* targets(view: Registry, delegatedOwner?: string, unreadable?: string[]) {
-  for (const { path, entries } of snapshots(delegatedOwner, unreadable)) {
+  for (const { path, entries } of snapshots({ owner: delegatedOwner, unreadable })) {
     for (const item of delegationTargets(entries, view.resolve)) yield { ...item, path }
   }
 }
@@ -180,7 +180,7 @@ export function delegated(
     },
     ...(missed.size > 0 && { unreadable: missed.size }),
     next: missed.size
-      ? `Lecture partielle : ${missed.size} journaux indisponibles. Des décisions peuvent manquer. Vérifier les journaux avant toute réactivation.`
+      ? `Lecture partielle : journaux absents ou illisibles (${missed.size}). ${next ?? 'Des décisions peuvent manquer.'}`
       : next,
   }
 }
@@ -239,7 +239,11 @@ export async function showInbox(
     throw new Error('Open the inbox in an interactive OMP session with form support')
   // History selections and numbered links already identify the exact origin journal.
   const path = target?.path
-  const all = path ? pendingItems([{ path, entries: readEntries(path) ?? [] }], registry()) : inbox()
+  const all = path
+    ? pendingItems([{ path, entries: readEntries(path) ?? [] }], registry())
+    : target
+      ? inboxReport().items
+      : inbox()
   const items =
     pr === undefined
       ? all

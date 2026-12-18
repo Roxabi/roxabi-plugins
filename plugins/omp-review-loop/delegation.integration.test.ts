@@ -211,17 +211,30 @@ if (process.env.TEST_ROLE === 'instance') {
   // the live watcher must ignore it now and pick up the first decision once it is ready.
   prepareJournal(journalPath(repos[1].cwd+'/.git'))
   assert.ok((await coord.request({op:'inbox'})).some(x=>x.pr===80 && x.tree===oldKey.tree))
+  // Retiring a completed clone leaves its historical index entry, not a live mandate.
+  const retired=await instance(repos[7],'retired')
+  const retiredKey=await queue(retired,repos[7],79,'strict','retirement')
+  await retired.ui(true,true)
+  await retired.command('stop '+retiredKey.review)
+  await retired.close()
+  const retiredPath=journalPath(repos[7].cwd+'/.git')
+  renameSync(retiredPath,retiredPath+'.archive')
   const unindexed=await instance(repos[2],'unindexed',undefined,undefined,true)
   assert.equal(await unindexed.ui(true,true),1)
   const partial=await unindexed.call({kind:'delegated'})
   assert.deepEqual(partial.reactivation.prs,[])
+  assert.equal(partial.unreadable,1)
+  await assert.rejects(unindexed.call({kind:'revoke',pr:89,tree:repos[7].cwd}),/Aucune revue/)
   await assert.rejects(unindexed.call({kind:'revoke-blocks'}),/Aucun mandat/)
   // Restoring just a PR does not answer the first launch's separate consent question.
   await unindexed.ui(true,false)
   assert.equal((await unindexed.call(preflight)).state,'cancelled')
   assert.equal((await unindexed.call(preflight)).state,'already-offered')
   assert.equal(await unindexed.ui(true,true),2)
+  assert.equal((await unindexed.call({kind:'revoke',pr:89,tree:repos[2].cwd})).state,'revoked')
+  assert.equal((await unindexed.call({kind:'delegate',pr:89,tree:repos[2].cwd})).state,'delegated')
   await unindexed.close()
+  renameSync(retiredPath+'.archive',retiredPath)
   // The PR journal outlives its checkout. It cannot be offered for recovery while absent.
   const removed=repos[2].cwd
   renameSync(removed,removed+'-away')

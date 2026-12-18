@@ -76,7 +76,10 @@ function guidance(item: PendingReview) {
 
 function targetFor(view: Registry, pr: number, tree?: string) {
   const matches = []
-  for (const item of targets(view)) if (item.pr === pr && (!tree || item.tree === tree)) matches.push(item)
+  // A PR alone needs the full active inventory. An explicit tree is also
+  // checked against the selected journal inside the locked write.
+  for (const item of targets(view, undefined, tree ? [] : undefined))
+    if (item.pr === pr && (!tree || item.tree === tree)) matches.push(item)
   if (!matches.length) throw new Error(`Aucune revue locale pour la PR #${pr} dans ce dépôt.`)
   if (matches.length > 1)
     throw new Error(

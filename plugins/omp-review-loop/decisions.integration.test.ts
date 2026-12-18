@@ -229,6 +229,8 @@ describe('decision registry', () => {
         mandates(who, registry())
         renameSync(prior.path, prior.path + '.old')
         assert.equal(delegated('dispatcher').unreadable, 1)
+        assert.deepEqual([...d.snapshots()].map(x => x.path), [healthy.path])
+        assert.deepEqual(mandates(who, registry()).prs, [])
         prepareJournal(prior.path)
         const partial = delegated('dispatcher')
         assert.equal(partial.unreadable, 1)
@@ -243,7 +245,7 @@ describe('decision registry', () => {
         observe.close()
         truncateSync(prior.path, 0)
         const missing = []
-        assert.deepEqual([...d.snapshots(undefined, missing)].map(x => x.path), [healthy.path])
+        assert.deepEqual([...d.snapshots({ unreadable: missing })].map(x => x.path), [healthy.path])
         assert.deepEqual(missing, [prior.path])
         `,
         root,

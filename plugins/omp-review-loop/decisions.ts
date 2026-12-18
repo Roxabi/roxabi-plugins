@@ -289,25 +289,31 @@ function readMeta(prefix: string): Map<string, string> {
 const initialized = () => readMeta('backfilled').has('')
 
 // A file without a schema is normal during a first begin, but not after
-// numbering observed entries. A missing clone also makes recovery incomplete.
-export function* snapshots(delegatedOwner?: string, unreadable?: string[]) {
+// numbering observed entries. Only files on disk are active. An absent
+// historical entry might be an archive; report it without requiring it.
+export function* snapshots({
+  owner,
+  unreadable,
+  absent,
+}: {
+  owner?: string
+  unreadable?: string[]
+  absent?: string[]
+} = {}) {
   const seen = optional(() => readMeta('seen:'), undefined)
   for (const path of journalPaths()) {
     const indexed = seen?.delete(basename(path, '.sqlite'))
     try {
-      const entries = readEntries(path, delegatedOwner, indexed)
+      const entries = readEntries(path, owner, indexed)
       if (entries) yield { path, entries }
     } catch (error) {
       if (!unreadable) throw new UnreadableJournal(path, error)
       unreadable.push(path)
     }
   }
-  if (seen)
+  if (absent && seen)
     for (const journal of seen.keys()) {
-      if (!/^[a-f0-9]{64}$/.test(journal)) continue
-      const path = join(journalDirectory(), `${journal}.sqlite`)
-      if (!unreadable) throw new UnreadableJournal(path, new Error('Missing indexed review journal'))
-      unreadable.push(path)
+      if (/^[a-f0-9]{64}$/.test(journal)) absent.push(join(journalDirectory(), `${journal}.sqlite`))
     }
 }
 
