@@ -70,7 +70,19 @@ export function project(all: Traced[], stream: string, upTo = Number.POSITIVE_IN
       const current = x.findings[m.current]
       const anchor = byId.get(m.review)
       const previous = anchor?.findings[m.previous]
-      if (m.axis !== 'invariant' || !current || !previous || (anchor?.verdictId ?? 0) <= cutoff) continue
+      if (m.axis !== 'invariant' || !current || !anchor || !previous) continue
+      // A decision made after the reset can still target an older outstanding finding.
+      // Only its own obligation crosses the boundary, never the source's other findings.
+      if (
+        (anchor.verdictId ?? 0) <= cutoff &&
+        !(
+          x.charge &&
+          x.charge.decisionId > cutoff &&
+          x.charge.review === anchor.id &&
+          x.charge.target === normalized(previous.invariant)
+        )
+      )
+        continue
       const [a, b] = [root(normalized(current.invariant)), root(normalized(previous.invariant))]
       if (a !== b) parent.set(a, b)
     }
@@ -120,8 +132,11 @@ export function converge(r: Traced, all: Traced[]): Convergence | undefined {
   let latest: Traced | undefined
   for (const key of new Set(r.findings.map((f) => now.root(normalized(f.invariant))))) {
     const chain = chains.get(key)
-    if (!chain) continue
-    failures = Math.max(failures, chain.size)
+    if (!chain || chain.size < failures) continue
+    if (chain.size > failures) {
+      failures = chain.size
+      latest = undefined
+    }
     for (const y of chain.values()) if (!latest || (y.comparedId ?? 0) > (latest.comparedId ?? 0)) latest = y
   }
 

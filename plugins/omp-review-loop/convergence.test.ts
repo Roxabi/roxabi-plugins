@@ -560,6 +560,124 @@ describe('convergence', () => {
     })
   })
 
+  it('fails the plan a split names, not the one its predecessor recorded later', async () => {
+    const journal = new MemoryJournal()
+    const left = new ReviewLoop(journal, 'tree-a')
+    const right = new ReviewLoop(journal, 'tree-b')
+    const one = await begin(left, 1, undefined, 'L')
+    await block(left, one, 1, [charge])
+    await decision(left, one, decide(PLAN, 'structural'))
+    const named = left.status()
+    if (named.phase === 'idle') throw new Error('Expected a review')
+    // The predecessor advances without implementing D1 and records D2 for another blocker.
+    const head = await left.run({ kind: 'begin', ...candidate(1), tier: 'L', sha: sha('9') }, realCompare)
+    if (!('review' in head)) throw new Error('Expected a review')
+    await left.run(
+      { kind: 'verdict', review: head.review, sha: sha('9'), verdict: 'block', findings: [stock] },
+      realCompare,
+    )
+    await decision(left, head.review, decide('Reserve stock first', 'structural', { invariant: stock.invariant }))
+
+    const split = await right.run(
+      { kind: 'begin', ...candidate(2, 1), tier: 'L', appliedDecision: named.decisionId },
+      realCompare,
+    )
+    if (!('review' in split)) throw new Error('Expected a review')
+    await block(right, split.review, 2, [charge, stock])
+    expect(convergence(right)).toMatchObject({ failures: 1, previousPlan: PLAN })
+    await expect(decision(right, split.review, decide(PLAN))).rejects.toThrow('already failed')
+    expect(await decision(right, split.review, decide('Reserve stock first'))).toMatchObject({ phase: 'correction' })
+  })
+
+  it('shows the previous plan of the most failed invariant, not the latest weaker one', async () => {
+    const loop = new ReviewLoop(new MemoryJournal(), 'tree')
+    const one = await begin(loop, 1)
+    await block(loop, one, 1, [charge])
+    await decision(loop, one, decide(PLAN, 'structural'))
+    const two = await round(loop, 2)
+    await decision(loop, two, decide('Serialize charges through the purchase ledger', 'structural'))
+    const three = await round(loop, 3, [charge, stock])
+    await decision(loop, three, decide('Reserve stock first', 'structural', { invariant: stock.invariant }))
+    // The stock plan failed last, but the charge invariant has failed twice.
+    await round(loop, 4, [charge, stock])
+    expect(convergence(loop)).toMatchObject({
+      failures: 2,
+      expertRequired: true,
+      previousPlan: 'Serialize charges through the purchase ledger',
+    })
+  })
+
+  it('counts a witnessed rewording for a plan recorded after a sibling reset', async () => {
+    const journal = new MemoryJournal()
+    const left = new ReviewLoop(journal, 'tree-a')
+    const right = new ReviewLoop(journal, 'tree-b')
+    const one = await begin(left, 1)
+    await block(left, one, 1, [charge])
+    const sibling = await right.run({ kind: 'begin', ...candidate(9, 1) }, realCompare)
+    if (!('review' in sibling)) throw new Error('Expected a review')
+    await right.run(
+      { kind: 'verdict', review: sibling.review, sha: sha('9'), verdict: 'approve', findings: [] },
+      realCompare,
+    )
+    // The plan is recorded after the reset, on a blocker found before it.
+    await decision(left, one, decide(PLAN, 'structural'))
+    const two = await round(left, 2, [reworded], invariantWitness)
+    expect(convergence(left)).toMatchObject({ failures: 1 })
+    await decision(left, two, decide('Serialize charges', 'structural', { invariant: reworded.invariant }))
+    await round(left, 3, [charge], invariantWitness)
+    expect(convergence(left)).toMatchObject({ failures: 2, expertRequired: true })
+  })
+
+  it('links a current-cycle rewording even when an older exact match is shown first', async () => {
+    const journal = new MemoryJournal()
+    const left = new ReviewLoop(journal, 'tree-a')
+    const right = new ReviewLoop(journal, 'tree-b')
+    const other = new ReviewLoop(journal, 'tree-c')
+    const one = await begin(left, 1)
+    await block(left, one, 1, [charge])
+    const sibling = await right.run({ kind: 'begin', ...candidate(9, 1) }, realCompare)
+    if (!('review' in sibling)) throw new Error('Expected a review')
+    await right.run(
+      { kind: 'verdict', review: sibling.review, sha: sha('9'), verdict: 'approve', findings: [] },
+      realCompare,
+    )
+    // After the reset another PR blocks on the same duty in other words.
+    const reworked = await other.run({ kind: 'begin', ...candidate(2, 1) }, realCompare)
+    if (!('review' in reworked)) throw new Error('Expected a review')
+    await block(other, reworked.review, 2, [reworded])
+    await decision(left, one, decide(PLAN, 'local'))
+
+    // The full comparison shows the exact, pre-reset match first; only the invariant-only pass
+    // over blank cards can see the current-cycle rewording.
+    const exactFirst: Compare = async (current, history) => {
+      if (current.every((f) => f.surface === '')) {
+        const holder = history.find((p) => p.findings.some((f) => f.invariant === reworded.invariant))
+        const index = current.findIndex((f) => f.invariant === charge.invariant)
+        const previous = holder?.findings.findIndex((f) => f.invariant === reworded.invariant) ?? -1
+        return holder && index >= 0
+          ? [{ current: index, review: holder.review, previous, axis: 'invariant', reason: 'same duty' }]
+          : []
+      }
+      const old = history.find((p) => p.findings.some((f) => f.invariant === charge.invariant))
+      return old
+        ? current.flatMap((f, index) =>
+            f.invariant === charge.invariant
+              ? [{ current: index, review: old.review, previous: 0, axis: 'invariant' as const, reason: 'exact' }]
+              : [],
+          )
+        : []
+    }
+    const fresh = await left.run({ kind: 'begin', ...candidate(1), sha: sha('a') }, realCompare)
+    if (!('review' in fresh)) throw new Error('Expected a review')
+    await left.run(
+      { kind: 'verdict', review: fresh.review, sha: sha('a'), verdict: 'block', findings: [charge] },
+      exactFirst,
+    )
+    expect(await decision(left, fresh.review, decide('Serialize charges', 'local'))).toMatchObject({
+      convergence: { level: 'structural' },
+    })
+  })
+
   it('rejects an incomplete assessment', async () => {
     const loop = new ReviewLoop(new MemoryJournal(), 'tree')
     const review = await begin(loop, 1)

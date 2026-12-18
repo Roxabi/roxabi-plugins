@@ -123,8 +123,7 @@ function receipt(reviews: Iterable<Review>, c: Candidate) {
 
 // Freeze what a new head is meant to correct, on the evidence the decision was made on. Only an
 // assessed in-mandate plan at structural level or above, explicitly applied, can consume an attempt.
-function freezeCharge(reviews: Map<number, Review>, candidate: Candidate): Charge | undefined {
-  const x = receipt(reviews.values(), candidate)
+function freezeCharge(reviews: Map<number, Review>, x: Review | undefined): Charge | undefined {
   const d = x?.decision
   if (!x || !d || x.decisionId === undefined || !('impact' in d) || !d.assessment || changesMandate(d)) return undefined
   const target = normalized(d.invariant)
@@ -153,7 +152,11 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       else if (prior.pr === candidate.from) predecessor = prior
     }
     // Freeze the plan under review before parallel checkouts can authorize or replace it.
-    const source = latest ?? predecessor
+    const applied = receipt(reviews.values(), candidate)
+    const prior = latest ?? predecessor
+    // Journals without assessed plans predate receipts and retain their original guard.
+    const source =
+      applied ?? (prior?.decision && 'assessment' in prior.decision && prior.decision.assessment ? undefined : prior)
     reviews.set(id, {
       ...candidate,
       budget: latest?.budget ?? candidate.budget ?? 'strict',
@@ -173,7 +176,7 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       blocks: 0,
       delegatedConfirms:
         [...reviews.values()].findLast((item) => item.stream === candidate.stream)?.delegatedConfirms ?? 0,
-      charge: freezeCharge(reviews, candidate),
+      charge: freezeCharge(reviews, applied),
       attempt:
         source?.decision && source.sha !== candidate.sha && phase(source) === 'correction'
           ? { review: source.id, plan: normalized(source.decision.plan) }
@@ -200,10 +203,25 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       break
     case 'compared':
       r.matches = event.matches
-      markFailures(r, event.matches)
-      if (event.additionalWitnesses) markFailures(r, event.additionalWitnesses)
       r.comparedId = id
-      r.witnesses = [...event.matches, ...(event.additionalWitnesses ?? [])]
+      r.witnesses = event.additionalWitnesses ? [...event.matches, ...event.additionalWitnesses] : event.matches
+      if (r.charge) {
+        const { target, review } = r.charge
+        const source = reviews.get(review)
+        const failed = r.findings.flatMap((f, index) =>
+          normalized(f.invariant) === target ||
+          r.witnesses?.some(
+            (m) =>
+              m.current === index &&
+              m.review === review &&
+              m.axis === 'invariant' &&
+              normalized(source?.findings[m.previous]?.invariant ?? '') === target,
+          )
+            ? [index]
+            : [],
+        )
+        if (failed.length) r.failedFindings = failed
+      } else markFailures(r, r.witnesses)
       break
     case 'decision': {
       const afterAnalysis = r.coordinatorAction === 'analyze'
@@ -377,13 +395,13 @@ function effectiveGrant(r: Review, resolveBlocks?: ResolveBlocks) {
 // Similarity is not transitive. Compare the proposal only to the actual findings
 // that survived this plan, never to neighbours of their display witnesses.
 async function repeatsFailedPlan(reviews: Map<number, Review>, review: Review, plan: string, compare: Compare) {
-  if (!review.matches?.length) return false
+  if (!review.matches?.length && !review.failedFindings?.length) return false
   const proposed = normalized(plan)
   const failures: Prior[] = []
   for (const prior of reviews.values()) {
     if (prior.stream !== review.stream || !prior.failedFindings || prior.attempt?.plan !== proposed) continue
     const failed = prior.failedFindings
-    if (prior === review || review.matches.some((m) => m.review === prior.id && failed.includes(m.previous)))
+    if (prior === review || review.matches?.some((m) => m.review === prior.id && failed.includes(m.previous)))
       return true
     failures.push({
       review: prior.id,
@@ -393,7 +411,7 @@ async function repeatsFailedPlan(reviews: Map<number, Review>, review: Review, p
     })
   }
   if (!failures.length) return false
-  const current = review.matches.map((m) => review.findings[m.current])
+  const current = review.matches?.map((m) => review.findings[m.current]) ?? []
   return (await compare(current, failures)).length > 0
 }
 
@@ -1006,22 +1024,40 @@ export class ReviewLoop {
     return this.status()
   }
 
-  // Only when the frozen target is not yet visible among the current blockers: ask once, on
-  // invariant cards alone, whether one restates it behind another axis.
-  private async targetWitness(r: Review, found: Match[], compare: Compare) {
-    const charge = r.charge
-    const source = charge && this.reviews.get(charge.review)
-    if (!charge || !source) return undefined
+  // The all-time display witness can mask the current cycle. Compare only the
+  // missing obligations; keep the original indices so replay needs no inference.
+  private async cycleWitnesses(r: Review, history: Prior[], found: Match[], compare: Compare) {
+    if (!found.length && !r.charge) return []
     const all = [...this.reviews.values()]
-    if (project(all, r.stream, undefined, { review: r, matches: found }).failed({ ...r, comparedId: r.id }))
-      return undefined
-    const previous = source.findings.findIndex((f) => normalized(f.invariant) === charge.target)
-    if (previous < 0) return undefined
+    const cycle = project(all, r.stream, undefined, { review: r, matches: found })
     const card = (f: Finding): Finding => ({ invariant: f.invariant, surface: '', mechanism: '' })
+    const extra: Match[] = []
+    const current = (m: Match) => (this.reviews.get(m.review)?.verdictId ?? 0) > cycle.cutoff
+    if (cycle.cutoff && found.some((m) => !current(m))) {
+      const active = history.filter((p) => (this.reviews.get(p.review)?.verdictId ?? 0) > cycle.cutoff)
+      const missing = r.findings.flatMap((f, index) =>
+        found.some((m) => m.current === index && !current(m)) && !cycle.recurs(normalized(f.invariant)) ? [index] : [],
+      )
+      if (active.length && missing.length) {
+        const matches = await compare(
+          missing.map((i) => card(r.findings[i])),
+          active.map((p) => ({ ...p, findings: p.findings.map(card) })),
+        )
+        for (const m of matches) if (m.axis === 'invariant') extra.push({ ...m, current: missing[m.current] })
+      }
+    }
+
+    const charge = r.charge
+    if (!charge || charge.decisionId <= cycle.cutoff || cycle.failed({ ...r, comparedId: r.id })) return extra
+    const source = this.reviews.get(charge.review)
+    if (!source) return extra
+    const previous = source.findings.findIndex((f) => normalized(f.invariant) === charge.target)
+    if (previous < 0 || extra.some((m) => m.review === charge.review && m.previous === previous)) return extra
     const witnesses = await compare(r.findings.map(card), [
       { review: source.id, pr: source.pr, sha: source.sha, findings: [card(source.findings[previous])] },
     ])
-    return witnesses.filter((m) => m.axis === 'invariant').map((m): Match => ({ ...m, previous }))
+    for (const m of witnesses) if (m.axis === 'invariant') extra.push({ ...m, previous })
+    return extra
   }
 
   async run(action: Action, compare: Compare) {
@@ -1098,8 +1134,8 @@ export class ReviewLoop {
     const version = this.version
     const matches = history.length ? await compare(r.findings, history) : []
     let extra = await additionalWitnesses(r, matches, history, compare)
-    const targeted = await this.targetWitness(r, [...matches, ...(extra ?? [])], compare)
-    if (targeted) extra = [...(extra ?? []), ...targeted]
+    const targeted = await this.cycleWitnesses(r, history, extra ? [...matches, ...extra] : matches, compare)
+    if (targeted.length) extra = [...(extra ?? []), ...targeted]
     if (version !== this.version) throw new Error('Review state changed during comparison; check status and retry')
     this.record({ kind: 'compared', review: r.id, matches, additionalWitnesses: extra })
     return this.status()
