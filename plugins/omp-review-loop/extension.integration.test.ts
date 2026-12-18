@@ -263,6 +263,10 @@ it('holds owner and child edits until the pinned review is decided, including af
       } finally {
         unlinkSync(damaged)
       }
+      await resume.command('pending')
+      assert.equal(forms.length,7)
+      assert.ok(forms.at(-1).includes(change.plan))
+      assert.equal((await resume.call({kind:'status'})).phase,'operator')
       resume.close()
 
       const restart=session(next,'main',resume.entries)
@@ -488,7 +492,10 @@ it('holds owner and child edits until the pinned review is decided, including af
       await coordinatorOwner.call({...choose,review:original.review})
       const second=await coordinatorOwner.call({...another,sha:sha2})
       await coordinatorOwner.call({...block,sha:sha2,review:second.review})
+      const beforeCoordination=coordinatorOwner.notices.length
       const extra=await coordinatorOwner.call({...choose,review:second.review,decision:{...decision,plan:'Store drafts in a durable session ledger'}})
+      assert.equal(coordinatorOwner.notices.length,beforeCoordination)
+      assert.match(extra.next,/silently/)
       const delegatedKey={...exact,review:extra.review,decisionId:extra.decisionId,tree:cwd}
       assert.ok(list().every(item=>!('coordinatorSession' in item)))
       coordinator.stdin.write(JSON.stringify([exact,delegatedKey])+'\\n')
@@ -497,6 +504,20 @@ it('holds owner and child edits until the pinned review is decided, including af
       coordinatorOwner.tick()
       assert.equal(coordinatorOwner.wakes.length,1)
       assert.equal((await coordinatorOwner.call({kind:'status'})).coordinatorConfirmed,true)
+      assert.equal(coordinatorOwner.wakes[0].message.display,false)
+      const delivered=await coordinatorOwner.call({...another,sha:merge})
+      const recap=await coordinatorOwner.call({kind:'verdict',review:delivered.review,sha:merge,verdict:'approve',findings:[]})
+      assert.equal(recap.delivery.count,1)
+      assert.equal(recap.delivery.decisions[0].reference,extra.reference)
+      assert.equal(recap.delivery.decisions[0].actor,'coordinator')
+      assert.equal(recap.delivery.decisions[0].risk,brief.risk)
+      assert.equal(recap.delivery.decisions[0].plan,extra.decision.plan)
+      assert.equal((await coordinatorOwner.call({kind:'status'})).delivery,undefined)
+      let closedDossier
+      coordinatorOwner.ctx.ui.select=async(_,options)=>options.find(x=>x.startsWith(extra.reference))
+      coordinatorOwner.ctx.ui.formDialog=async html=>{closedDossier=html}
+      await coordinatorOwner.command('autonomous')
+      assert.ok(closedDossier.includes(extra.decision.plan) && !closedDossier.includes('name="action'))
       coordinatorOwner.close()
       dispatcher.ctx.ui.formDialog=async()=>({data:{action0:'confirm'}})
       await dispatcher.command('inbox')
@@ -832,6 +853,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.ok(!JSON.stringify(receipt).includes(feedback))
       explicitWorker.tick()
       assert.equal(explicitWorker.wakes.length,1)
+      assert.equal(explicitWorker.wakes[0].message.display,false)
       assert.ok(!explicitWorker.wakes[0].message.content.includes(feedback))
       const revisedTechnical=await explicitWorker.call({kind:'status'})
       assert.equal(revisedTechnical.phase,'diagnosis')
@@ -846,6 +868,8 @@ it('holds owner and child edits until the pinned review is decided, including af
       orchestrator.tick()
       orchestrator.tick()
       assert.equal(orchestrator.wakes.length,1)
+      assert.equal(orchestrator.wakes[0].message.display,false)
+      assert.equal(orchestrator.wakes[0].options.triggerTurn,true)
       assert.match(orchestrator.wakes[0].message.content,/delegated/)
       assert.match(orchestrator.wakes[0].message.content,/analyse facultative/)
       assert.ok(!orchestrator.wakes[0].message.content.includes(feedback))
@@ -869,6 +893,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       const scopePending=await explicitWorker.call({...choose,review:technical.review,decision:change})
       assert.equal(scopePending.phase,'operator')
       assert.equal(scopePending.authority,'operator')
+      assert.ok(explicitWorker.notices.at(-1).message.includes(scopePending.openCommand))
       await assert.rejects(orchestrator.call({...technicalKey,decisionId:scopePending.decisionId,feedback:'Approve scope'}))
       assert.equal((await explicitWorker.call({kind:'status'})).phase,'operator')
       await orchestrator.command('revoke 70 '+realpathSync(cwd))

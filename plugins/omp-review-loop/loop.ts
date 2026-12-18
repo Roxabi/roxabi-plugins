@@ -29,6 +29,17 @@ export type Action =
   | { kind: 'decision'; review: number; decision: Decision }
   | { kind: 'status' }
 
+type Confirmation = {
+  id: number
+  answeredAt: number
+  decisionId: number
+  at: number
+  pr: number
+  actor: 'independent' | 'coordinator'
+  decision: StoredDecision
+  reason?: string
+}
+
 type Review = Candidate & {
   id: number
   tree: string
@@ -45,6 +56,7 @@ type Review = Candidate & {
   coordinatorConfirmed?: boolean
   coordinatorAction?: 'confirm' | 'revise' | 'stop' | 'analyze'
   coordinatorFeedback?: string
+  confirmations?: Confirmation[]
   binding: {
     delegation?: { id: number; target?: Dispatcher }
     arbitrations?: { review: number; decisionId: number; plan: string }[]
@@ -367,6 +379,27 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
     case 'guard':
       r.guarded = true
       break
+  }
+  // An exception can replace a proposal on the same review. Keep the decision
+  // actually authorized, with the journal position of its confirmation.
+  if (
+    r.decision &&
+    r.decisionId !== undefined &&
+    r.decisionAt !== undefined &&
+    ((event.kind === 'decision' && r.arbitration?.actor === 'independent') ||
+      (event.kind === 'coordinator' && r.coordinatorConfirmed))
+  ) {
+    r.confirmations ??= []
+    r.confirmations.push({
+      id,
+      answeredAt: at,
+      decisionId: r.decisionId,
+      at: r.decisionAt,
+      pr: r.pr,
+      actor: event.kind === 'coordinator' ? 'coordinator' : 'independent',
+      decision: r.decision,
+      reason: event.kind === 'coordinator' ? event.feedback : r.arbitration?.reason,
+    })
   }
 }
 
@@ -954,10 +987,20 @@ function toPending(
   }
 }
 
-export function pendingReviews(entries: Entry[], resolveBlocks?: ResolveBlocks): PendingReview[] {
+export function pendingReviews(
+  entries: Entry[],
+  resolveBlocks?: ResolveBlocks,
+  onConfirmation?: (item: Confirmation, tree: string, review: number) => void,
+): PendingReview[] {
   const reviews = new Map<number, Review>()
   for (const entry of entries) apply(reviews, entry)
-  return [...reviews.values()].flatMap((r) => toPending(r, reviews, resolveBlocks) ?? [])
+  const pending: PendingReview[] = []
+  for (const r of reviews.values()) {
+    const item = toPending(r, reviews, resolveBlocks)
+    if (item) pending.push(item)
+    if (onConfirmation && r.confirmations) for (const settled of r.confirmations) onConfirmation(settled, r.tree, r.id)
+  }
+  return pending
 }
 
 export type DecisionOutcome =
@@ -1160,6 +1203,23 @@ export class ReviewLoop {
 
   status() {
     return this.snapshot(this.current())
+  }
+
+  // Bound delivery by answer order, not wall time or the order in which
+  // parallel worktrees opened their reviews.
+  delivery(review: number) {
+    const end = this.reviews.get(review)
+    if (end?.verdict !== 'approve' || !end.verdictId) return []
+    let start = 0
+    const decisions: Confirmation[] = []
+    for (const r of this.reviews.values()) {
+      if (r.stream !== end.stream) continue
+      const boundary = r.verdict === 'approve' ? r.verdictId : r.stopId
+      if (boundary && boundary < end.verdictId && boundary > start) start = boundary
+      if (r.confirmations)
+        for (const item of r.confirmations) if (item.id > start && item.id < end.verdictId) decisions.push(item)
+    }
+    return decisions.filter((x) => x.id > start).sort((a, b) => a.id - b.id)
   }
 
   private snapshot(r: Review | undefined) {

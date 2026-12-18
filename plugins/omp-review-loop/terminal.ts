@@ -93,8 +93,8 @@ function layout(
   const heading = wrap(title, width)
   const hints = wrap(
     noted
-      ? 'Tab / ← → : choisir · Entrée : valider · ↑ ↓ / Pg : défiler · Échap : fermer'
-      : '↑ ↓ / Pg : défiler · Entrée ou Échap : fermer',
+      ? 'Tab / ← → : choisir · Entrée : valider · ↑ ↓ / Pg : défiler · F2 : réduire · Échap : fermer'
+      : '↑ ↓ / Pg : défiler · F2 : réduire · Entrée ou Échap : fermer',
     width,
   )
   const note = noted ? [wrap(`Note facultative (600 max) : ${draft || '—'}`, width)[0]] : []
@@ -127,6 +127,83 @@ function layout(
   }
 }
 
+type CustomFactory = Parameters<ExtensionContext['ui']['custom']>[0]
+type CustomHost = Parameters<CustomFactory>[0]
+type CustomKeys = Parameters<CustomFactory>[2]
+type Answer = { key: string; feedback?: string }
+// F2 closes the form without answering; the next view restores it from `Memo`.
+const minimized = 'minimize'
+type FormResult = Answer | typeof minimized | undefined
+type Memo = {
+  selected: number
+  selectionRevision: number
+  offset: number
+  line: ReturnType<typeof revisionSignal<{ text: string; cursor: number }>>
+}
+
+// Keys a minimized view lets the host use to scroll the transcript; all others are swallowed.
+const transcriptKeys = new Set(['pageUp', 'pageDown', 'home', 'end', 'shift+pageUp', 'shift+pageDown'])
+
+function minimizedView(title: string) {
+  return (tui: CustomHost, _theme: unknown, keys: CustomKeys, done: (result: 'restore' | undefined) => void) => {
+    let closed = false
+    const finish = (result: 'restore' | undefined) => {
+      if (closed) return
+      closed = true
+      done(result)
+    }
+    const onKey = (key: KeyEvent) => {
+      if (closed) return true
+      // Only a fresh press acts: a held or released F2 from the form must not toggle back.
+      if (key.kind === 'press') {
+        if (key.id === 'f2') finish('restore')
+        else if (keys.matches(key, 'tui.select.cancel')) finish(undefined)
+      }
+      return !transcriptKeys.has(key.id) || key.afterPaste === true
+    }
+    const swallow = () => true
+    const caption = `Décision réduite · ${title}`
+    const hint = 'F2 : rouvrir le formulaire · Échap : laisser en attente'
+    if (!nativeRendering()) {
+      return jsx('canvas', {
+        onKey,
+        onPaste: swallow,
+        paint: (columns: number) => {
+          const width = Math.max(1, columns)
+          return [...wrap(caption, width), ...wrap(hint, width)].slice(0, Math.max(1, tui.size().rows))
+        },
+      })
+    }
+    const label = 'Rouvrir le formulaire (F2)'
+    const props = {
+      role: 'omp.btn',
+      text: label,
+      actions: { click: 'restore' },
+      onAction: (action: string) => {
+        if (action === 'restore') finish('restore')
+      },
+    }
+    return jsx('overlay', {
+      anchor: 'bottom',
+      size: 'sm',
+      head: caption,
+      onKey,
+      onPaste: swallow,
+      children: [
+        jsx(
+          'text',
+          { text: 'Lisez la conversation, puis rouvrez le formulaire : rien n’est envoyé.', wrap: 'word' },
+          'hint',
+        ),
+        nativeSupports('button')
+          ? jsx('button', props, 'restore')
+          : jsx('row', { ...props, children: [jsx('text', { text: label })] }, 'restore'),
+        jsx('text', { text: 'Échap : laisser en attente', wrap: 'word' }, 'cancel'),
+      ],
+    })
+  }
+}
+
 export async function chooseInTerminal(
   ui: ExtensionContext['ui'],
   title: string,
@@ -135,275 +212,324 @@ export async function chooseInTerminal(
   signal?: AbortSignal,
   draft = '',
   noted = true,
-): Promise<{ key: string; feedback?: string } | undefined> {
+): Promise<Answer | undefined> {
   if (signal?.aborted || options.length === 0) return undefined
+  const memo: Memo = {
+    selected: 0,
+    selectionRevision: 0,
+    offset: 0,
+    line: revisionSignal({ text: draft, cursor: draft.length }),
+  }
   try {
-    return await ui.custom<{ key: string; feedback?: string } | undefined>(
-      (tui, _theme, keys, done) => {
-        let selected = 0
-        let selectionRevision = 0
-        let offset = 0
-        let maxOffset = 0
-        let bodyHeight = 0
-        let scroll: Scroll | undefined
-        let paintedWidth: number | undefined
-        let paintedHeight: number | undefined
-        let bodyWidth: number | undefined
-        let body: string[] = []
-        let actionable = false
-        let nativeWidth: number | undefined
-        let nativeHeight: number | undefined
-        let closed = false
-        let pasted = false
-        let armed = false
-        const line = revisionSignal({ text: draft, cursor: draft.length })
-        const ansiOptions: readonly Choice[] = noted
-          ? [...options, ['note', draft ? 'Modifier la note…' : 'Ajouter une note…']]
-          : options
-        const revision = revisionSignal(0)
-        const refresh = () => revision.update((value) => value + 1)
-        const finish = (key: string | undefined) => {
-          if (closed || signal?.aborted) return
-          closed = true
-          const feedback = line.peek().text
-          done(key === undefined ? undefined : { key, ...(feedback ? { feedback } : {}) })
-        }
-        const ready = (native: boolean) => {
-          const { columns, rows: height } = tui.size()
-          if (native) return nativeWidth === columns && nativeHeight === height && columns >= 20 && height >= 5
-          return paintedWidth === columns && paintedHeight === height && actionable
-        }
-        const moveScroll = (by: Scroll['by'], delta: number) => {
-          offset = Math.max(0, Math.min(maxOffset, offset + delta))
-          scroll = { by, n: (scroll?.n ?? 0) + 1 }
-          refresh()
-        }
-        const moveChoice = (step: number, native: boolean) => {
-          pasted = false
-          const choices = native ? options : ansiOptions
-          selected = (selected + step + choices.length) % choices.length
-          armed = true
-          selectionRevision++
-          if (!native) actionable = false
-          refresh()
-        }
-        const onKey = (key: KeyEvent) => {
-          if (closed || signal?.aborted || key.kind === 'release') return true
-          if (keys.matches(key, 'tui.select.cancel')) {
-            finish(undefined)
-            return true
-          }
-          if (key.afterPaste) {
-            pasted = true
-            armed = false
-            return true
-          }
-          const native = nativeRendering()
-          if (native && selected >= options.length) {
-            selected = 0
-            armed = false
-          }
-          if (!ready(native)) return true
-          if (keys.matches(key, 'tui.select.confirm')) {
-            if (!pasted && (!native || armed || selected === 0)) finish((native ? options : ansiOptions)[selected]?.[0])
-          } else if (keys.matches(key, 'tui.input.tab')) {
-            moveChoice(key.id === 'shift+tab' ? -1 : 1, native)
-          } else if (!native && keys.matches(key, 'tui.editor.cursorRight')) {
-            moveChoice(1, native)
-          } else if (!native && keys.matches(key, 'tui.editor.cursorLeft')) {
-            moveChoice(-1, native)
-          } else if (keys.matches(key, 'tui.select.up')) moveScroll('line-up', -1)
-          else if (keys.matches(key, 'tui.select.down')) moveScroll('line-down', 1)
-          else if (keys.matches(key, 'tui.select.pageUp')) moveScroll('page-up', -Math.max(1, bodyHeight))
-          else if (keys.matches(key, 'tui.select.pageDown')) moveScroll('page-down', Math.max(1, bodyHeight))
-          else if (native) return false
-          return true
-        }
-        const markPaste = () => {
-          pasted = true
-          armed = false
-          return true
-        }
-        const ansi = jsx('canvas', {
-          onKey,
-          onPaste: markPaste,
-          paint(columns: number) {
-            revision()
-            const { rows: height } = tui.size()
-            paintedWidth = columns
-            paintedHeight = height
-            if (bodyWidth !== columns) {
-              bodyWidth = columns
-              const width = Math.max(1, columns)
-              body = rows.flatMap((row) => {
-                if (typeof row === 'string') return wrap(row, width)
-                return wrap('heading' in row ? `── ${row.heading} ──` : `${row[0]} ${row[1]}`, width)
-              })
-            }
-            const result = layout(columns, height, title, body, ansiOptions, selected, offset, line.peek().text, noted)
-            offset = result.offset
-            maxOffset = result.maxOffset
-            bodyHeight = result.bodyHeight
-            actionable = result.actionable
-            return result.lines
-          },
-        })
-        if (!nativeRendering()) return ansi
-        const content = jsx(
-          'col',
-          {
-            role: 'omp.operator.review.body',
-            gap: 'xs',
-            scroll: () => {
-              revision()
-              return scroll
-            },
-            children: rows.map((row, index) => [
-              typeof row !== 'string' && 'heading' in row && jsx('spacer', { size: 'sm' }, `gap-${index}`),
-              jsx('text', { spans: spans(row), wrap: 'word' }, String(index)),
-            ]),
-          },
-          'body',
-        )
-        const buttons = options.map(([key, label, compact], index) => {
-          const caption = compact ?? label
-          const props = {
-            role: 'omp.btn',
-            title: caption === label ? undefined : label,
-            // Reveal only after navigation, never past the initial question.
-            reveal: () => {
-              revision()
-              return selectionRevision && selected === index
-                ? { at: 'nearest' as const, n: selectionRevision }
-                : undefined
-            },
-            text: () => {
-              revision()
-              return `${selected === index ? '› ' : ''}${caption}`
-            },
-            actions: { click: key },
-            onAction: (action: string) => {
-              if (action === key && nativeRendering() && !signal?.aborted && ready(true)) finish(key)
-            },
-          }
-          return nativeSupports('button')
-            ? jsx('button', props, key)
-            : jsx('row', { ...props, children: [jsx('text', { text: props.text })] }, key)
-        })
-        const note = new UiNode(
-          'input',
-          {
-            role: 'omp.operator.review.note',
-            prompt: '> ',
-            placeholder: 'Ajouter une note…',
-            max: { h: '2lines' },
-            sendable: false,
-            text: () => line().text,
-            cursor: () => line().cursor,
-            onEdit: (edit: TextEdit) => {
-              const current = line.peek()
-              if (edit.len !== current.text.length) return
-              line.set({
-                text: `${current.text.slice(0, edit.from)}${edit.text}${current.text.slice(edit.to)}`,
-                cursor: edit.cursor,
-              })
-              armed = false
-            },
-          },
-          'note',
-        )
-        // ui.custom focuses the overlay, not the input it draws. Route raw
-        // keys through the host's field editor, including selection and paste.
-        const editor = noted ? widgetFor(note) : undefined
-        const field = widgetContext([note], { focus: () => {}, pageRows: 1 })
-        const dock = jsx(
-          'col',
-          {
-            gap: 'sm',
-            shrink: 0,
-            children: [
-              ...(noted
-                ? [jsx('text', { text: 'Note facultative (600 caractères max)', wrap: 'word' }, 'note-label'), note]
-                : []),
-              jsx(
-                'text',
-                {
-                  text: noted
-                    ? '↑ ↓ : défiler · Tab : choisir · Entrée : valider · Échap : laisser en attente'
-                    : '↑ ↓ : défiler · Entrée ou Échap : fermer',
-                  wrap: 'word',
-                },
-                'hints',
-              ),
-              jsx('row', { role: 'omp.actions', gap: 'sm', align: 'center', wrap: true, children: buttons }, 'actions'),
-            ],
-          },
-          'dock',
-        )
-        const viewportGeneration = revisionSignal(0)
-        const viewport = structural(() => {
-          const generation = viewportGeneration()
-          let width: number | undefined
-          let height: number | undefined
-          return jsx(
-            'canvas',
-            {
-              hidden: true,
-              paint(columns: number) {
-                if (generation !== viewportGeneration.peek()) return []
-                const rows = tui.size().rows
-                if (width !== undefined && (width !== columns || height !== rows)) {
-                  nativeWidth = undefined
-                  nativeHeight = undefined
-                  viewportGeneration.set(generation + 1)
-                } else {
-                  width = columns
-                  height = rows
-                  nativeWidth = columns
-                  nativeHeight = rows
-                  onCleanup(() => {
-                    if (generation === viewportGeneration.peek()) {
-                      nativeWidth = undefined
-                      nativeHeight = undefined
-                    }
-                  })
-                }
-                return []
-              },
-            },
-            `viewport-${generation}`,
-          )
-        })
-        const scroller = jsx(
-          'list',
-          { max: () => ({ lines: evidenceLimit(tui.size()) }), children: [content] },
-          'evidence',
-        )
-        const panel = jsx('col', { gap: 'md', children: [scroller, dock] }, 'dossier')
-        return jsx('overlay', {
-          anchor: 'center',
-          size: 'lg',
-          modal: true,
-          head: title,
-          onKey: (key: KeyEvent) => onKey(key) || editor?.key?.(note, key, field) === true,
-          onPaste: (paste: PasteEvent) => {
-            markPaste()
-            if (!closed && !signal?.aborted && nativeRendering()) editor?.paste?.(note, paste, field)
-            return true
-          },
-          children: () => {
-            if (nativeRendering() && selected >= options.length) {
-              selected = 0
-              armed = false
-            }
-            return nativeRendering() ? [panel, viewport()] : [ansi]
-          },
-        })
-      },
-      { overlay: true, fullscreen: true, signal },
-    )
+    while (!signal?.aborted) {
+      const result = await ui.custom<FormResult>(form(title, rows, options, signal, noted, memo), {
+        overlay: true,
+        fullscreen: true,
+        signal,
+      })
+      if (result !== minimized) return result
+      // A small view over the transcript: not fullscreen, so the conversation stays readable.
+      const restored = await ui.custom<'restore' | undefined>(minimizedView(title), {
+        overlay: true,
+        fullscreen: false,
+        signal,
+      })
+      if (restored !== 'restore') return undefined
+    }
+    return undefined
   } catch (error) {
     if (signal?.aborted) return undefined
     throw error
+  }
+}
+
+function form(
+  title: string,
+  rows: readonly Row[],
+  options: readonly Choice[],
+  signal: AbortSignal | undefined,
+  noted: boolean,
+  memo: Memo,
+) {
+  return (tui: CustomHost, _theme: unknown, keys: CustomKeys, done: (result: FormResult) => void) => {
+    let selected = memo.selected
+    let selectionRevision = memo.selectionRevision
+    let offset = memo.offset
+    let maxOffset = 0
+    let bodyHeight = 0
+    let scroll: Scroll | undefined
+    let paintedWidth: number | undefined
+    let paintedHeight: number | undefined
+    let bodyWidth: number | undefined
+    let body: string[] = []
+    let actionable = false
+    let nativeWidth: number | undefined
+    let nativeHeight: number | undefined
+    let closed = false
+    let pasted = false
+    let armed = false
+    const { line } = memo
+    const ansiOptions: readonly Choice[] = noted
+      ? [...options, ['note', line.peek().text ? 'Modifier la note…' : 'Ajouter une note…']]
+      : options
+    const revision = revisionSignal(0)
+    const refresh = () => revision.update((value) => value + 1)
+    const finish = (key: string | undefined) => {
+      if (closed || signal?.aborted) return
+      closed = true
+      const feedback = line.peek().text
+      done(key === undefined ? undefined : { key, ...(feedback ? { feedback } : {}) })
+    }
+    const minimize = () => {
+      if (closed || signal?.aborted) return
+      closed = true
+      memo.selected = selected
+      memo.selectionRevision = selectionRevision
+      memo.offset = offset
+      done(minimized)
+    }
+    const ready = (native: boolean) => {
+      const { columns, rows: height } = tui.size()
+      if (native) return nativeWidth === columns && nativeHeight === height && columns >= 20 && height >= 5
+      return paintedWidth === columns && paintedHeight === height && actionable
+    }
+    const moveScroll = (by: Scroll['by'], delta: number) => {
+      offset = Math.max(0, Math.min(maxOffset, offset + delta))
+      scroll = { by, n: (scroll?.n ?? 0) + 1 }
+      refresh()
+    }
+    const moveChoice = (step: number, native: boolean) => {
+      pasted = false
+      const choices = native ? options : ansiOptions
+      selected = (selected + step + choices.length) % choices.length
+      armed = true
+      selectionRevision++
+      if (!native) actionable = false
+      refresh()
+    }
+    const onKey = (key: KeyEvent) => {
+      if (closed || signal?.aborted || key.kind === 'release') return true
+      if (keys.matches(key, 'tui.select.cancel')) {
+        finish(undefined)
+        return true
+      }
+      if (key.id === 'f2') {
+        // Never an answer: only a fresh press of F2 hides the form; a repeat does nothing.
+        if (key.kind === 'press' && !key.afterPaste) minimize()
+        return true
+      }
+      if (key.afterPaste) {
+        pasted = true
+        armed = false
+        return true
+      }
+      const native = nativeRendering()
+      if (native && selected >= options.length) {
+        selected = 0
+        armed = false
+      }
+      if (!ready(native)) return true
+      if (keys.matches(key, 'tui.select.confirm')) {
+        if (!pasted && (armed || selected === 0)) finish((native ? options : ansiOptions)[selected]?.[0])
+      } else if (keys.matches(key, 'tui.input.tab')) {
+        moveChoice(key.id === 'shift+tab' ? -1 : 1, native)
+      } else if (!native && keys.matches(key, 'tui.editor.cursorRight')) {
+        moveChoice(1, native)
+      } else if (!native && keys.matches(key, 'tui.editor.cursorLeft')) {
+        moveChoice(-1, native)
+      } else if (keys.matches(key, 'tui.select.up')) moveScroll('line-up', -1)
+      else if (keys.matches(key, 'tui.select.down')) moveScroll('line-down', 1)
+      else if (keys.matches(key, 'tui.select.pageUp')) moveScroll('page-up', -Math.max(1, bodyHeight))
+      else if (keys.matches(key, 'tui.select.pageDown')) moveScroll('page-down', Math.max(1, bodyHeight))
+      else if (native) return false
+      return true
+    }
+    const markPaste = () => {
+      pasted = true
+      armed = false
+      return true
+    }
+    const ansi = jsx('canvas', {
+      onKey,
+      onPaste: markPaste,
+      paint(columns: number) {
+        revision()
+        const { rows: height } = tui.size()
+        paintedWidth = columns
+        paintedHeight = height
+        if (bodyWidth !== columns) {
+          bodyWidth = columns
+          const width = Math.max(1, columns)
+          body = rows.flatMap((row) => {
+            if (typeof row === 'string') return wrap(row, width)
+            return wrap('heading' in row ? `── ${row.heading} ──` : `${row[0]} ${row[1]}`, width)
+          })
+        }
+        const result = layout(columns, height, title, body, ansiOptions, selected, offset, line.peek().text, noted)
+        offset = result.offset
+        maxOffset = result.maxOffset
+        bodyHeight = result.bodyHeight
+        actionable = result.actionable
+        return result.lines
+      },
+    })
+    if (!nativeRendering()) return ansi
+    const content = jsx(
+      'col',
+      {
+        role: 'omp.operator.review.body',
+        gap: 'xs',
+        scroll: () => {
+          revision()
+          return scroll
+        },
+        children: rows.map((row, index) => [
+          typeof row !== 'string' && 'heading' in row && jsx('spacer', { size: 'sm' }, `gap-${index}`),
+          jsx('text', { spans: spans(row), wrap: 'word' }, String(index)),
+        ]),
+      },
+      'body',
+    )
+    const buttons = options.map(([key, label, compact], index) => {
+      const caption = compact ?? label
+      const props = {
+        role: 'omp.btn',
+        title: caption === label ? undefined : label,
+        // Reveal only after navigation, never past the initial question.
+        reveal: () => {
+          revision()
+          return selectionRevision && selected === index ? { at: 'nearest' as const, n: selectionRevision } : undefined
+        },
+        text: () => {
+          revision()
+          return `${selected === index ? '› ' : ''}${caption}`
+        },
+        actions: { click: key },
+        onAction: (action: string) => {
+          if (action === key && nativeRendering() && !signal?.aborted && ready(true)) finish(key)
+        },
+      }
+      return nativeSupports('button')
+        ? jsx('button', props, key)
+        : jsx('row', { ...props, children: [jsx('text', { text: props.text })] }, key)
+    })
+    const minimizeProps = {
+      role: 'omp.btn',
+      title: 'Lire la conversation sans répondre',
+      text: 'Réduire (F2)',
+      actions: { click: minimized },
+      onAction: (action: string) => {
+        if (action === minimized && nativeRendering()) minimize()
+      },
+    }
+    const minimizeButton = nativeSupports('button')
+      ? jsx('button', minimizeProps, 'minimize')
+      : jsx('row', { ...minimizeProps, children: [jsx('text', { text: minimizeProps.text })] }, 'minimize')
+    const note = new UiNode(
+      'input',
+      {
+        role: 'omp.operator.review.note',
+        prompt: '> ',
+        placeholder: 'Ajouter une note…',
+        max: { h: '2lines' },
+        sendable: false,
+        text: () => line().text,
+        cursor: () => line().cursor,
+        onEdit: (edit: TextEdit) => {
+          const current = line.peek()
+          if (edit.len !== current.text.length) return
+          line.set({
+            text: `${current.text.slice(0, edit.from)}${edit.text}${current.text.slice(edit.to)}`,
+            cursor: edit.cursor,
+          })
+          armed = false
+        },
+      },
+      'note',
+    )
+    // ui.custom focuses the overlay, not the input it draws. Route raw
+    // keys through the host's field editor, including selection and paste.
+    const editor = noted ? widgetFor(note) : undefined
+    const field = widgetContext([note], { focus: () => {}, pageRows: 1 })
+    const dock = jsx(
+      'col',
+      {
+        gap: 'sm',
+        shrink: 0,
+        children: [
+          ...(noted
+            ? [jsx('text', { text: 'Note facultative (600 caractères max)', wrap: 'word' }, 'note-label'), note]
+            : []),
+          jsx(
+            'text',
+            {
+              text: noted
+                ? '↑ ↓ : défiler · Tab : choisir · Entrée : valider · F2 : réduire · Échap : laisser en attente'
+                : '↑ ↓ : défiler · F2 : réduire · Entrée ou Échap : fermer',
+              wrap: 'word',
+            },
+            'hints',
+          ),
+          minimizeButton,
+          jsx('row', { role: 'omp.actions', gap: 'sm', align: 'center', wrap: true, children: buttons }, 'actions'),
+        ],
+      },
+      'dock',
+    )
+    const viewportGeneration = revisionSignal(0)
+    const viewport = structural(() => {
+      const generation = viewportGeneration()
+      let width: number | undefined
+      let height: number | undefined
+      return jsx(
+        'canvas',
+        {
+          hidden: true,
+          paint(columns: number) {
+            if (generation !== viewportGeneration.peek()) return []
+            const rows = tui.size().rows
+            if (width !== undefined && (width !== columns || height !== rows)) {
+              nativeWidth = undefined
+              nativeHeight = undefined
+              viewportGeneration.set(generation + 1)
+            } else {
+              width = columns
+              height = rows
+              nativeWidth = columns
+              nativeHeight = rows
+              onCleanup(() => {
+                if (generation === viewportGeneration.peek()) {
+                  nativeWidth = undefined
+                  nativeHeight = undefined
+                }
+              })
+            }
+            return []
+          },
+        },
+        `viewport-${generation}`,
+      )
+    })
+    const scroller = jsx('list', { max: () => ({ lines: evidenceLimit(tui.size()) }), children: [content] }, 'evidence')
+    const panel = jsx('col', { gap: 'md', children: [scroller, dock] }, 'dossier')
+    return jsx('overlay', {
+      anchor: 'center',
+      size: 'lg',
+      modal: true,
+      head: title,
+      onKey: (key: KeyEvent) => onKey(key) || editor?.key?.(note, key, field) === true,
+      onPaste: (paste: PasteEvent) => {
+        markPaste()
+        if (!closed && !signal?.aborted && nativeRendering()) editor?.paste?.(note, paste, field)
+        return true
+      },
+      children: () => {
+        if (nativeRendering() && selected >= options.length) {
+          selected = 0
+          armed = false
+        }
+        return nativeRendering() ? [panel, viewport()] : [ansi]
+      },
+    })
   }
 }

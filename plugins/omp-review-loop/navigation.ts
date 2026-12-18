@@ -1,5 +1,3 @@
-import { createHash } from 'node:crypto'
-import { resolve } from 'node:path'
 import type { ExtensionAPI, ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import {
   type DecisionRecord,
@@ -9,20 +7,12 @@ import {
   RegistryUnavailable,
   refreshDecision,
 } from './decisions.ts'
-import { showClosed, showHistory } from './history.ts'
-import { showInbox } from './inbox.ts'
+import { autonomous, awaitsOperator, type Listed, showClosed, showHistory } from './history.ts'
+import { inbox, showInbox } from './inbox.ts'
+import { decisionBinding as binding } from './pane.ts'
 
 const scheme = 'review-decision'
-const destination = /^(?:history|D(?:00[1-9]|0[1-9]\d|[1-9]\d{2,}))$/
-
-// Same opaque binding as the identity card. A reference is only a local display number:
-// a link retained across a restore must not silently open a different proposal.
-function binding(path: string, entry: number, at: number) {
-  return createHash('sha256')
-    .update(`${resolve(path)}:${entry}:${at}`)
-    .digest('hex')
-    .slice(0, 32)
-}
+const destination = /^(?:history|pending|autonomous|D(?:00[1-9]|0[1-9]\d|[1-9]\d{2,}))$/
 
 export function decisionLink(ctx: ExtensionContext, reference: string, path: string, entry: number, at: number) {
   return ctx.ui.getLinkClicksAvailable?.()
@@ -37,6 +27,8 @@ export function registerNavigation(pi: ExtensionAPI) {
 
   async function navigate(ctx: ExtensionContext, target: string, expected?: string) {
     if (!ctx.hasUI || ctx.agent.kind !== 'main' || !destination.test(target)) return
+    // Events and links open history or a bound Dnnn only; pending and autonomous are typed commands.
+    if ((target === 'pending' || target === 'autonomous') && expected !== undefined) return
     if (active) {
       ctx.ui.notify('Fermez le dossier en cours avant d’en ouvrir un autre.', 'warning')
       return
@@ -51,12 +43,32 @@ export function registerNavigation(pi: ExtensionAPI) {
         // Re-read the live inbox after selection: the list is not authority to answer.
         await showInbox(ctx, record.pr, record, signal)
       }
-      if (target === 'history') {
-        const { records, unreadable } = decisionHistoryReport()
+      if (target === 'pending') {
+        // The live inbox is the only authority: a frozen history row never proves a proposal is pending.
+        const items = inbox()
+          .filter(awaitsOperator)
+          .map((item): Listed => ({ ...item, outcome: 'pending' }))
+        await showHistory(ctx, items, open, signal, {
+          title: 'Décisions en attente de votre part',
+          empty: 'Aucune décision n’attend votre réponse.',
+        })
+        return
+      }
+      if (target === 'history' || target === 'autonomous') {
+        const { records: all, unreadable } = decisionHistoryReport()
+        const records = target === 'history' ? all : all.filter(autonomous)
         if (unreadable.length) {
           ctx.ui.notify(`Historique incomplet. Journaux illisibles : ${unreadable.length}.`, 'warning')
           if (!records.length) return
         }
+        const view =
+          target === 'history'
+            ? undefined
+            : {
+                title: 'Décisions autonomes confirmées (orchestrateur ou arbitre indépendant)',
+                empty: 'Aucune décision autonome confirmée.',
+                sort: true,
+              }
         await showHistory(
           ctx,
           records,
@@ -67,6 +79,7 @@ export function registerNavigation(pi: ExtensionAPI) {
             else ctx.ui.notify('Dossier introuvable. Actualisez l’historique.', 'warning')
           },
           signal,
+          view,
         )
         return
       }
@@ -132,7 +145,10 @@ export function registerNavigation(pi: ExtensionAPI) {
     if (link) return navigate(ctx, link[1], link[2])
   })
   return async (ctx: ExtensionContext, command: string) => {
-    const target = command === 'history' ? command : /^open\s+(\S+)$/.exec(command)?.[1]?.toUpperCase()
+    const target =
+      command === 'history' || command === 'pending' || command === 'autonomous'
+        ? command
+        : /^open\s+(\S+)$/.exec(command)?.[1]?.toUpperCase()
     if (!target || !destination.test(target)) return false
     await navigate(ctx, target)
     return true

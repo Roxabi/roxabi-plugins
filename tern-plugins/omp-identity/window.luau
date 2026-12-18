@@ -18,6 +18,7 @@ type DecisionRecord = {
 	binding: string,
 	project: string?,
 	delegated: boolean,
+	responder: string?, -- "coordinator" | "independent": closed autonomously, read-only card
 	reference: string,
 	pr: number,
 	goal: string?,
@@ -260,7 +261,9 @@ local function parsePaneRecord(raw: any, expectedKey: string): PaneRecord?
 				local reference = trimStr(item.reference)
 				local pr = positiveInt(item.pr)
 				local binding = item.binding
-				if reference and pr and isHex32(binding) and #reference <= 10 and string.match(reference, "^D%d%d%d+$")
+				-- An unknown responder is dropped, never shown as a pending card.
+				local responderValid = item.responder == nil or item.responder == "coordinator" or item.responder == "independent"
+				if responderValid and reference and pr and isHex32(binding) and #reference <= 10 and string.match(reference, "^D%d%d%d+$")
 					and (tonumber(string.sub(reference, 2)) or 0) > 0 and not seen[binding] then
 					seen[binding] = true
 					local goal = trimStr(item.goal)
@@ -268,7 +271,8 @@ local function parsePaneRecord(raw: any, expectedKey: string): PaneRecord?
 					table.insert(list, {
 						binding = binding,
 						project = if project then clampText(project, 48) else nil,
-						delegated = item.delegated == true,
+						delegated = item.delegated == true or item.responder ~= nil,
+						responder = item.responder,
 						reference = reference,
 						pr = pr,
 						goal = if goal then clampText(goal, 160) else nil,
@@ -715,7 +719,7 @@ local function decisionSignature(rec: PaneRecord): string
 	local parts: { string } = {}
 	for _, d in ipairs(rec.decisions) do
 		table.insert(parts, string.format("%s:%s:%s:%d:%s:%s:%s", d.binding, d.reference, d.project or "",
-			d.pr, d.goal or "", tostring(d.at or ""), tostring(d.delegated)))
+			d.pr, d.goal or "", tostring(d.at or ""), tostring(d.delegated) .. ":" .. (d.responder or "")))
 	end
 	table.insert(parts, (rec.openToken or "") .. ":" .. tostring(rec.unnumberedDecisions or ""))
 	local now = nowMs()
@@ -1386,6 +1390,7 @@ type DecisionEntry = {
 	reference: string,
 	project: string?,
 	delegated: boolean,
+	responder: string?,
 	pr: number,
 	goal: string?,
 	at: number?,
@@ -1395,6 +1400,16 @@ type DecisionEntry = {
 local function decisionNumber(reference: string): number
 	return tonumber(string.sub(reference, 2)) or 0
 end
+
+-- 1 = À trancher, 2 = déléguée en cours, 3 = décision automatique (closed, read-only).
+local function decisionGroup(entry: DecisionEntry): number
+	if entry.responder ~= nil then
+		return 3
+	end
+	return if entry.delegated then 2 else 1
+end
+
+local RESPONDER_LABELS: { [string]: string } = { coordinator = "coordinateur", independent = "indépendant" }
 
 -- One entry per binding (registry + exact proposal) across every live record:
 -- two registries may both own a "D001", and they stay separate cards.
@@ -1413,12 +1428,16 @@ local function collectDecisions(records: { [string]: PaneRecord }): { DecisionEn
 				if entry == nil then
 					entry = {
 						binding = d.binding, reference = d.reference, project = d.project, delegated = d.delegated,
-						pr = d.pr, goal = d.goal, at = d.at, holders = {},
+						responder = d.responder, pr = d.pr, goal = d.goal, at = d.at, holders = {},
 					}
 					byBinding[d.binding] = entry
 				elseif (d.at or 0) > (entry.at or 0) then
 					entry.reference, entry.project, entry.delegated = d.reference, d.project, d.delegated
 					entry.pr, entry.goal, entry.at = d.pr, d.goal, d.at
+				end
+				-- A closed card never reopens: any live holder reporting a responder settles it.
+				if d.responder ~= nil and entry.responder == nil then
+					entry.responder, entry.delegated = d.responder, true
 				end
 				table.insert(entry.holders, rec)
 			end
@@ -1429,8 +1448,16 @@ local function collectDecisions(records: { [string]: PaneRecord }): { DecisionEn
 		table.insert(list, entry)
 	end
 	table.sort(list, function(a, b)
+		local ga, gb = decisionGroup(a), decisionGroup(b)
+		if ga ~= gb then
+			return ga < gb
+		end
 		local na, nb = decisionNumber(a.reference), decisionNumber(b.reference)
 		if na ~= nb then
+			-- Automatic decisions list the most recent first.
+			if ga == 3 then
+				return na > nb
+			end
 			return na < nb
 		end
 		if a.reference ~= b.reference then
@@ -1627,12 +1654,31 @@ local function buildDecisionRows(): { any }
 			break
 		end
 	end
-	local summary = if #decisions == 0
-		then (if unnumbered then "Numérotation en attente · /review-loop inbox" else "Aucune décision en attente")
-		elseif #decisions == 1 then "1 décision en attente"
-		else string.format("%d décisions en attente", #decisions)
-	if #decisions > 0 and unnumbered then
-		summary = summary .. " · numérotation en attente"
+	local counts = { 0, 0, 0 }
+	for _, entry in ipairs(decisions) do
+		local group = decisionGroup(entry)
+		counts[group] += 1
+	end
+	local pieces: { string } = {}
+	if counts[1] > 0 then
+		table.insert(pieces, string.format("%d à trancher", counts[1]))
+	elseif counts[2] + counts[3] > 0 then
+		table.insert(pieces, "Aucune à trancher")
+	end
+	if counts[2] > 0 then
+		table.insert(pieces, string.format(if counts[2] == 1 then "%d déléguée en cours" else "%d déléguées en cours", counts[2]))
+	end
+	if counts[3] > 0 then
+		table.insert(pieces, string.format(if counts[3] == 1 then "%d automatique" else "%d automatiques", counts[3]))
+	end
+	local summary: string
+	if #decisions == 0 then
+		summary = if unnumbered then "Numérotation en attente · /review-loop inbox" else "Aucune décision à trancher"
+	else
+		summary = table.concat(pieces, " · ")
+		if unnumbered then
+			summary = summary .. " · numérotation en attente"
+		end
 	end
 	local historyRec = historyRequester()
 	local historyActions = if historyRec ~= nil
@@ -1642,7 +1688,7 @@ local function buildDecisionRows(): { any }
 		id = "history",
 		label = "Décisions",
 		text = summary,
-		tone = if #decisions > 0 then "warn" else "muted",
+		tone = if counts[1] > 0 then "warn" elseif counts[2] > 0 then "accent" else "muted",
 		actions = historyActions,
 	})
 	for index, entry in ipairs(decisions) do
@@ -1651,7 +1697,7 @@ local function buildDecisionRows(): { any }
 				id = "history-more",
 				label = "…",
 				text = string.format("+%d autres décisions", #decisions - MAX_DECISION_ROWS),
-				tone = "warn",
+				tone = if counts[1] > 0 then "warn" else "muted",
 				actions = historyActions,
 			})
 			break
@@ -1663,7 +1709,9 @@ local function buildDecisionRows(): { any }
 				table.insert(parts, entry.project)
 			end
 			table.insert(parts, "PR #" .. tostring(entry.pr))
-			if entry.delegated then
+			if entry.responder ~= nil then
+				table.insert(parts, "Auto · " .. (RESPONDER_LABELS[entry.responder] or entry.responder))
+			elseif entry.delegated then
 				table.insert(parts, "Déléguée")
 			end
 			if entry.goal then
@@ -1687,7 +1735,7 @@ local function buildDecisionRows(): { any }
 				id = "decision:" .. entry.binding,
 				label = entry.reference,
 				text = clampText(table.concat(parts, " · "), 200),
-				tone = if entry.delegated then "accent" else "warn",
+				tone = if entry.responder ~= nil then "muted" elseif entry.delegated then "accent" else "warn",
 				actions = if #actions > 0 then actions else nil,
 			})
 		end

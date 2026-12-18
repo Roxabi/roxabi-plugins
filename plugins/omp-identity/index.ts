@@ -14,6 +14,7 @@ import {
   type ParentBinding,
   paneDirectory,
   processStart,
+  projectDecisionCards,
   pruneStalePaneStates,
   removeOpenRequests,
   removePaneState,
@@ -67,7 +68,12 @@ export default function ompIdentityExtension(pi: ExtensionAPI) {
       ids: pendingDecisionIds,
       cards: decisions,
       missing,
-    } = detectPendingOperatorDecisionCards(decisionRepos, resolved.role === 'orchestrator' ? undefined : git?.tree)
+    } = projectDecisionCards(
+      pi.events,
+      decisionRepos,
+      resolved.role === 'orchestrator' ? undefined : git?.tree,
+      sessionId,
+    ) ?? detectPendingOperatorDecisionCards(decisionRepos, resolved.role === 'orchestrator' ? undefined : git?.tree)
     const pendingDecisions = pendingDecisionIds.length
     // Tern may only offer clicks while a review-loop listener is active in this session.
     const listening = pi.events.hasListeners('omp-review-loop:open')

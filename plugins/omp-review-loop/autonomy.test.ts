@@ -462,6 +462,25 @@ describe('convergence end to end (Tern)', () => {
   })
 })
 
+describe('delivery recap', () => {
+  it('only includes autonomous confirmations since the previous approval of this workstream', async () => {
+    const t = setup()
+    const review = await t.reviewing(1, 'a')
+    const confirmed = await t.loop.run({ kind: 'decision', review, decision: plan }, none, arbiter())
+    const appliedDecision = (confirmed as { decisionId: number }).decisionId
+    const open = await t.open(1, 'b', { appliedDecision })
+    const approval = (open as { review: number }).review
+    await t.loop.run({ kind: 'verdict', review: approval, sha: sha('b'), verdict: 'approve', findings: [] }, none)
+    expect(t.loop.delivery(approval)).toMatchObject([
+      { actor: 'independent', decisionId: appliedDecision, reason: agree.reason },
+    ])
+    const after = await t.open(1, 'c')
+    const next = (after as { review: number }).review
+    await t.loop.run({ kind: 'verdict', review: next, sha: sha('c'), verdict: 'approve', findings: [] }, none)
+    expect(new ReviewLoop(t.journal, 'tree').delivery(next)).toEqual([])
+  })
+})
+
 describe('authority edge cases', () => {
   it('requires fresh major-design advice after analysis, but not after a rejected risk exception', async () => {
     const t = setup({ standalone: false })

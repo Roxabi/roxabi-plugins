@@ -273,7 +273,7 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
             pi.sendMessage(
               {
                 customType: 'review-loop',
-                display: true,
+                display: false,
                 content: `${item.tree} · PR #${item.pr} · ${open} : consulte review_loop delegated. ${guidance(item)}`,
               },
               { deliverAs: 'nextTurn', triggerTurn: true },

@@ -12,7 +12,32 @@ const outcomes: Record<DecisionRecord['outcome'], string> = {
   withdrawn: 'Retirée par la session',
   replaced: 'Remplacée par une nouvelle décision',
 }
-const responders = { operator: 'Vous', coordinator: 'Orchestrateur', independent: 'Arbitre indépendant' }
+const responders = {
+  operator: 'Vous (décision humaine)',
+  coordinator: 'Orchestrateur (autonome, sans intervention humaine)',
+  independent: 'Arbitre indépendant (autonome, sans intervention humaine)',
+}
+const motives = {
+  operator: 'Commentaire :',
+  coordinator: 'Justification de l’orchestrateur :',
+  independent: 'Justification de l’arbitre :',
+}
+const unanswered: Partial<Record<DecisionRecord['outcome'], string>> = {
+  withdrawn: 'Personne : dossier retiré par la session',
+  replaced: 'Personne : dossier remplacé par une nouvelle décision',
+}
+
+export type HistoryView = { title: string; empty: string; sort?: boolean }
+const fullHistory: HistoryView = {
+  title: 'Historique des décisions',
+  empty: 'Aucune décision dans l’historique.',
+  sort: true,
+}
+
+// A decision the session or the operator never answered is not autonomous: it is judged by the
+// outcome, never by a missing responder.
+export const autonomous = (record: DecisionRecord) =>
+  record.outcome === 'confirmed' && (record.responder === 'coordinator' || record.responder === 'independent')
 
 function date(at: number) {
   return new Date(at).toLocaleString('fr-FR')
@@ -28,41 +53,66 @@ function project(tree: string) {
   return plain(managed >= 0 && parts.length > managed + 2 ? parts[managed + 1] : (parts.at(-1) ?? tree))
 }
 
-function line(record: DecisionRecord) {
+// The live inbox flags a returned delegation; closed journal records never carry it.
+export type Listed = DecisionRecord & { reactivationRequired?: boolean }
+
+// Risk-only and capped delegates cannot confirm. The live inbox returns
+// unreachable delegations to the operator before filtering.
+export function awaitsOperator(
+  item: Pick<Listed, 'authority' | 'reactivationRequired' | 'reviewRiskOnly' | 'delegatedCapReached' | 'delegationId'>,
+) {
+  return item.reactivationRequired === true || item.authority === 'operator'
+}
+
+function line(record: Listed) {
   const d = record.decision
   const goal = plain('brief' in d ? d.brief.goal : d.plan)
   const short = goal.length > 60 ? `${goal.slice(0, 59)}…` : goal
-  return `${record.reference ?? 'Sans numéro'} · ${project(record.tree)} · PR #${record.pr} · ${outcomes[record.outcome]} · ${date(when(record))} · ${short}`
+  const status = record.reactivationRequired ? 'Délégation à réactiver' : outcomes[record.outcome]
+  const by = autonomous(record)
+    ? ` · ${record.responder === 'independent' ? 'Arbitre indépendant' : 'Orchestrateur'}`
+    : ''
+  return `${record.reference ?? 'Sans numéro'} · ${project(record.tree)} · PR #${record.pr} · ${status}${by} · ${date(when(record))} · ${short}`
 }
 
 export function closedRows(record: DecisionRecord): Row[] {
   const rows: Row[] = [{ heading: 'Réponse' }, ['Statut :', outcomes[record.outcome]]]
-  if (record.responder) rows.push(['Réponse de :', responders[record.responder]])
+  const by = record.responder ? responders[record.responder] : unanswered[record.outcome]
+  if (by) rows.push(['Décidé par :', by])
   if (record.answeredAt !== undefined) rows.push(['Date de réponse :', date(record.answeredAt)])
-  if (record.feedback) rows.push(['Commentaire :', record.feedback])
+  const motive = record.responder ? motives[record.responder] : motives.operator
+  if (record.feedback) rows.push([motive, record.feedback])
+  else if (record.responder && record.responder !== 'operator') rows.push([motive, 'Aucune justification enregistrée'])
+  const d = record.decision
+  if ('assessment' in d && d.assessment) {
+    rows.push({ heading: 'Alternative' })
+    rows.push(['Alternative écartée :', d.assessment.alternative])
+    rows.push(['Simplification :', d.assessment.simplification])
+  }
   return rows
 }
 
 export async function showHistory(
   ctx: ExtensionContext,
-  records: DecisionRecord[],
+  records: Listed[],
   open: (record: DecisionRecord) => Promise<void>,
   signal?: AbortSignal,
+  view: HistoryView = fullHistory,
 ): Promise<void> {
   if (!ctx.hasUI || signal?.aborted) return
   if (!records.length) {
-    ctx.ui.notify('Aucune décision dans l’historique.', 'info')
+    ctx.ui.notify(view.empty, 'info')
     return
   }
-  const newestFirst = records.every((record, i) => i === 0 || when(records[i - 1]) >= when(record))
+  const newestFirst = !view.sort || records.every((record, i) => i === 0 || when(records[i - 1]) >= when(record))
   const sorted = newestFirst ? records : [...records].sort((a, b) => when(b) - when(a))
-  const labels = new Map<string, DecisionRecord>()
+  const labels = new Map<string, Listed>()
   for (const record of sorted) {
     const label = line(record)
     // Two unnumbered proposals can have identical titles, timestamps and PR numbers.
     labels.set(labels.has(label) ? `Ligne ${labels.size + 1} · ${label}` : label, record)
   }
-  const picked = await ctx.ui.select('Historique des décisions', [...labels.keys()], { signal })
+  const picked = await ctx.ui.select(view.title, [...labels.keys()], { signal })
   const record = picked === undefined || signal?.aborted ? undefined : labels.get(picked)
   if (record) await open(record)
 }

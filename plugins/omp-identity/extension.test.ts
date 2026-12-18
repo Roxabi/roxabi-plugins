@@ -14,6 +14,7 @@ vi.mock('./state.ts', () => ({
   consumeOpenRequests: vi.fn(() => ({ targets: [], missed: 0 })),
   openTokenFor: vi.fn(() => 'a'.repeat(32)),
   detectPendingOperatorDecisionCards: vi.fn(() => ({ ids: [], cards: [], missing: 0 })),
+  projectDecisionCards: vi.fn(),
   removeOpenRequests: vi.fn(),
   detectReviewLoopPr: vi.fn(),
   extractIssueFromBranch: vi.fn(() => 42),
@@ -36,6 +37,7 @@ import {
   detectPendingOperatorDecisionCards,
   detectReviewLoopPr,
   isNestedPaneProcess,
+  projectDecisionCards,
   pruneStalePaneStates,
   removePaneState,
   resolveRole,
@@ -326,4 +328,35 @@ it('signals the reconcile listener at most once per interval while proposals are
   handlers.turn_end({}, ctx)
   expect(writePaneState).toHaveBeenLastCalledWith('/cache', expect.objectContaining({ unnumberedDecisions: undefined }))
   handlers.session_shutdown({}, ctx)
+})
+
+it('publishes the live review-loop projection instead of the journal scan, counting only operator proposals', () => {
+  vi.stubEnv('OMP_IDENTITY', '1')
+  vi.stubEnv('TERN_PANE', '123')
+  const handlers: Record<string, (event: unknown, ctx: ExtensionContext) => unknown> = {}
+  const pi = {
+    on: (name: string, handler: (typeof handlers)[string]) => {
+      handlers[name] = handler
+    },
+    registerCommand: vi.fn(),
+    events: { emit: vi.fn(), hasListeners: () => true },
+  } as unknown as ExtensionAPI
+  const ctx = {
+    cwd: '/repo',
+    hasUI: true,
+    agent: { kind: 'main' },
+    sessionManager: { getSessionId: () => 'session' },
+    ui: { setStatus: vi.fn(), notify: vi.fn() },
+  } as unknown as ExtensionContext
+  const card = { reference: 'D009', pr: 3, goal: 'Clos', at: 4, binding: 'c'.repeat(32), project: 'app' }
+  const closed = { ...card, delegated: true, responder: 'independent' as const }
+  vi.mocked(projectDecisionCards).mockReturnValue({ ids: [], cards: [closed], missing: 0 })
+  extension(pi)
+  handlers.session_start({}, ctx)
+  expect(projectDecisionCards).toHaveBeenCalledWith(pi.events, ['/repo/.git'], '/repo', 'session')
+  expect(detectPendingOperatorDecisionCards).not.toHaveBeenCalled()
+  expect(writePaneState).toHaveBeenLastCalledWith(
+    '/cache',
+    expect.objectContaining({ pendingDecisions: undefined, pendingDecisionIds: undefined, decisions: [closed] }),
+  )
 })

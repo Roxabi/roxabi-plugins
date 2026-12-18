@@ -22,17 +22,23 @@ export function inbox(view = registry(), who?: Dispatcher) {
   return pendingItems(snapshots(), view, who)
 }
 
+export function needsReactivation(proposal: PendingReview, view: Registry, who?: Dispatcher) {
+  const { coordinator: pid, coordinatorSession: session, coordinatorOwner: owner } = proposal
+  return (
+    proposal.delegationId !== undefined &&
+    (proposal.authority === 'coordinator' || proposal.reviewRiskOnly || proposal.delegatedCapReached) &&
+    pid !== undefined &&
+    session !== undefined &&
+    (!view.reachable({ pid, session }) ||
+      (who !== undefined && owner === who.owner && !sameInstance({ pid, session }, who)))
+  )
+}
+
 function pendingItems(source: Iterable<{ path: string; entries: Entry[] }>, view: Registry, who?: Dispatcher) {
   const items = []
   for (const { path, entries } of source) {
     for (const proposal of pendingReviews(entries, view.resolve)) {
-      const { coordinator: pid, coordinatorSession: session, coordinatorOwner: owner } = proposal
-      const stale =
-        proposal.delegationId !== undefined &&
-        (proposal.authority === 'coordinator' || proposal.reviewRiskOnly || proposal.delegatedCapReached) &&
-        pid !== undefined &&
-        session !== undefined &&
-        (!view.reachable({ pid, session }) || (who && owner === who.owner && !sameInstance({ pid, session }, who)))
+      const stale = needsReactivation(proposal, view, who)
       if (stale) {
         proposal.authority = 'operator'
         proposal.reviewRiskOnly = false

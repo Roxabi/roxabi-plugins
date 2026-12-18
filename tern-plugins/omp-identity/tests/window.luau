@@ -661,10 +661,39 @@ return function(source, json)
 	assert(center.card[1].text == 'Numérotation en attente · /review-loop inbox', 'unnumbered info: ' .. center.card[1].text)
 	text = node(20, 'orchestrator', { unnumberedDecisions = 1, decisions = { c1 }, openToken = T20 })
 	center = world(text, { 20 }, 20)
-	assert(string.find(center.card[1].text, '1 décision en attente · numérotation en attente', 1, true), 'unnumbered next to numbered: ' .. center.card[1].text)
+	assert(string.find(center.card[1].text, '1 à trancher · numérotation en attente', 1, true), 'unnumbered next to numbered: ' .. center.card[1].text)
 	text = node(20, 'orchestrator', { openToken = T20 })
 	center = world(text, { 20 }, 20)
-	assert(center.card[1].text == 'Aucune décision en attente', 'nothing pending')
+	assert(center.card[1].text == 'Aucune décision à trancher', 'nothing pending')
+
+	-- Autonomous cards: closed, read-only, never attention; history stays reachable.
+	local auto1 = card(hex('e'), 'D010', 'hub', 9, { delegated = true, responder = 'independent' })
+	local auto2 = card(hex('f'), 'D011', 'hub', 9, { responder = 'coordinator' })
+	text = node(20, 'orchestrator', { decisions = { auto1, auto2 }, openToken = T20 })
+		.. node(21, 'bound', { decisions = { auto1 }, openToken = T21, pr = 9 }, 20)
+	center = world(text, { 20, 21 }, 21)
+	assert(center.card[1].text == 'Aucune à trancher · 2 automatiques' and center.card[1].tone == 'muted', 'autos only: ' .. center.card[1].text)
+	assert(actionIds(center.card[1]) == 'history', 'history stays with nothing pending')
+	assert(center.card[2].label == 'D011' and string.find(center.card[2].text, 'Auto · coordinateur', 1, true), 'most recent first, coordinator named')
+	assert(string.find(rowById(center, 'decision:' .. hex('e')).text, 'Auto · indépendant', 1, true) and rowById(center, 'decision:' .. hex('e')).tone == 'muted')
+	assert(actionIds(rowById(center, 'decision:' .. hex('e'))) == 'view,orch,block', 'closed card opens like any other')
+	assert(click('decision:' .. hex('e'), 'view') == true)
+	argv = opened()
+	assert(argv == '--open ' .. DIR .. ' 20 200 200 ' .. T20 .. ' D010 ' .. hex('e'), 'closed card opens on its orchestrator by D### and binding: ' .. argv)
+	while #requests > 0 do reply(text) end
+	assert(string.find(chrome.widget({ pane = 21 }).text or '', '⚠', 1, true) == nil, 'autos alone raise no attention')
+	-- Mixed: groups ordered, a closed report settles a stale pending copy, unknown responders are ignored.
+	local stale = card(hex('e'), 'D010', 'hub', 9)
+	local bogus = card(hex('d'), 'D012', 'hub', 9, { responder = 'human' })
+	text = node(20, 'orchestrator', { decisions = { c1, c2, auto1, bogus }, openToken = T20 })
+		.. node(21, 'bound', { decisions = { stale }, openToken = T21, pr = 9 }, 20)
+	center = world(text, { 20, 21 }, 21)
+	assert(center.card[1].text == '1 à trancher · 1 déléguée en cours · 1 automatique' and center.card[1].tone == 'warn', 'mixed summary: ' .. center.card[1].text)
+	local order = {}
+	for _, row in ipairs(center.card) do
+		if string.sub(row.id, 1, 9) == 'decision:' then table.insert(order, row.label) end
+	end
+	assert(table.concat(order, ',') == 'D001,D002,D010', 'groups ordered, bogus responder dropped: ' .. table.concat(order, ','))
 
 	-- Receiver without a usable token falls back to a capable block; no token means no opening.
 	text = node(20, 'orchestrator', { decisions = { c1 } })
