@@ -205,23 +205,7 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       r.matches = event.matches
       r.comparedId = id
       r.witnesses = event.additionalWitnesses ? [...event.matches, ...event.additionalWitnesses] : event.matches
-      if (r.charge) {
-        const { target, review } = r.charge
-        const source = reviews.get(review)
-        const failed = r.findings.flatMap((f, index) =>
-          normalized(f.invariant) === target ||
-          r.witnesses?.some(
-            (m) =>
-              m.current === index &&
-              m.review === review &&
-              m.axis === 'invariant' &&
-              normalized(source?.findings[m.previous]?.invariant ?? '') === target,
-          )
-            ? [index]
-            : [],
-        )
-        if (failed.length) r.failedFindings = failed
-      } else markFailures(r, r.witnesses)
+      if (!r.charge) markFailures(r, r.witnesses)
       break
     case 'decision': {
       const afterAnalysis = r.coordinatorAction === 'analyze'
@@ -392,14 +376,23 @@ function effectiveGrant(r: Review, resolveBlocks?: ResolveBlocks) {
   return grant && validBlockGrant(r.launch, grant) ? { ...grant, scope: 'blocks' as const } : undefined
 }
 
-// Similarity is not transitive. Compare the proposal only to the actual findings
-// that survived this plan, never to neighbours of their display witnesses.
 async function repeatsFailedPlan(reviews: Map<number, Review>, review: Review, plan: string, compare: Compare) {
-  if (!review.matches?.length && !review.failedFindings?.length) return false
   const proposed = normalized(plan)
   const failures: Prior[] = []
+  let cycle: ReturnType<typeof project> | undefined
   for (const prior of reviews.values()) {
-    if (prior.stream !== review.stream || !prior.failedFindings || prior.attempt?.plan !== proposed) continue
+    if (prior.stream !== review.stream || prior.attempt?.plan !== proposed) continue
+    // Structural rejection and the expertise threshold must see exactly the same failures,
+    // including semantic links learned from a sibling after the attempt was recorded.
+    if (prior.charge) {
+      cycle ??= project([...reviews.values()], review.stream)
+      const { failed, same } = cycle
+      const { target } = prior.charge
+      if (failed(prior) && review.findings.some((f) => same(normalized(f.invariant), target))) return true
+      continue
+    }
+    // Legacy plans have no target. Only their direct witnesses establish a failed attempt.
+    if (!review.matches?.length || !prior.failedFindings) continue
     const failed = prior.failedFindings
     if (prior === review || review.matches?.some((m) => m.review === prior.id && failed.includes(m.previous)))
       return true

@@ -560,6 +560,33 @@ describe('convergence', () => {
     })
   })
 
+  it('rejects a counted failure through a sibling invariant even when the head matches only the old surface', async () => {
+    const journal = new MemoryJournal()
+    const owner = new ReviewLoop(journal, 'owner')
+    const sibling = new ReviewLoop(journal, 'sibling')
+    const first = await begin(owner, 1)
+    await block(owner, first, 1, [charge])
+    const side = await begin(sibling, 2, 1, 'S', false)
+    await block(sibling, side, 2, [reworded], invariantWitness)
+    const result = await decision(owner, first, decide(PLAN, 'structural'))
+    if (result.phase === 'idle') throw new Error('Expected a correction')
+    const sha2 = sha('3')
+    const next = await owner.run(
+      { kind: 'begin', ...candidate(1), sha: sha2, appliedDecision: result.decisionId },
+      realCompare,
+    )
+    if (next.phase === 'idle') throw new Error('Expected a review')
+    const finding = { ...reworded, surface: charge.surface }
+    await owner.run(
+      { kind: 'verdict', review: next.review, sha: sha2, verdict: 'block', findings: [finding] },
+      realCompare,
+    )
+    const reopened = new ReviewLoop(journal, 'owner')
+    expect(convergence(reopened)).toMatchObject({ failures: 1, previousPlan: PLAN })
+    const repeated = decide(PLAN, 'structural', { invariant: finding.invariant })
+    await expect(decision(reopened, next.review, repeated)).rejects.toThrow('already failed')
+  })
+
   it('fails the plan a split names, not the one its predecessor recorded later', async () => {
     const journal = new MemoryJournal()
     const left = new ReviewLoop(journal, 'tree-a')
