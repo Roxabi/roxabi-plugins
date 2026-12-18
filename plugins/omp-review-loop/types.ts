@@ -14,6 +14,7 @@ export type Candidate = {
   sha: string
   tier: 'S' | 'M' | 'L'
   from?: number
+  appliedDecision?: number
   budget?: 'strict' | 'bounded'
   coordinator?: number
   coordinatorSession?: string
@@ -34,6 +35,12 @@ export type Decision = {
   assumption: string
   choice: 'redesign' | 'remove' | 'split'
   plan: string
+  assessment?: {
+    level: 'local' | 'structural' | 'architecture' | 'tradeoff'
+    simplification: string
+    alternative: string
+    progress: string
+  }
   designReview?: {
     likelihood: 'low' | 'medium' | 'high' | 'unknown'
     basis: string

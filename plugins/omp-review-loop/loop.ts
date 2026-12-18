@@ -1,3 +1,5 @@
+import type { Charge, Convergence } from './convergence.ts'
+import { chargeable, converge, decisionLevel, normalized, project } from './convergence.ts'
 import type {
   BlockGrant,
   Candidate,
@@ -14,6 +16,8 @@ import type {
   StoredDecision,
 } from './types.ts'
 import { changesMandate, decisionLimits } from './types.ts'
+
+export type { Convergence } from './convergence.ts'
 
 export type Action =
   | ({ kind: 'begin' } & Candidate)
@@ -51,6 +55,10 @@ type Review = Candidate & {
   blocks: number
   delegatedConfirms: number
   attempt?: { review: number; plan: string }
+  charge?: Charge
+  stopId?: number
+  comparedId?: number
+  witnesses?: Match[]
   failedFindings?: number[]
 }
 
@@ -97,6 +105,32 @@ function markFailures(review: Review, matches: Match[]) {
   }
 }
 
+// A receipt names the authorized correction a head actually applies. Only the decision id on
+// this stream, a distinct commit, the same PR or the named predecessor, and an authorized phase
+// qualify; the predecessor's later heads are irrelevant.
+function receipt(reviews: Iterable<Review>, c: Candidate) {
+  if (c.appliedDecision === undefined) return undefined
+  for (const x of reviews)
+    if (
+      x.stream === c.stream &&
+      x.decisionId === c.appliedDecision &&
+      (x.pr === c.pr || x.pr === c.from) &&
+      x.sha !== c.sha &&
+      phase(x) === 'correction'
+    )
+      return x
+}
+
+// Freeze what a new head is meant to correct, on the evidence the decision was made on. Only an
+// assessed in-mandate plan at structural level or above, explicitly applied, can consume an attempt.
+function freezeCharge(reviews: Map<number, Review>, x: Review | undefined): Charge | undefined {
+  const d = x?.decision
+  if (!x || !d || x.decisionId === undefined || !('impact' in d) || !d.assessment || changesMandate(d)) return undefined
+  const target = normalized(d.invariant)
+  const level = decisionLevel(d, project([...reviews.values()], x.stream, x.decisionId).recurs(target))
+  return chargeable(level) ? { review: x.id, decisionId: x.decisionId, level, target, plan: d.plan } : undefined
+}
+
 function rejectPlan(r: Review) {
   if (r.decision && r.decisionId !== undefined) {
     r.rejected = { id: r.decisionId, decision: r.decision }
@@ -118,7 +152,11 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       else if (prior.pr === candidate.from) predecessor = prior
     }
     // Freeze the plan under review before parallel checkouts can authorize or replace it.
-    const source = latest ?? predecessor
+    const applied = receipt(reviews.values(), candidate)
+    const prior = latest ?? predecessor
+    // Journals without assessed plans predate receipts and retain their original guard.
+    const source =
+      applied ?? (prior?.decision && 'assessment' in prior.decision && prior.decision.assessment ? undefined : prior)
     reviews.set(id, {
       ...candidate,
       budget: latest?.budget ?? candidate.budget ?? 'strict',
@@ -138,6 +176,7 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       blocks: 0,
       delegatedConfirms:
         [...reviews.values()].findLast((item) => item.stream === candidate.stream)?.delegatedConfirms ?? 0,
+      charge: freezeCharge(reviews, applied),
       attempt:
         source?.decision && source.sha !== candidate.sha && phase(source) === 'correction'
           ? { review: source.id, plan: normalized(source.decision.plan) }
@@ -164,8 +203,9 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       break
     case 'compared':
       r.matches = event.matches
-      markFailures(r, event.matches)
-      if (event.additionalWitnesses) markFailures(r, event.additionalWitnesses)
+      r.comparedId = id
+      r.witnesses = event.additionalWitnesses ? [...event.matches, ...event.additionalWitnesses] : event.matches
+      if (!r.charge) markFailures(r, r.witnesses)
       break
     case 'decision': {
       const afterAnalysis = r.coordinatorAction === 'analyze'
@@ -205,6 +245,7 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       r.operatorFeedback = event.feedback
       if (event.action === 'keep') rejectPlan(r)
       if (event.action === 'stop') {
+        r.stopId = id
         r.binding.arbitrations = []
         setStreamConfirms(0)
       }
@@ -267,6 +308,7 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
         } else r.coordinatorConfirmed = true
       }
       if (event.action === 'stop') {
+        r.stopId = id
         r.binding.arbitrations = []
         setStreamConfirms(0)
       } else if (event.action === 'confirm' || (event.delegationId === undefined && event.action === undefined)) {
@@ -282,7 +324,6 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
 
 const text = (value: unknown, max = 600): value is string =>
   typeof value === 'string' && value.trim().length > 0 && value.length <= max
-const normalized = (value: string) => value.trim().replace(/\s+/g, ' ').toLowerCase()
 
 function analyzePlan(r: Review) {
   if (!r.decision || r.decisionId === undefined) throw new Error('No decision to analyze')
@@ -335,16 +376,32 @@ function effectiveGrant(r: Review, resolveBlocks?: ResolveBlocks) {
   return grant && validBlockGrant(r.launch, grant) ? { ...grant, scope: 'blocks' as const } : undefined
 }
 
-// Similarity is not transitive. Compare the proposal only to the actual findings
-// that survived this plan, never to neighbours of their display witnesses.
-async function repeatsFailedPlan(reviews: Map<number, Review>, review: Review, plan: string, compare: Compare) {
-  if (!review.matches?.length) return false
-  const proposed = normalized(plan)
+async function repeatsFailedPlan(reviews: Map<number, Review>, review: Review, decision: Decision, compare: Compare) {
+  const proposed = normalized(decision.plan)
+  const obligation = normalized(decision.invariant)
+  // Assessed plans have a validated target; older plans may instead summarize a group of blockers.
+  const targeted = review.findings.some((f) => normalized(f.invariant) === obligation)
   const failures: Prior[] = []
+  let cycle: ReturnType<typeof project> | undefined
   for (const prior of reviews.values()) {
-    if (prior.stream !== review.stream || !prior.failedFindings || prior.attempt?.plan !== proposed) continue
+    if (prior.stream !== review.stream || prior.attempt?.plan !== proposed) continue
+    // Structural rejection and the expertise threshold must see exactly the same failures,
+    // including semantic links learned from a sibling after the attempt was recorded.
+    if (prior.charge) {
+      cycle ??= project([...reviews.values()], review.stream)
+      const { failed, same } = cycle
+      const { target } = prior.charge
+      if (
+        failed(prior) &&
+        (targeted ? same(obligation, target) : review.findings.some((f) => same(normalized(f.invariant), target)))
+      )
+        return true
+      continue
+    }
+    // Legacy plans have no target. Only their direct witnesses establish a failed attempt.
+    if (!review.matches?.length || !prior.failedFindings) continue
     const failed = prior.failedFindings
-    if (prior === review || review.matches.some((m) => m.review === prior.id && failed.includes(m.previous)))
+    if (prior === review || review.matches?.some((m) => m.review === prior.id && failed.includes(m.previous)))
       return true
     failures.push({
       review: prior.id,
@@ -354,7 +411,7 @@ async function repeatsFailedPlan(reviews: Map<number, Review>, review: Review, p
     })
   }
   if (!failures.length) return false
-  const current = review.matches.map((m) => review.findings[m.current])
+  const current = review.matches?.map((m) => review.findings[m.current]) ?? []
   return (await compare(current, failures)).length > 0
 }
 
@@ -374,6 +431,14 @@ async function additionalWitnesses(r: Review, matches: Match[], history: Prior[]
 }
 
 function validateDecision(d: Decision, requiresDesignReview: boolean) {
+  if (
+    d.assessment !== undefined &&
+    (!['local', 'structural', 'architecture', 'tradeoff'].includes(d.assessment.level) ||
+      ![d.assessment.simplification, d.assessment.alternative, d.assessment.progress].every((value) => text(value)))
+  )
+    throw new Error('Assess the level with a simplification, an alternative and the progress made')
+  if (d.assessment?.level === 'tradeoff' && !changesMandate(d))
+    throw new Error('A tradeoff assessment requires a change of mandate: scope, criteria or risk impact')
   const assessment = d.designReview
   if (
     (requiresDesignReview && !assessment) ||
@@ -459,6 +524,8 @@ function validateCandidate(c: Candidate, all: Review[]) {
     throw new Error('Already reviewed: consolidate all axes once per PR and SHA')
   if (c.from !== undefined && (c.from === c.pr || !all.some((x) => x.pr === c.from && x.stream === c.stream)))
     throw new Error('Link a known predecessor PR from the same workstream')
+  if (c.appliedDecision !== undefined && !receipt(all, c))
+    throw new Error('Applied decision is not an authorized correction on this PR or its predecessor')
 }
 
 function previousBlockers(r: Review, all: Review[]): Prior[] {
@@ -553,14 +620,16 @@ export type PendingReview = {
   arbitrationChain: boolean
   analysisRequired: boolean
   previousArbitration?: { review: number; decisionId: number; plan: string }
+  convergence?: Convergence
 }
 
 export type ProposalKey = Pick<PendingReview, 'tree' | 'review' | 'sha' | 'decisionId'>
 
-function toPending(r: Review, resolveBlocks?: ResolveBlocks): PendingReview | undefined {
+function toPending(r: Review, all: Map<number, Review>, resolveBlocks?: ResolveBlocks): PendingReview | undefined {
   if (phase(r) !== 'operator' || r.decision === undefined || r.decisionId === undefined || r.decisionAt === undefined)
     return undefined
   const grant = effectiveGrant(r, resolveBlocks)
+  const convergence = converge(r, [...all.values()])
   return {
     tree: r.tree,
     stream: r.stream,
@@ -589,13 +658,14 @@ function toPending(r: Review, resolveBlocks?: ResolveBlocks): PendingReview | un
     arbitrationChain: (r.binding.arbitrations?.length ?? 0) >= 2,
     analysisRequired: analysisRequired(r, grant),
     previousArbitration: r.binding.arbitrations?.findLast((item) => item.decisionId !== r.arbitrationId),
+    ...(convergence && { convergence }),
   }
 }
 
 export function pendingReviews(entries: Entry[], resolveBlocks?: ResolveBlocks): PendingReview[] {
   const reviews = new Map<number, Review>()
   for (const entry of entries) apply(reviews, entry)
-  return [...reviews.values()].flatMap((r) => toPending(r, resolveBlocks) ?? [])
+  return [...reviews.values()].flatMap((r) => toPending(r, reviews, resolveBlocks) ?? [])
 }
 
 export type DecisionOutcome =
@@ -642,7 +712,7 @@ export function proposalHistory(entries: Entry[]): Proposal[] {
       case 'decision': {
         close('replaced')
         const r = reviews.get(event.review)
-        const proposal = r && toPending(r)
+        const proposal = r && toPending(r, reviews)
         if (proposal) {
           const item: Proposal = { ...proposal, outcome: 'pending' }
           history.push(item)
@@ -782,6 +852,7 @@ export class ReviewLoop {
       (x) => x.stream === r.stream && x.id !== r.id && x.decision && phase(x) === 'correction',
     )
     const grant = effectiveGrant(r, this.resolveBlocks)
+    const convergence = converge(r, all)
     const stale =
       phase(r) === 'operator' &&
       !!grant?.target &&
@@ -842,6 +913,7 @@ export class ReviewLoop {
       operator: r.operator,
       operatorFeedback: r.operatorFeedback,
       priorDecision: previous?.decision,
+      ...(convergence && { convergence }),
     } as const
   }
 
@@ -952,6 +1024,83 @@ export class ReviewLoop {
     return this.status()
   }
 
+  // The all-time display witness can mask the current cycle. Compare only the
+  // missing obligations; keep the original indices so replay needs no inference.
+  private async cycleWitnesses(r: Review, history: Prior[], found: Match[], compare: Compare) {
+    const all = [...this.reviews.values()]
+    if (!history.length && !all.some((x) => x.stream === r.stream && x.charge)) return []
+    const cycle = project(all, r.stream, undefined, { review: r, matches: found })
+    const card = (f: Finding): Finding => ({ invariant: f.invariant, surface: '', mechanism: '' })
+    const extra: Match[] = []
+    const current = (m: Match) => (this.reviews.get(m.review)?.verdictId ?? 0) > cycle.cutoff
+    // Compare against a representative of each failed obligation, not the whole
+    // history: an exact match to a prior paraphrase would shadow the failed target.
+    const targets = new Set<string>()
+    const failed: Prior[] = []
+    const indices = new Map<number, number>()
+    // Unlike display history, the failure index includes the same SHA on a sibling PR.
+    // Looking up a receipt does not count another attempt.
+    for (const attempt of all) {
+      if (attempt.stream !== r.stream || !attempt.charge || !cycle.failed(attempt)) continue
+      const target = cycle.root(attempt.charge.target)
+      if (targets.has(target)) continue
+      const index = attempt.findings.findIndex((f) => cycle.root(normalized(f.invariant)) === target)
+      targets.add(target)
+      indices.set(attempt.id, index)
+      failed.push({ review: attempt.id, pr: attempt.pr, sha: attempt.sha, findings: [card(attempt.findings[index])] })
+    }
+    if (failed.length) {
+      const unresolved = r.findings.flatMap((f, index) =>
+        targets.has(cycle.root(normalized(f.invariant))) ? [] : [index],
+      )
+      if (unresolved.length) {
+        const links = await compare(
+          unresolved.map((i) => card(r.findings[i])),
+          failed,
+        )
+        for (const m of links) {
+          const previous = indices.get(m.review)
+          if (m.axis === 'invariant' && previous !== undefined)
+            extra.push({ ...m, current: unresolved[m.current], previous })
+        }
+      }
+    }
+
+    // Independently recover ordinary recurrence behind an old or surface-only
+    // display witness. A failed checkout plan says nothing about a stock rule.
+    const masked = new Set(
+      found.filter((m) => !current(m) || (failed.length && m.axis !== 'invariant')).map((m) => m.current),
+    )
+    if (masked.size) {
+      const active = history.filter((p) => (this.reviews.get(p.review)?.verdictId ?? 0) > cycle.cutoff)
+      // An inferred identity on the same SHA proves no recurrence. Only skip
+      // the ordinary comparison when we already have two distinct commits.
+      const linked = extra.length
+        ? project(all, r.stream, undefined, { review: r, matches: [...found, ...extra] })
+        : cycle
+      const missing = [...masked].filter((i) => !linked.recurs(normalized(r.findings[i].invariant)))
+      if (active.length && missing.length) {
+        const matches = await compare(
+          missing.map((i) => card(r.findings[i])),
+          active.map((p) => ({ ...p, findings: p.findings.map(card) })),
+        )
+        for (const m of matches) if (m.axis === 'invariant') extra.push({ ...m, current: missing[m.current] })
+      }
+    }
+
+    const charge = r.charge
+    if (!charge || charge.decisionId <= cycle.cutoff || cycle.failed({ ...r, comparedId: r.id })) return extra
+    const source = this.reviews.get(charge.review)
+    if (!source) return extra
+    const previous = source.findings.findIndex((f) => normalized(f.invariant) === charge.target)
+    if (previous < 0 || extra.some((m) => m.review === charge.review && m.previous === previous)) return extra
+    const witnesses = await compare(r.findings.map(card), [
+      { review: source.id, pr: source.pr, sha: source.sha, findings: [card(source.findings[previous])] },
+    ])
+    for (const m of witnesses) if (m.axis === 'invariant') extra.push({ ...m, previous })
+    return extra
+  }
+
   async run(action: Action, compare: Compare) {
     if (action.kind === 'status') return this.status()
     if (action.kind === 'begin') {
@@ -970,17 +1119,33 @@ export class ReviewLoop {
       if (action.decision.impact.kind === 'integration' && (!r.integrationParent || r.matches?.length !== 0))
         throw new Error('Integration impact requires an approved integration parent and no recurrence matches')
       const currentPhase = phase(r)
+      // Before the tier limit a first in-mandate assessed plan may be recorded without
+      // replacing any authorization: the phase stays a correction.
+      const early =
+        currentPhase === 'correction' &&
+        !r.decision &&
+        !change &&
+        action.decision.assessment !== undefined &&
+        action.decision.impact.kind === 'technical'
       if (
         currentPhase !== 'diagnosis' &&
+        !early &&
         !(currentPhase === 'correction' && (change || action.decision.impact.kind === 'integration'))
       )
         throw new Error('No design decision for this active review')
+      // An assessed in-mandate plan targets exactly one blocking obligation, copied verbatim.
+      if (
+        action.decision.assessment !== undefined &&
+        !change &&
+        !r.findings.some((f) => normalized(f.invariant) === normalized(action.decision.invariant))
+      )
+        throw new Error('An assessed plan must name one current blocking invariant verbatim')
       if ((r.operator === 'keep' || r.coordinatorAction === 'revise' || r.withdrawn !== undefined) && change)
         throw new Error('Design a correction within the original mandate')
       if (r.rejectedPlans?.includes(normalized(action.decision.plan)))
         throw new Error('The rejected plan requires a different plan')
       const version = this.version
-      const repeated = await repeatsFailedPlan(this.reviews, r, action.decision.plan, compare)
+      const repeated = await repeatsFailedPlan(this.reviews, r, action.decision, compare)
       if (version !== this.version) throw new Error('Review state changed during comparison; check status and retry')
       if (repeated)
         throw new Error(
@@ -1009,7 +1174,9 @@ export class ReviewLoop {
     const history = previousBlockers(r, [...this.reviews.values()])
     const version = this.version
     const matches = history.length ? await compare(r.findings, history) : []
-    const extra = await additionalWitnesses(r, matches, history, compare)
+    let extra = await additionalWitnesses(r, matches, history, compare)
+    const targeted = await this.cycleWitnesses(r, history, extra ? [...matches, ...extra] : matches, compare)
+    if (targeted.length) extra = [...(extra ?? []), ...targeted]
     if (version !== this.version) throw new Error('Review state changed during comparison; check status and retry')
     this.record({ kind: 'compared', review: r.id, matches, additionalWitnesses: extra })
     return this.status()

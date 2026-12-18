@@ -141,6 +141,9 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
         tier: z.enum(['S', 'M', 'L']),
         sha,
         from: z.number().int().positive().optional(),
+        appliedDecision: review
+          .optional()
+          .describe('Numeric decisionId of the correction implemented on this head, same PR or linked predecessor'),
         budget: z.enum(['strict', 'bounded']).optional(),
       })
       .strict(),
@@ -174,6 +177,15 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
             assumption: text,
             choice: z.enum(['redesign', 'remove', 'split']),
             plan: text,
+            assessment: z
+              .object({
+                level: z.enum(['local', 'structural', 'architecture', 'tradeoff']),
+                simplification: text,
+                alternative: text,
+                progress: text,
+              })
+              .strict()
+              .optional(),
             designReview: z
               .object({
                 likelihood: grade,

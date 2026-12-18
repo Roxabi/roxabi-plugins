@@ -84,13 +84,21 @@ While held, the hook admits inspection, waiting and the owner's checkpoint. Only
 
 ## Matching and limits
 
+`review_loop` reports `convergence` alongside the checkpoint. An optional `decision.assessment` distinguishes a local omission, structural correction, major redesign or human trade-off. The most demanding finding governs the proposal. A change to the mandate always belongs to the operator. Diff size is not a decision criterion.
+
+`failures` is the highest count on a single current invariant, not a sum across blockers. Copy the target finding’s invariant into an assessed technical decision. When a head implements that plan, pass its numeric `decisionId` as `appliedDecision` on `begin`, whether on the same PR or a linked PR. A receipt counts at its first failed comparison only. Several plans that fail on the same commit for one obligation count once, but none may be repeated. A shared prerequisite or integration without the fix does not count.
+
+The first proof in journal order fixes the failed commit for a receipt. A later comparison can establish that two findings express the same obligation. It cannot move an already counted attempt to an earlier commit.
+
+Seek independent expertise for major architecture choices and after two failures. Give the alternative, what the new plan removes and the observation supporting a different hypothesis. If no clear solution emerges, declare the operator choice and its impact before editing. The assessment is diagnostic: use the actual phase and authority for permissions.
+
 Use one stable workstream across worktrees of the same clone. Pass the predecessor PR as `from` when replacing or splitting. A new PR has a fresh tier budget but inherits the workstream’s evidence. Only refusals consume the PR budget: S one, M two, L three. Approval never resets it. A merge whose first parent was approved on this PR and whose findings do not recur is classified as an integration, not a recurrence. This does not reset the budget either.
 
 On recurrence or at the tier limit, avoid stacking client state machines on the same invariant: prefer simplifying away the race surface, splitting, or removing it. Data loss/corruption, security/ACL/isolation failures, crashes and broken normal flow block even at unmeasured frequency. Transient sub-second UI concurrency artifacts protected by an existing server/write guard belong in `Known limits` and a follow-up issue.
 
 **Step back before another fix.** On a recurrence or at the tier limit, the owner must explain why the current approach fails and assess how likely a design flaw is. The assessment distinguishes a local mistake from a structural problem, such as two modules owning the same state. It names evidence or a way to resolve uncertainty. This is separate from the likelihood of harm to users. The owner identifies where the invariant belongs, corrects there and verifies a regression case with the affected callers. The dossier shows the reasoning when arbitration is needed.
 
-A plan counts as failed when the next review of its PR or a linked replacement (`from`) checks a different commit and matches the blocker directly against the review that authorized the plan. Authorization alone is not a failure. If a parallel review is shown instead, the plugin checks the plan source separately. When the same plan returns (ignoring case and whitespace), even in a request to change the mandate, the plugin checks the current blockers against the findings that survived that plan. A shared connection to a third finding is not enough to reject it.
+A structural plan fails when a different commit carrying its receipt still violates its target invariant. If the displayed match hides a rewording, the plugin compares the obligations separately and records the result for replay. It rejects the same plan (ignoring case and whitespace) for that invariant, not for an unrelated blocker. Older plans without an assessment retain the direct-witness check. Authorization alone is not a failure.
 
 The first `begin` freezes the PR budget. `strict` (default, including earlier journals) permits one design-led correction and verification at the limit. For new PRs, use `bounded` when the explicit mandate and repository both allow it. It permits one more technical correction after a fresh diagnosis, automatically assigned to the original coordinator if dispatched. A further refusal needs a decision from the operator or the explicitly designated orchestrator. For impact fields and classification see the [procedure](skills/review-loop/SKILL.md).
 

@@ -23,7 +23,7 @@
     },
     {
       "name": "omp-review-loop",
-      "version": "0.10.0",
+      "version": "0.11.0",
       "description": "Open decisions by D001-style reference, browse history and delegate technical arbitrations per PR or across an orchestrator's blocks. No GitHub writes.",
       "source": "./plugins/omp-review-loop",
       "category": "development"

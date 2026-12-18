@@ -168,8 +168,15 @@ it('holds owner and child edits until the pinned review is decided, including af
       const choose={kind:'decision',review:b.review,decision}
       await assert.rejects(resume.call({...choose,decision:{...decision,assumption:' '}}))
       assert.equal(resume.check('edit').block,true)
-      const resumed=await resume.call(choose)
+      const assessment={level:'architecture',simplification:'Remove the panel copy',alternative:'Keep the parent alive across refresh',progress:'The reload trace isolates the loss to the remounted panel'}
+      await assert.rejects(resume.call({...choose,decision:{...decision,assessment:{...assessment,progress:' '}}}))
+      await assert.rejects(resume.call({...choose,decision:{...decision,assessment:{...assessment,level:'tradeoff'}}}),/tradeoff/)
+      assert.equal(resume.check('edit').block,true)
+      const resumed=await resume.call({...choose,decision:{...decision,assessment}})
       assert.equal(resumed.phase,'correction')
+      assert.equal(resumed.convergence.level,'architecture')
+      assert.equal(resumed.convergence.expertRequired,true)
+      assert.equal((await resume.call({kind:'status'})).convergence.failures,0)
       assert.equal(resume.check('edit'),undefined)
       assert.equal(resumed.stats.crossPR,1)
       const c=await resume.call({...start,pr:12,from:11,sha})

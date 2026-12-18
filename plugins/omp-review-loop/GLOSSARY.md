@@ -12,6 +12,8 @@
 
 **Design decision**: The violated invariant, the assumption that breaks it and the chosen redesign, removal or split.
 
+**Convergence**: Evidence that a correction closes the broken invariant. A structural attempt fails when review of a different commit after the correction still finds that invariant broken. A shared surface alone does not establish this.
+
 **Mandate**: The agreed scope, acceptance criteria and accepted risk. Only the operator can change them.
 
 **Withdrawal**: The proposing session abandons an unanswered exception and returns to diagnosis under the same mandate and correction limits. It is not an operator decision.
