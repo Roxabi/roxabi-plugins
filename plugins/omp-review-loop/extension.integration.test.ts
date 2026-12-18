@@ -259,14 +259,14 @@ it('holds owner and child edits until the pinned review is decided, including af
         await resume.command('history')
         assert.match(notice,/Historique incomplet/)
         assert.equal(forms.length,6)
+        await resume.command('pending')
+        assert.match(notice,/Liste incomplète.*1/)
+        assert.equal(forms.length,7)
+        assert.ok(forms.at(-1).includes(change.plan))
         assert.equal((await resume.call({kind:'status'})).phase,'operator')
       } finally {
         unlinkSync(damaged)
       }
-      await resume.command('pending')
-      assert.equal(forms.length,7)
-      assert.ok(forms.at(-1).includes(change.plan))
-      assert.equal((await resume.call({kind:'status'})).phase,'operator')
       resume.close()
 
       const restart=session(next,'main',resume.entries)

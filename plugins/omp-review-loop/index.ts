@@ -354,6 +354,8 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
         const session = ctx.sessionManager.getSessionId()
         const owns = (item: PendingReview) => resume.owns(ctx, item, item.decision)
         const details = action.kind === 'coordinate' ? coordinate(action, session, owns) : delegated(session, owns)
+        if ('delegated' in details && details.delegated.some((item) => item.delegationId === undefined))
+          manageDelegation.observeLaunches(ctx)
         return { content: [{ type: 'text', text: JSON.stringify(details) }], details }
       }
       const loop = workspace.get(ctx.cwd, action.kind === 'begin')
@@ -374,7 +376,7 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
           if (!dispatched && (fresh || action.from)) {
             const sessionId = ctx.sessionManager.getSessionId()
             // A linked PR can only inherit its predecessor's consent. No new offer.
-            const offer = fresh ? await manageDelegation.prepareDispatch(ctx, signal) : undefined
+            const offer = fresh ? await manageDelegation.offerDispatch(ctx, dispatcher(sessionId), signal) : undefined
             if (signal?.aborted || sessionId !== ctx.sessionManager.getSessionId())
               throw new Error('Review session changed during confirmation; check status before starting')
             if (!offer || offer.state === 'active' || offer.state === 'delegated' || offer.state === 'resumed')

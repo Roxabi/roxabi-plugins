@@ -4,7 +4,7 @@ import { nativeRendering, nativeSupports } from '@oh-my-pi/pi-tui/host'
 import { isUiNode, type UiNode } from '@oh-my-pi/pi-tui/node'
 import { signal } from '@oh-my-pi/pi-tui/reactive'
 import '@oh-my-pi/pi-tui/term/widgets/input'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Row } from './dialog.ts'
 import { chooseInTerminal } from './terminal.ts'
 
@@ -251,6 +251,14 @@ describe('terminal review dossier', () => {
   })
 
   describe('minimizing the form to read the transcript', () => {
+    // Date only: the guard reads the clock, while `settle` still needs the real timers.
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(10_000)
+    })
+    afterEach(() => vi.useRealTimers())
+    const advance = (ms: number) => vi.setSystemTime(Date.now() + ms)
+
     it('hides the native form with F2, keeps note and selection, and needs a fresh choice after restoring', async () => {
       const dialog = mount(true, ['Preuve'])
       dialog.nativeParts()
@@ -272,6 +280,13 @@ describe('terminal review dossier', () => {
       dialog.key('f2', { kind: 'release' })
       dialog.key('f2', { kind: 'repeat' })
       expect(dialog.done).toHaveBeenCalledTimes(1)
+      // A legacy terminal labels a held F2 as presses: neither the first nor a late repeat restores.
+      advance(100)
+      dialog.key('f2')
+      advance(699)
+      dialog.key('f2')
+      expect(dialog.done).toHaveBeenCalledTimes(1)
+      advance(700)
       dialog.key('f2')
       await settle()
       expect(dialog.done).toHaveBeenLastCalledWith('restore')
@@ -279,6 +294,9 @@ describe('terminal review dossier', () => {
       expect(input.props()).toMatchObject({ text: 'ma note', cursor: 7 })
       expect(dialog.calls).toHaveLength(3)
       // The restored selection (« Accepter ») is not armed: Enter alone answers nothing.
+      dialog.key('enter')
+      expect(dialog.done).toHaveBeenCalledTimes(2)
+      advance(800)
       dialog.key('enter')
       expect(dialog.done).toHaveBeenCalledTimes(2)
       dialog.key('tab')
@@ -327,15 +345,48 @@ describe('terminal review dossier', () => {
       dialog.key('enter')
       dialog.key('escape', { kind: 'release' })
       expect(dialog.done).toHaveBeenCalledTimes(1)
+      advance(800)
+      dialog.key('f2', { afterPaste: true })
+      dialog.key('escape', { afterPaste: true })
+      expect(dialog.done).toHaveBeenCalledTimes(1)
       dialog.key('f2')
       await settle()
       expect(dialog.paint().join(' ')).toContain('brouillon')
       dialog.key('enter')
       expect(dialog.done).toHaveBeenCalledTimes(2)
+      advance(800)
       dialog.key('tab')
       dialog.paint()
       dialog.key('enter')
       await expect(dialog.choice).resolves.toEqual({ key: 'keep', feedback: 'brouillon' })
+    })
+
+    it('does not let an Enter held across the restore leave the decision pending and drop the draft', async () => {
+      for (const native of [true, false]) {
+        const dialog = mount(native, ['Contexte'], 'brouillon')
+        if (native) dialog.nativeParts()
+        else dialog.paint()
+        dialog.key('f2')
+        await settle()
+        advance(800)
+        dialog.key('f2')
+        await settle()
+        // Still on « Laisser en attente », which an unarmed Enter normally accepts.
+        for (const kind of ['press', 'repeat', 'press'] as const) {
+          advance(30)
+          dialog.key('enter', { kind })
+        }
+        expect(dialog.done).toHaveBeenCalledTimes(2)
+        advance(699)
+        dialog.key('enter')
+        expect(dialog.done).toHaveBeenCalledTimes(2)
+        // Released for the full quiet period: a deliberate Enter still works.
+        advance(700)
+        if (native) dialog.nativeParts()
+        else dialog.paint()
+        dialog.key('enter')
+        await expect(dialog.choice).resolves.toEqual({ key: 'pending', feedback: 'brouillon' })
+      }
     })
 
     it('leaves the decision pending on Escape while minimized', async () => {

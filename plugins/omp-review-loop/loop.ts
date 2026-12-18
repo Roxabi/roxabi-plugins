@@ -1205,15 +1205,15 @@ export class ReviewLoop {
     return this.snapshot(this.current())
   }
 
-  // Bound delivery by answer order, not wall time or the order in which
-  // parallel worktrees opened their reviews.
+  // A prerequisite can share the stream and finish before its parent. Only
+  // this PR's approvals and stops delimit its delivery, in journal order.
   delivery(review: number) {
     const end = this.reviews.get(review)
     if (end?.verdict !== 'approve' || !end.verdictId) return []
     let start = 0
     const decisions: Confirmation[] = []
     for (const r of this.reviews.values()) {
-      if (r.stream !== end.stream) continue
+      if (r.pr !== end.pr) continue
       const boundary = r.verdict === 'approve' ? r.verdictId : r.stopId
       if (boundary && boundary < end.verdictId && boundary > start) start = boundary
       if (r.confirmations)
@@ -1238,6 +1238,16 @@ export class ReviewLoop {
       !!this.reachable &&
       !this.reachable(grant.target) &&
       (authority(r, grant) === 'coordinator' || reviewRiskOnly(r, grant) || delegatedCapReached(r, grant))
+    // A bounded launch without grant has nothing to reactivate: its dead dispatcher leaves the operator.
+    const lost =
+      !stale &&
+      phase(r) === 'operator' &&
+      !grant &&
+      authority(r, grant) === 'coordinator' &&
+      r.coordinator !== undefined &&
+      r.coordinatorSession !== undefined &&
+      !!this.reachable &&
+      !this.reachable({ pid: r.coordinator, session: r.coordinatorSession })
     return {
       ...base,
       phase: phase(r),
@@ -1264,7 +1274,7 @@ export class ReviewLoop {
             : r.integrationParent
               ? ('integration' as const)
               : ('new' as const),
-      authority: stale || outdated(r, all) ? ('operator' as const) : authority(r, grant),
+      authority: stale || lost || outdated(r, all) ? ('operator' as const) : authority(r, grant),
       reviewRiskOnly: !stale && phase(r) === 'operator' && reviewRiskOnly(r, grant),
       reactivationRequired: stale ? (true as const) : undefined,
       decisionAt: r.decisionAt,
@@ -1289,7 +1299,7 @@ export class ReviewLoop {
       analyzedDecision: r.analyzed?.decision,
       arbitrationCount: r.binding.arbitrations?.length ?? 0,
       arbitrationChain: (r.binding.arbitrations?.length ?? 0) >= 2,
-      analysisRequired: !stale && analysisRequired(r, grant),
+      analysisRequired: !stale && !lost && analysisRequired(r, grant),
       previousArbitration: r.binding.arbitrations?.findLast((item) => item.decisionId !== r.arbitrationId),
       operator: r.operator,
       operatorFeedback: r.operatorFeedback,

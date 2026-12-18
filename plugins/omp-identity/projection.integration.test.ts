@@ -66,6 +66,10 @@ add({ kind: 'compared', review: auto, matches: [] })
 decide(auto, { ...plan('technical', 'Independent'), assessment: { level: 'structural', simplification: 's', alternative: 'a', progress: 'p' } }, 9000, {
   arbitration: { actor: 'independent', reason: 'Agreed', advice: { verdict: 'agree', reason: 'Agreed', model: 'judge' } },
 })
+// A dead bounded launcher has no grant to reactivate. The operator owns the decision.
+const lost = { budget: 'bounded', coordinator: dead, coordinatorSession: 'lost' }
+head(7, 1, lost)
+decide(head(7, 2, lost), plan('technical', 'Lost launch'), 5000)
 // A human answer is not autonomous.
 const humanReview = head(6, 1)
 decide(humanReview, plan('scope', 'Human'), 500)
@@ -109,13 +113,14 @@ it('projects live review-loop authority into bounded cards without trusting stal
     expect(child.status, child.stderr + child.stdout).toBe(0)
     const out = JSON.parse(child.stdout.trim().split('\n').pop() ?? '')
     expect(out.unanswered).toBeUndefined()
-    // Operator proposal and the stale grant await a human; no numbers yet means no cards, but they are counted.
-    expect(out.unnumbered).toEqual({ missing: 3, cards: 0, ids: 2 })
-    expect(out.ids).toHaveLength(2)
+    // Both a stale grant and a lost bounded launch bring attention back to the operator.
+    expect(out.unnumbered).toEqual({ missing: 4, cards: 0, ids: 3 })
+    expect(out.ids).toHaveLength(3)
     expect(out.missing).toBe(0)
     expect(out.cards).toEqual([
       ['Operator', false, null, 1],
       ['Stale', false, null, 3],
+      ['Lost launch', false, null, 7],
       ['Held', true, null, 2],
       ['Independent', true, 'independent', 5],
       ['Legacy', true, 'coordinator', 4],

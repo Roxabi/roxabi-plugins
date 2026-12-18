@@ -34,6 +34,9 @@ const next =
 // Prompt history is not authority. The fingerprint changes on cold restart, not on a session switch.
 const launchOffers = new Set<string>()
 const recoveryOffers = new Set<string>()
+// Dispatchers that announced a launch with prepare-dispatch, whatever the answer. Only these
+// watch journals for the exact pid and session of their bounded workers without holding a grant.
+const launchers = new Set<string>()
 
 // A dispatched worker never grants itself its dispatcher's rights.
 export function isWorker() {
@@ -244,7 +247,8 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
     if (initial.offline.has(who.session)) withRegistry((_, record) => record('online', who))
     const inventory = mandates(who, initial)
     const { activePaths } = inventory
-    if (!activePaths.size && !holds(initial, who)) return inventory
+    const launching = launchers.has(who.session)
+    if (!activePaths.size && !holds(initial, who) && !launching) return inventory
     holder = who
     const readers = new Map<string, JournalObserver>()
     const sessionId = ctx.sessionManager.getSessionId()
@@ -252,7 +256,7 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
     const check = () => {
       if (ctx.sessionManager.getSessionId() !== sessionId) return clear()
       view = registry(view)
-      const all = holds(view, who)
+      const all = holds(view, who) || launching
       if (!all && !activePaths.size) return stop?.()
       for (const path of all ? journalPaths() : activePaths) {
         let reader = readers.get(path)
@@ -265,7 +269,8 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
         if (!entries) continue
         for (const item of pendingReviews(entries, view.resolve)) {
           const key = `${path}:${item.decisionId}`
-          if (!item.delegationId || seen.has(key) || !assignedTo(item, who) || owns(ctx, item, item.decision)) continue
+          // assignedTo matches the exact pid and session of the launch or grant: a wake grants nothing.
+          if (seen.has(key) || !assignedTo(item, who) || owns(ctx, item, item.decision)) continue
           seen.add(key)
           if (signalFirst) {
             const reference = decisionNumber(path, item.decisionId, item.at)
@@ -317,9 +322,29 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
     return result
   }
 
+  // Refusal, revocation or no UI leave the dispatcher answerable for the bounded workers it launches.
   async function prepareDispatch(ctx: ExtensionContext, signal?: AbortSignal) {
     if (isWorker()) return { state: 'unavailable' as const }
+    const sessionId = ctx.sessionManager.getSessionId()
+    const who = dispatcher(sessionId)
+    const armed = launchers.has(who.session)
+    launchers.add(who.session)
+    const offer = await offerDispatch(ctx, who, signal)
+    if ((!armed || !stop) && ctx.agent.kind === 'main' && sessionId === ctx.sessionManager.getSessionId())
+      watch(ctx, who, true)
+    return offer
+  }
+
+  // A dispatcher that launched workers without prepare-dispatch is armed when it checks `delegated`.
+  function observeLaunches(ctx: ExtensionContext) {
+    if (isWorker() || ctx.agent.kind !== 'main') return
     const who = dispatcher(ctx.sessionManager.getSessionId())
+    if (launchers.has(who.session) && stop) return
+    launchers.add(who.session)
+    watch(ctx, who, false)
+  }
+
+  async function offerDispatch(ctx: ExtensionContext, who: Identity, signal?: AbortSignal) {
     const view = registry()
     if (holds(view, who)) return { state: 'active' as const }
     const manual = view.blocks.get(who.owner)
@@ -370,5 +395,5 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
   })
   pi.on('session_shutdown', clear)
 
-  return { change, prepareDispatch, enableSession }
+  return { change, prepareDispatch, enableSession, observeLaunches, offerDispatch }
 }

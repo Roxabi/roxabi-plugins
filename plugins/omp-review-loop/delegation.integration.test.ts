@@ -8,7 +8,7 @@ import { expect, it } from 'vitest'
 it('keeps a confirmed blocks mandate scoped to its launcher and requires grouped reactivation after restart', () => {
   const dir = mkdtempSync(join(tmpdir(), 'review-delegation-'))
   try {
-    const repos = ['first', 'second', 'foreign'].map((name) => {
+    const repos = ['first', 'second', 'foreign', 'bounded'].map((name) => {
       const cwd = join(dir, name)
       execFileSync('git', ['init', '-q', cwd])
       const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
@@ -472,7 +472,26 @@ if (process.env.TEST_ROLE === 'instance') {
   renameSync(removed+'-away',removed)
   const back=await interrupted.call({kind:'delegated'})
   assert.deepEqual(back.reactivation.prs,[{tree:removed,pr:81}])
-  for(const p of [old,future,outsider,stranger,other,afterRevoke,interrupted]) await p.close()
+  // A bounded launch without any grant: a refused prepare-dispatch still leaves the dispatcher
+  // answerable. Its watch wakes it for the exact worker proposal, and its disappearance
+  // leaves a proposal the operator can see, with nothing to resume.
+  const launcher=await instance(repos[1],'legacy-dispatcher',undefined,undefined,false)
+  assert.equal((await launcher.call(preflight)).state,'cancelled')
+  const legacy=await instance(repos[3],'legacy-worker',launcher,'bounded')
+  const legacyKey=await queue(legacy,repos[3],86,undefined,'legacy-launch')
+  assert.equal((await legacy.call({kind:'status'})).authority,'coordinator')
+  const legacyWakes=(await launcher.tick()).filter(x=>x.message.content.includes(legacyKey.tree) && x.message.content.includes('PR #86'))
+  assert.equal(legacyWakes.length,1)
+  assert.equal(legacyWakes[0].options.triggerTurn,true)
+  assert.equal((await launcher.tick()).filter(x=>x.message.content.includes('PR #86')).length,1)
+  await launcher.close()
+  const lost=await legacy.call({kind:'status'})
+  assert.equal(lost.authority,'operator')
+  assert.equal(lost.reactivationRequired,undefined)
+  const lostItem=(await legacy.request({op:'inbox'})).find(x=>x.pr===86 && x.tree===legacyKey.tree)
+  assert.equal(lostItem.state,'awaiting_operator')
+  assert.equal(lostItem.reactivationRequired,undefined)
+  for(const p of [legacy,old,future,outsider,stranger,other,afterRevoke,interrupted]) await p.close()
 }
 `,
     )

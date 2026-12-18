@@ -8,7 +8,7 @@ import {
   refreshDecision,
 } from './decisions.ts'
 import { autonomous, awaitsOperator, type Listed, showClosed, showHistory } from './history.ts'
-import { inbox, showInbox } from './inbox.ts'
+import { inboxReport, showInbox } from './inbox.ts'
 import { decisionBinding as binding } from './pane.ts'
 
 const scheme = 'review-decision'
@@ -45,12 +45,14 @@ export function registerNavigation(pi: ExtensionAPI) {
       }
       if (target === 'pending') {
         // The live inbox is the only authority: a frozen history row never proves a proposal is pending.
-        const items = inbox()
-          .filter(awaitsOperator)
-          .map((item): Listed => ({ ...item, outcome: 'pending' }))
+        const { items: all, unreadable } = inboxReport()
+        if (unreadable.length) ctx.ui.notify(`Liste incomplète. Journaux illisibles : ${unreadable.length}.`, 'warning')
+        const items = all.filter(awaitsOperator).map((item): Listed => ({ ...item, outcome: 'pending' }))
         await showHistory(ctx, items, open, signal, {
           title: 'Décisions en attente de votre part',
-          empty: 'Aucune décision n’attend votre réponse.',
+          empty: unreadable.length
+            ? 'Aucune décision dans les journaux lisibles.'
+            : 'Aucune décision n’attend votre réponse.',
         })
         return
       }

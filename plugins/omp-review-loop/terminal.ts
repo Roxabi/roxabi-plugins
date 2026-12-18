@@ -134,7 +134,12 @@ type Answer = { key: string; feedback?: string }
 // F2 closes the form without answering; the next view restores it from `Memo`.
 const minimized = 'minimize'
 type FormResult = Answer | typeof minimized | undefined
+// A held key keeps sending events across a view switch, and legacy terminals label the repeats
+// as presses. Enter and F2 are ignored for this long after each switch, and every ignored event
+// extends the window, so only a key released for that long acts.
+const quietMs = 700
 type Memo = {
+  toggledAt: number
   selected: number
   selectionRevision: number
   offset: number
@@ -144,20 +149,29 @@ type Memo = {
 // Keys a minimized view lets the host use to scroll the transcript; all others are swallowed.
 const transcriptKeys = new Set(['pageUp', 'pageDown', 'home', 'end', 'shift+pageUp', 'shift+pageDown'])
 
-function minimizedView(title: string) {
+function held(memo: Memo) {
+  const now = Date.now()
+  const quiet = now - memo.toggledAt < quietMs
+  if (quiet) memo.toggledAt = now
+  return quiet
+}
+
+function minimizedView(title: string, memo: Memo) {
   return (tui: CustomHost, _theme: unknown, keys: CustomKeys, done: (result: 'restore' | undefined) => void) => {
     let closed = false
     const finish = (result: 'restore' | undefined) => {
       if (closed) return
       closed = true
+      memo.toggledAt = Date.now()
       done(result)
     }
     const onKey = (key: KeyEvent) => {
       if (closed) return true
       // Only a fresh press acts: a held or released F2 from the form must not toggle back.
-      if (key.kind === 'press') {
-        if (key.id === 'f2') finish('restore')
-        else if (keys.matches(key, 'tui.select.cancel')) finish(undefined)
+      if (key.kind === 'press' && !key.afterPaste) {
+        if (key.id === 'f2') {
+          if (!held(memo)) finish('restore')
+        } else if (keys.matches(key, 'tui.select.cancel')) finish(undefined)
       }
       return !transcriptKeys.has(key.id) || key.afterPaste === true
     }
@@ -215,6 +229,7 @@ export async function chooseInTerminal(
 ): Promise<Answer | undefined> {
   if (signal?.aborted || options.length === 0) return undefined
   const memo: Memo = {
+    toggledAt: Number.NEGATIVE_INFINITY,
     selected: 0,
     selectionRevision: 0,
     offset: 0,
@@ -229,7 +244,7 @@ export async function chooseInTerminal(
       })
       if (result !== minimized) return result
       // A small view over the transcript: not fullscreen, so the conversation stays readable.
-      const restored = await ui.custom<'restore' | undefined>(minimizedView(title), {
+      const restored = await ui.custom<'restore' | undefined>(minimizedView(title, memo), {
         overlay: true,
         fullscreen: false,
         signal,
@@ -286,6 +301,7 @@ function form(
       memo.selected = selected
       memo.selectionRevision = selectionRevision
       memo.offset = offset
+      memo.toggledAt = Date.now()
       done(minimized)
     }
     const ready = (native: boolean) => {
@@ -315,7 +331,7 @@ function form(
       }
       if (key.id === 'f2') {
         // Never an answer: only a fresh press of F2 hides the form; a repeat does nothing.
-        if (key.kind === 'press' && !key.afterPaste) minimize()
+        if (key.kind === 'press' && !key.afterPaste && !held(memo)) minimize()
         return true
       }
       if (key.afterPaste) {
@@ -330,7 +346,8 @@ function form(
       }
       if (!ready(native)) return true
       if (keys.matches(key, 'tui.select.confirm')) {
-        if (!pasted && (armed || selected === 0)) finish((native ? options : ansiOptions)[selected]?.[0])
+        if (key.kind === 'press' && !held(memo) && !pasted && (armed || selected === 0))
+          finish((native ? options : ansiOptions)[selected]?.[0])
       } else if (keys.matches(key, 'tui.input.tab')) {
         moveChoice(key.id === 'shift+tab' ? -1 : 1, native)
       } else if (!native && keys.matches(key, 'tui.editor.cursorRight')) {

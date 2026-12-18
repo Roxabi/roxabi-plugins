@@ -51,6 +51,7 @@ type PaneRecord = {
 	wipLimit: number?,
 	pendingDecisions: number?,
 	pendingDecisionIds: { string }?,
+	quietReview: boolean?,
 	decisions: { DecisionRecord }?,
 	openToken: string?,
 	unnumberedDecisions: number?,
@@ -313,6 +314,7 @@ local function parsePaneRecord(raw: any, expectedKey: string): PaneRecord?
 		wipDonePanes = parsePaneIdList(raw.wipDonePanes),
 		wipLimit = wipLimit,
 		pendingDecisions = decisionCount,
+		quietReview = raw.quietReview == true,
 		pendingDecisionIds = if decisionIds and #decisionIds > 0 then decisionIds else nil,
 		decisions = parseDecisions(raw.decisions),
 		openToken = if isHex32(raw.openToken) then raw.openToken else nil,
@@ -517,7 +519,10 @@ local function addRecordDecisions(
 	return fallbackMax
 end
 
-local function countDistinctDecisions(recs: { PaneRecord }, waitingPanes: { string }?): number
+-- Operator-held proposals still to settle: distinct ids across `recs`, minus every binding some
+-- live record reports confirmed (a stale pending copy on another pane keeps its id until it refreshes).
+-- `pendingDecisions` without ids stays a fallback for records that predate the id list.
+local function reviewDecisionCount(recs: { PaneRecord }): number
 	local seenIds: { [string]: boolean } = {}
 	local fallbackMax = 0
 	for _, r in ipairs(recs) do
@@ -527,7 +532,33 @@ local function countDistinctDecisions(recs: { PaneRecord }, waitingPanes: { stri
 	for _ in pairs(seenIds) do
 		idCount += 1
 	end
-	local reviewCount = math.max(idCount, fallbackMax)
+	local confirmed: { [string]: boolean } = {}
+	for key, rec in pairs(stateByPane) do
+		if rec.decisions ~= nil and isOmpPaneAlive(key) then
+			for _, d in ipairs(rec.decisions) do
+				if d.responder ~= nil then
+					confirmed[d.binding] = true
+				end
+			end
+		end
+	end
+	local overridden: { [string]: boolean } = {}
+	local stale = 0
+	for _, r in ipairs(recs) do
+		if r.decisions ~= nil and r.pendingDecisionIds ~= nil then
+			for _, d in ipairs(r.decisions) do
+				if d.responder == nil and not d.delegated and confirmed[d.binding] and not overridden[d.binding] then
+					overridden[d.binding] = true
+					stale += 1
+				end
+			end
+		end
+	end
+	return math.max(idCount - stale, fallbackMax, 0)
+end
+
+local function countDistinctDecisions(recs: { PaneRecord }, waitingPanes: { string }?): number
+	local reviewCount = reviewDecisionCount(recs)
 	local waitingCount = 0
 	if waitingPanes then
 		local seenWait: { [string]: boolean } = {}
@@ -606,7 +637,7 @@ local function liveWipDetails(orch: PaneRecord, records: { [string]: PaneRecord 
 		elseif st == "waiting_input"
 			or mark == "blocked"
 			or mark == "needs-decision"
-			or (child ~= nil and (child.pendingDecisions or 0) > 0) then
+			or (child ~= nil and reviewDecisionCount({ child }) > 0) then
 			waitingCount += 1
 		elseif doneSet[pKey] then
 			doneCount += 1
@@ -1032,7 +1063,7 @@ tern.chrome.tab_title(function(tab)
 			local mark = effectiveDispatchState(child)
 			if st == "working" then
 				working += 1
-			elseif st == "waiting_input" or mark == "blocked" or mark == "needs-decision" or (child.pendingDecisions or 0) > 0 then
+			elseif st == "waiting_input" or mark == "blocked" or mark == "needs-decision" or reviewDecisionCount({ child }) > 0 then
 				waiting += 1
 			elseif mark == "done" then
 				done += 1
@@ -1120,7 +1151,7 @@ tern.chrome.status(function(pane)
 				text = "↳ ORCH offline",
 				tone = "error",
 			})
-			local dLabel = decisionLabel(rec.pendingDecisions or 0)
+			local dLabel = decisionLabel(reviewDecisionCount({ rec }))
 			if dLabel then
 				table.insert(segments, {
 					text = dLabel,
@@ -1129,7 +1160,7 @@ tern.chrome.status(function(pane)
 			end
 		else
 			local mark = effectiveDispatchState(rec)
-			local dLabel = decisionLabel(rec.pendingDecisions or 0)
+			local dLabel = decisionLabel(reviewDecisionCount({ rec }))
 			local statePart = if dLabel then (" · " .. dLabel) elseif mark then (" · " .. mark) else ""
 			local budgetPart = if rec.budget then (" · " .. rec.budget) else ""
 			local arrow = if canFocus then " ↗" else ""
@@ -1140,7 +1171,7 @@ tern.chrome.status(function(pane)
 			})
 		end
 	else
-		local dLabel = decisionLabel(rec.pendingDecisions or 0)
+		local dLabel = decisionLabel(reviewDecisionCount({ rec }))
 		if dLabel then
 			table.insert(segments, {
 				text = dLabel,
@@ -1659,9 +1690,22 @@ local function buildDecisionRows(): { any }
 		local group = decisionGroup(entry)
 		counts[group] += 1
 	end
+	-- The same operator count as the badges; whatever has no numbered card yet is shown as such.
+	local liveRecords: { PaneRecord } = {}
+	for key, rec in pairs(stateByPane) do
+		if isOmpPaneAlive(key) then
+			table.insert(liveRecords, rec)
+		end
+	end
+	local todo = math.max(reviewDecisionCount(liveRecords), counts[1])
+	local unknown = todo - counts[1]
 	local pieces: { string } = {}
-	if counts[1] > 0 then
-		table.insert(pieces, string.format("%d à trancher", counts[1]))
+	if todo > 0 then
+		local piece = string.format("%d à trancher", todo)
+		if unknown > 0 then
+			piece = piece .. string.format(" (dont %d sans numéro)", unknown)
+		end
+		table.insert(pieces, piece)
 	elseif counts[2] + counts[3] > 0 then
 		table.insert(pieces, "Aucune à trancher")
 	end
@@ -1672,11 +1716,11 @@ local function buildDecisionRows(): { any }
 		table.insert(pieces, string.format(if counts[3] == 1 then "%d automatique" else "%d automatiques", counts[3]))
 	end
 	local summary: string
-	if #decisions == 0 then
+	if #decisions == 0 and todo == 0 then
 		summary = if unnumbered then "Numérotation en attente · /review-loop inbox" else "Aucune décision à trancher"
 	else
 		summary = table.concat(pieces, " · ")
-		if unnumbered then
+		if unnumbered and unknown == 0 then
 			summary = summary .. " · numérotation en attente"
 		end
 	end
@@ -1688,7 +1732,7 @@ local function buildDecisionRows(): { any }
 		id = "history",
 		label = "Décisions",
 		text = summary,
-		tone = if counts[1] > 0 then "warn" elseif counts[2] > 0 then "accent" else "muted",
+		tone = if todo > 0 then "warn" elseif counts[2] > 0 then "accent" else "muted",
 		actions = historyActions,
 	})
 	for index, entry in ipairs(decisions) do
@@ -1697,7 +1741,7 @@ local function buildDecisionRows(): { any }
 				id = "history-more",
 				label = "…",
 				text = string.format("+%d autres décisions", #decisions - MAX_DECISION_ROWS),
-				tone = if counts[1] > 0 then "warn" else "muted",
+				tone = if todo > 0 then "warn" else "muted",
 				actions = historyActions,
 			})
 			break
@@ -1941,7 +1985,7 @@ local function buildWidgetRows(activeKey: string?): ({ any }, number, number, nu
 				if badge then
 					table.insert(childParts, badge)
 				end
-				local childDecision = decisionLabel(child.pendingDecisions or 0)
+				local childDecision = decisionLabel(reviewDecisionCount({ child }))
 				if childDecision then
 					table.insert(childParts, childDecision)
 				end
@@ -1986,7 +2030,7 @@ local function buildWidgetRows(activeKey: string?): ({ any }, number, number, nu
 		if child.branch then
 			table.insert(textParts, child.branch)
 		end
-		local childDecision = decisionLabel(child.pendingDecisions or 0)
+		local childDecision = decisionLabel(reviewDecisionCount({ child }))
 		if childDecision then
 			table.insert(textParts, childDecision)
 		end
@@ -2013,7 +2057,7 @@ local function buildWidgetRows(activeKey: string?): ({ any }, number, number, nu
 			table.insert(textParts, solo.branch)
 		end
 		local soloBadge = paneStateBadge(solo)
-		local soloDecision = decisionLabel(solo.pendingDecisions or 0)
+		local soloDecision = decisionLabel(reviewDecisionCount({ solo }))
 		if soloDecision then
 			table.insert(textParts, soloDecision)
 		elseif soloBadge == "working" or soloBadge == "waiting" then
@@ -2184,6 +2228,9 @@ tern.on("window_start", function(cx)
 	schedulePoll()
 end)
 
+-- Never clear a newer turn's alert using an old asynchronous pane read.
+local pendingCompletion: { [string]: {} } = {}
+
 for _, eventName in ipairs({
 	"focus",
 	"pane_created",
@@ -2195,9 +2242,26 @@ for _, eventName in ipairs({
 	"agent_finished",
 }) do
 	tern.on(eventName, function(ev, cx)
-		if eventName == "agent_finished" and type(ev) == "table" and ev.result == "done" then
-			local key = paneKey(ev.pane)
-			local rec = if key then stateByPane[key] else nil
+		local key = if type(ev) == "table" then paneKey(ev.pane) else nil
+		if key and (eventName == "agent_finished" or eventName == "agent_state" or eventName == "pane_closed") then
+			pendingCompletion[key] = nil
+		end
+		if eventName == "agent_finished" and key and ev.result == "done" then
+			local rec = stateByPane[key]
+			if rec and rec.role == "orchestrator" and rec.sessionId then
+				local turn = {}
+				pendingCompletion[key] = turn
+				local want = identityOf(rec)
+				freshRead(function(records, live)
+					if pendingCompletion[key] ~= turn then return end
+					pendingCompletion[key] = nil
+					local cur = records[key]
+					if cur and sameIdentity(cur, want) and cur.role == "orchestrator" and cur.quietReview
+						and not cur.pendingDecisions and agentStateByPane[key] == "idle" then
+						pcall(function() live.session:clear_alert(ev.pane) end)
+					end
+				end)
+			end
 			if key and rec and rec.role == "bound" and isOrchestratorReachable(rec)
 				and cx ~= nil and cx.session ~= nil and cx.session.clear_alert ~= nil then
 				pcall(function()

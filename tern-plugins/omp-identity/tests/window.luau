@@ -351,6 +351,24 @@ return function(source, json)
 	assert(#clearedAlerts == 0, 'orchestrator and solo turn-end keep their alerts')
 	while #requests > 0 do reply(singleTabSnap) end
 
+	-- Always check the completed turn against a fresh snapshot, not the cached marker.
+	do
+		local quiet = record(4, 40, 40, {
+			role = 'orchestrator', sessionId = 'live-orch', quietReview = true, updatedAt = 72,
+		})
+		agents[1].state = 'idle'
+		callbacks.agent_finished({ pane = 4, result = 'done' }, context)
+		reply(quiet)
+		assert(#clearedAlerts == 1 and clearedAlerts[1] == 4, 'quiet review completion clears its own alert')
+		while #requests > 0 do reply(singleTabSnap) end
+		callbacks.agent_finished({ pane = 4, result = 'done' }, context)
+		callbacks.agent_finished({ pane = 4, result = 'failed' }, context)
+		reply(quiet)
+		assert(#clearedAlerts == 1, 'late completion cannot clear a new failure')
+		while #requests > 0 do reply(singleTabSnap) end
+		agents[1].state = 'waiting_input'
+	end
+
 	-- Gather rejects a changed child process identity (no move, no even, no focus).
 	assert(gatherCmd.available(context), 'gather-blocks command is available from a bound child when off-tab siblings exist')
 	target = nil
@@ -694,6 +712,24 @@ return function(source, json)
 		if string.sub(row.id, 1, 9) == 'decision:' then table.insert(order, row.label) end
 	end
 	assert(table.concat(order, ',') == 'D001,D002,D010', 'groups ordered, bogus responder dropped: ' .. table.concat(order, ','))
+
+	-- A confirmed card removes its stale pending id from every count, not only from the center.
+	local staleIds = { '111122223333:4:9' }
+	text = node(20, 'orchestrator', { decisions = { auto1 }, openToken = T20 })
+		.. node(21, 'bound', { decisions = { stale }, pendingDecisions = 1, pendingDecisionIds = staleIds, openToken = T21, pr = 9 }, 20)
+	center = world(text, { 20, 21 }, 21)
+	assert(center.card[1].text == 'Aucune à trancher · 1 automatique' and center.card[1].tone == 'muted', 'stale copy settled: ' .. center.card[1].text)
+	local settled = chrome.widget({ pane = 21 })
+	assert(settled.tone ~= 'warn' and not string.find(settled.text or '', '⚠', 1, true), 'footer ignores the settled stale id: ' .. tostring(settled.text))
+	assert(not statusHasFor(21, '⚠') and not statusHasFor(20, '⚠'), 'status segments ignore the settled stale id')
+	-- Before numbering the proposal is counted like the badge, never "Aucune à trancher".
+	text = node(20, 'orchestrator', { pendingDecisions = 1, pendingDecisionIds = staleIds, unnumberedDecisions = 1, openToken = T20 })
+	center = world(text, { 20 }, 20)
+	assert(center.card[1].text == '1 à trancher (dont 1 sans numéro)' and center.card[1].tone == 'warn', 'unnumbered counted: ' .. center.card[1].text)
+	assert(string.find(chrome.widget({ pane = 20 }).text or '', '⚠ 1', 1, true), 'badge agrees with the summary')
+	text = node(20, 'orchestrator', { decisions = { c1 }, pendingDecisions = 2, pendingDecisionIds = { staleIds[1], '111122223333:5:9' }, openToken = T20 })
+	center = world(text, { 20 }, 20)
+	assert(center.card[1].text == '2 à trancher (dont 1 sans numéro)', 'numbered and unknown add up: ' .. center.card[1].text)
 
 	-- Receiver without a usable token falls back to a capable block; no token means no opening.
 	text = node(20, 'orchestrator', { decisions = { c1 } })

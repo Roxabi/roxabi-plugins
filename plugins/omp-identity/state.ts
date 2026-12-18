@@ -72,6 +72,7 @@ export type PaneState = {
   wipLimit?: number | null
   pendingDecisions?: number
   pendingDecisionIds?: string[]
+  quietReview?: true
   decisions?: DecisionCard[]
   openToken?: string
   unnumberedDecisions?: number

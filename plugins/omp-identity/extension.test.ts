@@ -201,6 +201,58 @@ it('prefers claimedRepo for multi-claim orchestrators and blocks headless or nes
   handlers.session_shutdown({}, nested)
 })
 
+it('marks only a review-only coordinator turn without outstanding human decisions as quiet', () => {
+  vi.useFakeTimers()
+  vi.stubEnv('OMP_IDENTITY', '1')
+  vi.stubEnv('TERN_PANE', '123')
+  vi.mocked(resolveRole).mockReturnValue({
+    role: 'orchestrator',
+    claimedRepo: 'alpha',
+    claimedRepoKey: '/repo/.git',
+    claimedRepoKeys: ['/repo/.git'],
+    claimCount: 1,
+    matchesCwdRepo: true,
+    wipActive: 1,
+    wipDone: 0,
+    wipPanes: ['10'],
+    wipDonePanes: [],
+    wipLimit: 5,
+  })
+  const handlers: Record<string, (event: unknown, ctx: ExtensionContext) => unknown> = {}
+  extension({
+    on: (name: string, handler: (typeof handlers)[string]) => {
+      handlers[name] = handler
+    },
+    registerCommand: vi.fn(),
+    events: { emit: vi.fn(), hasListeners: () => true },
+  } as unknown as ExtensionAPI)
+  const ctx = {
+    cwd: '/repo',
+    hasUI: true,
+    agent: { kind: 'main' },
+    sessionManager: { getSessionId: () => 'session' },
+    ui: { setStatus: vi.fn(), notify: vi.fn() },
+  } as unknown as ExtensionContext
+  const quiet = () => vi.mocked(writePaneState).mock.calls.at(-1)?.[1].quietReview
+  const wake = { message: { role: 'custom', customType: 'review-loop', display: false } }
+  handlers.session_start({}, ctx)
+  handlers.agent_start({}, ctx)
+  handlers.message_start(wake, ctx)
+  handlers.message_start({ message: { role: 'assistant' } }, ctx)
+  expect(quiet()).toBe(true)
+  handlers.message_start({ message: { role: 'user' } }, ctx)
+  expect(quiet()).toBeUndefined()
+  handlers.message_start(wake, ctx)
+  expect(quiet()).toBeUndefined()
+  handlers.agent_start({}, ctx)
+  handlers.message_start(wake, ctx)
+  expect(quiet()).toBe(true)
+  vi.mocked(projectDecisionCards).mockReturnValue({ ids: ['abcdef012345:8:12'], cards: [], missing: 1 })
+  handlers.turn_end({}, ctx)
+  expect(quiet()).toBeUndefined()
+  handlers.session_shutdown({}, ctx)
+})
+
 it('registers nothing when disabled', () => {
   vi.stubEnv('OMP_IDENTITY', '0')
   const pi = { on: vi.fn(), registerCommand: vi.fn() } as unknown as ExtensionAPI

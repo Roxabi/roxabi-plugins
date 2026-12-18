@@ -1,7 +1,7 @@
 import type { ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import { decisionNumber, existingDecisionNumber, existingDecisionNumbers } from './decisions.ts'
 import { askInbox } from './dialog.ts'
-import { readEntries, snapshots } from './journal.ts'
+import { journalPaths, readEntries, snapshots } from './journal.ts'
 import { delegationTargets, type PendingReview, type ProposalKey, pendingReviews } from './loop.ts'
 import { dispatcher, type Registry, registry, sameInstance, withRegistry } from './orchestrators.ts'
 import type { Dispatcher, Entry } from './types.ts'
@@ -34,12 +34,40 @@ export function needsReactivation(proposal: PendingReview, view: Registry, who?:
   )
 }
 
+// A bounded launch has no grant to resume: once its dispatcher is gone, only the operator can answer.
+export function launchLost(proposal: PendingReview, view: Registry) {
+  const { coordinator: pid, coordinatorSession: session } = proposal
+  return (
+    proposal.delegationId === undefined &&
+    proposal.authority === 'coordinator' &&
+    pid !== undefined &&
+    session !== undefined &&
+    !view.reachable({ pid, session })
+  )
+}
+
+// Display-only listing: one unreadable journal is reported, never allowed to hide healthy
+// proposals. Authority decisions keep using inbox(), which fails closed.
+export function inboxReport(view = registry()) {
+  const sources: { path: string; entries: Entry[] }[] = []
+  const unreadable: string[] = []
+  for (const path of journalPaths()) {
+    try {
+      const entries = readEntries(path)
+      if (entries) sources.push({ path, entries })
+    } catch {
+      unreadable.push(path)
+    }
+  }
+  return { items: pendingItems(sources, view), unreadable }
+}
+
 function pendingItems(source: Iterable<{ path: string; entries: Entry[] }>, view: Registry, who?: Dispatcher) {
   const items = []
   for (const { path, entries } of source) {
     for (const proposal of pendingReviews(entries, view.resolve)) {
       const stale = needsReactivation(proposal, view, who)
-      if (stale) {
+      if (stale || launchLost(proposal, view)) {
         proposal.authority = 'operator'
         proposal.reviewRiskOnly = false
         proposal.analysisRequired = false

@@ -463,7 +463,35 @@ describe('convergence end to end (Tern)', () => {
 })
 
 describe('delivery recap', () => {
-  it('only includes autonomous confirmations since the previous approval of this workstream', async () => {
+  it('does not consume another PR’s decisions when a parallel prerequisite lands first', async () => {
+    const t = setup()
+    const review = await t.reviewing(1, 'a')
+    const confirmed = await t.loop.run({ kind: 'decision', review, decision: plan }, none, arbiter())
+    const appliedDecision = (confirmed as { decisionId: number }).decisionId
+    const parent = (await t.open(1, 'b', { appliedDecision })) as { review: number }
+    const split = new ReviewLoop(t.journal, 'parallel', () => ({ id: 100, autonomy: 5 }))
+    const child = await split.run(
+      {
+        kind: 'begin',
+        pr: 2,
+        from: 1,
+        prerequisite: true,
+        stream: 'checkout',
+        tier: 'L',
+        sha: sha('c'),
+        launch,
+        budget: 'bounded',
+      },
+      none,
+    )
+    if (!('review' in child)) throw new Error('Expected review')
+    await split.run({ kind: 'verdict', review: child.review, sha: sha('c'), verdict: 'approve', findings: [] }, none)
+    expect(split.delivery(child.review)).toEqual([])
+    await t.loop.run({ kind: 'verdict', review: parent.review, sha: sha('b'), verdict: 'approve', findings: [] }, none)
+    expect(t.loop.delivery(parent.review)).toMatchObject([{ pr: 1, decisionId: appliedDecision }])
+  })
+
+  it('only includes autonomous confirmations since the previous approval of this PR', async () => {
     const t = setup()
     const review = await t.reviewing(1, 'a')
     const confirmed = await t.loop.run({ kind: 'decision', review, decision: plan }, none, arbiter())
