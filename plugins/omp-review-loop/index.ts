@@ -143,7 +143,7 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
         from: z.number().int().positive().optional(),
         appliedDecision: review
           .optional()
-          .describe('Predecessor decisionId actually implemented by this split or replacement'),
+          .describe('Numeric decisionId of the correction implemented on this head, same PR or linked predecessor'),
         budget: z.enum(['strict', 'bounded']).optional(),
       })
       .strict(),

@@ -1,5 +1,5 @@
-import type { Charge, Convergence, Failure } from './convergence.ts'
-import { chargeable, converge, decisionLevel, invariantRecurrence, normalized } from './convergence.ts'
+import type { Charge, Convergence } from './convergence.ts'
+import { chargeable, converge, decisionLevel, normalized, project } from './convergence.ts'
 import type {
   BlockGrant,
   Candidate,
@@ -54,10 +54,12 @@ type Review = Candidate & {
   guarded: boolean
   blocks: number
   delegatedConfirms: number
-  attempt?: { review: number; plan: string; charge?: Charge }
+  attempt?: { review: number; plan: string }
+  charge?: Charge
   stopId?: number
+  comparedId?: number
+  witnesses?: Match[]
   failedFindings?: number[]
-  failures?: Failure[]
 }
 
 const limit = { S: 1, M: 2, L: 3 }
@@ -103,44 +105,31 @@ function markFailures(review: Review, matches: Match[]) {
   }
 }
 
-// The frozen correction fails when its own target invariant still blocks: stated verbatim,
-// or witnessed on the invariant axis against the source finding that names it.
-function failedTarget(source: Review, review: Review, matches: Match[]) {
-  const target = review.attempt?.charge?.target
-  if (target === undefined || review.attempt?.review !== source.id) return undefined
-  if (review.findings.some((f) => normalized(f.invariant) === target)) return target
-  for (const m of matches) {
-    const current = review.findings[m.current]
+// A receipt names the authorized correction a head actually applies. Only the decision id on
+// this stream, a distinct commit, the same PR or the named predecessor, and an authorized phase
+// qualify; the predecessor's later heads are irrelevant.
+function receipt(reviews: Iterable<Review>, c: Candidate) {
+  if (c.appliedDecision === undefined) return undefined
+  for (const x of reviews)
     if (
-      m.review === source.id &&
-      m.axis === 'invariant' &&
-      current &&
-      normalized(source.findings[m.previous]?.invariant ?? '') === target
+      x.stream === c.stream &&
+      x.decisionId === c.appliedDecision &&
+      (x.pr === c.pr || x.pr === c.from) &&
+      x.sha !== c.sha &&
+      phase(x) === 'correction'
     )
-      return normalized(current.invariant)
-  }
-  return undefined
+      return x
 }
 
-function chargeFailure(reviews: Map<number, Review>, review: Review, matches: Match[], id: number) {
-  const charge = review.attempt?.charge
-  const source = review.attempt && reviews.get(review.attempt.review)
-  if (!charge || !source || review.failures?.length) return
-  const current = failedTarget(source, review, matches)
-  if (current === undefined) return
-  review.failures = [{ id, decisionId: charge.decisionId, plan: charge.plan, current, previous: charge.target }]
-}
-
-// Freeze what a new head is meant to correct. Only an assessed in-mandate plan at structural
-// level or above, on a head that carries it, can ever consume an attempt.
-function freezeCharge(reviews: Map<number, Review>, source: Review, candidate: Candidate): Charge | undefined {
-  const d = source.decision
-  if (!d || source.decisionId === undefined || !('impact' in d) || !d.assessment || changesMandate(d)) return undefined
-  if (source.pr !== candidate.pr && candidate.appliedDecision !== source.decisionId) return undefined
-  const level = decisionLevel(d, invariantRecurrence(source, [...reviews.values()]))
-  return chargeable(level)
-    ? { decisionId: source.decisionId, level, target: normalized(d.invariant), plan: d.plan }
-    : undefined
+// Freeze what a new head is meant to correct, on the evidence the decision was made on. Only an
+// assessed in-mandate plan at structural level or above, explicitly applied, can consume an attempt.
+function freezeCharge(reviews: Map<number, Review>, candidate: Candidate): Charge | undefined {
+  const x = receipt(reviews.values(), candidate)
+  const d = x?.decision
+  if (!x || !d || x.decisionId === undefined || !('impact' in d) || !d.assessment || changesMandate(d)) return undefined
+  const target = normalized(d.invariant)
+  const level = decisionLevel(d, project([...reviews.values()], x.stream, x.decisionId).recurs(target))
+  return chargeable(level) ? { review: x.id, decisionId: x.decisionId, level, target, plan: d.plan } : undefined
 }
 
 function rejectPlan(r: Review) {
@@ -184,13 +173,10 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       blocks: 0,
       delegatedConfirms:
         [...reviews.values()].findLast((item) => item.stream === candidate.stream)?.delegatedConfirms ?? 0,
+      charge: freezeCharge(reviews, candidate),
       attempt:
         source?.decision && source.sha !== candidate.sha && phase(source) === 'correction'
-          ? {
-              review: source.id,
-              plan: normalized(source.decision.plan),
-              charge: freezeCharge(reviews, source, candidate),
-            }
+          ? { review: source.id, plan: normalized(source.decision.plan) }
           : undefined,
     })
     return
@@ -216,7 +202,8 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       r.matches = event.matches
       markFailures(r, event.matches)
       if (event.additionalWitnesses) markFailures(r, event.additionalWitnesses)
-      chargeFailure(reviews, r, [...event.matches, ...(event.additionalWitnesses ?? [])], id)
+      r.comparedId = id
+      r.witnesses = [...event.matches, ...(event.additionalWitnesses ?? [])]
       break
     case 'decision': {
       const afterAnalysis = r.coordinatorAction === 'analyze'
@@ -519,11 +506,8 @@ function validateCandidate(c: Candidate, all: Review[]) {
     throw new Error('Already reviewed: consolidate all axes once per PR and SHA')
   if (c.from !== undefined && (c.from === c.pr || !all.some((x) => x.pr === c.from && x.stream === c.stream)))
     throw new Error('Link a known predecessor PR from the same workstream')
-  if (c.appliedDecision !== undefined) {
-    const source = all.findLast((x) => x.pr === c.pr) ?? all.findLast((x) => x.pr === c.from)
-    if (!source?.decision || source.decisionId !== c.appliedDecision)
-      throw new Error('Applied decision does not match the correction on the predecessor')
-  }
+  if (c.appliedDecision !== undefined && !receipt(all, c))
+    throw new Error('Applied decision is not an authorized correction on this PR or its predecessor')
 }
 
 function previousBlockers(r: Review, all: Review[]): Prior[] {
@@ -1022,13 +1006,16 @@ export class ReviewLoop {
     return this.status()
   }
 
-  // Only when a frozen assessed target is neither verbatim nor witnessed: ask once, on invariant
-  // cards alone, whether a blocker restates it behind another axis.
+  // Only when the frozen target is not yet visible among the current blockers: ask once, on
+  // invariant cards alone, whether one restates it behind another axis.
   private async targetWitness(r: Review, found: Match[], compare: Compare) {
-    const target = r.attempt?.charge?.target
-    const source = r.attempt && this.reviews.get(r.attempt.review)
-    if (target === undefined || !source || failedTarget(source, r, found) !== undefined) return undefined
-    const previous = source.findings.findIndex((f) => normalized(f.invariant) === target)
+    const charge = r.charge
+    const source = charge && this.reviews.get(charge.review)
+    if (!charge || !source) return undefined
+    const all = [...this.reviews.values()]
+    if (project(all, r.stream, undefined, { review: r, matches: found }).failed({ ...r, comparedId: r.id }))
+      return undefined
+    const previous = source.findings.findIndex((f) => normalized(f.invariant) === charge.target)
     if (previous < 0) return undefined
     const card = (f: Finding): Finding => ({ invariant: f.invariant, surface: '', mechanism: '' })
     const witnesses = await compare(r.findings.map(card), [

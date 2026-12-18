@@ -86,7 +86,7 @@ While held, the hook admits inspection, waiting and the owner's checkpoint. Only
 
 `review_loop` reports `convergence` alongside the checkpoint. An optional `decision.assessment` distinguishes a local omission, structural correction, major redesign or human trade-off. The most demanding finding governs the proposal. A change to the mandate always belongs to the operator. Diff size is not a decision criterion.
 
-`failures` is the highest count on a single current invariant, not a sum across blockers. Copy the target finding’s invariant into an assessed technical decision. On the first head of a linked PR, pass the predecessor’s numeric `decisionId` as `appliedDecision` only when the change implements that correction. A shared prerequisite alone is not a failed structural attempt. The failed-plan safeguard below remains separate.
+`failures` is the highest count on a single current invariant, not a sum across blockers. Copy the target finding’s invariant into an assessed technical decision. When a head implements that plan, pass its numeric `decisionId` as `appliedDecision` on `begin`, whether on the same PR or a linked PR. Without this receipt there is no evidence of an attempted structural correction. A shared prerequisite or integration alone does not count. The failed-plan safeguard below remains separate.
 
 Seek independent expertise for major architecture choices and after two failures. Give the alternative, what the new plan removes and the observation supporting a different hypothesis. If no clear solution emerges, declare the operator choice and its impact before editing. The assessment is diagnostic: use the actual phase and authority for permissions.
 

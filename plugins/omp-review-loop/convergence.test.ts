@@ -440,6 +440,126 @@ describe('convergence', () => {
     ])
   })
 
+  it('keeps the expertise flag for a repeated invariant when a decision targets a new blocker', async () => {
+    const loop = new ReviewLoop(new MemoryJournal(), 'tree')
+    const one = await begin(loop, 1)
+    await block(loop, one, 1, [charge])
+    await decision(loop, one, decide(PLAN, 'structural'))
+    const two = await round(loop, 2)
+    await decision(loop, two, decide('Serialize charges through the purchase ledger', 'structural'))
+    const three = await round(loop, 3, [charge, stock])
+    expect(convergence(loop)).toMatchObject({ failures: 2, expertRequired: true })
+    // A plan for the new blocker is judged on that blocker alone, and hides nothing.
+    expect(
+      await decision(loop, three, decide('Reserve stock first', 'local', { invariant: stock.invariant })),
+    ).toMatchObject({ convergence: { level: 'local', failures: 2, expertRequired: true } })
+    // Nor does the repeated invariant promote the local plan for the other one into a charge.
+    await round(loop, 4, [stock])
+    expect(convergence(loop)?.failures ?? 0).toBe(0)
+  })
+
+  it('counts a reworded invariant once a local plan for it fails again', async () => {
+    const loop = new ReviewLoop(new MemoryJournal(), 'tree')
+    const one = await begin(loop, 1)
+    await block(loop, one, 1, [charge])
+    await decision(loop, one, decide(PLAN, 'structural'))
+    const two = await round(loop, 2, [reworded], invariantWitness)
+    expect(convergence(loop)).toMatchObject({ failures: 1 })
+    // Same evidence for classification and for the frozen charge: local is raised, then charged.
+    expect(
+      await decision(loop, two, decide('Serialize charges', 'local', { invariant: reworded.invariant })),
+    ).toMatchObject({ convergence: { level: 'structural', failures: 1 } })
+    await round(loop, 3, [reworded])
+    expect(convergence(loop)).toMatchObject({ failures: 2, expertRequired: true })
+  })
+
+  it('charges a split after the predecessor advanced to another head', async () => {
+    const journal = new MemoryJournal()
+    const left = new ReviewLoop(journal, 'tree-a')
+    const right = new ReviewLoop(journal, 'tree-b')
+    const one = await begin(left, 1)
+    await block(left, one, 1, [charge])
+    await decision(left, one, decide(PLAN, 'structural'))
+    const state = left.status()
+    if (state.phase === 'idle') throw new Error('Expected a review')
+    // A later head on the predecessor carries no receipt and implements nothing.
+    const later = await left.run({ kind: 'begin', ...candidate(1), sha: sha('9') }, realCompare)
+    if (!('review' in later)) throw new Error('Expected a review')
+    await left.run(
+      { kind: 'verdict', review: later.review, sha: sha('9'), verdict: 'block', findings: [charge] },
+      realCompare,
+    )
+    expect(convergence(left)?.failures ?? 0).toBe(0)
+    const split = await right.run({ kind: 'begin', ...candidate(2, 1), appliedDecision: state.decisionId }, realCompare)
+    if (!('review' in split)) throw new Error('Expected a review')
+    await block(right, split.review, 2, [charge])
+    expect(convergence(right)).toMatchObject({ failures: 1, previousPlan: PLAN })
+  })
+
+  it('needs a receipt on the same PR too, and none for an integration head', async () => {
+    const withReceipt = new ReviewLoop(new MemoryJournal(), 'tree')
+    const one = await begin(withReceipt, 1)
+    await block(withReceipt, one, 1, [charge])
+    await decision(withReceipt, one, decide(PLAN, 'structural'))
+    const state = withReceipt.status()
+    if (state.phase === 'idle') throw new Error('Expected a review')
+    const head = await withReceipt.run(
+      { kind: 'begin', ...candidate(1), sha: sha('9'), appliedDecision: state.decisionId },
+      realCompare,
+    )
+    if (!('review' in head)) throw new Error('Expected a review')
+    await withReceipt.run(
+      { kind: 'verdict', review: head.review, sha: sha('9'), verdict: 'block', findings: [charge] },
+      realCompare,
+    )
+    expect(convergence(withReceipt)).toMatchObject({ failures: 1 })
+
+    const without = new ReviewLoop(new MemoryJournal(), 'tree')
+    const base0 = await without.run({ kind: 'begin', ...candidate(1), sha: sha('a') }, realCompare)
+    if (!('review' in base0)) throw new Error('Expected a review')
+    await without.run(
+      { kind: 'verdict', review: base0.review, sha: sha('a'), verdict: 'approve', findings: [] },
+      realCompare,
+    )
+    const h1 = await without.run({ kind: 'begin', ...candidate(1), sha: sha('b') }, realCompare)
+    if (!('review' in h1)) throw new Error('Expected a review')
+    await without.run(
+      { kind: 'verdict', review: h1.review, sha: sha('b'), verdict: 'block', findings: [charge] },
+      realCompare,
+    )
+    await decision(without, h1.review, decide(PLAN, 'structural'))
+    const integration = await without.run(
+      { kind: 'begin', ...candidate(1), sha: sha('c'), integrationParent: sha('a') },
+      realCompare,
+    )
+    if (!('review' in integration)) throw new Error('Expected a review')
+    await without.run(
+      { kind: 'verdict', review: integration.review, sha: sha('c'), verdict: 'block', findings: [charge] },
+      realCompare,
+    )
+    expect(convergence(without)?.failures ?? 0).toBe(0)
+  })
+
+  it('does not promote a local plan on a recurrence that predates a sibling reset', async () => {
+    const journal = new MemoryJournal()
+    const left = new ReviewLoop(journal, 'tree-a')
+    const right = new ReviewLoop(journal, 'tree-b')
+    const one = await begin(left, 1)
+    await block(left, one, 1, [charge])
+    await decision(left, one, decide(PLAN, 'structural'))
+    const two = await round(left, 2)
+    expect(convergence(left)).toMatchObject({ failures: 1 })
+    const sibling = await right.run({ kind: 'begin', ...candidate(3, 1) }, realCompare)
+    if (!('review' in sibling)) throw new Error('Expected a review')
+    await right.run(
+      { kind: 'verdict', review: sibling.review, sha: sha('3'), verdict: 'approve', findings: [] },
+      realCompare,
+    )
+    expect(await decision(left, two, decide('Serialize charges through the purchase ledger', 'local'))).toMatchObject({
+      convergence: { level: 'local', failures: 0 },
+    })
+  })
+
   it('rejects an incomplete assessment', async () => {
     const loop = new ReviewLoop(new MemoryJournal(), 'tree')
     const review = await begin(loop, 1)
