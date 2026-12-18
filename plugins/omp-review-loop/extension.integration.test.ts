@@ -599,7 +599,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal(secondSolo.autonomy.id,soloReview.autonomy.id)
       await solo.call({kind:'verdict',review:secondSolo.review,sha,verdict:'approve',findings:[]})
       await solo.command('revoke blocks')
-      const linked=await solo.call({...bounded,pr:27,stream:'second',from:25,sha:sha2})
+      const linked=await solo.call({...bounded,pr:27,stream:'second',from:25,prerequisite:true,sha:sha2})
       await solo.call({...block,review:linked.review,sha:sha2})
       const excludedPlan=await solo.call({...structural,review:linked.review})
       assert.equal(excludedPlan.phase,'operator')

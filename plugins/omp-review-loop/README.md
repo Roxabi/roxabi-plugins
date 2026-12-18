@@ -96,7 +96,7 @@ While held, the hook admits inspection, waiting and the owner's checkpoint. Only
 
 The first proof in journal order fixes the failed commit for a receipt. A later comparison can establish that two findings express the same obligation. It cannot move an already counted attempt to an earlier commit.
 
-When opening a separate prerequisite without that fix, use `from` with `prerequisite: true` rather than `appliedDecision`. Missing correction evidence on a replacement sends structural decisions to the operator. Revising a structural proposal requires a fresh assessment at least as demanding as the previous one. New failed approaches learned while the coordinator is deciding invalidate that proposal’s delegated authority.
+Every new linked PR of an opted-in stream must specify either `appliedDecision` or `prerequisite: true` (no correction carried over). This applies even when the predecessor is still in review. An ambiguous request starts no review. Revising a structural proposal requires a fresh assessment at least as demanding as the previous one. New failed approaches learned while the coordinator is deciding invalidate that proposal’s delegated authority.
 
 Seek independent expertise for major architecture choices and after two failures. Give the alternative, what the new plan removes and the observation supporting a different hypothesis. If no clear solution emerges, declare the operator choice and its impact before editing. The assessment is diagnostic: use the actual phase and authority for permissions.
 

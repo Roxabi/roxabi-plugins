@@ -171,7 +171,7 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
     const applied = receipt(reviews.values(), candidate)
     const prior = latest ?? predecessor
     const legacy = prior?.decision && !('assessment' in prior.decision && prior.decision.assessment)
-    const source = applied ?? (legacy && !candidate.prerequisite && !event.unresolvedLink ? prior : undefined)
+    const source = applied ?? (legacy && !candidate.prerequisite ? prior : undefined)
     const budget = latest?.budget ?? candidate.budget ?? 'strict'
     // Exclusion follows the PR and its descendants; it never revives the launch coordinator.
     const launch = latest
@@ -194,7 +194,7 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       excluded: excluded || undefined,
       // The head of an opted-in stream that does not apply the plan it follows hides its failure
       // from the convergence evidence, so every later plan in the cycle reaches the operator.
-      unreceipted: event.unresolvedLink || owesReceipt(latest, applied) || undefined,
+      unreceipted: owesReceipt(latest, applied) || undefined,
       binding: latest?.binding ?? {},
       id,
       tree,
@@ -782,6 +782,12 @@ function validateCandidate(c: Candidate, all: Review[]) {
       (!c.launch || !sameLineage(base.launch, c.launch))
     )
       throw new Error('An opted-in stream continues only from its original dispatcher')
+    // A parallel split can implement a plan from an earlier head. No phase
+    // of the current predecessor proves what code was carried over.
+    if (c.appliedDecision === undefined && !c.prerequisite)
+      throw new Error(
+        'Linked PR: name the correction in appliedDecision, or set prerequisite: true if none was applied',
+      )
   }
   if (
     previous.length &&
@@ -1437,19 +1443,7 @@ export class ReviewLoop {
 
   // Candidate metadata is host-only: build the event from known fields and freeze autonomy
   // only for a new bounded stream that matches the live session grant.
-  private beginEvent(c: Candidate, all: Review[]): Omit<Extract<ReviewEvent, { kind: 'begin' }>, 'kind'> {
-    // Older linked heads without a receipt could be shared prerequisites. Only
-    // a new, unresolved link incurs debt; an explicit receipt names the actual
-    // plan implemented, even when the predecessor has advanced to another head.
-    const unresolvedLink =
-      c.from !== undefined &&
-      !c.prerequisite &&
-      c.appliedDecision === undefined &&
-      !all.some((x) => x.pr === c.pr) &&
-      owesReceipt(
-        all.findLast((x) => x.pr === c.from),
-        undefined,
-      )
+  private beginEvent(c: Candidate, all: Review[]): Candidate {
     // A new bounded stream freezes the live opt-in; a supervised continuation re-proves it for
     // the same epoch. A standalone continuation needs no grant (its owner is the lineage).
     const known = all.some((x) => x.stream === c.stream)
@@ -1473,7 +1467,6 @@ export class ReviewLoop {
       ...(c.from !== undefined && { from: c.from }),
       ...(c.appliedDecision !== undefined && { appliedDecision: c.appliedDecision }),
       ...(c.prerequisite && { prerequisite: true as const }),
-      ...(unresolvedLink && { unresolvedLink: true as const }),
       ...(c.budget !== undefined && { budget: c.budget }),
       ...(c.coordinator !== undefined && { coordinator: c.coordinator }),
       ...(c.coordinatorSession !== undefined && { coordinatorSession: c.coordinatorSession }),

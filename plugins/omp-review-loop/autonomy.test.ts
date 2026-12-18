@@ -153,7 +153,9 @@ describe('autonomy freezing', () => {
     await expect(t.open(2, 'b', { from: 1, launch: { pid: 8, session: 'other' } })).rejects.toThrow(
       'original dispatcher',
     )
-    expect(await t.open(2, 'b', { from: 1 })).toMatchObject({ autonomy: { id: 5, standalone: true } })
+    expect(await t.open(2, 'b', { from: 1, prerequisite: true })).toMatchObject({
+      autonomy: { id: 5, standalone: true },
+    })
   })
 
   it('does not record caller-supplied fields', async () => {
@@ -501,17 +503,38 @@ describe('authority edge cases', () => {
     })
     expect(a.assess).toHaveBeenCalledTimes(1)
   })
-  it.each([true, false])(
-    'distinguishes a declared prerequisite (%s) from a missing replacement receipt',
-    async (prerequisite) => {
+  it.each(['receipt', 'prerequisite'])(
+    'requires explicit split provenance while the parent is reviewing, then accepts a %s',
+    async (origin) => {
       const t = setup()
       const review = await t.reviewing(1, 'a')
-      await t.loop.run({ kind: 'decision', review, decision: plan }, none, arbiter())
-      const other = await t.reviewing(2, 'b', { from: 1, prerequisite: prerequisite || undefined })
-      const answer = await t.loop.run({ kind: 'decision', review: other, decision: plan }, none, arbiter())
-      expect(answer).toMatchObject({
-        phase: prerequisite ? 'correction' : 'operator',
-        arbitration: { actor: prerequisite ? 'independent' : 'operator' },
+      const s = await t.loop.run({ kind: 'decision', review, decision: plan }, none, arbiter())
+      const appliedDecision = (s as { decisionId: number }).decisionId
+      await expect(t.open(2, 'c', { from: 1 })).rejects.toThrow('appliedDecision')
+      await t.open(1, 'b', { appliedDecision })
+      const split = new ReviewLoop(t.journal, 'parallel', () => ({ id: 100, autonomy: 5 }))
+      const open = (extra: Partial<Candidate>) =>
+        split.run(
+          {
+            kind: 'begin',
+            pr: 2,
+            from: 1,
+            stream: 'checkout',
+            tier: 'L',
+            sha: sha('c'),
+            launch,
+            budget: 'bounded',
+            ...extra,
+          },
+          none,
+        )
+      const before = t.journal.lastId()
+      await expect(open({})).rejects.toThrow('prerequisite')
+      await expect(open({ appliedDecision, prerequisite: true })).rejects.toThrow('prerequisite')
+      expect(t.journal.lastId()).toBe(before)
+      expect(await open(origin === 'receipt' ? { appliedDecision } : { prerequisite: true })).toMatchObject({
+        phase: 'reviewing',
+        autonomy: { id: 5 },
       })
     },
   )
@@ -521,7 +544,7 @@ describe('authority edge cases', () => {
     const original = await t.loop.run({ kind: 'decision', review, decision: plan }, none, arbiter())
     t.loop.coordinate(review, (original as { decisionId: number }).decisionId, 7, 'launch', 'confirm', 'Yes')
     t.loop.setDelegation(1, review, 100, undefined, 'blocks')
-    const other = await t.reviewing(2, 'b', { from: 1 })
+    const other = await t.reviewing(2, 'b', { from: 1, prerequisite: true })
     expect(await t.loop.run({ kind: 'decision', review: other, decision: plan }, none, arbiter())).toMatchObject({
       phase: 'operator',
       authority: 'operator',
@@ -814,7 +837,9 @@ describe('authority edge cases', () => {
     const t = setup({ standalone: false })
     const review = (await t.open(1, 'a')) as { review: number }
     await t.loop.run({ kind: 'verdict', review: review.review, sha: sha('a'), verdict: 'approve', findings: [] }, none)
-    const strict = (await t.open(2, 'b', { from: 1, budget: 'strict', launch: undefined })) as { autonomy?: unknown }
+    const strict = (await t.open(2, 'b', { from: 1, prerequisite: true, budget: 'strict', launch: undefined })) as {
+      autonomy?: unknown
+    }
     expect(strict.autonomy).toBeUndefined()
     await t.loop.run(
       {
@@ -826,7 +851,7 @@ describe('authority edge cases', () => {
       },
       none,
     )
-    const loose = (await t.open(3, 'c', { from: 1, autonomy: undefined })) as { autonomy?: unknown }
+    const loose = (await t.open(3, 'c', { from: 1, prerequisite: true, autonomy: undefined })) as { autonomy?: unknown }
     expect(loose.autonomy).toBeUndefined()
   })
 
