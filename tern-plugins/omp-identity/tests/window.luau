@@ -366,6 +366,45 @@ return function(source, json)
 		reply(quiet)
 		assert(#clearedAlerts == 1, 'late completion cannot clear a new failure')
 		while #requests > 0 do reply(singleTabSnap) end
+		-- The idle transition may land after the verifying read, before it, or never.
+		local unrelated = record(4, 40, 40, {
+			role = 'orchestrator', sessionId = 'live-orch', quietReview = true, updatedAt = 73,
+			pendingDecisions = 1, pendingDecisionIds = { '111122223333:4:9' },
+		})
+		clearedAlerts = {}
+		agents[1].state = 'working'
+		callbacks.agent_finished({ pane = 4, result = 'done' }, context)
+		reply(unrelated)
+		assert(#clearedAlerts == 0, 'still working: nothing to clear yet')
+		callbacks.agent_state({ pane = 4, old = 'working', new = 'idle' }, context)
+		assert(#clearedAlerts == 1 and clearedAlerts[1] == 4, 'idle after the read clears; unrelated pending PR keeps it quiet')
+		while #requests > 0 do reply(singleTabSnap) end
+		clearedAlerts = {}
+		agents[1].state = 'working'
+		callbacks.agent_finished({ pane = 4, result = 'done' }, context)
+		callbacks.agent_state({ pane = 4, old = 'working', new = 'idle' }, context)
+		assert(#clearedAlerts == 0, 'idle before the read waits for verification')
+		agents[1].state = 'idle'
+		reply(unrelated)
+		assert(#clearedAlerts == 1 and clearedAlerts[1] == 4, 'read after idle clears')
+		while #requests > 0 do reply(singleTabSnap) end
+		for _, other in ipairs({ 'working', 'waiting_input', 'failed' }) do
+			clearedAlerts = {}
+			agents[1].state = 'working'
+			callbacks.agent_finished({ pane = 4, result = 'done' }, context)
+			callbacks.agent_state({ pane = 4, old = 'working', new = other }, context)
+			reply(quiet)
+			callbacks.agent_state({ pane = 4, old = other, new = 'idle' }, context)
+			assert(#clearedAlerts == 0, other .. ' invalidates the pending quiet completion')
+			while #requests > 0 do reply(singleTabSnap) end
+		end
+		clearedAlerts = {}
+		agents[1].state = 'idle'
+		callbacks.agent_finished({ pane = 4, result = 'done' }, context)
+		reply(record(4, 40, 40, { role = 'orchestrator', sessionId = 'live-orch', updatedAt = 74 }))
+		callbacks.agent_state({ pane = 4, old = 'working', new = 'idle' }, context)
+		assert(#clearedAlerts == 0, 'no quiet marker keeps the alert')
+		while #requests > 0 do reply(singleTabSnap) end
 		agents[1].state = 'waiting_input'
 	end
 
@@ -729,7 +768,13 @@ return function(source, json)
 	assert(string.find(chrome.widget({ pane = 20 }).text or '', '⚠ 1', 1, true), 'badge agrees with the summary')
 	text = node(20, 'orchestrator', { decisions = { c1 }, pendingDecisions = 2, pendingDecisionIds = { staleIds[1], '111122223333:5:9' }, openToken = T20 })
 	center = world(text, { 20 }, 20)
-	assert(center.card[1].text == '2 à trancher (dont 1 sans numéro)', 'numbered and unknown add up: ' .. center.card[1].text)
+	assert(center.card[1].text == '2 à trancher (dont 1 non listée)', 'numbered beyond the list is not unnumbered: ' .. center.card[1].text)
+
+	-- Cards beyond the list cap are not "sans numéro"; only unnumberedDecisions says that.
+	text = node(20, 'orchestrator', { decisions = { c1 }, pendingDecisions = 3,
+		pendingDecisionIds = { staleIds[1], '111122223333:5:9', '111122223333:6:9' }, unnumberedDecisions = 1, openToken = T20 })
+	center = world(text, { 20 }, 20)
+	assert(center.card[1].text == '3 à trancher (dont 1 sans numéro, 1 non listée)', 'mixed unknowns: ' .. center.card[1].text)
 
 	-- Receiver without a usable token falls back to a capable block; no token means no opening.
 	text = node(20, 'orchestrator', { decisions = { c1 } })

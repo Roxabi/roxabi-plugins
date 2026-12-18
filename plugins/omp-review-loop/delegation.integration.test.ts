@@ -8,7 +8,7 @@ import { expect, it } from 'vitest'
 it('keeps a confirmed blocks mandate scoped to its launcher and requires grouped reactivation after restart', () => {
   const dir = mkdtempSync(join(tmpdir(), 'review-delegation-'))
   try {
-    const repos = ['first', 'second', 'foreign', 'bounded'].map((name) => {
+    const repos = ['first', 'second', 'foreign', 'bounded', 'healthy', 'early', 'late'].map((name) => {
       const cwd = join(dir, name)
       execFileSync('git', ['init', '-q', cwd])
       const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
@@ -28,7 +28,7 @@ it('keeps a confirmed blocks mandate scoped to its launcher and requires grouped
       `
 import assert from 'node:assert/strict'
 import {createInterface} from 'node:readline'
-import {readFileSync,renameSync,truncateSync} from 'node:fs'
+import {readFileSync,renameSync,truncateSync,writeFileSync} from 'node:fs'
 import * as zod from '@oh-my-pi/omptype/zod'
 import {validateToolArguments} from '@oh-my-pi/pi-ai'
 import {installLegacyPiSpecifierShim,loadLegacyPiModule} from '@oh-my-pi/pi-coding-agent/extensibility/plugins/legacy-pi-compat'
@@ -491,6 +491,39 @@ if (process.env.TEST_ROLE === 'instance') {
   const lostItem=(await legacy.request({op:'inbox'})).find(x=>x.pr===86 && x.tree===legacyKey.tree)
   assert.equal(lostItem.state,'awaiting_operator')
   assert.equal(lostItem.reactivationRequired,undefined)
+  // A sibling journal that turns unreadable after startup must neither abort preparation nor blind
+  // the healthy journals: the watch still wakes, delegated reports a partial read, and no grant exists.
+  const broken=await instance(repos[1],'broken-dispatcher',undefined,undefined,false)
+  writeFileSync(journalPath(repos[1].cwd+'/broken-sibling'),'not a database')
+  assert.equal((await broken.call(preflight)).state,'cancelled')
+  const brokenWorker=await instance(repos[4],'broken-worker',broken,'bounded')
+  const brokenKey=await queue(brokenWorker,repos[4],87,undefined,'broken-sibling')
+  assert.equal((await broken.tick()).filter(x=>x.message.content.includes('PR #87')).length,1)
+  assert.equal((await broken.call({kind:'delegated'})).delegated.some(x=>x.pr===87 && x.tree===brokenKey.tree),true)
+  // Without prepare-dispatch the delegated listing arms the watch. Its rows are not signalled again,
+  // a later row and a repeated check still are, and the unreadable journal is reported.
+  const late=await instance(repos[1],'late-dispatcher',undefined,undefined,false)
+  const firstWorker=await instance(repos[5],'late-worker-1',late,'bounded')
+  const firstKey=await queue(firstWorker,repos[5],88,undefined,'late-1')
+  const firstList=await late.call({kind:'delegated'})
+  assert.equal(firstList.delegated.some(x=>x.pr===88 && x.tree===firstKey.tree),true)
+  assert.equal(firstList.unreadable,1)
+  assert.match(firstList.next,/Lecture partielle/)
+  assert.equal((await late.tick()).filter(x=>x.message.content.includes('PR #88')).length,0)
+  const secondWorker=await instance(repos[6],'late-worker-2',late,'bounded')
+  await queue(secondWorker,repos[6],89,undefined,'late-2')
+  assert.equal((await late.tick()).filter(x=>x.message.content.includes('PR #89')).length,1)
+  assert.equal((await late.call({kind:'delegated'})).delegated.filter(x=>x.pr===88 || x.pr===89).length,2)
+  const afterRepeat=await late.tick()
+  assert.equal(afterRepeat.filter(x=>x.message.content.includes('PR #89')).length,1)
+  assert.equal(afterRepeat.filter(x=>x.message.content.includes('PR #88')).length,0)
+  // The target journal and its assignment are authoritative, not the partial read.
+  await assert.rejects(broken.call(firstKey),/No matching/)
+  await assert.rejects(late.call({...firstKey,sha:repos[5].sha}),/No matching/)
+  await late.call(firstKey)
+  assert.equal((await firstWorker.call({kind:'status'})).phase,'correction')
+  assert.equal((await secondWorker.call({kind:'status'})).phase,'operator')
+  for(const p of [late,firstWorker,secondWorker,broken,brokenWorker]) await p.close()
   for(const p of [legacy,old,future,outsider,stranger,other,afterRevoke,interrupted]) await p.close()
 }
 `,

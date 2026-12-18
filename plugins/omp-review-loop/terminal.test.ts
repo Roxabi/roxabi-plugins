@@ -4,7 +4,7 @@ import { nativeRendering, nativeSupports } from '@oh-my-pi/pi-tui/host'
 import { isUiNode, type UiNode } from '@oh-my-pi/pi-tui/node'
 import { signal } from '@oh-my-pi/pi-tui/reactive'
 import '@oh-my-pi/pi-tui/term/widgets/input'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Row } from './dialog.ts'
 import { chooseInTerminal } from './terminal.ts'
 
@@ -251,21 +251,17 @@ describe('terminal review dossier', () => {
   })
 
   describe('minimizing the form to read the transcript', () => {
-    // Date only: the guard reads the clock, while `settle` still needs the real timers.
-    beforeEach(() => {
-      vi.useFakeTimers({ toFake: ['Date'] })
-      vi.setSystemTime(10_000)
-    })
-    afterEach(() => vi.useRealTimers())
-    const advance = (ms: number) => vi.setSystemTime(Date.now() + ms)
+    const switchTo = async (dialog: ReturnType<typeof mount>, raw: 'f2' | 'f3') => {
+      dialog.key(raw)
+      await settle()
+    }
 
-    it('hides the native form with F2, keeps note and selection, and needs a fresh choice after restoring', async () => {
+    it('hides the native form with F2, keeps note and selection, and restores it only with F3', async () => {
       const dialog = mount(true, ['Preuve'])
       dialog.nativeParts()
       dialog.node.handlers.onPaste?.({ text: 'ma note' })
       dialog.key('tab')
-      dialog.key('f2')
-      await settle()
+      await switchTo(dialog, 'f2')
       expect(dialog.done).toHaveBeenCalledWith('minimize')
       // A small non-fullscreen sheet over the transcript, not a modal form.
       expect(dialog.calls).toEqual([
@@ -274,34 +270,66 @@ describe('terminal review dossier', () => {
       ])
       expect(dialog.node.props()).toMatchObject({ anchor: 'bottom', size: 'sm' })
       expect(dialog.node.props()).not.toMatchObject({ modal: true })
-      for (const raw of ['enter', 'tab', 'confirm', 'x']) dialog.key(raw, { text: raw })
+      for (const raw of ['enter', 'tab', 'confirm', 'x', 'f2']) dialog.key(raw, { text: raw })
+      dialog.key('f3', { kind: 'repeat' })
+      dialog.key('f3', { kind: 'release' })
+      dialog.key('f3', { afterPaste: true })
       dialog.node.handlers.onPaste?.({ text: 'collé' })
       expect(dialog.done).toHaveBeenCalledTimes(1)
-      dialog.key('f2', { kind: 'release' })
-      dialog.key('f2', { kind: 'repeat' })
-      expect(dialog.done).toHaveBeenCalledTimes(1)
-      // A legacy terminal labels a held F2 as presses: neither the first nor a late repeat restores.
-      advance(100)
-      dialog.key('f2')
-      advance(699)
-      dialog.key('f2')
-      expect(dialog.done).toHaveBeenCalledTimes(1)
-      advance(700)
-      dialog.key('f2')
-      await settle()
+      await switchTo(dialog, 'f3')
       expect(dialog.done).toHaveBeenLastCalledWith('restore')
       const { input } = dialog.nativeParts()
       expect(input.props()).toMatchObject({ text: 'ma note', cursor: 7 })
       expect(dialog.calls).toHaveLength(3)
-      // The restored selection (« Accepter ») is not armed: Enter alone answers nothing.
-      dialog.key('enter')
+      // F3 does nothing in the form and F2 reduces it again, once per press.
+      dialog.key('f3')
+      dialog.key('f2', { kind: 'repeat' })
       expect(dialog.done).toHaveBeenCalledTimes(2)
-      advance(800)
       dialog.key('enter')
       expect(dialog.done).toHaveBeenCalledTimes(2)
       dialog.key('tab')
       dialog.key('enter')
       await expect(dialog.choice).resolves.toEqual({ key: 'keep', feedback: 'ma note' })
+    })
+
+    it('never toggles back from a held key, however slow its repeat', async () => {
+      for (const native of [true, false]) {
+        const dialog = mount(native, ['Contexte'])
+        if (native) dialog.nativeParts()
+        else dialog.paint()
+        dialog.key('f2')
+        await settle()
+        // Repeats reach the minimized view, labeled press or repeat, a second later or more.
+        for (const kind of ['press', 'repeat', 'press'] as const) dialog.key('f2', { kind })
+        expect(dialog.done).toHaveBeenCalledTimes(1)
+        await switchTo(dialog, 'f3')
+        for (const kind of ['press', 'repeat'] as const) dialog.key('f3', { kind })
+        expect(dialog.done).toHaveBeenCalledTimes(2)
+        dialog.key('escape')
+        await expect(dialog.choice).resolves.toBeUndefined()
+      }
+    })
+
+    it('keeps a restored form from closing on Enter, held or not, until a fresh choice', async () => {
+      for (const native of [true, false]) {
+        const dialog = mount(native, ['Contexte'], 'brouillon')
+        if (native) dialog.nativeParts()
+        else dialog.paint()
+        await switchTo(dialog, 'f2')
+        await switchTo(dialog, 'f3')
+        if (native) dialog.nativeParts()
+        else dialog.paint()
+        // The default « Laisser en attente » is selected: still no answer.
+        for (const kind of ['press', 'repeat', 'press', 'release'] as const) dialog.key('enter', { kind })
+        dialog.key('enter', { afterPaste: true })
+        expect(dialog.done).toHaveBeenCalledTimes(2)
+        dialog.key('tab')
+        if (!native) dialog.paint()
+        dialog.key('shift+tab', { raw: 'tab' })
+        if (!native) dialog.paint()
+        dialog.key('enter')
+        await expect(dialog.choice).resolves.toEqual({ key: 'pending', feedback: 'brouillon' })
+      }
     })
 
     it('minimizes from the clickable button without answering', async () => {
@@ -311,15 +339,15 @@ describe('terminal review dossier', () => {
       button?.handlers.onAction?.('minimize', {} as never)
       expect(dialog.done).toHaveBeenCalledWith('minimize')
       await settle()
-      dialog.node.handlers.onKey?.({ id: 'escape', raw: 'escape', kind: 'press' } as KeyEvent)
+      dialog.key('escape')
       await expect(dialog.choice).resolves.toBeUndefined()
     })
 
-    it('restores from the clickable button of the minimized sheet', async () => {
+    it('restores from the clickable F3 button of the minimized sheet', async () => {
       const dialog = mount(true, ['Preuve'])
-      dialog.key('f2')
-      await settle()
+      await switchTo(dialog, 'f2')
       const button = dialog.node.children().find((child) => child.props().role === 'omp.btn')
+      expect(button?.props()).toMatchObject({ text: 'Rouvrir le formulaire (F3)' })
       button?.handlers.onAction?.('restore', {} as never)
       expect(dialog.done).toHaveBeenLastCalledWith('restore')
       await settle()
@@ -328,7 +356,7 @@ describe('terminal review dossier', () => {
       await expect(dialog.choice).resolves.toBeUndefined()
     })
 
-    it('does the same in the ANSI fallback and never lets a held F2 or paste answer', async () => {
+    it('does the same in the ANSI fallback and ignores F2 held or sent with a paste', async () => {
       const dialog = mount(false, ['Contexte'], 'brouillon')
       dialog.paint()
       dialog.key('f2', { kind: 'release' })
@@ -337,62 +365,31 @@ describe('terminal review dossier', () => {
       expect(dialog.done).not.toHaveBeenCalled()
       dialog.key('tab')
       dialog.paint()
-      dialog.key('f2')
-      await settle()
+      await switchTo(dialog, 'f2')
       expect(dialog.done).toHaveBeenCalledWith('minimize')
       expect(dialog.calls[1]).toEqual({ overlay: true, fullscreen: false })
-      expect(dialog.paint().join(' ')).toContain('F2 : rouvrir')
+      expect(dialog.paint().join(' ')).toContain('F3 : rouvrir')
       dialog.key('enter')
       dialog.key('escape', { kind: 'release' })
       expect(dialog.done).toHaveBeenCalledTimes(1)
-      advance(800)
-      dialog.key('f2', { afterPaste: true })
-      dialog.key('escape', { afterPaste: true })
-      expect(dialog.done).toHaveBeenCalledTimes(1)
-      dialog.key('f2')
-      await settle()
+      await switchTo(dialog, 'f3')
+      dialog.paint()
       expect(dialog.paint().join(' ')).toContain('brouillon')
       dialog.key('enter')
       expect(dialog.done).toHaveBeenCalledTimes(2)
-      advance(800)
       dialog.key('tab')
       dialog.paint()
       dialog.key('enter')
       await expect(dialog.choice).resolves.toEqual({ key: 'keep', feedback: 'brouillon' })
     })
 
-    it('does not let an Enter held across the restore leave the decision pending and drop the draft', async () => {
-      for (const native of [true, false]) {
-        const dialog = mount(native, ['Contexte'], 'brouillon')
-        if (native) dialog.nativeParts()
-        else dialog.paint()
-        dialog.key('f2')
-        await settle()
-        advance(800)
-        dialog.key('f2')
-        await settle()
-        // Still on « Laisser en attente », which an unarmed Enter normally accepts.
-        for (const kind of ['press', 'repeat', 'press'] as const) {
-          advance(30)
-          dialog.key('enter', { kind })
-        }
-        expect(dialog.done).toHaveBeenCalledTimes(2)
-        advance(699)
-        dialog.key('enter')
-        expect(dialog.done).toHaveBeenCalledTimes(2)
-        // Released for the full quiet period: a deliberate Enter still works.
-        advance(700)
-        if (native) dialog.nativeParts()
-        else dialog.paint()
-        dialog.key('enter')
-        await expect(dialog.choice).resolves.toEqual({ key: 'pending', feedback: 'brouillon' })
-      }
-    })
-
-    it('leaves the decision pending on Escape while minimized', async () => {
+    it('leaves the decision pending on a fresh Escape while minimized, never on a repeat or paste', async () => {
       const dialog = mount(false, ['Contexte'], 'à garder')
-      dialog.key('f2')
-      await settle()
+      await switchTo(dialog, 'f2')
+      dialog.key('escape', { afterPaste: true })
+      dialog.key('escape', { kind: 'repeat' })
+      dialog.key('escape', { kind: 'release' })
+      expect(dialog.done).toHaveBeenCalledTimes(1)
       dialog.key('escape')
       await expect(dialog.choice).resolves.toBeUndefined()
     })
@@ -400,11 +397,10 @@ describe('terminal review dossier', () => {
     it('closes quietly when aborted while minimized', async () => {
       const abort = new AbortController()
       const dialog = mount(true, ['Contexte'], '', 'Décision', abort.signal)
-      dialog.key('f2')
-      await settle()
+      await switchTo(dialog, 'f2')
       abort.abort()
       await expect(dialog.choice).resolves.toBeUndefined()
-      dialog.key('f2')
+      dialog.key('f3')
       expect(dialog.calls).toHaveLength(2)
     })
   })

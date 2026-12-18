@@ -491,6 +491,25 @@ describe('delivery recap', () => {
     expect(t.loop.delivery(parent.review)).toMatchObject([{ pr: 1, decisionId: appliedDecision }])
   })
 
+  it('includes the exact correction a replacement PR ships, only in its first delivery', async () => {
+    const t = setup()
+    const review = await t.reviewing(1, 'a')
+    const confirmed = await t.loop.run({ kind: 'decision', review, decision: plan }, none, arbiter())
+    const appliedDecision = (confirmed as { decisionId: number }).decisionId
+    const replacement = (await t.open(2, 'b', { from: 1, appliedDecision })) as { review: number }
+    await t.loop.run(
+      { kind: 'verdict', review: replacement.review, sha: sha('b'), verdict: 'approve', findings: [] },
+      none,
+    )
+    const replay = new ReviewLoop(t.journal, 'tree')
+    expect(replay.delivery(replacement.review)).toMatchObject([
+      { pr: 1, decisionId: appliedDecision, actor: 'independent' },
+    ])
+    const next = (await t.open(2, 'c')) as { review: number }
+    await t.loop.run({ kind: 'verdict', review: next.review, sha: sha('c'), verdict: 'approve', findings: [] }, none)
+    expect(replay.delivery(next.review)).toEqual([])
+  })
+
   it('only includes autonomous confirmations since the previous approval of this PR', async () => {
     const t = setup()
     const review = await t.reviewing(1, 'a')

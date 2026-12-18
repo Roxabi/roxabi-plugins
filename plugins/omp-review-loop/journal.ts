@@ -64,14 +64,33 @@ export function readEntries(path: string, delegatedOwner?: string) {
   }
 }
 
-export function* snapshots(delegatedOwner?: string) {
+// Selection across clones and grant recovery require a complete inventory.
+// Discovery can opt into a partial result with the paths that could not be read.
+export class UnreadableJournal extends Error {
+  constructor(
+    readonly path: string,
+    cause: unknown,
+  ) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause })
+    this.name = 'UnreadableJournal'
+  }
+}
+
+export function* snapshots(delegatedOwner?: string, unreadable?: string[]) {
   for (const path of journalPaths()) {
-    const entries = readEntries(path, delegatedOwner)
+    let entries: Entry[] | undefined
+    try {
+      entries = readEntries(path, delegatedOwner)
+    } catch (error) {
+      if (!unreadable) throw new UnreadableJournal(path, error)
+      unreadable.push(path)
+      continue
+    }
     if (entries) yield { path, entries }
   }
 }
 
-// Only an explicitly delegated session watches a journal. Check its append
+// Dispatchers and grant holders watch for exact assignments. Check the append
 // cursor before replaying, without acquiring a write handle or running Git.
 export type JournalObserver = {
   changes: () => Entry[] | undefined

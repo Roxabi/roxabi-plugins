@@ -1698,12 +1698,26 @@ local function buildDecisionRows(): { any }
 		end
 	end
 	local todo = math.max(reviewDecisionCount(liveRecords), counts[1])
-	local unknown = todo - counts[1]
+	local gap = todo - counts[1]
+	-- `unnumberedDecisions` is the explicit signal; any other gap is a numbered card beyond the card cap.
+	local maxUnnumbered = 0
+	for _, rec in ipairs(liveRecords) do
+		maxUnnumbered = math.max(maxUnnumbered, rec.unnumberedDecisions or 0)
+	end
+	local unknown = math.min(gap, maxUnnumbered)
+	local unlisted = gap - unknown
 	local pieces: { string } = {}
 	if todo > 0 then
 		local piece = string.format("%d à trancher", todo)
+		local details: { string } = {}
 		if unknown > 0 then
-			piece = piece .. string.format(" (dont %d sans numéro)", unknown)
+			table.insert(details, string.format("%d sans numéro", unknown))
+		end
+		if unlisted > 0 then
+			table.insert(details, string.format("%d non listée%s", unlisted, if unlisted == 1 then "" else "s"))
+		end
+		if #details > 0 then
+			piece = piece .. " (dont " .. table.concat(details, ", ") .. ")"
 		end
 		table.insert(pieces, piece)
 	elseif counts[2] + counts[3] > 0 then
@@ -2228,8 +2242,20 @@ tern.on("window_start", function(cx)
 	schedulePoll()
 end)
 
--- Never clear a newer turn's alert using an old asynchronous pane read.
-local pendingCompletion: { [string]: {} } = {}
+-- A quiet review completion clears its alert once BOTH hold: a fresh pane read confirmed the
+-- orchestrator's `quietReview` marker for the same process/session, and the pane went idle. The
+-- two arrive in either order; any other state change, a newer completion or a closed pane drops it,
+-- so an old read never clears a newer turn's alert.
+type PendingCompletion = { verified: boolean, idle: boolean, pane: any }
+local pendingCompletion: { [string]: PendingCompletion } = {}
+
+local function settleCompletion(key: string, turn: PendingCompletion, session: any)
+	if pendingCompletion[key] ~= turn or not turn.verified or not turn.idle then return end
+	pendingCompletion[key] = nil
+	if session ~= nil and session.clear_alert ~= nil then
+		pcall(function() session:clear_alert(turn.pane) end)
+	end
+end
 
 for _, eventName in ipairs({
 	"focus",
@@ -2244,21 +2270,33 @@ for _, eventName in ipairs({
 	tern.on(eventName, function(ev, cx)
 		local key = if type(ev) == "table" then paneKey(ev.pane) else nil
 		if key and (eventName == "agent_finished" or eventName == "agent_state" or eventName == "pane_closed") then
-			pendingCompletion[key] = nil
+			local turn = pendingCompletion[key]
+			if turn ~= nil and eventName == "agent_state" and type(ev) == "table" and ev.new == "idle" then
+				turn.idle = true
+				settleCompletion(key, turn, if cx ~= nil then cx.session else nil)
+			else
+				pendingCompletion[key] = nil
+			end
 		end
 		if eventName == "agent_finished" and key and ev.result == "done" then
 			local rec = stateByPane[key]
 			if rec and rec.role == "orchestrator" and rec.sessionId then
-				local turn = {}
+				local turn: PendingCompletion = { verified = false, idle = false, pane = ev.pane }
 				pendingCompletion[key] = turn
 				local want = identityOf(rec)
 				freshRead(function(records, live)
 					if pendingCompletion[key] ~= turn then return end
-					pendingCompletion[key] = nil
 					local cur = records[key]
+					local state = agentStateByPane[key]
+					-- Pending decisions on another PR do not make a technical wake loud; only the
+					-- marker, the exact identity and a working/idle pane qualify.
 					if cur and sameIdentity(cur, want) and cur.role == "orchestrator" and cur.quietReview
-						and not cur.pendingDecisions and agentStateByPane[key] == "idle" then
-						pcall(function() live.session:clear_alert(ev.pane) end)
+						and (state == "idle" or state == "working") then
+						turn.verified = true
+						turn.idle = state == "idle"
+						settleCompletion(key, turn, live.session)
+					else
+						pendingCompletion[key] = nil
 					end
 				end)
 			end

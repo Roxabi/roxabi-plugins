@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util'
 import type { ExtensionAPI, ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import { decisionNumber } from './decisions.ts'
 import { assignedTo, inbox, mandates, targets } from './inbox.ts'
-import { type JournalObserver, journalPaths, observeJournal } from './journal.ts'
+import { type JournalObserver, journalPaths, observeJournal, UnreadableJournal } from './journal.ts'
 import { type PendingReview, type ProposalKey, pendingReviews } from './loop.ts'
 import {
   type Autonomy,
@@ -222,12 +222,16 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
   // Bumped on shutdown or switch: a confirmation opened before cannot commit afterwards.
   let epoch = 0
   const seen = new Set<string>()
+  // An unreadable journal is reported once; healthy ones keep being watched.
+  const reported = new Set<string>()
+  const rowKey = (row: ProposalKey) => `${row.tree}:${row.sha}:${row.review}:${row.decisionId}`
 
   function clear() {
     delete process.env.OMP_REVIEW_DISPATCH_AUTONOMY
     epoch++
     stop?.()
     seen.clear()
+    reported.clear()
     const who = holder
     holder = undefined
     if (who) withRegistry((_, record) => record('offline', who))
@@ -245,10 +249,12 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
     // Returning to this exact instance restores presence even without explicit grants:
     // it may still be responsible for a separate bounded launch.
     if (initial.offline.has(who.session)) withRegistry((_, record) => record('online', who))
-    const inventory = mandates(who, initial)
+    // The subscription needs only readable journals. Grant changes re-read every journal and fail closed.
+    const unreadable: string[] = []
+    const inventory = { ...mandates(who, initial, unreadable), partial: false }
+    inventory.partial = unreadable.length > 0
     const { activePaths } = inventory
-    const launching = launchers.has(who.session)
-    if (!activePaths.size && !holds(initial, who) && !launching) return inventory
+    if (!activePaths.size && !holds(initial, who) && !launchers.has(who.session)) return inventory
     holder = who
     const readers = new Map<string, JournalObserver>()
     const sessionId = ctx.sessionManager.getSessionId()
@@ -256,33 +262,43 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
     const check = () => {
       if (ctx.sessionManager.getSessionId() !== sessionId) return clear()
       view = registry(view)
-      const all = holds(view, who) || launching
+      const all = holds(view, who) || launchers.has(who.session)
       if (!all && !activePaths.size) return stop?.()
       for (const path of all ? journalPaths() : activePaths) {
-        let reader = readers.get(path)
-        if (!reader) {
-          reader = observeJournal(path)
-          if (!reader) continue
-          readers.set(path, reader)
-        }
-        const entries = reader.changes()
-        if (!entries) continue
-        for (const item of pendingReviews(entries, view.resolve)) {
-          const key = `${path}:${item.decisionId}`
-          // assignedTo matches the exact pid and session of the launch or grant: a wake grants nothing.
-          if (seen.has(key) || !assignedTo(item, who) || owns(ctx, item, item.decision)) continue
-          seen.add(key)
-          if (signalFirst) {
-            const reference = decisionNumber(path, item.decisionId, item.at)
-            const open = reference ? `/review-loop open ${reference}` : '/review-loop inbox'
-            pi.sendMessage(
-              {
-                customType: 'review-loop',
-                display: false,
-                content: `${item.tree} · PR #${item.pr} · ${open} : consulte review_loop delegated. ${guidance(item)}`,
-              },
-              { deliverAs: 'nextTurn', triggerTurn: true },
-            )
+        try {
+          let reader = readers.get(path)
+          if (!reader) {
+            reader = observeJournal(path)
+            if (!reader) continue
+            readers.set(path, reader)
+          }
+          const entries = reader.changes()
+          if (!entries) continue
+          for (const item of pendingReviews(entries, view.resolve)) {
+            const key = rowKey(item)
+            // assignedTo matches the exact pid and session of the launch or grant: a wake grants nothing.
+            if (seen.has(key) || !assignedTo(item, who) || owns(ctx, item, item.decision)) continue
+            seen.add(key)
+            if (signalFirst) {
+              const reference = decisionNumber(path, item.decisionId, item.at)
+              const open = reference ? `/review-loop open ${reference}` : '/review-loop inbox'
+              pi.sendMessage(
+                {
+                  customType: 'review-loop',
+                  display: false,
+                  content: `${item.tree} · PR #${item.pr} · ${open} : consulte review_loop delegated. ${guidance(item)}`,
+                },
+                { deliverAs: 'nextTurn', triggerTurn: true },
+              )
+            }
+          }
+        } catch {
+          // Retry from a fresh handle on the next tick; never let one journal blind the others.
+          readers.get(path)?.close()
+          readers.delete(path)
+          if (!reported.has(path) && ctx.hasUI) {
+            reported.add(path)
+            ctx.ui.notify('Un journal de revue est illisible : surveillance partielle.', 'warning')
           }
         }
       }
@@ -322,26 +338,23 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
     return result
   }
 
-  // Refusal, revocation or no UI leave the dispatcher answerable for the bounded workers it launches.
-  async function prepareDispatch(ctx: ExtensionContext, signal?: AbortSignal) {
-    if (isWorker()) return { state: 'unavailable' as const }
-    const sessionId = ctx.sessionManager.getSessionId()
-    const who = dispatcher(sessionId)
-    const armed = launchers.has(who.session)
-    launchers.add(who.session)
-    const offer = await offerDispatch(ctx, who, signal)
-    if ((!armed || !stop) && ctx.agent.kind === 'main' && sessionId === ctx.sessionManager.getSessionId())
-      watch(ctx, who, true)
-    return offer
-  }
-
-  // A dispatcher that launched workers without prepare-dispatch is armed when it checks `delegated`.
-  function observeLaunches(ctx: ExtensionContext) {
+  // Arming never grants anything. `delivered` are the exact rows the caller already returned:
+  // only those are not signalled again. A row that appeared meanwhile still wakes the dispatcher.
+  function observeLaunches(ctx: ExtensionContext, delivered: Iterable<ProposalKey> = []) {
     if (isWorker() || ctx.agent.kind !== 'main') return
     const who = dispatcher(ctx.sessionManager.getSessionId())
-    if (launchers.has(who.session) && stop) return
     launchers.add(who.session)
-    watch(ctx, who, false)
+    if (stop) return
+    for (const row of delivered) seen.add(rowKey(row))
+    watch(ctx, who, true)
+  }
+
+  // Cancellation, refusal, revocation or no UI leave the dispatcher answerable for the bounded workers it launches.
+  async function prepareDispatch(ctx: ExtensionContext, signal?: AbortSignal) {
+    if (isWorker()) return { state: 'unavailable' as const }
+    const who = dispatcher(ctx.sessionManager.getSessionId())
+    observeLaunches(ctx)
+    return offerDispatch(ctx, who, signal)
   }
 
   async function offerDispatch(ctx: ExtensionContext, who: Identity, signal?: AbortSignal) {
@@ -356,7 +369,15 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
     if (offered.has(who.session)) return { state: 'already-offered' as const }
     if (!ctx.hasUI || !ctx.ui.confirm) return { state: 'unavailable' as const }
     offered.add(who.session)
-    return change(ctx, { kind: prior ? 'resume-delegations' : 'autonomy' }, false, signal)
+    try {
+      return await change(ctx, { kind: prior ? 'resume-delegations' : 'autonomy' }, false, signal)
+    } catch (error) {
+      // An unreadable journal blocks a grant change, never the preparation itself.
+      if (!(error instanceof UnreadableJournal)) throw error
+      offered.delete(who.session)
+      ctx.ui.notify('Un journal de revue est illisible : délégation non modifiée.', 'warning')
+      return { state: 'unavailable' as const }
+    }
   }
 
   // Explicit opt-in after a refusal or revocation. It opens a new epoch for new work only.
@@ -371,6 +392,10 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
     const who = dispatcher(ctx.sessionManager.getSessionId())
     const inventory = watch(ctx, who, true)
     if (!ctx.hasUI) return
+    if (inventory.partial) {
+      ctx.ui.notify('Un journal de revue est illisible : délégations non vérifiées · /review-loop resume', 'warning')
+      return
+    }
     const plan = recoveryPlan(who, inventory, staleAutonomy(registry(), who))
     if (!plan) return
     // Autonomy asks for consent outside Tern too; legacy-only grants stay on request there.

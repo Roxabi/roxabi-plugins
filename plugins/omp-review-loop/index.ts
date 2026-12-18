@@ -354,8 +354,9 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
         const session = ctx.sessionManager.getSessionId()
         const owns = (item: PendingReview) => resume.owns(ctx, item, item.decision)
         const details = action.kind === 'coordinate' ? coordinate(action, session, owns) : delegated(session, owns)
-        if ('delegated' in details && details.delegated.some((item) => item.delegationId === undefined))
-          manageDelegation.observeLaunches(ctx)
+        // Any non-worker dispatcher checking delegated is armed; only the rows returned here are not signalled again.
+        if (action.kind === 'delegated' && 'delegated' in details)
+          manageDelegation.observeLaunches(ctx, details.delegated)
         return { content: [{ type: 'text', text: JSON.stringify(details) }], details }
       }
       const loop = workspace.get(ctx.cwd, action.kind === 'begin')

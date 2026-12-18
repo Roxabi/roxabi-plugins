@@ -1,7 +1,7 @@
 import type { ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import { decisionNumber, existingDecisionNumber, existingDecisionNumbers } from './decisions.ts'
 import { askInbox } from './dialog.ts'
-import { journalPaths, readEntries, snapshots } from './journal.ts'
+import { readEntries, snapshots } from './journal.ts'
 import { delegationTargets, type PendingReview, type ProposalKey, pendingReviews } from './loop.ts'
 import { dispatcher, type Registry, registry, sameInstance, withRegistry } from './orchestrators.ts'
 import type { Dispatcher, Entry } from './types.ts'
@@ -46,20 +46,11 @@ export function launchLost(proposal: PendingReview, view: Registry) {
   )
 }
 
-// Display-only listing: one unreadable journal is reported, never allowed to hide healthy
-// proposals. Authority decisions keep using inbox(), which fails closed.
-export function inboxReport(view = registry()) {
-  const sources: { path: string; entries: Entry[] }[] = []
+// Discovery is not authority: the original clone and exact active proposal
+// must still be verified before an answer can be recorded.
+export function inboxReport(view = registry(), who?: Dispatcher) {
   const unreadable: string[] = []
-  for (const path of journalPaths()) {
-    try {
-      const entries = readEntries(path)
-      if (entries) sources.push({ path, entries })
-    } catch {
-      unreadable.push(path)
-    }
-  }
-  return { items: pendingItems(sources, view), unreadable }
+  return { items: pendingItems(snapshots(undefined, unreadable), view, who), unreadable }
 }
 
 function pendingItems(source: Iterable<{ path: string; entries: Entry[] }>, view: Registry, who?: Dispatcher) {
@@ -88,18 +79,18 @@ function pendingItems(source: Iterable<{ path: string; entries: Entry[] }>, view
   return items.sort((a, b) => a.at - b.at)
 }
 
-export function* targets(view: Registry, delegatedOwner?: string) {
-  for (const { path, entries } of snapshots(delegatedOwner)) {
+export function* targets(view: Registry, delegatedOwner?: string, unreadable?: string[]) {
+  for (const { path, entries } of snapshots(delegatedOwner, unreadable)) {
     for (const item of delegationTargets(entries, view.resolve)) yield { ...item, path }
   }
 }
 
-export function mandates(who: Required<Dispatcher>, view: Registry) {
+export function mandates(who: Required<Dispatcher>, view: Registry, unreadable?: string[]) {
   const blocks = view.blocks.get(who.owner)
   const prs: { path: string; tree: string; pr: number; review: number; delegationId?: number }[] = []
   const activePaths = new Set<string>()
   // Per-PR grants commit to the clone journal, independently of the block registry.
-  for (const item of targets(view, who.owner)) {
+  for (const item of targets(view, who.owner, unreadable)) {
     if (item.delegationScope !== 'pr' || item.delegateOwner !== who.owner) continue
     if (item.delegateSession === who.session && item.delegate === who.pid) activePaths.add(item.path)
     else
@@ -126,7 +117,9 @@ export function delegated(sessionId: string, owns?: (proposal: PendingReview) =>
   const actionable = []
   const unavailable = []
   const arbitrationAlerts = []
-  for (const row of inbox(view, who)) {
+  const report = inboxReport(view, who)
+  const missed = new Set(report.unreadable)
+  for (const row of report.items) {
     if (row.arbitrationChain && row.coordinator === who.pid && row.coordinatorSession === who.session) {
       const { tree, pr, review, decisionId, reference, arbitrationCount, previousArbitration, authority } = row
       arbitrationAlerts.push({
@@ -158,10 +151,18 @@ export function delegated(sessionId: string, owns?: (proposal: PendingReview) =>
       actionable.push(item)
     }
   }
-  const { blocks, recoverable } = mandates(who, view)
+  const grants: string[] = []
+  const { blocks, recoverable } = mandates(who, view, grants)
+  for (const path of grants) missed.add(path)
   const session = view.autonomy.get(who.owner)?.target
   const autonomy = session && !sameInstance(session, who)
   const prs = recoverable()
+  const next =
+    autonomy || blocks || prs.length
+      ? 'Délégation à réactiver : /review-loop resume dans cette session. Seule la liste delegated autorise coordinate.'
+      : unavailable.length
+        ? 'Décisions en attente ailleurs. Réactiver dans la session d’origine ou déléguer explicitement par PR et dépôt.'
+        : undefined
   return {
     delegated: actionable,
     arbitrationAlerts,
@@ -171,12 +172,10 @@ export function delegated(sessionId: string, owns?: (proposal: PendingReview) =>
       ...(autonomy && { autonomy: true }),
       prs: prs.map(({ tree, pr }) => ({ tree, pr })),
     },
-    next:
-      autonomy || blocks || prs.length
-        ? 'Délégation à réactiver : /review-loop resume dans cette session. Seule la liste delegated autorise coordinate.'
-        : unavailable.length
-          ? 'Décisions en attente ailleurs. Réactiver dans la session d’origine ou déléguer explicitement par PR et dépôt.'
-          : undefined,
+    ...(missed.size > 0 && { unreadable: missed.size }),
+    next: missed.size
+      ? `Lecture partielle : ${missed.size} journaux indisponibles. Des décisions peuvent manquer. Vérifier les journaux avant toute réactivation.`
+      : next,
   }
 }
 
@@ -188,7 +187,7 @@ type Coordination = ProposalKey & { action: 'confirm' | 'revise' | 'stop' | 'ana
 
 export function coordinate(key: Coordination, sessionId: string, owns?: (proposal: PendingReview) => boolean) {
   const who = dispatcher(sessionId)
-  const item = inbox().find((row) => matchesProposal(row, key) && assignedTo(row, who))
+  const item = inboxReport(registry(), who).items.find((row) => matchesProposal(row, key) && assignedTo(row, who))
   if (!item || owns?.(item)) throw new Error('No matching technical decision delegated to this session')
   const { tree, sha, review, decisionId, action, feedback } = key
   withRegistry((view) => {

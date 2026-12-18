@@ -1205,21 +1205,32 @@ export class ReviewLoop {
     return this.snapshot(this.current())
   }
 
-  // A prerequisite can share the stream and finish before its parent. Only
-  // this PR's approvals and stops delimit its delivery, in journal order.
+  // A prerequisite can finish before its parent. Each PR has its own delivery
+  // cycle; only an explicit receipt imports a predecessor's confirmation.
   delivery(review: number) {
+    this.current()
     const end = this.reviews.get(review)
     if (end?.verdict !== 'approve' || !end.verdictId) return []
     let start = 0
-    const decisions: Confirmation[] = []
     for (const r of this.reviews.values()) {
       if (r.pr !== end.pr) continue
       const boundary = r.verdict === 'approve' ? r.verdictId : r.stopId
       if (boundary && boundary < end.verdictId && boundary > start) start = boundary
-      if (r.confirmations)
-        for (const item of r.confirmations) if (item.id > start && item.id < end.verdictId) decisions.push(item)
     }
-    return decisions.filter((x) => x.id > start).sort((a, b) => a.id - b.id)
+    const decisions = new Map<number, Confirmation>()
+    for (const r of this.reviews.values()) {
+      if (r.id >= end.verdictId) break
+      if (r.pr !== end.pr) continue
+      if (r.confirmations)
+        for (const item of r.confirmations)
+          if (item.id > start && item.id < end.verdictId) decisions.set(item.decisionId, item)
+      if (r.id <= start || !r.from || !r.attempt || r.appliedDecision !== r.attempt.decisionId) continue
+      const source = this.reviews.get(r.attempt.review)
+      if (source?.pr !== r.from) continue
+      const carried = source.confirmations?.find((item) => item.decisionId === r.appliedDecision)
+      if (carried) decisions.set(carried.decisionId, carried)
+    }
+    return [...decisions.values()].sort((a, b) => a.id - b.id)
   }
 
   private snapshot(r: Review | undefined) {

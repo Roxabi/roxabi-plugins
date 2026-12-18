@@ -96,7 +96,7 @@ export default function ompIdentityExtension(pi: ExtensionAPI) {
       issue: git ? extractIssueFromBranch(git.branch) : undefined,
       pr: git ? detectReviewLoopPr(git.repoKey, git.tree, git.headSha) : undefined,
       pendingDecisions: pendingDecisions > 0 ? pendingDecisions : undefined,
-      quietReview: origin === 'review' && resolved.role === 'orchestrator' && !pendingDecisions ? true : undefined,
+      quietReview: origin === 'review' && resolved.role === 'orchestrator' ? true : undefined,
       pendingDecisionIds: pendingDecisions > 0 ? pendingDecisionIds.slice(0, 64) : undefined,
       decisions: decisions.length > 0 ? decisions : undefined,
       unnumberedDecisions: missing > 0 ? missing : undefined,

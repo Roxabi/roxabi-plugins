@@ -201,7 +201,7 @@ it('prefers claimedRepo for multi-claim orchestrators and blocks headless or nes
   handlers.session_shutdown({}, nested)
 })
 
-it('marks only a review-only coordinator turn without outstanding human decisions as quiet', () => {
+it('keeps a review-only wake quiet independently of human requests on other PRs', () => {
   vi.useFakeTimers()
   vi.stubEnv('OMP_IDENTITY', '1')
   vi.stubEnv('TERN_PANE', '123')
@@ -249,6 +249,9 @@ it('marks only a review-only coordinator turn without outstanding human decision
   expect(quiet()).toBe(true)
   vi.mocked(projectDecisionCards).mockReturnValue({ ids: ['abcdef012345:8:12'], cards: [], missing: 1 })
   handlers.turn_end({}, ctx)
+  expect(quiet()).toBe(true)
+  expect(vi.mocked(writePaneState).mock.calls.at(-1)?.[1].pendingDecisions).toBe(1)
+  handlers.agent_start({}, ctx)
   expect(quiet()).toBeUndefined()
   handlers.session_shutdown({}, ctx)
 })
