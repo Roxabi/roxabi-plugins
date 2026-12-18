@@ -5,7 +5,8 @@ export type Match = { current: number; review: number; previous: number; axis: A
 export type Compare = (current: Finding[], history: Prior[]) => Promise<Match[]>
 
 export type Dispatcher = { pid: number; session: string; owner?: string }
-export type BlockGrant = { id: number; target?: Dispatcher }
+// `id` changes on reactivation; `autonomy` identifies the original consent.
+export type BlockGrant = { id: number; target?: Dispatcher; autonomy?: number }
 export type ResolveBlocks = (launch: Dispatcher) => BlockGrant | undefined
 
 export type Candidate = {
@@ -19,6 +20,7 @@ export type Candidate = {
   coordinator?: number
   coordinatorSession?: string
   launch?: Dispatcher
+  autonomy?: { id: number; standalone: boolean }
   integrationParent?: string
 }
 export const decisionLimits = {
@@ -70,6 +72,23 @@ export type Decision = {
   }
   unblocks?: string
 }
+export type Advice = { verdict: 'agree' | 'escalate'; reason: string; model: string }
+export type Arbitration = {
+  actor: 'independent' | 'coordinator' | 'operator' | 'local'
+  reason: string
+  advice?: Advice
+}
+export type AdviceRequest = {
+  decision: Decision
+  findings: Finding[]
+  failures: number
+  previousPlan?: string
+  expertRequired: boolean
+}
+export type Arbiter = {
+  assess: (request: AdviceRequest) => Promise<Advice>
+  guarded: (launch: Dispatcher, grant: BlockGrant, commit: () => void, standalone: boolean) => boolean
+}
 export type StoredDecision =
   | (Omit<Decision, 'brief'> & {
       brief: Omit<Decision['brief'], 'severity' | 'recommendation' | 'tradeoff'> &
@@ -89,7 +108,7 @@ export type ReviewEvent =
   | ({ kind: 'begin' } & Candidate)
   | { kind: 'verdict'; review: number; verdict: 'approve' | 'block'; findings: Finding[] }
   | { kind: 'compared'; review: number; matches: Match[]; additionalWitnesses?: Match[] }
-  | { kind: 'decision'; review: number; decision: StoredDecision }
+  | { kind: 'decision'; review: number; decision: StoredDecision; arbitration?: Arbitration }
   | { kind: 'withdraw'; review: number; decisionId: number }
   | { kind: 'operator'; review: number; action: 'confirm' | 'keep' | 'stop'; feedback?: string }
   | {

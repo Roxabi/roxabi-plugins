@@ -568,6 +568,40 @@ it('holds owner and child edits until the pinned review is decided, including af
       dispatcher.close()
 
       delete process.env.OMP_REVIEW_COORDINATOR
+      delete process.env.OMP_REVIEW_COORDINATOR_SESSION
+      delete process.env.OMP_REVIEW_COORDINATOR_INSTANCE
+      process.env.OMP_REVIEW_LOOP_DIR=${JSON.stringify(dir)}+'/standalone'
+      const solo=session(cwd,'main',[],'solo')
+      let offers=0
+      solo.ctx.ui.confirm=async()=>{offers++;return true}
+      const bounded={...start,pr:24,stream:'standalone',budget:'bounded'}
+      await assert.rejects(solo.call({...bounded,autonomy:{id:1,standalone:true}}))
+      const strict=await solo.call({...start,pr:23,stream:'strict',budget:'strict'})
+      assert.equal(offers,0)
+      await solo.call({kind:'verdict',review:strict.review,sha,verdict:'approve',findings:[]})
+      const soloReview=await solo.call(bounded)
+      assert.equal(offers,1)
+      assert.equal(soloReview.autonomy.standalone,true)
+      await solo.call({...block,review:soloReview.review})
+      const structural={...choose,review:soloReview.review,decision:{...decision,assessment:{...assessment,level:'structural'}}}
+      await assert.rejects(solo.call({...structural,arbitration:{actor:'independent',reason:'self'}}))
+      // No configured model in this session: a missing independent assessment
+      // must not be interpreted as agreement, even on the first review.
+      const unanswered=await solo.call(structural)
+      assert.equal(unanswered.phase,'operator')
+      assert.equal(unanswered.authority,'operator')
+      assert.equal(unanswered.arbitration.advice.verdict,'escalate')
+      assert.equal(solo.check('edit').block,true)
+      assert.deepEqual((await solo.call({kind:'delegated'})).delegated,[])
+      await solo.command('stop '+soloReview.review)
+      const secondSolo=await solo.call({...bounded,pr:25,stream:'second'})
+      assert.equal(offers,2) // only the explicit stop required another confirmation
+      assert.equal(secondSolo.autonomy.id,soloReview.autonomy.id)
+      await solo.call({kind:'verdict',review:secondSolo.review,sha,verdict:'approve',findings:[]})
+      await solo.command('revoke blocks')
+      assert.equal((await solo.call({...bounded,pr:26,stream:'after-revoke'})).autonomy,undefined)
+      assert.equal(offers,3)
+      solo.close()
       // An interactive relay can present an exact pending request but cannot supply a vote.
       process.env.OMP_REVIEW_LOOP_DIR=${JSON.stringify(dir)}+'/present'
       const requesting=session(cwd)

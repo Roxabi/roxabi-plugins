@@ -12,7 +12,7 @@ const outcomes: Record<DecisionRecord['outcome'], string> = {
   withdrawn: 'Retirée par la session',
   replaced: 'Remplacée par une nouvelle décision',
 }
-const responders = { operator: 'Vous', coordinator: 'Orchestrateur' }
+const responders = { operator: 'Vous', coordinator: 'Orchestrateur', independent: 'Arbitre indépendant' }
 
 function date(at: number) {
   return new Date(at).toLocaleString('fr-FR')
