@@ -290,13 +290,15 @@ async function terminal(ui: UI, p: Proposal, signal?: AbortSignal) {
   const choices = options(p)
   if (!expanded) choices.splice(1, 0, ['details', 'Détails'])
   let draft = ''
+  let mode: 'decision' | 'resume' = 'decision'
   while (!signal?.aborted) {
-    const selection = await chooseInTerminal(ui, title, rows, choices, signal, draft)
+    const selection = await chooseInTerminal(ui, title, rows, choices, signal, draft, mode)
     if (!selection || signal?.aborted) return 'cancel'
+    mode = 'resume'
     const { key, feedback = '' } = selection
     if (key === 'details' && !expanded) {
       draft = feedback
-      await chooseInTerminal(ui, ...terminalRows(details), [['back', 'Retour à la décision']], signal, '', false)
+      await chooseInTerminal(ui, ...terminalRows(details), [['back', 'Retour à la décision']], signal, '', 'read-only')
       continue
     }
     const revise = key === 'revise'

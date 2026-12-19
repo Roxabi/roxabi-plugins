@@ -111,7 +111,7 @@ export async function showClosed(ctx: ExtensionContext, record: DecisionRecord, 
   if (ctx.mode === 'tui') {
     // The standalone inbox monitor has no pi-tui host.
     const { chooseInTerminal } = await import('./terminal.ts')
-    await chooseInTerminal(ctx.ui, ...terminalRows(details), [['close', 'Fermer']], signal, '', false)
+    await chooseInTerminal(ctx.ui, ...terminalRows(details), [['close', 'Fermer']], signal, '', 'read-only')
     return
   }
   if (ctx.ui.formDialog) {

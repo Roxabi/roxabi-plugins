@@ -37,7 +37,7 @@ function mount(
   draft = '',
   title = 'Décision de revue',
   abort?: AbortSignal,
-  noted = true,
+  mode: Parameters<typeof chooseInTerminal>[6] = 'decision',
 ) {
   const nativeMode = signal(native)
   vi.mocked(nativeRendering).mockImplementation(nativeMode)
@@ -68,7 +68,7 @@ function mount(
       return pending.promise
     },
   } as unknown as ExtensionContext['ui']
-  const choice = chooseInTerminal(ui, title, rows, options, abort, draft, noted)
+  const choice = chooseInTerminal(ui, title, rows, options, abort, draft, mode)
   const key = (raw: string, extra: Partial<KeyEvent> = {}) =>
     node.handlers.onKey?.({ id: raw, raw, kind: 'press', ...extra } as KeyEvent)
   const paint = () => {
@@ -164,8 +164,20 @@ describe('terminal review dossier', () => {
     await expect(dialog.choice).resolves.toEqual({ key: 'note', feedback: 'texte conservé' })
   })
 
+  it.each([false, true])('keeps the draft when Enter repeats on return (native: %s)', async (native) => {
+    const dialog = mount(native, ['Contexte'], 'texte conservé', 'Décision', undefined, 'resume')
+    const paint = () => (native ? dialog.nativeParts() : dialog.paint())
+    paint()
+    for (const kind of ['press', 'repeat', 'press', 'release'] as const) dialog.key('enter', { kind })
+    expect(dialog.done).not.toHaveBeenCalled()
+    dialog.key('tab')
+    paint()
+    dialog.key('enter')
+    await expect(dialog.choice).resolves.toEqual({ key: 'confirm', feedback: 'texte conservé' })
+  })
+
   it('offers no note field or note action in a read-only view', async () => {
-    const ansi = mount(false, ['Contexte'], '', 'Dossier clos', undefined, false)
+    const ansi = mount(false, ['Contexte'], '', 'Dossier clos', undefined, 'read-only')
     const text = ansi.paint().join(' ')
     expect(text).not.toContain('Note facultative')
     expect(text).not.toContain('Ajouter une note')
@@ -173,7 +185,7 @@ describe('terminal review dossier', () => {
     expect(ansi.paint().join(' ')).not.toContain('note')
     ansi.key('escape')
     await expect(ansi.choice).resolves.toBeUndefined()
-    const native = mount(true, ['Contexte'], '', 'Dossier clos', undefined, false)
+    const native = mount(true, ['Contexte'], '', 'Dossier clos', undefined, 'read-only')
     const [panel] = native.node.children()
     const dock = panel.children()[1]
     expect(dock.children().some((child) => child.kind === 'input')).toBe(false)

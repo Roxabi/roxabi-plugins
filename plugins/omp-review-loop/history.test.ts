@@ -91,7 +91,7 @@ describe('decision history', () => {
       feedback: 'revoir\u001b[31m\nle plan',
     })
     await showClosed(context({}), item)
-    const [, title, rows, options, , , noted] = pick.mock.calls[0]
+    const [, title, rows, options, , , mode] = pick.mock.calls[0]
     const text = (rows as Row[])
       .flatMap((row) => (typeof row === 'string' ? [row] : 'heading' in row ? [row.heading] : row))
       .join(' ')
@@ -107,7 +107,7 @@ describe('decision history', () => {
       expect(text).toContain(value)
     expect(text).not.toContain('\u001b')
     expect(options).toEqual([['close', 'Fermer']])
-    expect(noted).toBe(false)
+    expect(mode).toBe('read-only')
   })
 
   it('shows an escaped read-only form without decision controls', async () => {

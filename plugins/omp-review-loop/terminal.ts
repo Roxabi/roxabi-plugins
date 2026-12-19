@@ -9,6 +9,7 @@ import type { Row } from './dialog.ts'
 
 type Scroll = { by: 'line-up' | 'line-down' | 'page-up' | 'page-down'; n: number }
 type Choice = readonly [key: string, label: string, compact?: string]
+type Mode = 'decision' | 'resume' | 'read-only'
 
 function spans(row: Row) {
   if (typeof row === 'string') return [{ t: row }]
@@ -69,7 +70,7 @@ function wrap(text: string, width: number): string[] {
 }
 
 // Shown on a restored form: the keyboard cannot choose or answer until F4.
-const lockedHint = 'F4 : réactiver les choix · Échap : laisser en attente · F2 : réduire · ↑ ↓ / Pg : défiler'
+const lockedHint = 'F4 : réactiver les choix · Échap : fermer · F2 : réduire · ↑ ↓ / Pg : défiler'
 
 function layout(
   columns: number,
@@ -164,8 +165,7 @@ function minimizedView(title: string) {
     }
     const onKey = (key: KeyEvent) => {
       if (closed) return true
-      // Only a fresh press acts, never a repeat or a key sent with a paste, which could discard
-      // the draft: Escape leaves the decision pending, F3 restores, F2 does nothing.
+      // Escape closes this view, F3 restores it and F2 does nothing.
       if (key.kind === 'press' && !key.afterPaste) {
         if (keys.matches(key, 'tui.select.cancel')) finish(undefined)
         else if (key.id === 'f3') finish('restore')
@@ -174,7 +174,7 @@ function minimizedView(title: string) {
     }
     const swallow = () => true
     const caption = `Décision réduite · ${title}`
-    const hint = 'F3 : rouvrir le formulaire · Échap : laisser en attente'
+    const hint = 'F3 : rouvrir le formulaire · Échap : fermer'
     if (!nativeRendering()) {
       return jsx('canvas', {
         onKey,
@@ -209,7 +209,7 @@ function minimizedView(title: string) {
         nativeSupports('button')
           ? jsx('button', props, 'restore')
           : jsx('row', { ...props, children: [jsx('text', { text: label })] }, 'restore'),
-        jsx('text', { text: 'Échap : laisser en attente', wrap: 'word' }, 'cancel'),
+        jsx('text', { text: 'Échap : fermer', wrap: 'word' }, 'cancel'),
       ],
     })
   }
@@ -222,7 +222,7 @@ export async function chooseInTerminal(
   options: readonly Choice[],
   signal?: AbortSignal,
   draft = '',
-  noted = true,
+  mode: Mode = 'decision',
 ): Promise<Answer | undefined> {
   if (signal?.aborted || options.length === 0) return undefined
   const memo: Memo = {
@@ -234,7 +234,7 @@ export async function chooseInTerminal(
   }
   try {
     while (!signal?.aborted) {
-      const result = await ui.custom<FormResult>(form(title, rows, options, signal, noted, memo), {
+      const result = await ui.custom<FormResult>(form(title, rows, options, signal, mode, memo), {
         overlay: true,
         fullscreen: true,
         signal,
@@ -261,9 +261,10 @@ function form(
   rows: readonly Row[],
   options: readonly Choice[],
   signal: AbortSignal | undefined,
-  noted: boolean,
+  mode: Mode,
   memo: Memo,
 ) {
+  const noted = mode !== 'read-only'
   return (tui: CustomHost, _theme: unknown, keys: CustomKeys, done: (result: FormResult) => void) => {
     let selected = memo.selected
     let selectionRevision = memo.selectionRevision
@@ -364,7 +365,8 @@ function form(
       // Swallowed, not passed on: the host must not move focus to a button or activate one.
       if (choosing && (locked || key.kind !== 'press')) return true
       if (keys.matches(key, 'tui.select.confirm')) {
-        if (key.kind === 'press' && !pasted && (armed || (selected === 0 && !memo.restored)))
+        // A held Enter on Back can arrive here as a fresh press. Only navigation arms a resumed choice.
+        if (!pasted && (armed || (selected === 0 && mode !== 'resume' && !memo.restored)))
           finish((native ? options : ansiOptions)[selected]?.[0])
       } else if (keys.matches(key, 'tui.input.tab')) {
         moveChoice(key.id === 'shift+tab' ? -1 : 1, native)

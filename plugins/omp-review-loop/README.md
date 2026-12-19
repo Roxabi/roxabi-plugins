@@ -31,7 +31,7 @@ Help is read-only. Execution retains write-tier approval. For `coordinate`, alwa
 
 Open `/review-loop inbox` in any interactive main session, or `/review-loop inbox 42` for one PR. If several repositories have a pending PR with that number, use the full inbox and check each worktree. `arbitrate` reopens just the current review at the operator’s request. Every answer applies to the exact proposal shown, never to a replacement or to another repository.
 
-A pending decision opens with the recommendation, problem, tradeoff and risk. In the terminal, **Détails** shows the plan, alternative when recorded, evidence and previous attempt without voting. Return to the decision with your draft intact. On form hosts the evidence follows the choices. Older requests without a recommendation or tradeoff open in full.
+A pending decision opens with the recommendation, problem, tradeoff and risk. In the terminal, **Détails** shows the plan, alternative when recorded, evidence and previous attempt without voting. When you return from details or the note editor, your draft stays visible. Click an action or select one with Tab before pressing Enter. On form hosts the evidence follows the choices. Older requests without a recommendation or tradeoff open in full.
 
 Press **F2** to read the conversation, then **F3** to restore the decision with your draft intact. Neither action submits a response. Scroll with the arrow or page keys. After restoring, click an action or press **F4** to unlock keyboard choices, then Tab to select and Enter to submit. The first choice leaves the proposal pending. Escape on a decision leaves this and later requests pending; earlier explicit choices still count.
 
