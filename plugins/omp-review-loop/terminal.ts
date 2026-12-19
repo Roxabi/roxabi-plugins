@@ -9,6 +9,9 @@ import type { Row } from './dialog.ts'
 
 type Scroll = { by: 'line-up' | 'line-down' | 'page-up' | 'page-down'; n: number }
 type Choice = readonly [key: string, label: string, compact?: string]
+type Mode = 'decision' | 'resume' | 'read-only'
+const fold = [['details', 'Replier les détails']] as const
+const foldHint = '↑ ↓ / Pg : défiler · Entrée ou Échap : replier · F2 : réduire'
 
 function spans(row: Row) {
   if (typeof row === 'string') return [{ t: row }]
@@ -68,8 +71,11 @@ function wrap(text: string, width: number): string[] {
   return lines.length ? lines : ['']
 }
 
-// Shown on a restored form: the keyboard cannot choose or answer until F4.
-const lockedHint = 'F4 : réactiver les choix · Échap : laisser en attente · F2 : réduire · ↑ ↓ / Pg : défiler'
+const lockHints = {
+  restore: 'F4 : réactiver les choix · Échap : fermer · F2 : réduire · ↑ ↓ / Pg : défiler',
+  resume: 'Tab : choisir · F4 : réactiver Entrée et Échap · F2 : réduire · ↑ ↓ / Pg : défiler',
+}
+type Lock = keyof typeof lockHints | undefined
 
 function layout(
   columns: number,
@@ -81,7 +87,7 @@ function layout(
   offset: number,
   draft: string,
   noted: boolean,
-  locked: boolean,
+  locked: Lock,
 ) {
   const width = Math.max(1, columns)
   let actions: string[] = []
@@ -95,14 +101,10 @@ function layout(
     })
   })
   const heading = wrap(title, width)
-  const hints = wrap(
-    locked
-      ? lockedHint
-      : noted
-        ? 'Tab / ← → : choisir · Entrée : valider · ↑ ↓ / Pg : défiler · F2 : réduire · Échap : fermer'
-        : '↑ ↓ / Pg : défiler · F2 : réduire · Entrée ou Échap : fermer',
-    width,
-  )
+  const hint = noted
+    ? 'Tab / ← → : choisir · Entrée : valider · ↑ ↓ / Pg : défiler · F2 : réduire · Échap : fermer'
+    : '↑ ↓ / Pg : défiler · F2 : réduire · Entrée ou Échap : fermer'
+  const hints = wrap(locked ? lockHints[locked] : options === fold ? foldHint : hint, width)
   const note = noted ? [wrap(`Note facultative (600 max) : ${draft || '—'}`, width)[0]] : []
   const available = height - heading.length - hints.length - note.length
   // In a short split, cycle through one full label at a time rather than
@@ -112,8 +114,9 @@ function layout(
   }
   const bodyHeight = available - actions.length
   if (columns < 20 || height < 5 || bodyHeight < 1) {
+    const hint = locked === 'resume' ? 'F4 puis Échap : fermer' : 'Fenêtre trop petite · Échap : fermer'
     return {
-      lines: wrap('Fenêtre trop petite · Échap : fermer', width).slice(0, Math.max(0, height)),
+      lines: wrap(hint, width).slice(0, Math.max(0, height)),
       offset: 0,
       maxOffset: 0,
       bodyHeight: 0,
@@ -164,8 +167,7 @@ function minimizedView(title: string) {
     }
     const onKey = (key: KeyEvent) => {
       if (closed) return true
-      // Only a fresh press acts, never a repeat or a key sent with a paste, which could discard
-      // the draft: Escape leaves the decision pending, F3 restores, F2 does nothing.
+      // Escape closes this view, F3 restores it and F2 does nothing.
       if (key.kind === 'press' && !key.afterPaste) {
         if (keys.matches(key, 'tui.select.cancel')) finish(undefined)
         else if (key.id === 'f3') finish('restore')
@@ -174,7 +176,7 @@ function minimizedView(title: string) {
     }
     const swallow = () => true
     const caption = `Décision réduite · ${title}`
-    const hint = 'F3 : rouvrir le formulaire · Échap : laisser en attente'
+    const hint = 'F3 : rouvrir le formulaire · Échap : fermer'
     if (!nativeRendering()) {
       return jsx('canvas', {
         onKey,
@@ -209,7 +211,7 @@ function minimizedView(title: string) {
         nativeSupports('button')
           ? jsx('button', props, 'restore')
           : jsx('row', { ...props, children: [jsx('text', { text: label })] }, 'restore'),
-        jsx('text', { text: 'Échap : laisser en attente', wrap: 'word' }, 'cancel'),
+        jsx('text', { text: 'Échap : fermer', wrap: 'word' }, 'cancel'),
       ],
     })
   }
@@ -222,7 +224,8 @@ export async function chooseInTerminal(
   options: readonly Choice[],
   signal?: AbortSignal,
   draft = '',
-  noted = true,
+  mode: Mode = 'decision',
+  evidence?: readonly [title: string, rows: readonly Row[]],
 ): Promise<Answer | undefined> {
   if (signal?.aborted || options.length === 0) return undefined
   const memo: Memo = {
@@ -232,9 +235,10 @@ export async function chooseInTerminal(
     offset: 0,
     line: revisionSignal({ text: draft, cursor: draft.length }),
   }
+  const show = form(title, rows, options, mode, memo, signal, evidence)
   try {
     while (!signal?.aborted) {
-      const result = await ui.custom<FormResult>(form(title, rows, options, signal, noted, memo), {
+      const result = await ui.custom<FormResult>(show, {
         overlay: true,
         fullscreen: true,
         signal,
@@ -259,11 +263,16 @@ export async function chooseInTerminal(
 function form(
   title: string,
   rows: readonly Row[],
-  options: readonly Choice[],
-  signal: AbortSignal | undefined,
-  noted: boolean,
+  choices: readonly Choice[],
+  mode: Mode,
   memo: Memo,
+  signal?: AbortSignal,
+  evidence?: readonly [string, readonly Row[]],
 ) {
+  const noted = mode !== 'read-only'
+  const options: readonly Choice[] = evidence ? [choices[0], ['details', 'Détails'], ...choices.slice(1)] : choices
+  const expanded = revisionSignal(false)
+  const visibleRows = () => (expanded() && evidence ? [...rows, { heading: evidence[0] }, ...evidence[1]] : rows)
   return (tui: CustomHost, _theme: unknown, keys: CustomKeys, done: (result: FormResult) => void) => {
     let selected = memo.selected
     let selectionRevision = memo.selectionRevision
@@ -279,9 +288,8 @@ function form(
     let nativeWidth: number | undefined
     let nativeHeight: number | undefined
     let closed = false
-    // A restored form ignores Tab, ← → and Enter until F4: repeats of a key held across the
-    // switch can look like fresh presses (legacy terminals), so only a deliberate F4 re-enables choices.
-    let locked = memo.restored
+    // On legacy terminals, held keys look like fresh presses even after collapsing evidence.
+    let locked: Lock = memo.restored ? 'restore' : mode === 'resume' ? 'resume' : undefined
     let pasted = false
     let armed = false
     const { line } = memo
@@ -292,6 +300,20 @@ function form(
     const refresh = () => revision.update((value) => value + 1)
     const finish = (key: string | undefined) => {
       if (closed || signal?.aborted) return
+      if (evidence && (key === 'details' || expanded.peek())) {
+        // Never close the overlay to browse evidence: even one tick would leak keys to the composer.
+        if (key !== undefined && key !== 'details') return
+        locked = expanded.peek() ? 'resume' : undefined
+        armed = false
+        selected = 0
+        offset = 0
+        // The native body stays mounted, so its scroll request number must keep increasing.
+        bodyWidth = undefined
+        actionable = false
+        expanded.set(!expanded.peek())
+        refresh()
+        return
+      }
       closed = true
       const feedback = line.peek().text
       done(key === undefined ? undefined : { key, ...(feedback ? { feedback } : {}) })
@@ -315,6 +337,7 @@ function form(
       refresh()
     }
     const moveChoice = (step: number, native: boolean) => {
+      locked = undefined
       pasted = false
       const choices = native ? options : ansiOptions
       selected = (selected + step + choices.length) % choices.length
@@ -325,7 +348,10 @@ function form(
     }
     const onKey = (key: KeyEvent) => {
       if (closed || signal?.aborted || key.kind === 'release') return true
-      if (keys.matches(key, 'tui.select.cancel')) {
+      const cancel = keys.matches(key, 'tui.select.cancel')
+      const confirm = keys.matches(key, 'tui.select.confirm')
+      if (locked === 'resume' && (cancel || confirm)) return true
+      if (cancel) {
         // Only a fresh press leaves the decision pending; a repeat or paste cannot discard the draft.
         if (key.afterPaste) {
           pasted = true
@@ -336,7 +362,7 @@ function form(
       if (key.id === 'f4') {
         // Unlocking neither answers nor arms: a later Tab or arrow must still choose.
         if (locked && key.kind === 'press' && !key.afterPaste) {
-          locked = false
+          locked = undefined
           refresh()
         }
         return true
@@ -358,14 +384,19 @@ function form(
       }
       if (!ready(native)) return true
       const choosing =
-        keys.matches(key, 'tui.select.confirm') ||
+        confirm ||
         keys.matches(key, 'tui.input.tab') ||
         (!native && (keys.matches(key, 'tui.editor.cursorRight') || keys.matches(key, 'tui.editor.cursorLeft')))
       // Swallowed, not passed on: the host must not move focus to a button or activate one.
-      if (choosing && (locked || key.kind !== 'press')) return true
-      if (keys.matches(key, 'tui.select.confirm')) {
-        if (key.kind === 'press' && !pasted && (armed || (selected === 0 && !memo.restored)))
+      if (choosing && (locked === 'restore' || key.kind !== 'press')) return true
+      if (choosing && expanded.peek()) {
+        if (confirm) finish('details')
+        return true
+      }
+      if (confirm) {
+        if (!pasted && (armed || (selected === 0 && !memo.restored))) {
           finish((native ? options : ansiOptions)[selected]?.[0])
+        }
       } else if (keys.matches(key, 'tui.input.tab')) {
         moveChoice(key.id === 'shift+tab' ? -1 : 1, native)
       } else if (!native && keys.matches(key, 'tui.editor.cursorRight')) {
@@ -384,41 +415,38 @@ function form(
       armed = false
       return true
     }
-    const ansi = jsx('canvas', {
-      onKey,
-      onPaste: markPaste,
-      paint(columns: number) {
-        revision()
-        const { rows: height } = tui.size()
-        paintedWidth = columns
-        paintedHeight = height
-        if (bodyWidth !== columns) {
-          bodyWidth = columns
-          const width = Math.max(1, columns)
-          body = rows.flatMap((row) => {
-            if (typeof row === 'string') return wrap(row, width)
-            return wrap('heading' in row ? `── ${row.heading} ──` : `${row[0]} ${row[1]}`, width)
-          })
-        }
-        const result = layout(
-          columns,
-          height,
-          title,
-          body,
-          ansiOptions,
-          selected,
-          offset,
-          line.peek().text,
-          noted,
-          locked,
-        )
-        offset = result.offset
-        maxOffset = result.maxOffset
-        bodyHeight = result.bodyHeight
-        actionable = result.actionable
-        return result.lines
-      },
-    })
+    const paint = (columns: number) => {
+      revision()
+      const { rows: height } = tui.size()
+      paintedWidth = columns
+      paintedHeight = height
+      if (bodyWidth !== columns) {
+        bodyWidth = columns
+        const width = Math.max(1, columns)
+        body = visibleRows().flatMap((row) => {
+          if (typeof row === 'string') return wrap(row, width)
+          return wrap('heading' in row ? `── ${row.heading} ──` : `${row[0]} ${row[1]}`, width)
+        })
+      }
+      const result = layout(
+        columns,
+        height,
+        title,
+        body,
+        expanded() ? fold : ansiOptions,
+        selected,
+        offset,
+        line.peek().text,
+        noted,
+        locked,
+      )
+      offset = result.offset
+      maxOffset = result.maxOffset
+      bodyHeight = result.bodyHeight
+      actionable = result.actionable
+      return result.lines
+    }
+    const ansi = jsx('canvas', { onKey, onPaste: markPaste, paint })
     if (!nativeRendering()) return ansi
     const content = jsx(
       'col',
@@ -429,14 +457,15 @@ function form(
           revision()
           return scroll
         },
-        children: rows.map((row, index) => [
-          typeof row !== 'string' && 'heading' in row && jsx('spacer', { size: 'sm' }, `gap-${index}`),
-          jsx('text', { spans: spans(row), wrap: 'word' }, String(index)),
-        ]),
+        children: () =>
+          visibleRows().map((row, index) => [
+            typeof row !== 'string' && 'heading' in row && jsx('spacer', { size: 'sm' }, `gap-${index}`),
+            jsx('text', { spans: spans(row), wrap: 'word' }, String(index)),
+          ]),
       },
       'body',
     )
-    const buttons = options.map(([key, label, compact], index) => {
+    const button = ([key, label, compact]: Choice, index: number) => {
       const caption = compact ?? label
       const props = {
         role: 'omp.btn',
@@ -458,7 +487,8 @@ function form(
       return nativeSupports('button')
         ? jsx('button', props, key)
         : jsx('row', { ...props, children: [jsx('text', { text: props.text })] }, key)
-    })
+    }
+    const buttons = options.map(button)
     const minimizeProps = {
       role: 'omp.btn',
       title: 'Lire la conversation sans répondre',
@@ -471,6 +501,7 @@ function form(
     const minimizeButton = nativeSupports('button')
       ? jsx('button', minimizeProps, 'minimize')
       : jsx('row', { ...minimizeProps, children: [jsx('text', { text: minimizeProps.text })] }, 'minimize')
+    const canEdit = () => !closed && !signal?.aborted && !expanded.peek()
     const note = new UiNode(
       'input',
       {
@@ -481,7 +512,12 @@ function form(
         sendable: false,
         text: () => line().text,
         cursor: () => line().cursor,
+        // The panel routes keys to this single field. Keep host focus on that stable panel.
+        onFocus: () => {
+          armed = false
+        },
         onEdit: (edit: TextEdit) => {
+          if (!canEdit()) return
           const current = line.peek()
           if (edit.len !== current.text.length) return
           line.set({
@@ -511,7 +547,8 @@ function form(
             {
               text: () => {
                 revision()
-                if (locked) return lockedHint
+                if (locked) return lockHints[locked]
+                if (expanded()) return foldHint
                 return noted
                   ? '↑ ↓ : défiler · Tab : choisir · Entrée : valider · F2 : réduire · Échap : laisser en attente'
                   : '↑ ↓ : défiler · F2 : réduire · Entrée ou Échap : fermer'
@@ -521,7 +558,17 @@ function form(
             'hints',
           ),
           minimizeButton,
-          jsx('row', { role: 'omp.actions', gap: 'sm', align: 'center', wrap: true, children: buttons }, 'actions'),
+          jsx(
+            'row',
+            {
+              role: 'omp.actions',
+              gap: 'sm',
+              align: 'center',
+              wrap: true,
+              children: () => (expanded() ? fold.map(button) : buttons),
+            },
+            'actions',
+          ),
         ],
       },
       'dock',
@@ -561,16 +608,18 @@ function form(
       )
     })
     const scroller = jsx('list', { max: () => ({ lines: evidenceLimit(tui.size()) }), children: [content] }, 'evidence')
+    // ui.custom focuses the first child once. Neither it nor the note is replaced on disclosure.
     const panel = jsx('col', { gap: 'md', children: [scroller, dock] }, 'dossier')
     return jsx('overlay', {
       anchor: 'center',
       size: 'lg',
       modal: true,
       head: title,
-      onKey: (key: KeyEvent) => onKey(key) || editor?.key?.(note, key, field) === true,
+      onKey: (key: KeyEvent) => onKey(key) || !canEdit() || editor?.key?.(note, key, field) === true,
       onPaste: (paste: PasteEvent) => {
+        if (!canEdit()) return true
         markPaste()
-        if (!closed && !signal?.aborted && nativeRendering()) editor?.paste?.(note, paste, field)
+        if (nativeRendering()) editor?.paste?.(note, paste, field)
         return true
       },
       children: () => {

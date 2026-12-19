@@ -1,6 +1,6 @@
 import type { ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import type { DecisionRecord } from './decisions.ts'
-import { dossier, htmlRows, plain, type Row } from './dialog.ts'
+import { dossier, htmlRows, plain, project, type Row, terminalRows } from './dialog.ts'
 
 const outcomes: Record<DecisionRecord['outcome'], string> = {
   pending: 'En attente',
@@ -47,12 +47,6 @@ function when(record: DecisionRecord) {
   return record.answeredAt ?? record.at
 }
 
-function project(tree: string) {
-  const parts = tree.split('/').filter(Boolean)
-  const managed = parts.lastIndexOf('wt')
-  return plain(managed >= 0 && parts.length > managed + 2 ? parts[managed + 1] : (parts.at(-1) ?? tree))
-}
-
 // The live inbox flags a returned delegation; closed journal records never carry it.
 export type Listed = DecisionRecord & { reactivationRequired?: boolean }
 
@@ -83,12 +77,6 @@ export function closedRows(record: DecisionRecord): Row[] {
   const motive = record.responder ? motives[record.responder] : motives.operator
   if (record.feedback) rows.push([motive, record.feedback])
   else if (record.responder && record.responder !== 'operator') rows.push([motive, 'Aucune justification enregistrée'])
-  const d = record.decision
-  if ('assessment' in d && d.assessment) {
-    rows.push({ heading: 'Alternative' })
-    rows.push(['Alternative écartée :', d.assessment.alternative])
-    rows.push(['Simplification :', d.assessment.simplification])
-  }
   return rows
 }
 
@@ -119,23 +107,19 @@ export async function showHistory(
 
 export async function showClosed(ctx: ExtensionContext, record: DecisionRecord, signal?: AbortSignal): Promise<void> {
   if (!ctx.hasUI || signal?.aborted) return
-  const [title, ...body] = dossier(record, Date.now(), closedRows(record))
+  const { details } = dossier(record, Date.now(), closedRows(record))
   if (ctx.mode === 'tui') {
+    // The standalone inbox monitor has no pi-tui host.
     const { chooseInTerminal } = await import('./terminal.ts')
-    const rows = body.map((row): Row => {
-      if (typeof row === 'string') return plain(row)
-      if ('heading' in row) return row
-      return [plain(row[0]), plain(row[1])]
-    })
-    await chooseInTerminal(ctx.ui, plain(String(title)), rows, [['close', 'Fermer']], signal, '', false)
+    await chooseInTerminal(ctx.ui, ...terminalRows(details), [['close', 'Fermer']], signal, '', 'read-only')
     return
   }
   if (ctx.ui.formDialog) {
-    await ctx.ui.formDialog(`<form><p>${htmlRows([title, ...body]).join('<br>')}</p></form>`, { signal })
+    await ctx.ui.formDialog(`<form><p>${htmlRows(details).join('<br>')}</p></form>`, { signal })
     return
   }
   ctx.ui.notify(
-    [title, ...body]
+    details
       .map((row) => (typeof row === 'string' ? row : 'heading' in row ? row.heading : row.join(' ')))
       .map(plain)
       .join('\n'),

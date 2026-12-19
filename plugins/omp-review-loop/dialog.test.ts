@@ -1,6 +1,7 @@
 import type { ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import { describe, expect, it, vi } from 'vitest'
 import { askInbox, askOperator, type Proposal, type Row } from './dialog.ts'
+import type { chooseInTerminal } from './terminal.ts'
 import type { Decision, StoredDecision } from './types.ts'
 
 const decision: Decision = {
@@ -77,11 +78,21 @@ vi.mock('./terminal.ts', () => ({ chooseInTerminal: pick }))
 
 type Selection = { key: string; feedback?: string } | undefined
 function terminal(...choices: (Selection | (() => Selection))[]) {
-  const pages: { text: string; title: string; rows: Row[]; actions: string[]; draft?: string }[] = []
+  const pages: { text: string; title: string; evidence?: string; actions: string[]; draft?: string }[] = []
   const ctx = { ...context(), mode: 'tui' as const }
-  pick.mockImplementation((_, title: string, rows: Row[], options: [string, string][], _signal, draft?: string) => {
-    const text = rows.flatMap((row) => (typeof row === 'string' ? [row] : 'heading' in row ? [row.heading] : row))
-    pages.push({ text: [title, ...text].join(' '), title, rows, actions: options.map(([key]) => key), draft })
+  const text = (title: string, rows: readonly Row[]) => {
+    const body = rows.flatMap((row) => (typeof row === 'string' ? [row] : 'heading' in row ? [row.heading] : row))
+    return [title, ...body].join(' ')
+  }
+  pick.mockImplementation((...args: Parameters<typeof chooseInTerminal>) => {
+    const [, title, rows, options, , draft, , details] = args
+    pages.push({
+      text: text(title, rows),
+      title,
+      evidence: details && text(...details),
+      actions: options.map(([key]) => key),
+      draft,
+    })
     const choice = choices.shift()
     return typeof choice === 'function' ? choice() : choice
   })
@@ -114,11 +125,13 @@ describe('terminal review decisions', () => {
     expect(pages[0].text).toContain('Délégation à réactiver')
     expect(pages[0].text).not.toContain('Orchestrateur d’origine habilité')
     expect(pages[0].text).toContain('Arbitrages en chaîne · 2')
-    expect(pages[0].text).toContain('Restaurer à la fermeture du panneau')
-    expect(pages[0].text).toContain('Plan précédent (D005)')
-    expect(pages[0].text).not.toContain('décision 5')
-    expect(pages[0].text).toContain(designReview.callers)
-    expect(pages[0].text).toContain(designReview.codeSmell)
+    expect(pages[0].text).toContain('D005')
+    expect(pages[0].text).not.toContain('Restaurer à la fermeture du panneau')
+    expect(pages[0].evidence).toContain('Plan précédent (D005)')
+    expect(pages[0].evidence).toContain('Restaurer à la fermeture du panneau')
+    expect(pages[0].evidence).not.toContain('décision 5')
+    expect(pages[0].evidence).toContain(designReview.callers)
+    expect(pages[0].evidence).toContain(designReview.codeSmell)
   })
 
   it('never advertises the bare technical number', async () => {
@@ -127,21 +140,37 @@ describe('terminal review decisions', () => {
     expect(pages[0].text).not.toMatch(/Décision 7|\b7\b/)
   })
 
-  it('shows the complete dossier and its explicit choices in one scrollable view', async () => {
+  it('separates supporting evidence from action, consequence and risk on the pending decision', async () => {
     const { ctx, pages } = terminal({ key: 'confirm' })
-    expect(await askOperator(ctx, proposal)).toEqual({ action: 'confirm' })
-    expect(pages).toHaveLength(1)
-    expect(pages[0].title).toContain('Dossier complet')
-    expect(pages[0].actions).toEqual(['pending', 'confirm', 'revise', 'stop'])
-    expect(pages[0].rows.filter((row) => typeof row === 'object' && 'heading' in row)).toEqual([
-      { heading: 'Décision' },
-      { heading: 'Risques' },
-      { heading: 'Diagnostic technique' },
-      { heading: 'Traçabilité' },
-    ])
+    const assessment = {
+      level: 'structural' as const,
+      simplification: 'Un seul propriétaire',
+      alternative: 'Copier le texte',
+      progress: 'Perte reproduite',
+    }
+    const item = {
+      ...change,
+      decision: { ...decision, impact: { ...decision.impact, kind: 'scope' as const }, assessment },
+    }
+    expect(await askOperator(ctx, item)).toEqual({ action: 'confirm' })
     for (const value of [
-      'PR #42',
+      'PR #43',
       'D007',
+      'repo',
+      'Changement de périmètre',
+      decision.brief.recommendation,
+      decision.impact.before,
+      decision.impact.after,
+      decision.brief.tradeoff,
+      decision.brief.risk,
+      'élevée',
+      'moyenne',
+      'ne valide ni ne fusionne',
+    ])
+      expect(pages[0].text).toContain(value)
+    expect(pages[0].actions).toContain('keep')
+    expect(pages[0].actions[0]).toBe('pending')
+    for (const value of [
       proposal.tree,
       proposal.sha,
       decision.plan,
@@ -150,22 +179,28 @@ describe('terminal review decisions', () => {
       decision.brief.evidence,
       decision.brief.check,
       decision.impact.why,
-      decision.brief.tradeoff,
-    ])
-      expect(pages[0].text).toContain(value)
+      assessment.alternative,
+      assessment.simplification,
+    ]) {
+      expect(pages[0].text).not.toContain(value)
+      expect(pages[0].evidence).toContain(value)
+    }
   })
 
-  it('identifies every colliding and legacy proposal in its own complete dossier', async () => {
+  it('keeps incomplete dossiers intact and identifies unnumbered proposals with the same PR number', async () => {
     const old = { ...proposal, pr: 44, decision: { ...legacy, plan: `${'Plan '.repeat(120)}fin` } }
-    const items = [old, proposal, { ...change, pr: 42, tree: '/another/repo' }]
+    const items = [
+      old,
+      { ...proposal, reference: undefined },
+      { ...change, reference: undefined, pr: 42, tree: '/another/repo' },
+    ]
     const { ctx, pages } = terminal({ key: 'confirm' }, { key: 'stop' }, { key: 'keep' })
     expect(await askInbox(ctx, items)).toEqual([{ action: 'confirm' }, { action: 'stop' }, { action: 'keep' }])
-    expect(pages).toHaveLength(3)
-    for (const [i, p] of items.entries()) {
-      for (const value of [p.decision.plan, p.decision.invariant, p.tree, p.sha, 'D007'])
-        expect(pages[i].text).toContain(value)
-      expect(pages[i].title).toContain('Dossier complet')
-    }
+    expect(pages[0].text).toContain(old.decision.plan)
+    expect(pages[0].text).toContain(legacy.invariant)
+    expect(pages[0].evidence).toBeUndefined()
+    expect(pages[1].text).toContain('/work/repo')
+    expect(pages[2].text).toContain('/another/repo')
   })
 
   it.each(['pending', 'keep', 'OUI', 'confirm\nstop', 'details'])('ignores a non-vote: %s', async (key) => {
@@ -203,8 +238,8 @@ describe('terminal review decisions', () => {
     for (const html of forms) expect(html).toContain('name="feedback"')
     expect(pages).toHaveLength(4)
     for (const page of pages) {
-      expect(page.title).toContain('Dossier complet')
-      expect(page.text).toContain(decision.brief.evidence)
+      expect(page.title).toContain('D007')
+      expect(page.text).toContain(decision.brief.recommendation)
     }
     expect(pages[1].draft?.trim()).toBe('première note')
     expect(pages[2].draft?.trim()).toBe('première note')
@@ -259,17 +294,19 @@ describe('terminal review decisions', () => {
 })
 
 describe('review decision forms', () => {
-  it('renders the full escaped dossier and choices together in one form', async () => {
+  it('puts choices after the brief and before the escaped technical details even on flat form hosts', async () => {
     const { ctx, forms } = dialogs({ data: { action: 'confirm' } })
     const item = { ...proposal, tree: '/work/<repo>' }
     expect(await askOperator(ctx, item)).toEqual({ action: 'confirm' })
     expect(forms).toHaveLength(1)
     const html = forms[0]
     expect(html.match(/<form>/g)).toHaveLength(1)
+    expect(html.indexOf(decision.brief.recommendation)).toBeLessThan(html.indexOf('name="action"'))
+    expect(html.indexOf('name="feedback"')).toBeLessThan(html.indexOf(decision.plan))
     for (const heading of ['Décision', 'Risques', 'Diagnostic technique', 'Traçabilité'])
       expect(html).toContain(`<strong>${heading}</strong>`)
     for (const value of [
-      'Dossier complet',
+      'Détails',
       '/work/&lt;repo&gt;',
       'PR #42',
       'D007',
@@ -329,9 +366,13 @@ describe('review decision forms', () => {
     const original = structuredClone(item)
     const { ctx, forms } = dialogs({ data: { action: 'confirm' } })
     expect(await askOperator(ctx, item)).toEqual({ action: 'confirm' })
-    expect(forms[0]).toContain(item.decision.brief.goal)
-    expect(forms[0]).toContain(item.decision.plan)
-    expect(forms[0]).toContain('inconnue')
+    const [question, evidence] = forms[0].split('name="feedback"')
+    expect(question).toContain(item.decision.impact.before)
+    expect(question).toContain(item.decision.brief.risk)
+    expect(question).toContain('inconnue')
+    expect(evidence).toContain(item.decision.brief.goal)
+    expect(evidence).toContain(item.decision.plan)
+    expect(evidence).toContain(item.decision.brief.evidence)
     expect(item).toEqual(original)
   })
 
@@ -378,8 +419,14 @@ describe('review decision forms', () => {
       { action: 'keep', feedback: 'second' },
     ])
     expect(forms).toHaveLength(1)
-    for (const value of [legacy.plan, legacy.invariant, '/work/repo', '/another/repo', decision.brief.evidence])
-      expect(forms[0]).toContain(value)
+    const [first, second] = forms[0].split('</fieldset>')
+    const [question, evidence] = first.split('name="feedback0"')
+    expect(question).toContain('Changement de mandat')
+    expect(question).not.toContain(legacy.plan)
+    expect(question).not.toContain('Recommandation')
+    for (const value of [legacy.plan, legacy.invariant, '/work/repo']) expect(evidence).toContain(value)
+    expect(second).toContain('/another/repo')
+    expect(second).toContain(decision.brief.evidence)
     for (const i of [0, 1]) {
       expect(forms[0].match(new RegExp(`name="action${i}" value="([^"]+)"`))?.[1]).toBe('pending')
       expect(forms[0]).toContain(`name="feedback${i}"`)

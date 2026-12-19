@@ -1,5 +1,6 @@
 import type { ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import type { KeyEvent } from '@oh-my-pi/pi-tui'
+import { bubbleEvent, bubbleKey, bubblePaste, pathTo } from '@oh-my-pi/pi-tui/dispatch'
 import { nativeRendering, nativeSupports } from '@oh-my-pi/pi-tui/host'
 import { isUiNode, type UiNode } from '@oh-my-pi/pi-tui/node'
 import { signal } from '@oh-my-pi/pi-tui/reactive'
@@ -37,7 +38,8 @@ function mount(
   draft = '',
   title = 'Décision de revue',
   abort?: AbortSignal,
-  noted = true,
+  mode: Parameters<typeof chooseInTerminal>[6] = 'decision',
+  evidence?: Parameters<typeof chooseInTerminal>[7],
 ) {
   const nativeMode = signal(native)
   vi.mocked(nativeRendering).mockImplementation(nativeMode)
@@ -60,7 +62,10 @@ function mount(
       const view = factory(
         { size: viewport, requestRender() {}, suspend: (run) => run() },
         {} as never,
-        { matches: (key: KeyEvent, binding: string) => key.raw === bindings[binding] } as never,
+        {
+          matches: (key: KeyEvent, binding: string) =>
+            key.raw === bindings[binding] || (binding === 'tui.select.cancel' && key.raw === 'ctrl+c'),
+        } as never,
         done as never,
       )
       if (!isUiNode(view)) throw new Error('Expected a UI node')
@@ -68,7 +73,7 @@ function mount(
       return pending.promise
     },
   } as unknown as ExtensionContext['ui']
-  const choice = chooseInTerminal(ui, title, rows, options, abort, draft, noted)
+  const choice = chooseInTerminal(ui, title, rows, options, abort, draft, mode, evidence)
   const key = (raw: string, extra: Partial<KeyEvent> = {}) =>
     node.handlers.onKey?.({ id: raw, raw, kind: 'press', ...extra } as KeyEvent)
   const paint = () => {
@@ -164,8 +169,125 @@ describe('terminal review dossier', () => {
     await expect(dialog.choice).resolves.toEqual({ key: 'note', feedback: 'texte conservé' })
   })
 
+  it.each([false, true])('keeps the draft when exit keys repeat on return (native: %s)', async (native) => {
+    const dialog = mount(native, ['Contexte'], 'texte conservé', 'Décision', undefined, 'resume')
+    const paint = () => (native ? dialog.nativeParts() : dialog.paint())
+    paint()
+    for (const key of ['escape', 'enter']) {
+      for (const kind of ['press', 'repeat', 'press', 'release'] as const) dialog.key(key, { kind })
+    }
+    expect(dialog.done).not.toHaveBeenCalled()
+    dialog.key(native ? 'tab' : 'right')
+    paint()
+    dialog.key('enter')
+    await expect(dialog.choice).resolves.toEqual({ key: 'confirm', feedback: 'texte conservé' })
+  })
+
+  it.each(['ctrl+c', 'escape', 'enter'])('keeps focus for a burst of %s on return from details', async (key) => {
+    const dialog = mount(false, ['Résumé'], 'brouillon', 'Décision', undefined, 'decision', ['Détails', ['Preuve']])
+    dialog.paint()
+    dialog.key('tab')
+    expect(dialog.paint().join(' ')).toContain('› Détails')
+    dialog.key('enter')
+    const details = dialog.paint().join(' ')
+    expect(details).toContain('Résumé')
+    expect(details).toContain('Preuve')
+    expect(details).toContain('brouillon')
+    expect(details).not.toContain('Accepter')
+    // One stdin read: the host would route any remaining keys to the composer if done() ran.
+    for (let i = 0; i < 3; i++) expect(dialog.key(key)).toBe(true)
+    expect(dialog.done).not.toHaveBeenCalled()
+    const collapsed = dialog.paint().join(' ')
+    expect(collapsed).toContain('brouillon')
+    expect(collapsed).not.toContain('Preuve')
+    for (let i = 0; i < 2; i++) {
+      dialog.key('tab')
+      dialog.paint()
+    }
+    dialog.key('enter')
+    await expect(dialog.choice).resolves.toEqual({ key: 'confirm', feedback: 'brouillon' })
+  })
+
+  it.each(['enter', 'escape', 'ctrl+c'])('routes native keys through the focused panel across %s', async (exit) => {
+    const evidence = Array.from({ length: 20 }, (_, i) => `Preuve ${i}`)
+    const dialog = mount(true, ['Résumé'], '', 'Décision', undefined, 'decision', ['Détails', evidence])
+    // OMP focuses the first child once. A detached target no longer bubbles to the overlay.
+    const [focus] = dialog.node.children()
+    const path = (target: UiNode) => pathTo([dialog.node], target)
+    const send = (id: string) => bubbleKey(path(focus), { id, raw: id, kind: 'press' } as KeyEvent)
+    const { actions, input } = dialog.nativeParts()
+    expect(bubbleEvent(path(input), { type: 'focus', key: 'note' })).toBe(true)
+    expect(bubblePaste(path(focus), { text: 'ma note' })).toBe(true)
+    const open = actions?.children()[1]
+    if (!open) throw new Error('Missing disclosure')
+    expect(bubbleEvent(path(open), { type: 'action', act: 'details', key: 'details', mods: [] })).toBe(true)
+    const expanded = dialog.nativeParts()
+    const body = expanded.list.children()[0]
+    expect(body.children().at(-1)?.props()).toMatchObject({ spans: [{ t: 'Preuve 19' }] })
+    expect(expanded.input.props()).toMatchObject({ text: 'ma note' })
+    const buttons = expanded.actions?.children().map((button) => button.props())
+    expect(buttons).toMatchObject([{ text: '› Replier les détails' }])
+    expect(send('pageDown')).toBe(true)
+    expect(body.scroll()).toMatchObject({ by: 'page-down' })
+    for (let i = 0; i < 3; i++) expect(send(exit)).toBe(true)
+    const resumed = dialog.nativeParts()
+    expect(resumed.list.children()[0].children().at(-1)?.props()).toMatchObject({ spans: [{ t: 'Résumé' }] })
+    expect(resumed.input.props()).toMatchObject({ text: 'ma note' })
+    expect(dialog.done).not.toHaveBeenCalled()
+    send('tab')
+    send('tab')
+    send('enter')
+    await expect(dialog.choice).resolves.toEqual({ key: 'confirm', feedback: 'ma note' })
+  })
+
+  it('scrolls on each reopening and accepts note edits only outside the expanded evidence', async () => {
+    const evidence = Array.from({ length: 20 }, (_, i) => `Preuve ${i}`)
+    const dialog = mount(true, ['Résumé'], 'brouillon', 'Décision', undefined, 'decision', ['Détails', evidence])
+    const { input, list } = dialog.nativeParts()
+    const body = list.children()[0]
+    const edit = () =>
+      input.handlers.onEdit?.({ type: 'edit', key: 'note', from: 0, to: 9, len: 9, text: 'note', cursor: 4 })
+    for (const n of [1, 2]) {
+      dialog.key('tab')
+      dialog.key('enter')
+      dialog.nativeParts()
+      dialog.key('pageDown')
+      expect(body.scroll()).toMatchObject({ by: 'page-down', n })
+      edit()
+      expect(input.props()).toMatchObject({ text: 'brouillon' })
+      expect(dialog.key('x', { text: 'x' })).toBe(true)
+      expect(dialog.node.handlers.onPaste?.({ text: 'collé' })).toBe(true)
+      dialog.key('escape')
+      expect(dialog.nativeParts().input.props()).toMatchObject({ text: 'brouillon' })
+    }
+    expect(dialog.done).not.toHaveBeenCalled()
+    edit()
+    dialog.key('x', { text: 'x' })
+    dialog.node.handlers.onPaste?.({ text: '!' })
+    expect(input.props()).toMatchObject({ text: 'notex!' })
+    dialog.key('tab')
+    dialog.key('tab')
+    dialog.key('enter')
+    await expect(dialog.choice).resolves.toEqual({ key: 'confirm', feedback: 'notex!' })
+  })
+
+  it('only unlocks cancellation on a deliberate gesture after returning', async () => {
+    const dialog = mount(false, ['Contexte'], 'brouillon', 'Décision', undefined, 'resume')
+    expect(dialog.paint().join(' ')).toContain('F4 : réactiver Entrée et Échap')
+    for (const extra of [{ kind: 'repeat' }, { afterPaste: true }] as const) {
+      dialog.key('tab', extra)
+      dialog.key('f4', extra)
+      dialog.key('escape')
+    }
+    expect(dialog.done).not.toHaveBeenCalled()
+    dialog.key('f4')
+    expect(dialog.done).not.toHaveBeenCalled()
+    dialog.key('escape')
+    await expect(dialog.choice).resolves.toBeUndefined()
+  })
+
   it('offers no note field or note action in a read-only view', async () => {
-    const ansi = mount(false, ['Contexte'], '', 'Dossier clos', undefined, false)
+    const ansi = mount(false, ['Contexte'], '', 'Dossier clos', undefined, 'read-only')
     const text = ansi.paint().join(' ')
     expect(text).not.toContain('Note facultative')
     expect(text).not.toContain('Ajouter une note')
@@ -173,7 +295,7 @@ describe('terminal review dossier', () => {
     expect(ansi.paint().join(' ')).not.toContain('note')
     ansi.key('escape')
     await expect(ansi.choice).resolves.toBeUndefined()
-    const native = mount(true, ['Contexte'], '', 'Dossier clos', undefined, false)
+    const native = mount(true, ['Contexte'], '', 'Dossier clos', undefined, 'read-only')
     const [panel] = native.node.children()
     const dock = panel.children()[1]
     expect(dock.children().some((child) => child.kind === 'input')).toBe(false)
