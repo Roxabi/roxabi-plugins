@@ -384,7 +384,7 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
           if (!launch) throw new Error('A bounded launch requires the original dispatcher identity')
           budget = 'bounded'
         }
-        // Resolve the standalone default before offering consent, never while replaying the journal.
+        // Offer consent now; the journal decides whether the standalone default still applies.
         const freshBounded =
           (budget === 'bounded' || (!dispatched && budget === undefined)) &&
           !action.from &&
@@ -402,12 +402,7 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
             if (!offer || offer.state === 'active' || offer.state === 'delegated' || offer.state === 'resumed')
               holder = dispatcher(sessionId)
           }
-          // The offer yields: another worktree may have made the stream known. Never persist the implicit default then.
-          if (freshBounded && !dispatched && action.budget === undefined && loop?.hasStream(action.stream)) {
-            budget = undefined
-            holder = launch
-          }
-          if (budget === 'bounded' && (freshBounded || (action.from && dispatched)) && holder) {
+          if ((freshBounded || (action.from && dispatched)) && holder) {
             const view = registry()
             const grant = view.resolve(holder, true)
             if (
@@ -428,6 +423,7 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
           ? {
               ...action,
               budget,
+              implicitBudget: !dispatched && budget === 'bounded' && action.budget === undefined,
               coordinator: budget === 'bounded' ? coordinator : undefined,
               coordinatorSession: budget === 'bounded' ? launch?.session : undefined,
               launch: holder,

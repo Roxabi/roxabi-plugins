@@ -1808,6 +1808,28 @@ describe('review loop', () => {
     expect(loop.status()).toMatchObject({ phase: 'stopped', operator: 'stop', decision: undefined })
   })
 
+  it('drops only the implicit budget when a peer records the stream before the begin snapshot', async () => {
+    const journal = new MemoryJournal()
+    const manual = new ReviewLoop(journal, 'manual')
+    const peer = new ReviewLoop(journal, 'peer')
+    const offered = {
+      kind: 'begin' as const,
+      ...candidate(1, 'a'),
+      budget: 'bounded' as const,
+      implicitBudget: true,
+      launch: { pid: 1, session: 'manual' },
+      autonomy: { id: 1, standalone: true },
+    }
+    expect(manual.hasStream(offered.stream)).toBe(false)
+    await begin(peer, { ...candidate(2, 'b'), budget: 'strict' })
+    expect(await manual.run(offered, realCompare)).toMatchObject({ budget: 'strict', authority: 'operator' })
+    expect(journal.read().at(-1)?.event).toEqual({ kind: 'begin', ...candidate(1, 'a') })
+    const explicit = new ReviewLoop(journal, 'explicit')
+    await begin(explicit, { ...candidate(3, 'c'), budget: 'bounded' })
+    expect(explicit.status()).toMatchObject({ budget: 'bounded' })
+    expect(new ReviewLoop(journal, 'manual').status()).toMatchObject({ budget: 'strict' })
+  })
+
   it('replays a begin without a recorded budget as strict, never reclassifying earlier receipts', async () => {
     const journal = new MemoryJournal()
     const loop = new ReviewLoop(journal, 'tree-a')
