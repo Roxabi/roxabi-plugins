@@ -33,7 +33,7 @@ export function invalidateResponses() {
 
 function boundedText(value: string | undefined, max: number, label: string) {
   if (value === undefined) return
-  if (typeof value !== 'string' || /[\p{Cc}\u2028\u2029]/u.test(value)) throw new Error(label)
+  if (typeof value !== 'string' || /(?!\r?\n)[\p{Cc}\u2028\u2029]/u.test(value)) throw new Error(label)
   const trimmed = value.trim()
   if (!trimmed || trimmed.length > max) throw new Error(label)
   return trimmed

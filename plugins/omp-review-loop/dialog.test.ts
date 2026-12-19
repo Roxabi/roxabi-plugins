@@ -108,7 +108,7 @@ describe('one-shot confirmation', () => {
     review: 5,
     action: 'revise' as const,
     plan: 'Replace the draft owner',
-    feedback: 'Please reconsider the owner',
+    feedback: 'Please reconsider the owner.\nKeep the draft.',
     reason: 'The current plan duplicates ownership',
   }
 
@@ -119,7 +119,11 @@ describe('one-shot confirmation', () => {
     expect(await confirmResponse(ctx, brief)).toBe(true)
     const [, title, rows, choices, , , mode] = pick.mock.lastCall ?? []
     expect(title).toContain('D007')
-    expect(rows).toContainEqual(['Note :', brief.feedback])
+    const note = rows.findIndex(([label]: [string, string]) => label === 'Note :')
+    expect(rows.slice(note, note + 2)).toEqual([
+      ['Note :', 'Please reconsider the owner.'],
+      ['', 'Keep the draft.'],
+    ])
     expect(rows).toContainEqual(['Motif proposé, non enregistré :', brief.reason])
     expect(choices[0][0]).toBe('hold')
     expect(mode).toBe('read-only')

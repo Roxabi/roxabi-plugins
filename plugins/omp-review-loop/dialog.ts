@@ -393,7 +393,9 @@ function responseRows(brief: ResponseBrief) {
     ['Changement proposé :', plain(brief.plan)],
     ['Conséquence :', responseEffects[brief.action]],
   ]
-  if (brief.feedback) rows.push(['Note :', plain(brief.feedback)])
+  if (brief.feedback) {
+    for (const [i, line] of brief.feedback.split(/\r?\n/).entries()) rows.push([i ? '' : 'Note :', plain(line)])
+  }
   if (brief.reason) rows.push(['Motif proposé, non enregistré :', plain(brief.reason)])
   return rows
 }

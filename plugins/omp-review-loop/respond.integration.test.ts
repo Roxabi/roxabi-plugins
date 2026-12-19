@@ -63,9 +63,9 @@ it('records only a specifically confirmed technical response and guards cancelle
       const events = h => readEntries(h.path)
       for (const [action, note, phase, outcome] of [
         ['confirm', undefined, 'correction', 'confirmed'],
-        ['confirm', 'Confirm note', 'correction', 'confirmed'],
+        ['confirm', 'Confirm note\\r\\nKeep this line', 'correction', 'confirmed'],
         ['revise', undefined, 'diagnosis', 'revised'],
-        ['revise', 'Revise note', 'diagnosis', 'revised'],
+        ['revise', 'Revise note\\nKeep this line', 'diagnosis', 'revised'],
         ['stop', undefined, 'stopped', 'stopped'],
         ['stop', 'Stop note', 'stopped', 'stopped'],
       ]) {
@@ -77,7 +77,8 @@ it('records only a specifically confirmed technical response and guards cancelle
         const answer = await respondToDecision(ctx, {reference:h.reference, action, ...(note && {feedback:note}), reason:'Proposed rationale'})
         assert.equal(answer.state, 'recorded'); assert.equal(answer.phase, phase); assert.equal(answer.noted, !!note)
         assert.ok(shown.includes(h.reference) && shown.includes('PR #42') && shown.includes('Lock purchase before charging'))
-        assert.ok(shown.includes('Proposed rationale')); if (note) assert.ok(shown.includes(note))
+        assert.ok(shown.includes('Proposed rationale'))
+        if (note) assert.ok(shown.replaceAll(/<br>/g,'\\n').replaceAll(/<[^>]+>/g,'').replaceAll('\\n ', '\\n').includes(note.replace('\\r\\n','\\n')))
         const all = events(h); const last = all.at(-1).event
         assert.equal(last.kind, 'operator'); assert.equal(last.action, action === 'revise' ? 'keep' : action)
         assert.equal(last.feedback, note); assert.ok(!JSON.stringify(last).includes('Proposed rationale'))
@@ -93,7 +94,7 @@ it('records only a specifically confirmed technical response and guards cancelle
       assert.equal((await respondToDecision(session(async()=>{invalidateResponses(); return acceptResponse}), {reference:h.reference, action:'confirm'})).state, 'not_recorded')
       assert.equal(events(h).length, before)
       await assert.rejects(respondToDecision(session(), {reference:'D999999', action:'confirm'}))
-      await assert.rejects(respondToDecision(session(), {reference:h.reference, action:'confirm', feedback:'bad\\nline'}))
+      await assert.rejects(respondToDecision(session(), {reference:h.reference, action:'confirm', feedback:'bad\\u001bline'}))
       await assert.rejects(respondToDecision(session(), {reference:h.reference, action:'confirm', reason:'  '}))
       await assert.rejects(respondToDecision({...session(), hasUI:false}, {reference:h.reference, action:'confirm'}))
       await assert.rejects(respondToDecision({...session(), agent:{kind:'sub'}}, {reference:h.reference, action:'confirm'}))
