@@ -69,8 +69,11 @@ function wrap(text: string, width: number): string[] {
   return lines.length ? lines : ['']
 }
 
-// Shown on a restored form: the keyboard cannot choose or answer until F4.
-const lockedHint = 'F4 : réactiver les choix · Échap : fermer · F2 : réduire · ↑ ↓ / Pg : défiler'
+const lockHints = {
+  restore: 'F4 : réactiver les choix · Échap : fermer · F2 : réduire · ↑ ↓ / Pg : défiler',
+  resume: 'Tab : choisir · F4 : réactiver Entrée et Échap · F2 : réduire · ↑ ↓ / Pg : défiler',
+}
+type Lock = keyof typeof lockHints | undefined
 
 function layout(
   columns: number,
@@ -82,7 +85,7 @@ function layout(
   offset: number,
   draft: string,
   noted: boolean,
-  locked: boolean,
+  locked: Lock,
 ) {
   const width = Math.max(1, columns)
   let actions: string[] = []
@@ -98,7 +101,7 @@ function layout(
   const heading = wrap(title, width)
   const hints = wrap(
     locked
-      ? lockedHint
+      ? lockHints[locked]
       : noted
         ? 'Tab / ← → : choisir · Entrée : valider · ↑ ↓ / Pg : défiler · F2 : réduire · Échap : fermer'
         : '↑ ↓ / Pg : défiler · F2 : réduire · Entrée ou Échap : fermer',
@@ -113,8 +116,9 @@ function layout(
   }
   const bodyHeight = available - actions.length
   if (columns < 20 || height < 5 || bodyHeight < 1) {
+    const hint = locked === 'resume' ? 'F4 puis Échap : fermer' : 'Fenêtre trop petite · Échap : fermer'
     return {
-      lines: wrap('Fenêtre trop petite · Échap : fermer', width).slice(0, Math.max(0, height)),
+      lines: wrap(hint, width).slice(0, Math.max(0, height)),
       offset: 0,
       maxOffset: 0,
       bodyHeight: 0,
@@ -280,9 +284,9 @@ function form(
     let nativeWidth: number | undefined
     let nativeHeight: number | undefined
     let closed = false
-    // A restored form ignores Tab, ← → and Enter until F4: repeats of a key held across the
-    // switch can look like fresh presses (legacy terminals), so only a deliberate F4 re-enables choices.
-    let locked = memo.restored
+    // Legacy terminals report held keys as fresh presses. After a child view both exit keys
+    // can still be held; after restoring with F3, even navigation needs a separate F4.
+    let locked: Lock = memo.restored ? 'restore' : mode === 'resume' ? 'resume' : undefined
     let pasted = false
     let armed = false
     const { line } = memo
@@ -316,6 +320,7 @@ function form(
       refresh()
     }
     const moveChoice = (step: number, native: boolean) => {
+      locked = undefined
       pasted = false
       const choices = native ? options : ansiOptions
       selected = (selected + step + choices.length) % choices.length
@@ -326,7 +331,10 @@ function form(
     }
     const onKey = (key: KeyEvent) => {
       if (closed || signal?.aborted || key.kind === 'release') return true
-      if (keys.matches(key, 'tui.select.cancel')) {
+      const cancel = keys.matches(key, 'tui.select.cancel')
+      const confirm = keys.matches(key, 'tui.select.confirm')
+      if (locked === 'resume' && (cancel || confirm)) return true
+      if (cancel) {
         // Only a fresh press leaves the decision pending; a repeat or paste cannot discard the draft.
         if (key.afterPaste) {
           pasted = true
@@ -337,7 +345,7 @@ function form(
       if (key.id === 'f4') {
         // Unlocking neither answers nor arms: a later Tab or arrow must still choose.
         if (locked && key.kind === 'press' && !key.afterPaste) {
-          locked = false
+          locked = undefined
           refresh()
         }
         return true
@@ -359,15 +367,15 @@ function form(
       }
       if (!ready(native)) return true
       const choosing =
-        keys.matches(key, 'tui.select.confirm') ||
+        confirm ||
         keys.matches(key, 'tui.input.tab') ||
         (!native && (keys.matches(key, 'tui.editor.cursorRight') || keys.matches(key, 'tui.editor.cursorLeft')))
       // Swallowed, not passed on: the host must not move focus to a button or activate one.
-      if (choosing && (locked || key.kind !== 'press')) return true
-      if (keys.matches(key, 'tui.select.confirm')) {
-        // A held Enter on Back can arrive here as a fresh press. Only navigation arms a resumed choice.
-        if (!pasted && (armed || (selected === 0 && mode !== 'resume' && !memo.restored)))
+      if (choosing && (locked === 'restore' || key.kind !== 'press')) return true
+      if (confirm) {
+        if (!pasted && (armed || (selected === 0 && !memo.restored))) {
           finish((native ? options : ansiOptions)[selected]?.[0])
+        }
       } else if (keys.matches(key, 'tui.input.tab')) {
         moveChoice(key.id === 'shift+tab' ? -1 : 1, native)
       } else if (!native && keys.matches(key, 'tui.editor.cursorRight')) {
@@ -513,7 +521,7 @@ function form(
             {
               text: () => {
                 revision()
-                if (locked) return lockedHint
+                if (locked) return lockHints[locked]
                 return noted
                   ? '↑ ↓ : défiler · Tab : choisir · Entrée : valider · F2 : réduire · Échap : laisser en attente'
                   : '↑ ↓ : défiler · F2 : réduire · Entrée ou Échap : fermer'

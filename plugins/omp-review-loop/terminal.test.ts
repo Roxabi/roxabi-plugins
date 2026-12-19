@@ -164,16 +164,33 @@ describe('terminal review dossier', () => {
     await expect(dialog.choice).resolves.toEqual({ key: 'note', feedback: 'texte conservé' })
   })
 
-  it.each([false, true])('keeps the draft when Enter repeats on return (native: %s)', async (native) => {
+  it.each([false, true])('keeps the draft when exit keys repeat on return (native: %s)', async (native) => {
     const dialog = mount(native, ['Contexte'], 'texte conservé', 'Décision', undefined, 'resume')
     const paint = () => (native ? dialog.nativeParts() : dialog.paint())
     paint()
-    for (const kind of ['press', 'repeat', 'press', 'release'] as const) dialog.key('enter', { kind })
+    for (const key of ['escape', 'enter']) {
+      for (const kind of ['press', 'repeat', 'press', 'release'] as const) dialog.key(key, { kind })
+    }
     expect(dialog.done).not.toHaveBeenCalled()
-    dialog.key('tab')
+    dialog.key(native ? 'tab' : 'right')
     paint()
     dialog.key('enter')
     await expect(dialog.choice).resolves.toEqual({ key: 'confirm', feedback: 'texte conservé' })
+  })
+
+  it('only unlocks cancellation on a deliberate gesture after returning', async () => {
+    const dialog = mount(false, ['Contexte'], 'brouillon', 'Décision', undefined, 'resume')
+    expect(dialog.paint().join(' ')).toContain('F4 : réactiver Entrée et Échap')
+    for (const extra of [{ kind: 'repeat' }, { afterPaste: true }] as const) {
+      dialog.key('tab', extra)
+      dialog.key('f4', extra)
+      dialog.key('escape')
+    }
+    expect(dialog.done).not.toHaveBeenCalled()
+    dialog.key('f4')
+    expect(dialog.done).not.toHaveBeenCalled()
+    dialog.key('escape')
+    await expect(dialog.choice).resolves.toBeUndefined()
   })
 
   it('offers no note field or note action in a read-only view', async () => {
