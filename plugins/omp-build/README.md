@@ -616,8 +616,6 @@ Revoking a parent Mandate does not write separate revocations for its descendant
 
 Feature init imports the emitted `migrate-labels.ts` and `init.ts`, and binds the checkout with `defaultInitDeps(repository, checkout)`. It does not relabel existing issues; standalone issue-triage retains its own init behavior. The resolver is `triage-runtime.ts`; a missing emit stays `issue-triage-unavailable` or `IssueTriageMissing`. `skill://issue-triage` remains the separate optional advisory skill, not the action runtime. The generated `dist/issue-triage/` slice ships with omp-build.
 
-The generated tracker template distinguishes manual OMP review from native delivery. Manual review allowances never extend a `/feature` budget or re-arm admission.
-
 ## Commands and tools
 
 | Entry | Lane |

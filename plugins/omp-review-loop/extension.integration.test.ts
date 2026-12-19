@@ -675,6 +675,26 @@ it('holds owner and child edits until the pinned review is decided, including af
           await approve(owner,result)
           owner.close()
         }
+        // The confirmation yields: a strict PR of the same stream opened and closed elsewhere meanwhile
+        // makes the stream known, so the implicit default must not be written.
+        {
+          const racer=session(cwd,'main',[],'racer')
+          const peer=session(next,'main',[],'racer-peer')
+          let offered=0
+          racer.ctx.ui.confirm=async()=>{
+            offered++
+            const rival=await peer.call({...bare,pr:51,stream:'raced',sha:sha2,budget:'strict'})
+            await approve(peer,rival,sha2)
+            return true
+          }
+          const result=await racer.call({...bare,pr:50,stream:'raced'})
+          assert.equal(offered,1)
+          assert.equal(result.budget,'strict')
+          assert.equal(result.autonomy,undefined)
+          await approve(racer,result)
+          racer.close()
+          peer.close()
+        }
         for(const [pr,key] of [[46,'OMP_REVIEW_COORDINATOR_SESSION'],[48,'OMP_REVIEW_COORDINATOR_AUTONOMY']]) {
           process.env[key]='1'
           const worker=session(cwd,'main',[],key)

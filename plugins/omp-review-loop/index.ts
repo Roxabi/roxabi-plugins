@@ -402,7 +402,12 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
             if (!offer || offer.state === 'active' || offer.state === 'delegated' || offer.state === 'resumed')
               holder = dispatcher(sessionId)
           }
-          if ((freshBounded || (action.from && dispatched)) && holder) {
+          // The offer yields: another worktree may have made the stream known. Never persist the implicit default then.
+          if (freshBounded && !dispatched && action.budget === undefined && loop?.hasStream(action.stream)) {
+            budget = undefined
+            holder = launch
+          }
+          if (budget === 'bounded' && (freshBounded || (action.from && dispatched)) && holder) {
             const view = registry()
             const grant = view.resolve(holder, true)
             if (
