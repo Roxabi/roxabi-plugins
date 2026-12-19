@@ -119,7 +119,7 @@ describe('one-shot confirmation', () => {
     expect(await confirmResponse(ctx, brief)).toBe(true)
     const [, title, rows, choices, , , mode] = pick.mock.lastCall ?? []
     expect(title).toContain('D007')
-    expect(rows.slice(-3)).toEqual([['Note :', 'Please reconsider the owner.  '], '    Keep the draft.', ''])
+    expect(rows.slice(-3)).toEqual(['Please reconsider the owner.  ', '    Keep the draft.', ''])
     expect(rows).toContainEqual(['Motif proposé, non enregistré :', brief.reason])
     expect(choices[0][0]).toBe('hold')
     expect(mode).toBe('read-only')

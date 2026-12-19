@@ -409,7 +409,7 @@ export async function confirmResponse(
   const note = brief.feedback?.split(/\r?\n/)
   if (ctx.mode === 'tui') {
     if (!ctx.ui.custom) return false
-    if (note) rows.push(['Note :', note[0]], ...note.slice(1))
+    if (note) rows.push({ heading: 'Note' }, ...note)
     // Same boundary as ask(): the inbox monitor loads this module without the TUI runtime.
     const { chooseInTerminal } = await import('./terminal.ts')
     const selection = await chooseInTerminal(

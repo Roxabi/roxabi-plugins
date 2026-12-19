@@ -51,10 +51,14 @@ function wrap(text: string, width: number): string[] {
         cells += tokenWidth
         continue
       }
-      if (line.trimEnd()) lines.push(line.trimEnd())
-      line = ''
-      cells = 0
-      if (!token.trim()) continue
+      // Indentation belongs to the first word, even if the word must span two rows.
+      const content = line.trimEnd()
+      if (content) {
+        lines.push(content)
+        line = ''
+        cells = 0
+        if (!token.trim()) continue
+      }
       for (const char of token) {
         const size = cellWidth(char)
         if (cells + size > width && line) {

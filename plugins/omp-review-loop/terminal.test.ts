@@ -301,6 +301,17 @@ describe('terminal review dossier', () => {
     expect(dock.children().some((child) => child.kind === 'input')).toBe(false)
   })
 
+  it('keeps a wrapped call visibly inside its block in a narrow reply preview', () => {
+    const call = '    enqueue_confirmation_with_idempotency()'
+    const dialog = mount(false, ['if ready:', call, 'done()'], '', 'Note', undefined, 'read-only')
+    dialog.size.columns = 40
+    const lines = dialog.paint()
+    const start = lines.indexOf('if ready:')
+    expect(start).toBeGreaterThanOrEqual(0)
+    expect(lines[start + 1]).toMatch(/^ {4}enqueue/)
+    expect(lines.slice(start + 1, lines.indexOf('done()')).join('')).toBe(call)
+  })
+
   it('keeps every choice and the final evidence reachable in a compact ANSI pane', async () => {
     const dialog = mount(false, ['Dépôt A', ...Array(15).fill('Preuve'), 'Dernier critère'], '', 'PR #77 · Décision 12')
     dialog.size.columns = 40
