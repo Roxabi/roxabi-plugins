@@ -22,7 +22,7 @@ it('records only a specifically confirmed technical response and guards cancelle
       import { openJournal, journalPath, readEntries } from ${src('./journal.ts')}
       import { decisionNumber } from ${src('./decisions.ts')}
       import { proposalHistory, ReviewLoop } from ${src('./loop.ts')}
-      import { acceptResponse, declineResponse } from ${src('./dialog.ts')}
+      import { acceptResponse, confirmResponse, declineResponse } from ${src('./dialog.ts')}
       import { respondToDecision, invalidateResponses } from ${src('./inbox.ts')}
       process.env.OMP_REVIEW_LOOP_DIR = join(process.env.TEST_ROOT, 'state')
       delete process.env.TERN_PANE
@@ -61,11 +61,34 @@ it('records only a specifically confirmed technical response and guards cancelle
         } }
       }
       const events = h => readEntries(h.path)
+      // Run the real terminal cell engine under Bun: Node cannot load the native module.
+      async function screen(feedback) {
+        let lines
+        const ctx = {mode:'tui', hasUI:true, ui:{custom: async factory => {
+          const view = factory({size:()=>({columns:40,rows:60})}, {}, {}, ()=>{})
+          lines = view.props().paint(40)
+        }}}
+        await confirmResponse(ctx, {reference:'D001', pr:1, tree:'demo', review:1, sha:'a'.repeat(40),
+          action:'revise', plan:'Keep the draft', feedback})
+        return lines.slice(lines.findIndex(line => line.startsWith('1+')))
+      }
+      const comment = '    # Do not add a fallback call here:'
+      const [first, continuation] = await screen(comment + ' retry()')
+      assert.equal(first, '1+4 | # Do not add a fallback call here:')
+      assert.equal(continuation, '    |  retry()')
+      assert.deepEqual((await screen(comment + '\\nretry()')).slice(0, 2), [first, '2+0 | retry()'])
+      const call = await screen('    enqueue_confirmation_with_idempotency()')
+      assert.equal(call.slice(0, 2).map(part=>part.split('| ')[1]).join(''), 'enqueue_confirmation_with_idempotency()')
+      const margin = ' '.repeat(39)
+      const depth = await screen([margin+'échec()',margin+'x','[retrait:39]échec()','1+39 | échec()'].join('\\n'))
+      assert.deepEqual(depth.slice(0, 4), ['1+39 | échec()', '2+39 | x', '3+0 | [retrait:39]échec()', '4+0 | 1+39 | échec()'])
+      const accent = await screen('require_operator_confirmation_de_e\\u0301chec()')
+      assert.deepEqual(accent.slice(0, 2), ['1+0 | require_operator_confirmation_de_é', '    | chec()'])
       for (const [action, note, phase, outcome] of [
         ['confirm', undefined, 'correction', 'confirmed'],
         ['confirm', '  Confirm note\\r\\nKeep this line\\r\\n', 'correction', 'confirmed'],
         ['revise', undefined, 'diagnosis', 'revised'],
-        ['revise', 'if ready:  \\n    retry()\\n' + ' '.repeat(39) + 'échec()\\ndone()\\n', 'diagnosis', 'revised'],
+        ['revise', 'if ready:  \\n    retry()\\n' + ' '.repeat(39) + 'e\\u0301chec()\\ndone()\\n', 'diagnosis', 'revised'],
         ['stop', undefined, 'stopped', 'stopped'],
         ['stop', 'Stop note', 'stopped', 'stopped'],
       ]) {

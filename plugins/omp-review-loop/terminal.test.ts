@@ -300,38 +300,6 @@ describe('terminal review dossier', () => {
     expect(dock.children().some((child) => child.kind === 'input')).toBe(false)
   })
 
-  it('distinguishes a wrapped comment from a new instruction in a narrow reply', () => {
-    const comment = '    # Do not add a fallback call here:'
-    const screen = (note: string[]) => {
-      const rows = note.map((text, i) => ({ line: i + 1, text }))
-      const dialog = mount(false, rows, '', 'Note', undefined, 'read-only')
-      dialog.size.columns = 40
-      return dialog.paint().slice(1, 3)
-    }
-    const [first, continuation] = screen([`${comment} retry()`])
-    expect(first).toBe('1+4 | # Do not add a fallback call here:')
-    expect(continuation).toBe('    | retry()')
-    expect(screen([comment, 'retry()'])).toEqual([first, '2+0 | retry()'])
-    const call = screen(['    enqueue_confirmation_with_idempotency()'])
-    expect(call.map((part) => part.split('| ')[1]).join('')).toBe('enqueue_confirmation_with_idempotency()')
-  })
-
-  it('keeps the depth separate from literal markers regardless of the first character', () => {
-    const margin = ' '.repeat(39)
-    const rows = [`${margin}échec()`, `${margin}x`, '[retrait:39]échec()', '1+39 | échec()'].map((text, i) => ({
-      line: i + 1,
-      text,
-    }))
-    const dialog = mount(false, rows, '', 'Note', undefined, 'read-only')
-    dialog.size.columns = 40
-    expect(dialog.paint().slice(1, 5)).toEqual([
-      '1+39 | échec()',
-      '2+39 | x',
-      '3+0 | [retrait:39]échec()',
-      '4+0 | 1+39 | échec()',
-    ])
-  })
-
   it('keeps every choice and the final evidence reachable in a compact ANSI pane', async () => {
     const dialog = mount(false, ['Dépôt A', ...Array(15).fill('Preuve'), 'Dernier critère'], '', 'PR #77 · Décision 12')
     dialog.size.columns = 40
