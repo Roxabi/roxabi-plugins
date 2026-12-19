@@ -63,9 +63,9 @@ it('records only a specifically confirmed technical response and guards cancelle
       const events = h => readEntries(h.path)
       for (const [action, note, phase, outcome] of [
         ['confirm', undefined, 'correction', 'confirmed'],
-        ['confirm', 'Confirm note\\r\\nKeep this line', 'correction', 'confirmed'],
+        ['confirm', '  Confirm note\\r\\nKeep this line\\r\\n', 'correction', 'confirmed'],
         ['revise', undefined, 'diagnosis', 'revised'],
-        ['revise', 'Revise note\\nKeep this line', 'diagnosis', 'revised'],
+        ['revise', 'Example:  \\n    retry()\\n', 'diagnosis', 'revised'],
         ['stop', undefined, 'stopped', 'stopped'],
         ['stop', 'Stop note', 'stopped', 'stopped'],
       ]) {
@@ -78,7 +78,7 @@ it('records only a specifically confirmed technical response and guards cancelle
         assert.equal(answer.state, 'recorded'); assert.equal(answer.phase, phase); assert.equal(answer.noted, !!note)
         assert.ok(shown.includes(h.reference) && shown.includes('PR #42') && shown.includes('Lock purchase before charging'))
         assert.ok(shown.includes('Proposed rationale'))
-        if (note) assert.ok(shown.replaceAll(/<br>/g,'\\n').replaceAll(/<[^>]+>/g,'').replaceAll('\\n ', '\\n').includes(note.replace('\\r\\n','\\n')))
+        if (note) assert.ok(shown.includes('<pre><strong>Note :</strong> ' + note.replaceAll('\\r\\n','\\n') + '</pre>'))
         const all = events(h); const last = all.at(-1).event
         assert.equal(last.kind, 'operator'); assert.equal(last.action, action === 'revise' ? 'keep' : action)
         assert.equal(last.feedback, note); assert.ok(!JSON.stringify(last).includes('Proposed rationale'))

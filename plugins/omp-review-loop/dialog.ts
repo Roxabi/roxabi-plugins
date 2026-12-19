@@ -387,15 +387,12 @@ export type ResponseBrief = {
 }
 
 function responseRows(brief: ResponseBrief) {
-  const rows: [string, string][] = [
+  const rows: Row[] = [
     ['Action :', responseActions[brief.action]],
     ['Cible :', `PR #${brief.pr} · ${plain(brief.tree)} · ${brief.sha.slice(0, 12)} · revue ${brief.review}`],
     ['Changement proposé :', plain(brief.plan)],
     ['Conséquence :', responseEffects[brief.action]],
   ]
-  if (brief.feedback) {
-    for (const [i, line] of brief.feedback.split(/\r?\n/).entries()) rows.push([i ? '' : 'Note :', plain(line)])
-  }
   if (brief.reason) rows.push(['Motif proposé, non enregistré :', plain(brief.reason)])
   return rows
 }
@@ -408,14 +405,17 @@ export async function confirmResponse(
 ): Promise<boolean> {
   if (signal?.aborted || !ctx.hasUI) return false
   const title = `Enregistrer ${brief.reference} ?`
+  const rows = responseRows(brief)
+  const note = brief.feedback?.split(/\r?\n/)
   if (ctx.mode === 'tui') {
     if (!ctx.ui.custom) return false
+    if (note) rows.push(['Note :', note[0]], ...note.slice(1))
     // Same boundary as ask(): the inbox monitor loads this module without the TUI runtime.
     const { chooseInTerminal } = await import('./terminal.ts')
     const selection = await chooseInTerminal(
       ctx.ui,
       title,
-      responseRows(brief),
+      rows,
       [
         ['hold', declineResponse],
         ['record', acceptResponse],
@@ -427,9 +427,9 @@ export async function confirmResponse(
     return selection?.key === 'record' && !signal?.aborted
   }
   if (ctx.mode !== 'rpc' || !ctx.ui.formDialog) return false
-  const rows = htmlRows(responseRows(brief))
+  const preview = note ? `<pre><strong>Note :</strong> ${note.map(escapeHtml).join('\n')}</pre>` : ''
   const result = await ctx.ui.formDialog(
-    `<form><p><strong>${escapeHtml(title)}</strong><br>${rows.join('<br>')}</p><fieldset>` +
+    `<form><p><strong>${escapeHtml(title)}</strong><br>${htmlRows(rows).join('<br>')}</p>${preview}<fieldset>` +
       `<label><input type="radio" name="answer" value="hold" checked> ${declineResponse}</label>` +
       `<label><input type="radio" name="answer" value="record"> ${acceptResponse}</label></fieldset></form>`,
     { signal },

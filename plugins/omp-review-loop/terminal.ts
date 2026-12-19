@@ -66,7 +66,7 @@ function wrap(text: string, width: number): string[] {
         cells += Math.min(size, width)
       }
     }
-    if (line || !paragraph) lines.push(line.trimEnd())
+    if (line || !paragraph) lines.push(line)
   }
   return lines.length ? lines : ['']
 }

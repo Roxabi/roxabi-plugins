@@ -22,7 +22,7 @@ const responseNext = {
   stop: 'The review is stopped without approval.',
 } as const
 type ResponseRequest = Pick<ResponseBrief, 'reference' | 'action' | 'feedback' | 'reason'>
-type OperatorAnswer = { action: 'confirm' | 'keep' | 'stop'; feedback?: string; revision?: true }
+type OperatorAnswer = { action: 'confirm' | 'keep' | 'stop'; feedback?: string; source?: 'respond' }
 type RecordedItem = ProposalKey & { path: string; pr: number; at: number }
 
 // Bumped on session switch or shutdown. A confirmation opened before cannot commit afterwards.
@@ -34,9 +34,8 @@ export function invalidateResponses() {
 function boundedText(value: string | undefined, max: number, label: string) {
   if (value === undefined) return
   if (typeof value !== 'string' || /(?!\r?\n)[\p{Cc}\u2028\u2029]/u.test(value)) throw new Error(label)
-  const trimmed = value.trim()
-  if (!trimmed || trimmed.length > max) throw new Error(label)
-  return trimmed
+  if (!value.trim() || value.length > max) throw new Error(label)
+  return value
 }
 
 // The inbox and one-shot reply share this write. Journal append still guards the expected id.
@@ -52,7 +51,7 @@ function recordOperatorAnswer(item: RecordedItem, answer: OperatorAnswer) {
       current.decisionAt !== item.at
     )
       throw new Error('Proposition périmée')
-    return loop.operator(item.review, answer.action, item.decisionId, answer.feedback, answer.revision)
+    return loop.operator(item.review, answer.action, item.decisionId, answer.feedback, answer.source)
   })
 }
 
@@ -400,20 +399,21 @@ export async function respondToDecision(ctx: ExtensionContext, request: Response
   if (!accepted || signal?.aborted || opened !== responseEpoch || sessionId !== ctx.sessionManager.getSessionId())
     return { state: 'not_recorded' as const }
   const current = pendingTarget(brief.reference, item)
-  const status = recordOperatorAnswer(
-    current,
-    brief.action === 'revise' ? { action: 'keep', feedback, revision: true } : { action: brief.action, feedback },
-  )
+  const status = recordOperatorAnswer(current, {
+    action: brief.action === 'revise' ? 'keep' : brief.action,
+    feedback,
+    source: 'respond',
+  })
   return {
     state: 'recorded' as const,
-    reference: request.reference,
-    action: request.action,
+    reference: brief.reference,
+    action: brief.action,
     noted: feedback !== undefined,
     pr: item.pr,
     review: item.review,
     decisionId: item.decisionId,
     phase: status.phase,
-    next: responseNext[request.action],
+    next: responseNext[brief.action],
   }
 }
 

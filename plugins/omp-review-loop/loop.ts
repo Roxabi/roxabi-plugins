@@ -1344,19 +1344,17 @@ export class ReviewLoop {
     action: NonNullable<Review['operator']>,
     decisionId: number | undefined,
     feedback?: string,
-    // Explicit revision only. Never invent feedback so a technical keep can be stored without a note.
-    revision = false,
+    // A one-shot reply confirms the exact note, including its absence for a revision.
+    source: 'dialog' | 'respond' = 'dialog',
   ) {
     const r = this.pending(review)
     if (r.decisionId !== decisionId) throw new Error('The active proposal has changed')
     if (action !== 'stop' && phase(r) !== 'operator') throw new Error('No operator decision is pending')
-    if (feedback !== undefined) {
-      if (typeof feedback !== 'string' || !text(feedback.trim())) throw new Error('Invalid operator feedback')
-      feedback = feedback.trim()
-    }
+    if (source === 'dialog' && typeof feedback === 'string') feedback = feedback.trim()
+    if (feedback !== undefined && !text(feedback)) throw new Error('Invalid operator feedback')
     if (
       action === 'keep' &&
-      (!r.decision || (!changesMandate(r.decision) && feedback === undefined && revision !== true))
+      (!r.decision || (!changesMandate(r.decision) && feedback === undefined && source !== 'respond'))
     )
       throw new Error('No change of mandate is proposed')
     this.record(
