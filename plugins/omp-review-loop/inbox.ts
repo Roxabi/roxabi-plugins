@@ -4,14 +4,57 @@ import {
   decisionNumber,
   existingDecisionNumber,
   existingDecisionNumbers,
+  findDecision,
   snapshots,
 } from './decisions.ts'
-import { askInbox } from './dialog.ts'
+import { askInbox, confirmResponse, maxNote, type ResponseBrief } from './dialog.ts'
 import { readEntries } from './journal.ts'
 import { delegationTargets, type PendingReview, type ProposalKey, pendingReviews } from './loop.ts'
 import { dispatcher, type Registry, registry, sameInstance, withRegistry } from './orchestrators.ts'
-import type { Dispatcher, Entry } from './types.ts'
+import { changesMandate, type Dispatcher, type Entry } from './types.ts'
 import { inReviewedTree, reviewedRepo } from './workspace.ts'
+
+export const decisionReference = /^D(?:00[1-9]|0[1-9]\d|[1-9]\d{2,})$/
+export const responseReasonLimit = 200
+const responseNext = {
+  confirm: 'The review owner resumes the correction. No approval or merge is implied.',
+  revise: 'The review owner must redesign within the original mandate. No correction is authorized.',
+  stop: 'The review is stopped without approval.',
+} as const
+type ResponseRequest = Pick<ResponseBrief, 'reference' | 'action' | 'feedback' | 'reason'>
+type OperatorAnswer = { action: 'confirm' | 'keep' | 'stop'; feedback?: string; revision?: true }
+type RecordedItem = ProposalKey & { path: string; pr: number; at: number }
+
+// Bumped on session switch or shutdown. A confirmation opened before cannot commit afterwards.
+let responseEpoch = 0
+export function invalidateResponses() {
+  responseEpoch++
+}
+
+function boundedText(value: string | undefined, max: number, label: string) {
+  if (value === undefined) return
+  if (typeof value !== 'string' || /[\p{Cc}\u2028\u2029]/u.test(value)) throw new Error(label)
+  const trimmed = value.trim()
+  if (!trimmed || trimmed.length > max) throw new Error(label)
+  return trimmed
+}
+
+// The inbox and one-shot reply share this write. Journal append still guards the expected id.
+function recordOperatorAnswer(item: RecordedItem, answer: OperatorAnswer) {
+  return inReviewedTree(item.tree, item.path, (loop) => {
+    const current = loop.status()
+    if (
+      current.phase !== 'operator' ||
+      current.review !== item.review ||
+      current.pr !== item.pr ||
+      current.sha !== item.sha ||
+      current.decisionId !== item.decisionId ||
+      current.decisionAt !== item.at
+    )
+      throw new Error('Proposition périmée')
+    return loop.operator(item.review, answer.action, item.decisionId, answer.feedback, answer.revision)
+  })
+}
 
 export function assignedTo(row: PendingReview & { reactivationRequired?: boolean }, who: Dispatcher) {
   return (
@@ -225,14 +268,11 @@ export function coordinate(key: Coordination, sessionId: string, owns?: (proposa
       view,
     )
   })
-  const next = {
-    confirm: 'The review owner resumes the correction. No approval or merge is implied.',
-    revise: 'The review owner must redesign within the original mandate. No correction is authorized.',
-    analyze:
-      'The owner must trace callers and code smells before resubmitting for arbitration. No correction is authorized.',
-    stop: 'The review is stopped without approval.',
-  }
-  return { coordinated: { tree, sha, review, decisionId }, action, next: next[action] }
+  const next =
+    action === 'analyze'
+      ? 'The owner must trace callers and code smells before resubmitting for arbitration. No correction is authorized.'
+      : responseNext[action]
+  return { coordinated: { tree, sha, review, decisionId }, action, next }
 }
 
 function incomplete(count: number) {
@@ -291,18 +331,7 @@ export async function showInbox(ctx: ExtensionContext, pr?: number, target?: Sel
     if (!answer) continue
     const label = `${item.reference ? `${item.reference} · ` : ''}${item.tree} · #${item.pr} · ${item.sha.slice(0, 8)}`
     try {
-      inReviewedTree(item.tree, item.path, (loop) => {
-        const current = loop.status()
-        if (
-          current.phase !== 'operator' ||
-          current.review !== item.review ||
-          current.pr !== item.pr ||
-          current.sha !== item.sha ||
-          current.decisionAt !== item.at
-        )
-          throw new Error('Proposition périmée')
-        loop.operator(item.review, answer.action, item.decisionId, answer.feedback)
-      })
+      recordOperatorAnswer(item, answer)
     } catch (error) {
       ctx.ui.notify(`${label} : réponse non enregistrée. ${error instanceof Error ? error.message : error}`, 'error')
       continue
@@ -314,7 +343,81 @@ export async function showInbox(ctx: ExtensionContext, pr?: number, target?: Sel
   return { state: recorded.length ? 'recorded' : 'not_recorded', recorded } as const
 }
 
-// Read-only bridge for monitors. Only the interactive command records human decisions.
+function pendingTarget(reference: string, shown?: RecordedItem) {
+  const record = findDecision(reference)
+  if (!record) throw new Error(`Décision ${reference} introuvable.`)
+  if (record.outcome !== 'pending') throw new Error('This decision is no longer pending. Check the review inbox.')
+  const { path, at, pr } = record
+  if (shown && (shown.path !== path || shown.at !== at || shown.pr !== pr || !matchesProposal(record, shown)))
+    throw new Error('Proposition périmée')
+  const item = pendingItems([{ path, entries: readEntries(path) ?? [] }], registry()).find(
+    (row) => row.at === at && row.pr === pr && row.reference === reference && matchesProposal(row, record),
+  )
+  if (!item) throw new Error('This decision is no longer pending. Check the review inbox.')
+  if (changesMandate(item.decision))
+    throw new Error('Scope, criteria and accepted-risk choices stay in the full decision dialog.')
+  if (item.reactivationRequired) throw new Error('This decision is stale. Open the full inbox before answering.')
+  return item
+}
+
+function interactive(ctx: ExtensionContext) {
+  if (ctx.agent.kind !== 'main' || !ctx.hasUI || (ctx.mode !== 'tui' && ctx.mode !== 'rpc'))
+    throw new Error('Operator confirmation requires an interactive main session')
+  if (ctx.mode === 'tui' ? !ctx.ui.custom : !ctx.ui.formDialog)
+    throw new Error('Operator confirmation requires an interactive main session')
+}
+
+export async function respondToDecision(ctx: ExtensionContext, request: ResponseRequest, signal?: AbortSignal) {
+  interactive(ctx)
+  if (signal?.aborted) return { state: 'not_recorded' as const }
+  if (!decisionReference.test(request.reference)) throw new Error('Invalid decision reference')
+  if (request.action !== 'confirm' && request.action !== 'revise' && request.action !== 'stop')
+    throw new Error('Invalid response action')
+  const feedback = boundedText(request.feedback, maxNote, 'Invalid operator feedback')
+  const reason = boundedText(request.reason, responseReasonLimit, 'Invalid response reason')
+  const item = pendingTarget(request.reference)
+  const opened = responseEpoch
+  const sessionId = ctx.sessionManager.getSessionId()
+  const brief: ResponseBrief = {
+    reference: request.reference,
+    pr: item.pr,
+    tree: item.tree,
+    sha: item.sha,
+    review: item.review,
+    action: request.action,
+    plan: item.decision.plan,
+    feedback,
+    reason,
+  }
+  let accepted = false
+  try {
+    accepted = await confirmResponse(ctx, brief, signal)
+  } catch (error) {
+    if (signal?.aborted || (error instanceof Error && error.name === 'AbortError'))
+      return { state: 'not_recorded' as const }
+    throw error
+  }
+  if (!accepted || signal?.aborted || opened !== responseEpoch || sessionId !== ctx.sessionManager.getSessionId())
+    return { state: 'not_recorded' as const }
+  const current = pendingTarget(brief.reference, item)
+  const status = recordOperatorAnswer(
+    current,
+    brief.action === 'revise' ? { action: 'keep', feedback, revision: true } : { action: brief.action, feedback },
+  )
+  return {
+    state: 'recorded' as const,
+    reference: request.reference,
+    action: request.action,
+    noted: feedback !== undefined,
+    pr: item.pr,
+    review: item.review,
+    decisionId: item.decisionId,
+    phase: status.phase,
+    next: responseNext[request.action],
+  }
+}
+
+// Read-only bridge for monitors. Answers are recorded only after interactive confirmation.
 if (import.meta.main) {
   const { items, unreadable } = inboxReport()
   if (unreadable.length) console.error(incomplete(unreadable.length))

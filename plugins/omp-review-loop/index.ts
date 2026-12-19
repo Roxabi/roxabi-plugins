@@ -3,9 +3,17 @@ import type { ExtensionAPI, ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import { compare } from './compare.ts'
 import { decisionBinding, decisionNumber, existingDecisionNumber, existingDecisionNumbers } from './decisions.ts'
 import { delegations, isWorker } from './delegation.ts'
-import { askOperator } from './dialog.ts'
+import { askOperator, maxNote } from './dialog.ts'
 import { independentAdvice } from './expert.ts'
-import { coordinate, delegated, showInbox } from './inbox.ts'
+import {
+  coordinate,
+  decisionReference,
+  delegated,
+  invalidateResponses,
+  respondToDecision,
+  responseReasonLimit,
+  showInbox,
+} from './inbox.ts'
 import type { PendingReview, ReviewLoop } from './loop.ts'
 import { decisionLink, registerNavigation } from './navigation.ts'
 import { dispatcher, dispatcherInstance, registry, sameInstance, withRegistry } from './orchestrators.ts'
@@ -228,6 +236,19 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
           .describe('Original inbox binding. For older requests use /review-loop open D###.'),
       })
       .strict(),
+    respond: z
+      .object({
+        reference: z.string().regex(decisionReference).describe('Exact pending decision, for example D001'),
+        action: z.enum(['confirm', 'revise', 'stop']),
+        feedback: z.string().min(1).max(maxNote).optional().describe('Optional operator note. Omit to record no note'),
+        reason: z
+          .string()
+          .min(1)
+          .max(responseReasonLimit)
+          .optional()
+          .describe('Short rationale when choosing for the operator. Omit when relaying their choice. Never recorded'),
+      })
+      .strict(),
     delegate: assignment,
     revoke: assignment,
     coordinate: z
@@ -343,6 +364,10 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
       const action = { ...schema.parse(args), kind } as ToolAction
       if (action.kind === 'present') {
         const details = await showInbox(ctx, action.pr, action, signal)
+        return { content: [{ type: 'text', text: JSON.stringify(details) }], details }
+      }
+      if (action.kind === 'respond') {
+        const details = await respondToDecision(ctx, action, signal)
         return { content: [{ type: 'text', text: JSON.stringify(details) }], details }
       }
       if (
@@ -655,5 +680,9 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
       ctx.ui.notify(phaseLabel[result.phase], 'info')
     },
   })
-  pi.on('session_shutdown', () => workspace.close())
+  pi.on('session_switch', () => invalidateResponses())
+  pi.on('session_shutdown', () => {
+    invalidateResponses()
+    workspace.close()
+  })
 }

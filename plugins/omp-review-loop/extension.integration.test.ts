@@ -130,12 +130,17 @@ it('holds owner and child edits until the pinned review is decided, including af
         }
         if(kind==='decision') assert.ok(argsSchema.properties.decision.properties.designReview)
         if(kind==='coordinate') assert.ok(argsSchema.required.includes('action'))
+        if(kind==='respond') assert.deepEqual(argsSchema.required.sort(),['action','reference'])
       }
       assert.equal((await owner.wire({kind:'status'})).phase,'idle')
       await assert.rejects(child.wire({kind:'begin',help:true}))
       await assert.rejects(owner.wire({kind:'begin',argsJson:'{'}))
       await assert.rejects(owner.wire({kind:'begin',argsJson:JSON.stringify(start)}))
       await assert.rejects(owner.wire({kind:'status',argsJson:JSON.stringify(start)}))
+      await assert.rejects(owner.wire({kind:'respond',argsJson:JSON.stringify({reference:'D001',action:'confirm',grant:true})}))
+      await assert.rejects(owner.wire({kind:'respond',argsJson:JSON.stringify({reference:'D000',action:'confirm'})}))
+      await assert.rejects(owner.wire({kind:'respond',argsJson:JSON.stringify({reference:'D001',action:'other'})}))
+      await assert.rejects(owner.wire({kind:'respond',argsJson:JSON.stringify({reference:'D001',action:'confirm',reason:'x'.repeat(201)})}))
       await assert.rejects(owner.wire({kind:'begin',help:true,argsJson:'{}'}))
       await assert.rejects(owner.wire(start))
       assert.equal((await owner.wire({kind:'status'})).phase,'idle')

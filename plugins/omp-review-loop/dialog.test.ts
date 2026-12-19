@@ -1,6 +1,6 @@
 import type { ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import { describe, expect, it, vi } from 'vitest'
-import { askInbox, askOperator, type Proposal, type Row } from './dialog.ts'
+import { askInbox, askOperator, confirmResponse, type Proposal, type Row } from './dialog.ts'
 import type { chooseInTerminal } from './terminal.ts'
 import type { Decision, StoredDecision } from './types.ts'
 
@@ -98,6 +98,40 @@ function terminal(...choices: (Selection | (() => Selection))[]) {
   })
   return { ctx, pages }
 }
+
+describe('one-shot confirmation', () => {
+  const brief = {
+    reference: 'D007',
+    pr: 42,
+    tree: '/work/repo',
+    sha: 'a'.repeat(40),
+    review: 5,
+    action: 'revise' as const,
+    plan: 'Replace the draft owner',
+    feedback: 'Please reconsider the owner',
+    reason: 'The current plan duplicates ownership',
+  }
+
+  it('defaults to leaving the response pending in the TUI and presents the exact note separately', async () => {
+    pick.mockResolvedValueOnce({ key: 'hold' }).mockResolvedValueOnce({ key: 'record' })
+    const ctx = { ...context(), mode: 'tui' as const, ui: { custom: vi.fn() } } as unknown as ExtensionContext
+    expect(await confirmResponse(ctx, brief)).toBe(false)
+    expect(await confirmResponse(ctx, brief)).toBe(true)
+    const [, title, rows, choices, , , mode] = pick.mock.lastCall ?? []
+    expect(title).toContain('D007')
+    expect(rows).toContainEqual(['Note :', brief.feedback])
+    expect(rows).toContainEqual(['Motif proposé, non enregistré :', brief.reason])
+    expect(choices[0][0]).toBe('hold')
+    expect(mode).toBe('read-only')
+  })
+
+  it('does not accept an empty or timed-out relay form', async () => {
+    const { ctx } = dialogs({ data: {} }, { data: { answer: 'record' }, timedOut: true })
+    ctx.mode = 'rpc'
+    expect(await confirmResponse(ctx, brief)).toBe(false)
+    expect(await confirmResponse(ctx, brief)).toBe(false)
+  })
+})
 
 describe('terminal review decisions', () => {
   it('distinguishes an interrupted delegation from a live one and presents the evidence behind repeated holds', async () => {

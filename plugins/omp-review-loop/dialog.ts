@@ -31,7 +31,7 @@ export type Proposal = {
 type Action = 'confirm' | 'keep' | 'stop'
 type Reply = { action: Action; feedback?: string; revision?: true }
 type UI = ExtensionContext['ui']
-const maxNote = 600
+export const maxNote = 600
 
 export function plain(value: string) {
   return value.replace(/[\p{Cc}\u2028\u2029]/gu, ' ')
@@ -358,4 +358,79 @@ export async function askOperator(ctx: ExtensionContext, proposal: Proposal, sig
 
 export function askInbox(ctx: ExtensionContext, proposals: Proposal[], signal?: AbortSignal) {
   return ask(ctx, proposals, true, signal)
+}
+
+export const declineResponse = 'Ne pas enregistrer'
+export const acceptResponse = 'Enregistrer cette réponse'
+
+const responseActions = {
+  confirm: 'Autoriser une correction de plus',
+  revise: 'Demander une révision',
+  stop: 'Arrêter sans approuver',
+}
+const responseEffects = {
+  confirm: 'La session reprend la correction. Aucune approbation ni fusion.',
+  revise: 'La session doit revoir le plan dans le mandat initial. Aucune correction n’est autorisée.',
+  stop: 'La revue s’arrête sans approbation.',
+}
+
+export type ResponseBrief = {
+  reference: string
+  pr: number
+  tree: string
+  sha: string
+  review: number
+  action: keyof typeof responseActions
+  plan: string
+  feedback?: string
+  reason?: string
+}
+
+function responseRows(brief: ResponseBrief) {
+  const rows: [string, string][] = [
+    ['Action :', responseActions[brief.action]],
+    ['Cible :', `PR #${brief.pr} · ${plain(brief.tree)} · ${brief.sha.slice(0, 12)} · revue ${brief.review}`],
+    ['Changement proposé :', plain(brief.plan)],
+    ['Conséquence :', responseEffects[brief.action]],
+  ]
+  if (brief.feedback) rows.push(['Note :', plain(brief.feedback)])
+  if (brief.reason) rows.push(['Motif proposé, non enregistré :', plain(brief.reason)])
+  return rows
+}
+
+// Compact native choice. The first option is the non-approving default. Nothing here submits on a timer.
+export async function confirmResponse(
+  ctx: ExtensionContext,
+  brief: ResponseBrief,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (signal?.aborted || !ctx.hasUI) return false
+  const title = `Enregistrer ${brief.reference} ?`
+  if (ctx.mode === 'tui') {
+    if (!ctx.ui.custom) return false
+    // Same boundary as ask(): the inbox monitor loads this module without the TUI runtime.
+    const { chooseInTerminal } = await import('./terminal.ts')
+    const selection = await chooseInTerminal(
+      ctx.ui,
+      title,
+      responseRows(brief),
+      [
+        ['hold', declineResponse],
+        ['record', acceptResponse],
+      ],
+      signal,
+      '',
+      'read-only',
+    )
+    return selection?.key === 'record' && !signal?.aborted
+  }
+  if (ctx.mode !== 'rpc' || !ctx.ui.formDialog) return false
+  const rows = htmlRows(responseRows(brief))
+  const result = await ctx.ui.formDialog(
+    `<form><p><strong>${escapeHtml(title)}</strong><br>${rows.join('<br>')}</p><fieldset>` +
+      `<label><input type="radio" name="answer" value="hold" checked> ${declineResponse}</label>` +
+      `<label><input type="radio" name="answer" value="record"> ${acceptResponse}</label></fieldset></form>`,
+    { signal },
+  )
+  return !signal?.aborted && !!result && !result.timedOut && result.data?.answer === 'record'
 }

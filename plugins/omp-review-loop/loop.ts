@@ -1075,7 +1075,11 @@ export function proposalHistory(entries: Entry[]): Proposal[] {
         if (target?.decisionId === event.decisionId) close('withdrawn')
         break
       case 'operator':
-        if (answers) close(operatorOutcome[event.action], 'operator', event.feedback)
+        if (answers) {
+          // A technical keep is a revision request. Keeping a mandate change stays 'kept'.
+          const revised = event.action === 'keep' && !changesMandate(target.decision)
+          close(revised ? 'revised' : operatorOutcome[event.action], 'operator', event.feedback)
+        }
         break
       case 'coordinator':
         if (answers && target.decisionId === event.decisionId)
@@ -1335,7 +1339,14 @@ export class ReviewLoop {
     return this.status()
   }
 
-  operator(review: number, action: NonNullable<Review['operator']>, decisionId: number | undefined, feedback?: string) {
+  operator(
+    review: number,
+    action: NonNullable<Review['operator']>,
+    decisionId: number | undefined,
+    feedback?: string,
+    // Explicit revision only. Never invent feedback so a technical keep can be stored without a note.
+    revision = false,
+  ) {
     const r = this.pending(review)
     if (r.decisionId !== decisionId) throw new Error('The active proposal has changed')
     if (action !== 'stop' && phase(r) !== 'operator') throw new Error('No operator decision is pending')
@@ -1343,7 +1354,10 @@ export class ReviewLoop {
       if (typeof feedback !== 'string' || !text(feedback.trim())) throw new Error('Invalid operator feedback')
       feedback = feedback.trim()
     }
-    if (action === 'keep' && (!r.decision || (!changesMandate(r.decision) && feedback === undefined)))
+    if (
+      action === 'keep' &&
+      (!r.decision || (!changesMandate(r.decision) && feedback === undefined && revision !== true))
+    )
       throw new Error('No change of mandate is proposed')
     this.record(
       feedback === undefined ? { kind: 'operator', review, action } : { kind: 'operator', review, action, feedback },

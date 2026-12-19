@@ -1,0 +1,118 @@
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { expect, it } from 'vitest'
+
+it('records only a specifically confirmed technical response and guards cancelled or stale prompts', () => {
+  const root = mkdtempSync(join(tmpdir(), 'review-response-'))
+  const src = (file: string) => JSON.stringify(fileURLToPath(new URL(file, import.meta.url)))
+  try {
+    const result = spawnSync(
+      'bun',
+      [
+        '--no-install',
+        '-e',
+        `
+      import assert from 'node:assert/strict'
+      import { execFileSync } from 'node:child_process'
+      import { mkdirSync, realpathSync } from 'node:fs'
+      import { join } from 'node:path'
+      import { openJournal, journalPath, readEntries } from ${src('./journal.ts')}
+      import { decisionNumber } from ${src('./decisions.ts')}
+      import { proposalHistory, ReviewLoop } from ${src('./loop.ts')}
+      import { acceptResponse, declineResponse } from ${src('./dialog.ts')}
+      import { respondToDecision, invalidateResponses } from ${src('./inbox.ts')}
+      process.env.OMP_REVIEW_LOOP_DIR = join(process.env.TEST_ROOT, 'state')
+      delete process.env.TERN_PANE
+      let n = 0
+      const finding = { invariant: 'One charge', surface: 'checkout', mechanism: 'duplicate write' }
+      const decision = { invariant: 'One charge', assumption: 'Single submit', choice: 'redesign', plan: 'Lock purchase before charging',
+        brief: { goal: 'Safe checkout', risk: 'Duplicate payment', severity: 'high', recommendation: 'Lock the purchase row', tradeoff: 'A lock is required', likelihood: 'unknown', basis: 'No rate', cause: 'confirmed', evidence: 'Two writes', level: 'Storage', check: 'Retry once' },
+        impact: { kind: 'technical', criterion: 'One charge', before: 'Duplicate charge', after: 'One charge', why: 'Serialize writes' } }
+      function make(kind = 'technical') {
+        const tree = join(process.env.TEST_ROOT, 'repo-' + ++n); mkdirSync(tree)
+        execFileSync('git', ['init', '-q', tree])
+        const repo = realpathSync(join(tree, '.git')); const j = openJournal(repo)
+        const add = event => j.append(j.lastId(), tree, event)
+        const begin = sha => add({kind:'begin', stream:'checkout', pr:42, sha, tier:'S', budget:'strict'}).id
+        const first = begin('a'.repeat(40))
+        add({kind:'verdict', review:first, verdict:'block', findings:[finding]})
+        add({kind:'compared', review:first, matches:[]})
+        add({kind:'decision', review:first, decision})
+        const review = begin('b'.repeat(40))
+        add({kind:'verdict', review, verdict:'block', findings:[finding]})
+        add({kind:'compared', review, matches:[]})
+        const proposed = add({kind:'decision', review, decision:{...decision, impact:{...decision.impact, kind}}})
+        j.close()
+        const path = journalPath(repo)
+        const reference = decisionNumber(path, proposed.id, proposed.at)
+        assert.ok(reference)
+        return {tree, repo, path, review, id:proposed.id, reference}
+      }
+      function session(select = async () => acceptResponse) {
+        return { agent:{kind:'main'}, mode:'rpc', hasUI:true, sessionManager:{getSessionId:()=> 'session'}, ui:{
+          formDialog: async (html, settings) => {
+            const choice = await select(html, [declineResponse, acceptResponse], settings)
+            return choice === undefined ? undefined : {data:{answer:choice === acceptResponse ? 'record' : choice}}
+          },
+          notify(){}
+        } }
+      }
+      const events = h => readEntries(h.path)
+      for (const [action, note, phase, outcome] of [
+        ['confirm', undefined, 'correction', 'confirmed'],
+        ['confirm', 'Confirm note', 'correction', 'confirmed'],
+        ['revise', undefined, 'diagnosis', 'revised'],
+        ['revise', 'Revise note', 'diagnosis', 'revised'],
+        ['stop', undefined, 'stopped', 'stopped'],
+        ['stop', 'Stop note', 'stopped', 'stopped'],
+      ]) {
+        const h = make(); let shown
+        const ctx = session(async (title, options, settings) => {
+          shown = title; assert.equal(options[0], declineResponse); assert.match(title, /value="hold" checked/)
+          assert.equal(settings.timeout, undefined); return acceptResponse
+        })
+        const answer = await respondToDecision(ctx, {reference:h.reference, action, ...(note && {feedback:note}), reason:'Proposed rationale'})
+        assert.equal(answer.state, 'recorded'); assert.equal(answer.phase, phase); assert.equal(answer.noted, !!note)
+        assert.ok(shown.includes(h.reference) && shown.includes('PR #42') && shown.includes('Lock purchase before charging'))
+        assert.ok(shown.includes('Proposed rationale')); if (note) assert.ok(shown.includes(note))
+        const all = events(h); const last = all.at(-1).event
+        assert.equal(last.kind, 'operator'); assert.equal(last.action, action === 'revise' ? 'keep' : action)
+        assert.equal(last.feedback, note); assert.ok(!JSON.stringify(last).includes('Proposed rationale'))
+        assert.equal(proposalHistory(all).at(-1).outcome, outcome)
+        assert.ok(!all.some(e => e.event.kind === 'verdict' && e.event.verdict === 'approve'))
+      }
+      const h = make(); const before = events(h).length
+      for (const choice of [undefined, '', ' ', declineResponse]) {
+        assert.equal((await respondToDecision(session(async()=>choice), {reference:h.reference, action:'confirm'})).state, 'not_recorded')
+      }
+      const controller = new AbortController()
+      assert.equal((await respondToDecision(session(async()=>{controller.abort(); return acceptResponse}), {reference:h.reference, action:'confirm'}, controller.signal)).state, 'not_recorded')
+      assert.equal((await respondToDecision(session(async()=>{invalidateResponses(); return acceptResponse}), {reference:h.reference, action:'confirm'})).state, 'not_recorded')
+      assert.equal(events(h).length, before)
+      await assert.rejects(respondToDecision(session(), {reference:'D999999', action:'confirm'}))
+      await assert.rejects(respondToDecision(session(), {reference:h.reference, action:'confirm', feedback:'bad\\nline'}))
+      await assert.rejects(respondToDecision(session(), {reference:h.reference, action:'confirm', reason:'  '}))
+      await assert.rejects(respondToDecision({...session(), hasUI:false}, {reference:h.reference, action:'confirm'}))
+      await assert.rejects(respondToDecision({...session(), agent:{kind:'sub'}}, {reference:h.reference, action:'confirm'}))
+      const scope = make('scope')
+      await assert.rejects(respondToDecision(session(), {reference:scope.reference, action:'confirm'}), /full decision dialog/)
+      assert.equal(events(scope).at(-1).event.kind, 'decision')
+      await assert.rejects(respondToDecision(session(async()=>{
+        const j = openJournal(h.repo); const loop = new ReviewLoop(j, h.tree)
+        loop.operator(h.review, 'stop', h.id); j.close(); return acceptResponse
+      }), {reference:h.reference, action:'confirm'}), /no longer pending/)
+      assert.equal(events(h).at(-1).event.action, 'stop')
+      await assert.rejects(respondToDecision(session(), {reference:h.reference, action:'confirm'}), /no longer pending/)
+      const other = make(); assert.equal(events(other).at(-1).event.kind, 'decision')
+    `,
+      ],
+      { env: { ...process.env, TEST_ROOT: root }, encoding: 'utf8', timeout: 20_000 },
+    )
+    expect(result.status, `${result.error ?? ''}\n${result.stderr}\n${result.stdout}`).toBe(0)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

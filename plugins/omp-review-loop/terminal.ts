@@ -101,9 +101,10 @@ function layout(
     })
   })
   const heading = wrap(title, width)
-  const hint = noted
-    ? 'Tab / ← → : choisir · Entrée : valider · ↑ ↓ / Pg : défiler · F2 : réduire · Échap : fermer'
-    : '↑ ↓ / Pg : défiler · F2 : réduire · Entrée ou Échap : fermer'
+  const hint =
+    options.length > 1
+      ? 'Tab / ← → : choisir · Entrée : valider · ↑ ↓ / Pg : défiler · F2 : réduire · Échap : fermer'
+      : '↑ ↓ / Pg : défiler · F2 : réduire · Entrée ou Échap : fermer'
   const hints = wrap(locked ? lockHints[locked] : options === fold ? foldHint : hint, width)
   const note = noted ? [wrap(`Note facultative (600 max) : ${draft || '—'}`, width)[0]] : []
   const available = height - heading.length - hints.length - note.length
@@ -549,7 +550,7 @@ function form(
                 revision()
                 if (locked) return lockHints[locked]
                 if (expanded()) return foldHint
-                return noted
+                return options.length > 1
                   ? '↑ ↓ : défiler · Tab : choisir · Entrée : valider · F2 : réduire · Échap : laisser en attente'
                   : '↑ ↓ : défiler · F2 : réduire · Entrée ou Échap : fermer'
               },
