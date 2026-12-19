@@ -59,7 +59,9 @@ Every issue carries exactly one `size:` label. No label → M, stated aloud.
 | L | 7 | As M; one independent reviewer plus one targeted reviewer per affected risk axis; three rounds maximum. |
 | XL | 8–10 | Never implemented. Split into ≤L children with `create --parent "#N"` before a branch or worktree; XL remains the parent. |
 
-Review begins on the draft PR head, against acceptance criteria. One round is a full review and its corrections. The same reviewers then check only the delta and each blocker; a closing check is a new round only if a blocker remains or is introduced. A witness test is written only for a blocking finding possible in normal use. The counter belongs to the PR; at the bound the operator chooses redesign, split, abandon, or an explicitly recorded risk exception. R-advisor, elon and R-architect run only on explicit operator request.
+For manual OMP reviews only, `review-loop` governs the budget. Beyond the initial tier limit, only diagnosed technical fixes within that budget and the existing mandate may proceed with recorded authority. The budget grants no consent. Independent review of the exact head and all merge requirements still apply.
+
+Review begins on the draft PR head, against acceptance criteria. One round is a full review and its corrections. The same reviewers then check only the delta and each blocker; a closing check is a new round only if a blocker remains or is introduced. A witness test is written only for a blocking finding possible in normal use. The counter belongs to the PR; at the bound, outside the continuation above, the operator chooses redesign, split, abandon, or an explicitly recorded risk exception. R-advisor, elon and R-architect run only on explicit operator request.
 
 The tier is derived from the body by the κ rubric in the `issue-triage` skill
 (files · risk · architecture · unknowns · domains), so **a body edit that

@@ -66,6 +66,9 @@ it('holds owner and child edits until the pinned review is decided, including af
       // This fixture exercises manual, non-Tern coordination, regardless of the parent terminal.
       delete process.env.TERN_PANE
       delete process.env.OMP_REVIEW_BUDGET
+      delete process.env.OMP_REVIEW_COORDINATOR_SESSION
+      delete process.env.OMP_REVIEW_COORDINATOR_INSTANCE
+      delete process.env.OMP_REVIEW_COORDINATOR_AUTONOMY
       installLegacyPiSpecifierShim()
       const {default:extension}=await loadLegacyPiModule(${JSON.stringify(join(plugin, 'index.ts'))})
       const cwd=${JSON.stringify(dir)}
@@ -108,7 +111,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       const child=session(cwd,'sub')
       assert.equal(owner.spawn('reviewer').block,true)
       assert.equal(child.check('edit'),undefined)
-      const start={kind:'begin',pr:10,tier:'L',stream:'editor',sha}
+      const start={kind:'begin',pr:10,tier:'L',stream:'editor',sha,budget:'strict'}
       const catalog=owner.hooks.review_loop.parameters.toJsonSchema()
       assert.ok(JSON.stringify(catalog).length<1024)
       for(const kind of catalog.properties.action.properties.kind.enum) {
@@ -629,6 +632,61 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal((await solo.call({...bounded,pr:26,stream:'after-revoke'})).autonomy,undefined)
       assert.equal(offers,4)
       solo.close()
+      // Only a fresh standalone stream gets the default. Consent remains a separate decision.
+      {
+        process.env.OMP_REVIEW_LOOP_DIR=${JSON.stringify(dir)}+'/default-bounded'
+        const bare={kind:'begin',pr:40,tier:'S',stream:'bare-default',sha}
+        const manual=session(cwd,'main',[],'manual')
+        let offers=0
+        manual.ctx.ui.confirm=async()=>{offers++;return true}
+        const approve=(owner,result,commit=sha)=>owner.call({
+          kind:'verdict',review:result.review,sha:commit,verdict:'approve',findings:[]
+        })
+        const first=await manual.call(bare)
+        assert.equal(first.budget,'bounded')
+        assert.equal(offers,1)
+        assert.equal(first.autonomy.standalone,true)
+        await approve(manual,first)
+        const head=await manual.call({...bare,sha:sha2})
+        assert.equal(head.budget,'bounded')
+        assert.equal(head.autonomy.id,first.autonomy.id)
+        await approve(manual,head,sha2)
+
+        const strict=await manual.call({...bare,pr:43,stream:'strict',budget:'strict'})
+        assert.equal(strict.budget,'strict')
+        assert.equal(strict.autonomy,undefined)
+        await approve(manual,strict)
+        for(const link of [{pr:42,from:43,prerequisite:true},{pr:47}]) {
+          const next=await manual.call({...bare,...link,stream:'strict',sha:sha2})
+          assert.equal(next.budget,'strict')
+          assert.equal(next.autonomy,undefined)
+          await approve(manual,next,sha2)
+        }
+        assert.equal(offers,1)
+        manual.close()
+
+        for(const [pr,stream,hasUI] of [[44,'refused',true],[45,'headless',false]]) {
+          const owner=session(cwd,'main',[],stream)
+          owner.ctx.hasUI=hasUI
+          owner.ctx.ui.confirm=async()=>{assert.ok(hasUI);return false}
+          const result=await owner.call({...bare,pr,stream})
+          assert.equal(result.budget,'bounded')
+          assert.equal(result.autonomy,undefined)
+          await approve(owner,result)
+          owner.close()
+        }
+        for(const [pr,key] of [[46,'OMP_REVIEW_COORDINATOR_SESSION'],[48,'OMP_REVIEW_COORDINATOR_AUTONOMY']]) {
+          process.env[key]='1'
+          const worker=session(cwd,'main',[],key)
+          worker.ctx.ui.confirm=async()=>assert.fail('never offer autonomy on a partial launch')
+          const result=await worker.call({...bare,pr,stream:key})
+          assert.equal(result.budget,'strict')
+          assert.equal(result.autonomy,undefined)
+          await approve(worker,result)
+          worker.close()
+          delete process.env[key]
+        }
+      }
       // An interactive relay can present an exact pending request but cannot supply a vote.
       process.env.OMP_REVIEW_LOOP_DIR=${JSON.stringify(dir)}+'/present'
       const requesting=session(cwd)
@@ -1234,7 +1292,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       }
     `,
       ],
-      { encoding: 'utf8', env: { ...process.env, OMP_REVIEW_LOOP_DIR: join(dir, 'state') }, timeout: 20000 },
+      { encoding: 'utf8', env: { ...process.env, OMP_REVIEW_LOOP_DIR: join(dir, 'state') }, timeout: 45000 },
     )
     expect(result.status, result.error?.message ?? result.stderr).toBe(0)
   } finally {

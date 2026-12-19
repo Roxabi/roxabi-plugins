@@ -384,18 +384,25 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
           if (!launch) throw new Error('A bounded launch requires the original dispatcher identity')
           budget = 'bounded'
         }
+        // Resolve the standalone default before offering consent, never while replaying the journal.
+        const freshBounded =
+          (budget === 'bounded' || (!dispatched && budget === undefined)) &&
+          !action.from &&
+          !loop?.hasStream(action.stream)
+        if (freshBounded) budget = 'bounded'
         if (budget === 'bounded') {
-          const fresh = !action.from && !loop?.hasStream(action.stream)
-          if (!dispatched && (fresh || action.from)) {
+          if (!dispatched && (freshBounded || action.from)) {
             const sessionId = ctx.sessionManager.getSessionId()
             // A linked PR can only inherit its predecessor's consent. No new offer.
-            const offer = fresh ? await manageDelegation.offerDispatch(ctx, dispatcher(sessionId), signal) : undefined
+            const offer = freshBounded
+              ? await manageDelegation.offerDispatch(ctx, dispatcher(sessionId), signal)
+              : undefined
             if (signal?.aborted || sessionId !== ctx.sessionManager.getSessionId())
               throw new Error('Review session changed during confirmation; check status before starting')
             if (!offer || offer.state === 'active' || offer.state === 'delegated' || offer.state === 'resumed')
               holder = dispatcher(sessionId)
           }
-          if ((fresh || (action.from && dispatched)) && holder) {
+          if ((freshBounded || (action.from && dispatched)) && holder) {
             const view = registry()
             const grant = view.resolve(holder, true)
             if (

@@ -33,6 +33,8 @@ Every issue carries a `size:` label. No label → M, stated aloud.
 | `size:L` | 7 | As M, plus one targeted reviewer per affected risk axis; three rounds maximum. |
 | `size:XL` | 8–10 | Never implemented; split into ≤L children with `create --parent "#N"`. |
 
+For manual OMP reviews only, `review-loop` governs the budget. Beyond the initial tier limit, only diagnosed technical fixes within that budget and the existing mandate may proceed with recorded authority. The budget grants no consent. Independent review of the exact head and all merge requirements still apply.
+
 ### No `ready-for-agent`
 
 This repo does not use that label. An issue is grabbable when every blocker is

@@ -1808,6 +1808,13 @@ describe('review loop', () => {
     expect(loop.status()).toMatchObject({ phase: 'stopped', operator: 'stop', decision: undefined })
   })
 
+  it('replays a begin without a recorded budget as strict, never reclassifying earlier receipts', async () => {
+    const journal = new MemoryJournal()
+    const loop = new ReviewLoop(journal, 'tree-a')
+    const review = await begin(loop, candidate(1, 'a', 'S'))
+    expect(new ReviewLoop(journal, 'tree-a').status()).toMatchObject({ review, budget: 'strict' })
+  })
+
   it('allows one bounded manual extra correction and freezes the budget across worktrees', async () => {
     const journal = new MemoryJournal()
     const loop = new ReviewLoop(journal, 'tree-a')
