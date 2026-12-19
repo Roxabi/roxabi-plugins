@@ -307,7 +307,7 @@ function form(
         armed = false
         selected = 0
         offset = 0
-        scroll = undefined
+        // The native body stays mounted, so its scroll request number must keep increasing.
         bodyWidth = undefined
         actionable = false
         expanded.set(!expanded.peek())
@@ -501,6 +501,7 @@ function form(
     const minimizeButton = nativeSupports('button')
       ? jsx('button', minimizeProps, 'minimize')
       : jsx('row', { ...minimizeProps, children: [jsx('text', { text: minimizeProps.text })] }, 'minimize')
+    const canEdit = () => !closed && !signal?.aborted && !expanded.peek()
     const note = new UiNode(
       'input',
       {
@@ -516,7 +517,7 @@ function form(
           armed = false
         },
         onEdit: (edit: TextEdit) => {
-          if (closed || signal?.aborted) return
+          if (!canEdit()) return
           const current = line.peek()
           if (edit.len !== current.text.length) return
           line.set({
@@ -614,10 +615,11 @@ function form(
       size: 'lg',
       modal: true,
       head: title,
-      onKey: (key: KeyEvent) => onKey(key) || editor?.key?.(note, key, field) === true,
+      onKey: (key: KeyEvent) => onKey(key) || !canEdit() || editor?.key?.(note, key, field) === true,
       onPaste: (paste: PasteEvent) => {
+        if (!canEdit()) return true
         markPaste()
-        if (!closed && !signal?.aborted && nativeRendering()) editor?.paste?.(note, paste, field)
+        if (nativeRendering()) editor?.paste?.(note, paste, field)
         return true
       },
       children: () => {

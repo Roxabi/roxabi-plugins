@@ -240,6 +240,37 @@ describe('terminal review dossier', () => {
     await expect(dialog.choice).resolves.toEqual({ key: 'confirm', feedback: 'ma note' })
   })
 
+  it('scrolls on each reopening and accepts note edits only outside the expanded evidence', async () => {
+    const evidence = Array.from({ length: 20 }, (_, i) => `Preuve ${i}`)
+    const dialog = mount(true, ['Résumé'], 'brouillon', 'Décision', undefined, 'decision', ['Détails', evidence])
+    const { input, list } = dialog.nativeParts()
+    const body = list.children()[0]
+    const edit = () =>
+      input.handlers.onEdit?.({ type: 'edit', key: 'note', from: 0, to: 9, len: 9, text: 'note', cursor: 4 })
+    for (const n of [1, 2]) {
+      dialog.key('tab')
+      dialog.key('enter')
+      dialog.nativeParts()
+      dialog.key('pageDown')
+      expect(body.scroll()).toMatchObject({ by: 'page-down', n })
+      edit()
+      expect(input.props()).toMatchObject({ text: 'brouillon' })
+      expect(dialog.key('x', { text: 'x' })).toBe(true)
+      expect(dialog.node.handlers.onPaste?.({ text: 'collé' })).toBe(true)
+      dialog.key('escape')
+      expect(dialog.nativeParts().input.props()).toMatchObject({ text: 'brouillon' })
+    }
+    expect(dialog.done).not.toHaveBeenCalled()
+    edit()
+    dialog.key('x', { text: 'x' })
+    dialog.node.handlers.onPaste?.({ text: '!' })
+    expect(input.props()).toMatchObject({ text: 'notex!' })
+    dialog.key('tab')
+    dialog.key('tab')
+    dialog.key('enter')
+    await expect(dialog.choice).resolves.toEqual({ key: 'confirm', feedback: 'notex!' })
+  })
+
   it('only unlocks cancellation on a deliberate gesture after returning', async () => {
     const dialog = mount(false, ['Contexte'], 'brouillon', 'Décision', undefined, 'resume')
     expect(dialog.paint().join(' ')).toContain('F4 : réactiver Entrée et Échap')
