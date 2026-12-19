@@ -13,8 +13,15 @@ type Mode = 'decision' | 'resume' | 'read-only'
 const fold = [['details', 'Replier les détails']] as const
 const foldHint = '↑ ↓ / Pg : défiler · Entrée ou Échap : replier · F2 : réduire'
 
-function spans(row: Row) {
-  if (typeof row === 'string') return [{ t: row }]
+// Keep the first glyph with its indentation. A margin wider than the pane has no visible depth.
+function fitIndent(line: string, columns: number) {
+  const margin = line.match(/^\s+(?=\S)/u)?.[0]
+  if (!margin || cellWidth(margin) + 2 <= columns) return line
+  return `[retrait:${margin.length}]${line.slice(margin.length)}`
+}
+
+function spans(row: Row, columns: number) {
+  if (typeof row === 'string') return [{ t: fitIndent(row, columns) }]
   if ('heading' in row) return [{ t: row.heading, s: 'strong accent' }]
   return [{ t: row[0], s: 'strong' }, { t: ` ${row[1]}` }]
 }
@@ -429,7 +436,7 @@ function form(
         bodyWidth = columns
         const width = Math.max(1, columns)
         body = visibleRows().flatMap((row) => {
-          if (typeof row === 'string') return wrap(row, width)
+          if (typeof row === 'string') return wrap(fitIndent(row, width), width)
           return wrap('heading' in row ? `── ${row.heading} ──` : `${row[0]} ${row[1]}`, width)
         })
       }
@@ -465,7 +472,7 @@ function form(
         children: () =>
           visibleRows().map((row, index) => [
             typeof row !== 'string' && 'heading' in row && jsx('spacer', { size: 'sm' }, `gap-${index}`),
-            jsx('text', { spans: spans(row), wrap: 'word' }, String(index)),
+            jsx('text', { spans: spans(row, tui.size().columns), wrap: 'word' }, String(index)),
           ]),
       },
       'body',

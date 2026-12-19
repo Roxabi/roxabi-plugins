@@ -312,6 +312,14 @@ describe('terminal review dossier', () => {
     expect(lines.slice(start + 1, lines.indexOf('done()')).join('')).toBe(call)
   })
 
+  it('shows the depth instead of detaching a wide glyph from its indent when the pane narrows', () => {
+    const line = `${' '.repeat(39)}échec()`
+    const dialog = mount(false, ['if ready:', line, 'done()'], '', 'Note', undefined, 'read-only')
+    expect(dialog.paint()).toContain(line)
+    dialog.size.columns = 40
+    expect(dialog.paint().slice(1, 4)).toEqual(['if ready:', '[retrait:39]échec()', 'done()'])
+  })
+
   it('keeps every choice and the final evidence reachable in a compact ANSI pane', async () => {
     const dialog = mount(false, ['Dépôt A', ...Array(15).fill('Preuve'), 'Dernier critère'], '', 'PR #77 · Décision 12')
     dialog.size.columns = 40

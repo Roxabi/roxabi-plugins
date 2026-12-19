@@ -427,7 +427,7 @@ export async function confirmResponse(
     return selection?.key === 'record' && !signal?.aborted
   }
   if (ctx.mode !== 'rpc' || !ctx.ui.formDialog) return false
-  const preview = note ? `<pre><strong>Note :</strong> ${note.map(escapeHtml).join('\n')}</pre>` : ''
+  const preview = note ? `<pre><strong>Note :</strong>\n${note.map(escapeHtml).join('\n')}</pre>` : ''
   const result = await ctx.ui.formDialog(
     `<form><p><strong>${escapeHtml(title)}</strong><br>${htmlRows(rows).join('<br>')}</p>${preview}<fieldset>` +
       `<label><input type="radio" name="answer" value="hold" checked> ${declineResponse}</label>` +
