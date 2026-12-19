@@ -38,6 +38,7 @@ function mount(
   title = 'Décision de revue',
   abort?: AbortSignal,
   mode: Parameters<typeof chooseInTerminal>[6] = 'decision',
+  evidence?: Parameters<typeof chooseInTerminal>[7],
 ) {
   const nativeMode = signal(native)
   vi.mocked(nativeRendering).mockImplementation(nativeMode)
@@ -60,7 +61,10 @@ function mount(
       const view = factory(
         { size: viewport, requestRender() {}, suspend: (run) => run() },
         {} as never,
-        { matches: (key: KeyEvent, binding: string) => key.raw === bindings[binding] } as never,
+        {
+          matches: (key: KeyEvent, binding: string) =>
+            key.raw === bindings[binding] || (binding === 'tui.select.cancel' && key.raw === 'ctrl+c'),
+        } as never,
         done as never,
       )
       if (!isUiNode(view)) throw new Error('Expected a UI node')
@@ -68,7 +72,7 @@ function mount(
       return pending.promise
     },
   } as unknown as ExtensionContext['ui']
-  const choice = chooseInTerminal(ui, title, rows, options, abort, draft, mode)
+  const choice = chooseInTerminal(ui, title, rows, options, abort, draft, mode, evidence)
   const key = (raw: string, extra: Partial<KeyEvent> = {}) =>
     node.handlers.onKey?.({ id: raw, raw, kind: 'press', ...extra } as KeyEvent)
   const paint = () => {
@@ -176,6 +180,49 @@ describe('terminal review dossier', () => {
     paint()
     dialog.key('enter')
     await expect(dialog.choice).resolves.toEqual({ key: 'confirm', feedback: 'texte conservé' })
+  })
+
+  it.each(['ctrl+c', 'escape', 'enter'])('keeps focus for a burst of %s on return from details', async (key) => {
+    const dialog = mount(false, ['Résumé'], 'brouillon', 'Décision', undefined, 'decision', ['Détails', ['Preuve']])
+    dialog.paint()
+    dialog.key('tab')
+    expect(dialog.paint().join(' ')).toContain('› Détails')
+    dialog.key('enter')
+    const details = dialog.paint().join(' ')
+    expect(details).toContain('Preuve')
+    expect(details).not.toContain('Accepter')
+    // One stdin read: the host would route any remaining keys to the composer if done() ran.
+    for (let i = 0; i < 3; i++) expect(dialog.key(key)).toBe(true)
+    expect(dialog.done).not.toHaveBeenCalled()
+    expect(dialog.paint().join(' ')).toContain('brouillon')
+    for (let i = 0; i < 2; i++) {
+      dialog.key('tab')
+      dialog.paint()
+    }
+    dialog.key('enter')
+    await expect(dialog.choice).resolves.toEqual({ key: 'confirm', feedback: 'brouillon' })
+  })
+
+  it('keeps native details read-only and restores the edited draft before a distinct click', async () => {
+    const dialog = mount(true, ['Résumé'], '', 'Décision', undefined, 'decision', ['Détails', ['Preuve']])
+    const { actions } = dialog.nativeParts()
+    dialog.node.handlers.onPaste?.({ text: 'ma note' })
+    actions?.children()[1].handlers.onAction?.('details', {} as never)
+    const [panel, viewport] = dialog.node.children()
+    ;(viewport as UiNode<'canvas'>).props().paint(dialog.size.columns)
+    const dock = panel.children()[1]
+    expect(dock.children().some((child) => child.kind === 'input')).toBe(false)
+    dialog.node.handlers.onPaste?.({ text: 'interdit' })
+    actions?.children()[2].handlers.onAction?.('confirm', {} as never)
+    const back = dock.children().find((child) => child.props().role === 'omp.actions')
+    back?.children()[0].handlers.onAction?.('back', {} as never)
+    dialog.key('ctrl+c')
+    dialog.key('ctrl+c')
+    expect(dialog.done).not.toHaveBeenCalled()
+    const resumed = dialog.nativeParts()
+    expect(resumed.input.props()).toMatchObject({ text: 'ma note' })
+    resumed.actions?.children()[2].handlers.onAction?.('confirm', {} as never)
+    await expect(dialog.choice).resolves.toEqual({ key: 'confirm', feedback: 'ma note' })
   })
 
   it('only unlocks cancellation on a deliberate gesture after returning', async () => {

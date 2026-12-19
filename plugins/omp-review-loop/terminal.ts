@@ -3,13 +3,14 @@ import type { KeyEvent, PasteEvent, TextEdit } from '@oh-my-pi/pi-tui'
 import { jsx } from '@oh-my-pi/pi-tui/element'
 import { nativeRendering, nativeSupports } from '@oh-my-pi/pi-tui/host'
 import { UiNode } from '@oh-my-pi/pi-tui/node'
-import { onCleanup, signal as revisionSignal, structural } from '@oh-my-pi/pi-tui/reactive'
+import { onCleanup, signal as revisionSignal, structural, untrack } from '@oh-my-pi/pi-tui/reactive'
 import { widgetContext, widgetFor } from '@oh-my-pi/pi-tui/term/widgets'
 import type { Row } from './dialog.ts'
 
 type Scroll = { by: 'line-up' | 'line-down' | 'page-up' | 'page-down'; n: number }
 type Choice = readonly [key: string, label: string, compact?: string]
 type Mode = 'decision' | 'resume' | 'read-only'
+type Page = { title: string; rows: readonly Row[]; options: readonly Choice[]; mode: Mode }
 
 function spans(row: Row) {
   if (typeof row === 'string') return [{ t: row }]
@@ -227,8 +228,21 @@ export async function chooseInTerminal(
   signal?: AbortSignal,
   draft = '',
   mode: Mode = 'decision',
+  evidence?: readonly [title: string, rows: readonly Row[]],
 ): Promise<Answer | undefined> {
   if (signal?.aborted || options.length === 0) return undefined
+  const summary: Page = {
+    title,
+    rows,
+    options: evidence ? [options[0], ['details', 'Détails'], ...options.slice(1)] : options,
+    mode,
+  }
+  const details: Page | undefined = evidence && {
+    title: evidence[0],
+    rows: evidence[1],
+    options: [['back', 'Retour à la décision']],
+    mode: 'read-only',
+  }
   const memo: Memo = {
     restored: false,
     selected: 0,
@@ -236,9 +250,10 @@ export async function chooseInTerminal(
     offset: 0,
     line: revisionSignal({ text: draft, cursor: draft.length }),
   }
+  const show = form(summary, details, signal, memo)
   try {
     while (!signal?.aborted) {
-      const result = await ui.custom<FormResult>(form(title, rows, options, signal, mode, memo), {
+      const result = await ui.custom<FormResult>(show, {
         overlay: true,
         fullscreen: true,
         signal,
@@ -260,16 +275,54 @@ export async function chooseInTerminal(
   }
 }
 
-function form(
-  title: string,
-  rows: readonly Row[],
-  options: readonly Choice[],
-  signal: AbortSignal | undefined,
-  mode: Mode,
-  memo: Memo,
-) {
-  const noted = mode !== 'read-only'
+function form(summary: Page, details: Page | undefined, signal: AbortSignal | undefined, memo: Memo) {
+  const page = revisionSignal(summary)
   return (tui: CustomHost, _theme: unknown, keys: CustomKeys, done: (result: FormResult) => void) => {
+    // Keep the host overlay focused across both pages. Closing even for one microtask would
+    // route the remaining keys of the same stdin read to the composer (double Ctrl+C exits).
+    const navigate = (result: FormResult) => {
+      if (result === minimized || !details) return done(result)
+      const returning = page.peek() === details
+      if (!returning && result?.key !== 'details') return done(result)
+      memo.restored = false
+      memo.selected = 0
+      memo.selectionRevision = 0
+      memo.offset = 0
+      page.set(returning ? { ...summary, mode: 'resume' } : details)
+    }
+    const native = nativeRendering()
+    const render = renderPage(tui, keys, navigate, signal, memo, native)
+    const view = structural(() => {
+      const current = page()
+      // Widget setup reads the input props. Only navigation should rebuild the page, not typing.
+      return untrack(() => render(current))
+    })
+    const onKey = (key: KeyEvent) => view().onKey(key)
+    const onPaste = (paste: PasteEvent) => view().onPaste(paste)
+    const ansi = jsx('canvas', { onKey, onPaste, paint: (columns: number) => view().paint(columns) })
+    if (!native) return ansi
+    return jsx('overlay', {
+      anchor: 'center',
+      size: 'lg',
+      modal: true,
+      head: () => page().title,
+      onKey,
+      onPaste,
+      children: () => view().children?.() ?? [ansi],
+    })
+  }
+}
+
+function renderPage(
+  tui: CustomHost,
+  keys: CustomKeys,
+  done: (result: FormResult) => void,
+  signal: AbortSignal | undefined,
+  memo: Memo,
+  nativeHost: boolean,
+) {
+  return ({ title, rows, options, mode }: Page) => {
+    const noted = mode !== 'read-only'
     let selected = memo.selected
     let selectionRevision = memo.selectionRevision
     let offset = memo.offset
@@ -394,42 +447,38 @@ function form(
       armed = false
       return true
     }
-    const ansi = jsx('canvas', {
-      onKey,
-      onPaste: markPaste,
-      paint(columns: number) {
-        revision()
-        const { rows: height } = tui.size()
-        paintedWidth = columns
-        paintedHeight = height
-        if (bodyWidth !== columns) {
-          bodyWidth = columns
-          const width = Math.max(1, columns)
-          body = rows.flatMap((row) => {
-            if (typeof row === 'string') return wrap(row, width)
-            return wrap('heading' in row ? `── ${row.heading} ──` : `${row[0]} ${row[1]}`, width)
-          })
-        }
-        const result = layout(
-          columns,
-          height,
-          title,
-          body,
-          ansiOptions,
-          selected,
-          offset,
-          line.peek().text,
-          noted,
-          locked,
-        )
-        offset = result.offset
-        maxOffset = result.maxOffset
-        bodyHeight = result.bodyHeight
-        actionable = result.actionable
-        return result.lines
-      },
-    })
-    if (!nativeRendering()) return ansi
+    const paint = (columns: number) => {
+      revision()
+      const { rows: height } = tui.size()
+      paintedWidth = columns
+      paintedHeight = height
+      if (bodyWidth !== columns) {
+        bodyWidth = columns
+        const width = Math.max(1, columns)
+        body = rows.flatMap((row) => {
+          if (typeof row === 'string') return wrap(row, width)
+          return wrap('heading' in row ? `── ${row.heading} ──` : `${row[0]} ${row[1]}`, width)
+        })
+      }
+      const result = layout(
+        columns,
+        height,
+        title,
+        body,
+        ansiOptions,
+        selected,
+        offset,
+        line.peek().text,
+        noted,
+        locked,
+      )
+      offset = result.offset
+      maxOffset = result.maxOffset
+      bodyHeight = result.bodyHeight
+      actionable = result.actionable
+      return result.lines
+    }
+    if (!nativeHost) return { onKey, onPaste: markPaste, paint }
     const content = jsx(
       'col',
       {
@@ -492,6 +541,7 @@ function form(
         text: () => line().text,
         cursor: () => line().cursor,
         onEdit: (edit: TextEdit) => {
+          if (closed || signal?.aborted) return
           const current = line.peek()
           if (edit.len !== current.text.length) return
           line.set({
@@ -572,11 +622,8 @@ function form(
     })
     const scroller = jsx('list', { max: () => ({ lines: evidenceLimit(tui.size()) }), children: [content] }, 'evidence')
     const panel = jsx('col', { gap: 'md', children: [scroller, dock] }, 'dossier')
-    return jsx('overlay', {
-      anchor: 'center',
-      size: 'lg',
-      modal: true,
-      head: title,
+    return {
+      paint,
       onKey: (key: KeyEvent) => onKey(key) || editor?.key?.(note, key, field) === true,
       onPaste: (paste: PasteEvent) => {
         markPaste()
@@ -588,8 +635,8 @@ function form(
           selected = 0
           armed = false
         }
-        return nativeRendering() ? [panel, viewport()] : [ansi]
+        return nativeRendering() ? [panel, viewport()] : undefined
       },
-    })
+    }
   }
 }

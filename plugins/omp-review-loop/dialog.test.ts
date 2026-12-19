@@ -1,6 +1,7 @@
 import type { ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import { describe, expect, it, vi } from 'vitest'
 import { askInbox, askOperator, type Proposal, type Row } from './dialog.ts'
+import type { chooseInTerminal } from './terminal.ts'
 import type { Decision, StoredDecision } from './types.ts'
 
 const decision: Decision = {
@@ -77,11 +78,21 @@ vi.mock('./terminal.ts', () => ({ chooseInTerminal: pick }))
 
 type Selection = { key: string; feedback?: string } | undefined
 function terminal(...choices: (Selection | (() => Selection))[]) {
-  const pages: { text: string; title: string; rows: Row[]; actions: string[]; draft?: string }[] = []
+  const pages: { text: string; title: string; evidence?: string; actions: string[]; draft?: string }[] = []
   const ctx = { ...context(), mode: 'tui' as const }
-  pick.mockImplementation((_, title: string, rows: Row[], options: [string, string][], _signal, draft?: string) => {
-    const text = rows.flatMap((row) => (typeof row === 'string' ? [row] : 'heading' in row ? [row.heading] : row))
-    pages.push({ text: [title, ...text].join(' '), title, rows, actions: options.map(([key]) => key), draft })
+  const text = (title: string, rows: readonly Row[]) => {
+    const body = rows.flatMap((row) => (typeof row === 'string' ? [row] : 'heading' in row ? [row.heading] : row))
+    return [title, ...body].join(' ')
+  }
+  pick.mockImplementation((...args: Parameters<typeof chooseInTerminal>) => {
+    const [, title, rows, options, , draft, , details] = args
+    pages.push({
+      text: text(title, rows),
+      title,
+      evidence: details && text(...details),
+      actions: options.map(([key]) => key),
+      draft,
+    })
     const choice = choices.shift()
     return typeof choice === 'function' ? choice() : choice
   })
@@ -90,7 +101,7 @@ function terminal(...choices: (Selection | (() => Selection))[]) {
 
 describe('terminal review decisions', () => {
   it('distinguishes an interrupted delegation from a live one and presents the evidence behind repeated holds', async () => {
-    const { ctx, pages } = terminal({ key: 'details' }, { key: 'back' }, { key: 'pending' })
+    const { ctx, pages } = terminal({ key: 'pending' })
     const designReview = {
       likelihood: 'medium' as const,
       basis: 'Deux écrans remplacent le même brouillon.',
@@ -116,11 +127,11 @@ describe('terminal review decisions', () => {
     expect(pages[0].text).toContain('Arbitrages en chaîne · 2')
     expect(pages[0].text).toContain('D005')
     expect(pages[0].text).not.toContain('Restaurer à la fermeture du panneau')
-    expect(pages[1].text).toContain('Plan précédent (D005)')
-    expect(pages[1].text).toContain('Restaurer à la fermeture du panneau')
-    expect(pages[1].text).not.toContain('décision 5')
-    expect(pages[1].text).toContain(designReview.callers)
-    expect(pages[1].text).toContain(designReview.codeSmell)
+    expect(pages[0].evidence).toContain('Plan précédent (D005)')
+    expect(pages[0].evidence).toContain('Restaurer à la fermeture du panneau')
+    expect(pages[0].evidence).not.toContain('décision 5')
+    expect(pages[0].evidence).toContain(designReview.callers)
+    expect(pages[0].evidence).toContain(designReview.codeSmell)
   })
 
   it('never advertises the bare technical number', async () => {
@@ -129,8 +140,8 @@ describe('terminal review decisions', () => {
     expect(pages[0].text).not.toMatch(/Décision 7|\b7\b/)
   })
 
-  it('keeps the action, consequence and risk visible while the evidence is read-only and preserves the draft', async () => {
-    const { ctx, pages } = terminal({ key: 'details', feedback: 'en cours' }, { key: 'back' }, { key: 'confirm' })
+  it('separates supporting evidence from action, consequence and risk on the pending decision', async () => {
+    const { ctx, pages } = terminal({ key: 'confirm' })
     const assessment = {
       level: 'structural' as const,
       simplification: 'Un seul propriétaire',
@@ -141,7 +152,6 @@ describe('terminal review decisions', () => {
       ...change,
       decision: { ...decision, impact: { ...decision.impact, kind: 'scope' as const }, assessment },
     }
-    // A native field cleared after returning from details sends no feedback.
     expect(await askOperator(ctx, item)).toEqual({ action: 'confirm' })
     for (const value of [
       'PR #43',
@@ -159,8 +169,7 @@ describe('terminal review decisions', () => {
     ])
       expect(pages[0].text).toContain(value)
     expect(pages[0].actions).toContain('keep')
-    expect(pages[0].actions).toContain('details')
-    expect(pages[1].actions).toEqual(['back'])
+    expect(pages[0].actions[0]).toBe('pending')
     for (const value of [
       proposal.tree,
       proposal.sha,
@@ -174,10 +183,8 @@ describe('terminal review decisions', () => {
       assessment.simplification,
     ]) {
       expect(pages[0].text).not.toContain(value)
-      expect(pages[1].text).toContain(value)
+      expect(pages[0].evidence).toContain(value)
     }
-    expect(pages[2].draft).toBe('en cours')
-    expect(pages[2].actions[0]).toBe('pending')
   })
 
   it('keeps incomplete dossiers intact and identifies unnumbered proposals with the same PR number', async () => {
@@ -191,7 +198,7 @@ describe('terminal review decisions', () => {
     expect(await askInbox(ctx, items)).toEqual([{ action: 'confirm' }, { action: 'stop' }, { action: 'keep' }])
     expect(pages[0].text).toContain(old.decision.plan)
     expect(pages[0].text).toContain(legacy.invariant)
-    expect(pages[0].actions).not.toContain('details')
+    expect(pages[0].evidence).toBeUndefined()
     expect(pages[1].text).toContain('/work/repo')
     expect(pages[2].text).toContain('/another/repo')
   })

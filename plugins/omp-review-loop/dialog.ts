@@ -206,7 +206,7 @@ export function dossier(p: Proposal, now: number, closed: Row[] = []) {
   return { expanded, details: rows }
 }
 
-type Option = [key: Action | 'pending' | 'revise' | 'details', label: string, compact?: string]
+type Option = [key: Action | 'pending' | 'revise', label: string, compact?: string]
 
 function options(p: Proposal) {
   const change = changesMandate(p.decision)
@@ -288,19 +288,14 @@ async function terminal(ui: UI, p: Proposal, signal?: AbortSignal) {
   if (expanded) overview.push(...details.slice(1))
   const [title, rows] = terminalRows(overview)
   const choices = options(p)
-  if (!expanded) choices.splice(1, 0, ['details', 'Détails'])
+  const evidence = expanded ? undefined : terminalRows(details)
   let draft = ''
   let mode: 'decision' | 'resume' = 'decision'
   while (!signal?.aborted) {
-    const selection = await chooseInTerminal(ui, title, rows, choices, signal, draft, mode)
+    const selection = await chooseInTerminal(ui, title, rows, choices, signal, draft, mode, evidence)
     if (!selection || signal?.aborted) return 'cancel'
     mode = 'resume'
     const { key, feedback = '' } = selection
-    if (key === 'details' && !expanded) {
-      draft = feedback
-      await chooseInTerminal(ui, ...terminalRows(details), [['back', 'Retour à la décision']], signal, '', 'read-only')
-      continue
-    }
     const revise = key === 'revise'
     if (key !== 'note' && !(revise && !feedback.trim())) return answer(ui, p, key, feedback)
     if (!ui.formDialog) return
