@@ -59,7 +59,7 @@ Every issue carries exactly one `size:` label. No label → M, stated aloud.
 | L | 7 | As M; one independent reviewer plus one targeted reviewer per affected risk axis. |
 | XL | 8–10 | Never implemented. Split into ≤L children with `create --parent "#N"` before a branch or worktree; XL remains the parent. |
 
-Review the draft PR against the acceptance criteria. Bind each independent verdict to the exact head SHA. After corrections, the same reviewers check the delta and confirm every blocker is fixed. Write a witness test only for a blocking finding possible in normal use. Only the operator can change scope, acceptance criteria or accepted risk. Record any risk exception before merge. R-advisor, elon and R-architect run only on explicit operator request.
+Review the draft PR against the acceptance criteria. Bind each independent verdict to the exact head SHA. After corrections, the same reviewers check the delta and confirm every blocker is fixed. Write a witness test only for a blocking finding possible in normal use. Only the operator can change scope, acceptance criteria or accepted risk. Record any risk exception before merge.
 
 The tier is derived from the body by the κ rubric in the `issue-triage` skill
 (files · risk · architecture · unknowns · domains), so **a body edit that
