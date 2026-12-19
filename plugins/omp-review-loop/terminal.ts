@@ -5,7 +5,7 @@ import { nativeRendering, nativeSupports } from '@oh-my-pi/pi-tui/host'
 import { UiNode } from '@oh-my-pi/pi-tui/node'
 import { onCleanup, signal as revisionSignal, structural } from '@oh-my-pi/pi-tui/reactive'
 import { widgetContext, widgetFor } from '@oh-my-pi/pi-tui/term/widgets'
-import { wrapChars } from '@oh-my-pi/pi-tui/text/width'
+import { visibleWidth, wrapChars } from '@oh-my-pi/pi-tui/text/width'
 import type { Row } from './dialog.ts'
 
 type Scroll = { by: 'line-up' | 'line-down' | 'page-up' | 'page-down'; n: number }
@@ -20,7 +20,8 @@ type TerminalRow = Row | NoteLine
 // Keep line structure outside the quoted text; a soft wrap never starts a numbered line.
 function noteParts(row: NoteLine) {
   const text = row.text.trimStart()
-  return { gutter: `${row.line}+${row.text.length - text.length} | `, text }
+  const indent = visibleWidth(row.text.slice(0, row.text.length - text.length))
+  return { gutter: `${row.line}+${indent} | `, text }
 }
 
 function spans(row: TerminalRow) {
@@ -443,8 +444,8 @@ function form(
           if ('line' in row) {
             const { gutter, text } = noteParts(row)
             const continuation = '| '.padStart(gutter.length)
-            // Some terminals attach a combining accent to the preceding cell at the right edge.
-            const parts = wrapChars(text.normalize(), Math.max(1, width - gutter.length))
+            // Leave the terminal's auto-wrap cell free for combining marks at the right edge.
+            const parts = wrapChars(text, Math.max(1, width - gutter.length - 1))
             return parts.map((part, i) => (i ? continuation : gutter) + part)
           }
           return wrap('heading' in row ? `── ${row.heading} ──` : `${row[0]} ${row[1]}`, width)

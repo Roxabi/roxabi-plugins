@@ -74,16 +74,18 @@ it('records only a specifically confirmed technical response and guards cancelle
       }
       const comment = '    # Do not add a fallback call here:'
       const [first, continuation] = await screen(comment + ' retry()')
-      assert.equal(first, '1+4 | # Do not add a fallback call here:')
-      assert.equal(continuation, '    |  retry()')
-      assert.deepEqual((await screen(comment + '\\nretry()')).slice(0, 2), [first, '2+0 | retry()'])
+      assert.equal(first, '1+4 | # Do not add a fallback call here')
+      assert.equal(continuation, '    | : retry()')
+      assert.deepEqual((await screen(comment + '\\nretry()')).slice(0, 3), [first, '    | :', '2+0 | retry()'])
       const call = await screen('    enqueue_confirmation_with_idempotency()')
       assert.equal(call.slice(0, 2).map(part=>part.split('| ')[1]).join(''), 'enqueue_confirmation_with_idempotency()')
       const margin = ' '.repeat(39)
       const depth = await screen([margin+'échec()',margin+'x','[retrait:39]échec()','1+39 | échec()'].join('\\n'))
       assert.deepEqual(depth.slice(0, 4), ['1+39 | échec()', '2+39 | x', '3+0 | [retrait:39]échec()', '4+0 | 1+39 | échec()'])
       const accent = await screen('require_operator_confirmation_de_e\\u0301chec()')
-      assert.deepEqual(accent.slice(0, 2), ['1+0 | require_operator_confirmation_de_é', '    | chec()'])
+      assert.deepEqual(accent.slice(0, 2), ['1+0 | require_operator_confirmation_de_', '    | e\\u0301chec()'])
+      const filename = await screen(' Keep 神.txt\\n\\u3000Keep 神.txt')
+      assert.deepEqual(filename.slice(0, 2), ['1+1 | Keep 神.txt', '2+2 | Keep 神.txt'])
       for (const [action, note, phase, outcome] of [
         ['confirm', undefined, 'correction', 'confirmed'],
         ['confirm', '  Confirm note\\r\\nKeep this line\\r\\n', 'correction', 'confirmed'],

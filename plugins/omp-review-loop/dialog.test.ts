@@ -133,6 +133,22 @@ describe('one-shot confirmation', () => {
     expect(mode).toBe('read-only')
   })
 
+  it('keeps instructions separate from preceding comments in the plan on both hosts', async () => {
+    const request = { ...brief, plan: '# Keep fallback disabled\r\nretry()' }
+    pick.mockResolvedValueOnce({ key: 'hold' })
+    const tui = { ...context(), mode: 'tui', ui: { custom: vi.fn() } } as unknown as ExtensionContext
+    await confirmResponse(tui, request)
+    const [, , rows] = pick.mock.lastCall ?? []
+    expect(rows).toContainEqual({ line: 1, text: '# Keep fallback disabled' })
+    expect(rows).toContainEqual({ line: 2, text: 'retry()' })
+    const formDialog = vi.fn(async (_html: string) => undefined)
+    const rpc = { ...context(), mode: 'rpc', ui: { formDialog } } as unknown as ExtensionContext
+    await confirmResponse(rpc, request)
+    expect(formDialog.mock.calls[0][0]).toContain(
+      '<pre><strong>Changement proposé :</strong>\n# Keep fallback disabled\nretry()</pre>',
+    )
+  })
+
   it('does not accept an empty or timed-out relay form', async () => {
     const { ctx } = dialogs({ data: {} }, { data: { answer: 'record' }, timedOut: true })
     ctx.mode = 'rpc'
