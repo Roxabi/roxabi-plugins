@@ -13,15 +13,21 @@ type Mode = 'decision' | 'resume' | 'read-only'
 const fold = [['details', 'Replier les détails']] as const
 const foldHint = '↑ ↓ / Pg : défiler · Entrée ou Échap : replier · F2 : réduire'
 
-// Keep the first glyph with its indentation. A margin wider than the pane has no visible depth.
-function fitIndent(line: string, columns: number) {
-  const margin = line.match(/^\s+(?=\S)/u)?.[0]
-  if (!margin || cellWidth(margin) + 2 <= columns) return line
-  return `[retrait:${margin.length}]${line.slice(margin.length)}`
+type NoteLine = { line: number; text: string }
+type TerminalRow = Row | NoteLine
+
+// Keep line structure outside the quoted text; a soft wrap never starts a numbered line.
+function noteParts(row: NoteLine) {
+  const text = row.text.trimStart()
+  return { gutter: `${row.line}+${row.text.length - text.length} | `, text }
 }
 
-function spans(row: Row, columns: number) {
-  if (typeof row === 'string') return [{ t: fitIndent(row, columns) }]
+function spans(row: TerminalRow) {
+  if (typeof row === 'string') return [{ t: row }]
+  if ('line' in row) {
+    const { gutter, text } = noteParts(row)
+    return [{ t: gutter, s: 'strong' }, { t: text }]
+  }
   if ('heading' in row) return [{ t: row.heading, s: 'strong accent' }]
   return [{ t: row[0], s: 'strong' }, { t: ` ${row[1]}` }]
 }
@@ -58,14 +64,10 @@ function wrap(text: string, width: number): string[] {
         cells += tokenWidth
         continue
       }
-      // Indentation belongs to the first word, even if the word must span two rows.
-      const content = line.trimEnd()
-      if (content) {
-        lines.push(content)
-        line = ''
-        cells = 0
-        if (!token.trim()) continue
-      }
+      if (line.trimEnd()) lines.push(line.trimEnd())
+      line = ''
+      cells = 0
+      if (!token.trim()) continue
       for (const char of token) {
         const size = cellWidth(char)
         if (cells + size > width && line) {
@@ -77,7 +79,7 @@ function wrap(text: string, width: number): string[] {
         cells += Math.min(size, width)
       }
     }
-    if (line || !paragraph) lines.push(line)
+    if (line || !paragraph) lines.push(line.trimEnd())
   }
   return lines.length ? lines : ['']
 }
@@ -232,7 +234,7 @@ function minimizedView(title: string) {
 export async function chooseInTerminal(
   ui: ExtensionContext['ui'],
   title: string,
-  rows: readonly Row[],
+  rows: readonly TerminalRow[],
   options: readonly Choice[],
   signal?: AbortSignal,
   draft = '',
@@ -274,7 +276,7 @@ export async function chooseInTerminal(
 
 function form(
   title: string,
-  rows: readonly Row[],
+  rows: readonly TerminalRow[],
   choices: readonly Choice[],
   mode: Mode,
   memo: Memo,
@@ -436,7 +438,12 @@ function form(
         bodyWidth = columns
         const width = Math.max(1, columns)
         body = visibleRows().flatMap((row) => {
-          if (typeof row === 'string') return wrap(fitIndent(row, width), width)
+          if (typeof row === 'string') return wrap(row, width)
+          if ('line' in row) {
+            const { gutter, text } = noteParts(row)
+            const continuation = '| '.padStart(gutter.length)
+            return wrap(text, Math.max(1, width - gutter.length)).map((part, i) => (i ? continuation : gutter) + part)
+          }
           return wrap('heading' in row ? `── ${row.heading} ──` : `${row[0]} ${row[1]}`, width)
         })
       }
@@ -472,7 +479,7 @@ function form(
         children: () =>
           visibleRows().map((row, index) => [
             typeof row !== 'string' && 'heading' in row && jsx('spacer', { size: 'sm' }, `gap-${index}`),
-            jsx('text', { spans: spans(row, tui.size().columns), wrap: 'word' }, String(index)),
+            jsx('text', { spans: spans(row), wrap: 'word' }, String(index)),
           ]),
       },
       'body',

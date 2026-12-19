@@ -1,6 +1,6 @@
 import type { ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import { describe, expect, it, vi } from 'vitest'
-import { askInbox, askOperator, confirmResponse, type Proposal, type Row } from './dialog.ts'
+import { askInbox, askOperator, confirmResponse, type Proposal } from './dialog.ts'
 import type { chooseInTerminal } from './terminal.ts'
 import type { Decision, StoredDecision } from './types.ts'
 
@@ -80,8 +80,12 @@ type Selection = { key: string; feedback?: string } | undefined
 function terminal(...choices: (Selection | (() => Selection))[]) {
   const pages: { text: string; title: string; evidence?: string; actions: string[]; draft?: string }[] = []
   const ctx = { ...context(), mode: 'tui' as const }
-  const text = (title: string, rows: readonly Row[]) => {
-    const body = rows.flatMap((row) => (typeof row === 'string' ? [row] : 'heading' in row ? [row.heading] : row))
+  const text = (title: string, rows: Parameters<typeof chooseInTerminal>[2]) => {
+    const body = rows.flatMap((row) => {
+      if (typeof row === 'string') return [row]
+      if ('line' in row) return [row.text]
+      return 'heading' in row ? [row.heading] : row
+    })
     return [title, ...body].join(' ')
   }
   pick.mockImplementation((...args: Parameters<typeof chooseInTerminal>) => {
@@ -119,7 +123,11 @@ describe('one-shot confirmation', () => {
     expect(await confirmResponse(ctx, brief)).toBe(true)
     const [, title, rows, choices, , , mode] = pick.mock.lastCall ?? []
     expect(title).toContain('D007')
-    expect(rows.slice(-3)).toEqual(['Please reconsider the owner.  ', '    Keep the draft.', ''])
+    expect(rows.slice(-3)).toEqual([
+      { line: 1, text: 'Please reconsider the owner.  ' },
+      { line: 2, text: '    Keep the draft.' },
+      { line: 3, text: '' },
+    ])
     expect(rows).toContainEqual(['Motif proposé, non enregistré :', brief.reason])
     expect(choices[0][0]).toBe('hold')
     expect(mode).toBe('read-only')

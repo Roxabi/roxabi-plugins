@@ -409,13 +409,15 @@ export async function confirmResponse(
   const note = brief.feedback?.split(/\r?\n/)
   if (ctx.mode === 'tui') {
     if (!ctx.ui.custom) return false
-    if (note) rows.push({ heading: 'Note' }, ...note)
+    const preview = note
+      ? [...rows, { heading: 'Note · ligne + retrait en espaces' }, ...note.map((text, i) => ({ line: i + 1, text }))]
+      : rows
     // Same boundary as ask(): the inbox monitor loads this module without the TUI runtime.
     const { chooseInTerminal } = await import('./terminal.ts')
     const selection = await chooseInTerminal(
       ctx.ui,
       title,
-      rows,
+      preview,
       [
         ['hold', declineResponse],
         ['record', acceptResponse],

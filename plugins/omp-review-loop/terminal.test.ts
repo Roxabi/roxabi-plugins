@@ -6,7 +6,6 @@ import { isUiNode, type UiNode } from '@oh-my-pi/pi-tui/node'
 import { signal } from '@oh-my-pi/pi-tui/reactive'
 import '@oh-my-pi/pi-tui/term/widgets/input'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { Row } from './dialog.ts'
 import { chooseInTerminal } from './terminal.ts'
 
 // Node cannot load Bun's native cell engine. The edit fixtures use single-cell characters.
@@ -34,7 +33,7 @@ const bindings: Record<string, string> = {
 
 function mount(
   native: boolean,
-  rows: Row[],
+  rows: Parameters<typeof chooseInTerminal>[2],
   draft = '',
   title = 'Décision de revue',
   abort?: AbortSignal,
@@ -301,23 +300,36 @@ describe('terminal review dossier', () => {
     expect(dock.children().some((child) => child.kind === 'input')).toBe(false)
   })
 
-  it('keeps a wrapped call visibly inside its block in a narrow reply preview', () => {
-    const call = '    enqueue_confirmation_with_idempotency()'
-    const dialog = mount(false, ['if ready:', call, 'done()'], '', 'Note', undefined, 'read-only')
-    dialog.size.columns = 40
-    const lines = dialog.paint()
-    const start = lines.indexOf('if ready:')
-    expect(start).toBeGreaterThanOrEqual(0)
-    expect(lines[start + 1]).toMatch(/^ {4}enqueue/)
-    expect(lines.slice(start + 1, lines.indexOf('done()')).join('')).toBe(call)
+  it('distinguishes a wrapped comment from a new instruction in a narrow reply', () => {
+    const comment = '    # Do not add a fallback call here:'
+    const screen = (note: string[]) => {
+      const rows = note.map((text, i) => ({ line: i + 1, text }))
+      const dialog = mount(false, rows, '', 'Note', undefined, 'read-only')
+      dialog.size.columns = 40
+      return dialog.paint().slice(1, 3)
+    }
+    const [first, continuation] = screen([`${comment} retry()`])
+    expect(first).toBe('1+4 | # Do not add a fallback call here:')
+    expect(continuation).toBe('    | retry()')
+    expect(screen([comment, 'retry()'])).toEqual([first, '2+0 | retry()'])
+    const call = screen(['    enqueue_confirmation_with_idempotency()'])
+    expect(call.map((part) => part.split('| ')[1]).join('')).toBe('enqueue_confirmation_with_idempotency()')
   })
 
-  it('shows the depth instead of detaching a wide glyph from its indent when the pane narrows', () => {
-    const line = `${' '.repeat(39)}échec()`
-    const dialog = mount(false, ['if ready:', line, 'done()'], '', 'Note', undefined, 'read-only')
-    expect(dialog.paint()).toContain(line)
+  it('keeps the depth separate from literal markers regardless of the first character', () => {
+    const margin = ' '.repeat(39)
+    const rows = [`${margin}échec()`, `${margin}x`, '[retrait:39]échec()', '1+39 | échec()'].map((text, i) => ({
+      line: i + 1,
+      text,
+    }))
+    const dialog = mount(false, rows, '', 'Note', undefined, 'read-only')
     dialog.size.columns = 40
-    expect(dialog.paint().slice(1, 4)).toEqual(['if ready:', '[retrait:39]échec()', 'done()'])
+    expect(dialog.paint().slice(1, 5)).toEqual([
+      '1+39 | échec()',
+      '2+39 | x',
+      '3+0 | [retrait:39]échec()',
+      '4+0 | 1+39 | échec()',
+    ])
   })
 
   it('keeps every choice and the final evidence reachable in a compact ANSI pane', async () => {
