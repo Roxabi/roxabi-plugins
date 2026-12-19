@@ -29,7 +29,7 @@ const scope =
 const autonomyRights =
   'Pour les nouveaux travaux en mode bounded, l’orchestrateur ou un arbitre indépendant pourra autoriser des corrections techniques tant qu’elles progressent. Avis indépendant pour les refontes majeures ou après deux échecs. Vous gardez les choix de périmètre, de critères et de risque. Aucune approbation de PR ni fusion. Révocation : /review-loop revoke blocks.'
 const next =
-  'Check delegated now. Use coordinate with feedback only on listed proposals. For reviewRiskOnly, only revise speculative hardening.'
+  'Check delegated now. Use coordinate with feedback only on listed proposals. Prefer removing or reusing a path if it meets the existing criteria. On recurrence, state what changed and why. For reviewRiskOnly, only revise speculative hardening.'
 
 // Prompt history is not authority. The fingerprint changes on cold restart, not on a session switch.
 const launchOffers = new Set<string>()
@@ -65,13 +65,14 @@ function guidance(item: PendingReview) {
   if (item.reviewRiskOnly) return 'Risque hypothétique : revise uniquement, jamais accepter de risque.'
   if (item.delegatedCapReached)
     return 'Plafond atteint : revise ou stop uniquement ; la confirmation revient à l’opérateur.'
-  if (!item.arbitrationChain) return 'Arbitrage technique dans le mandat initial.'
-  if (!process.env.TERN_PANE)
-    return `Arbitrages en chaîne (${item.arbitrationCount}). Compare les causes ; analyse facultative avec analyze.`
+  const advice = 'Recommande l’action la plus simple qui respecte le mandat et dis ce qu’elle résout.'
+  if (!item.arbitrationChain) return `Arbitrage technique. ${advice}`
+  const chain = `Arbitrages en chaîne (${item.arbitrationCount}). Compare les causes et dis ce qui change par rapport au plan précédent`
+  if (!process.env.TERN_PANE) return `${chain} ; analyse facultative avec analyze. ${advice}`
   const instruction = item.analysisRequired
     ? 'Demande une analyse d’architecture et des code smells avec analyze avant arbitrage.'
-    : 'Examine la réponse à la demande d’analyse et compare au plan précédent.'
-  return `Arbitrages en chaîne (${item.arbitrationCount}). ${instruction}`
+    : 'Examine la réponse à la demande d’analyse.'
+  return `${chain}. ${instruction} ${advice}`
 }
 
 function targetFor(view: Registry, pr: number, tree?: string) {

@@ -93,48 +93,85 @@ export function identity(p: Proposal) {
   return `PR #${p.pr}${p.reference ? ` · ${p.reference}` : ''}`
 }
 
+export function project(tree: string) {
+  const parts = tree.split('/').filter(Boolean)
+  const managed = parts.lastIndexOf('wt')
+  return plain(managed >= 0 && parts.length > managed + 2 ? parts[managed + 1] : (parts.at(-1) ?? tree))
+}
+
 export type Row = string | [label: string, value: string] | { heading: string }
 
 function blockCount(p: Proposal) {
   return `${p.blocks} blocage${p.blocks === 1 ? '' : 's'}, seuil ${p.limit}`
 }
 
+function summary(p: Proposal): Row[] | undefined {
+  const d = p.decision
+  // Older journals have no action or tradeoff. Never infer them from the plan.
+  if (!('brief' in d) || !d.brief.recommendation || !d.brief.tradeoff) return
+  const { risk, severity, likelihood } = d.brief
+  const where = p.tree && p.reference ? project(p.tree) : (p.tree ?? p.stream)
+  const rows: Row[] = [
+    `${identity(p)}${where ? ` · ${where}` : ''}`,
+    reason(p),
+    ['Recommandation :', d.brief.recommendation],
+    ['Problème :', d.impact.before],
+  ]
+  if (changesMandate(d)) rows.push(['Si vous acceptez :', d.impact.after])
+  rows.push(
+    ['Contrepartie :', d.brief.tradeoff],
+    ['Risque :', `${risk} · Gravité ${grades[severity ?? 'unknown']} · Probabilité ${grades[likelihood]}`],
+  )
+  if (p.arbitrationChain)
+    rows.push(
+      `Arbitrages en chaîne · ${p.arbitrationCount}${p.previousReference ? ` · après ${p.previousReference}` : ''}`,
+    )
+  rows.push('Cette décision ne valide ni ne fusionne la PR.')
+  return rows
+}
+
 export function dossier(p: Proposal, now: number, closed: Row[] = []) {
   const d = p.decision
+  const overview = closed.length ? undefined : summary(p)
   const rows: Row[] = closed.length
     ? [`${identity(p)} · Dossier clos`, blockCount(p), ...closed]
-    : [`${identity(p)} · Dossier complet`, `${reason(p)} · ${blockCount(p)}`]
+    : overview
+      ? [`${identity(p)} · Détails`, blockCount(p)]
+      : [`${identity(p)} · Dossier complet`, `${reason(p)} · ${blockCount(p)}`]
   const add = (label: string, value?: string) => {
     if (value) rows.push([`${label} :`, value])
-  }
-  add('Répertoire', p.tree)
-  if (p.arbitrationChain) {
-    rows.push({ heading: `Arbitrages en chaîne · ${p.arbitrationCount} demandes techniques sur cette PR` })
-    if (p.previousArbitration)
-      add(
-        p.previousReference ? `Plan précédent (${p.previousReference})` : 'Plan précédent',
-        p.previousArbitration.plan,
-      )
-    rows.push(
-      'Vérifier la cause commune et le niveau de correction. La répétition seule ne prouve pas un défaut de conception.',
-    )
   }
   rows.push({ heading: 'Décision' })
   if ('brief' in d) {
     add('Objectif', d.brief.goal)
-    add('Problème', d.impact.before)
-    add('Attendu', d.impact.after)
-    add('Recommandation', d.brief.recommendation)
-    add('Contrepartie', d.brief.tradeoff)
+    if (!overview) {
+      add('Problème', d.impact.before)
+      add('Recommandation', d.brief.recommendation)
+      add('Contrepartie', d.brief.tradeoff)
+    }
+    if (!overview || !changesMandate(d)) add('Attendu', d.impact.after)
     add('Mandat', impacts[d.impact.kind])
     add('Débloque', d.unblocks)
   }
   add(choices[d.choice], d.plan)
+  if ('assessment' in d && d.assessment) {
+    add('Simplification', d.assessment.simplification)
+    add('Alternative écartée', d.assessment.alternative)
+    add('Progrès observé', d.assessment.progress)
+  }
+  if (p.arbitrationChain) {
+    if (!overview) rows.push(`Arbitrages en chaîne · ${p.arbitrationCount}`)
+    add(p.previousReference ? `Plan précédent (${p.previousReference})` : 'Plan précédent', p.previousArbitration?.plan)
+    rows.push('La répétition seule ne prouve pas un défaut de conception.')
+  }
   rows.push({ heading: 'Risques' })
   if ('brief' in d) {
-    add('Risque', d.brief.risk)
-    add('Gravité', grades[d.brief.severity ?? 'unknown'])
-    add('Probabilité', `${grades[d.brief.likelihood]} · ${d.brief.basis}`)
+    if (!overview) {
+      add('Risque', d.brief.risk)
+      add('Gravité', grades[d.brief.severity ?? 'unknown'])
+      add('Probabilité', grades[d.brief.likelihood])
+    }
+    add('Éléments observés', d.brief.basis)
     add('Justification et risque résiduel', d.impact.why)
   } else {
     rows.push('Risque non renseigné · Probabilité et cause inconnues')
@@ -162,17 +199,18 @@ export function dossier(p: Proposal, now: number, closed: Row[] = []) {
   add('Exigence', d.invariant)
   add('Hypothèse en défaut', d.assumption)
   rows.push({ heading: 'Traçabilité' })
+  add('Répertoire', p.tree)
   add('Niveau de revue', p.tier)
   add('Flux', p.stream)
   add('SHA', p.sha)
   if (p.review !== undefined) add('Revue', String(p.review))
   if (p.at !== undefined && !closed.length)
     add('En attente depuis', `${Math.max(0, Math.floor((now - p.at) / 60_000))} min`)
-  rows.push(`${identity(p)} · Cette décision ne valide ni ne fusionne la PR.`)
-  return rows
+  if (!overview) rows.push(`${identity(p)} · Cette décision ne valide ni ne fusionne la PR.`)
+  return { overview, details: rows }
 }
 
-type Option = [key: Action | 'pending' | 'revise', label: string, compact?: string]
+type Option = [key: Action | 'pending' | 'revise' | 'details', label: string, compact?: string]
 
 function options(p: Proposal) {
   const change = changesMandate(p.decision)
@@ -208,7 +246,7 @@ function answer(ui: UI, p: Proposal, key: unknown, note: unknown): Reply | undef
 
 function noteField(name: string, label: string, draft = '', required = false) {
   const value = draft.split('\n').map(escapeHtml).join('\n')
-  return `<label>${label} (${maxNote} caractères maximum, sans données sensibles)
+  return `<label>${label} (${maxNote} caractères maximum, sans données sensibles)<br>
 <textarea name="${name}" rows="3" maxlength="${maxNote}"${required ? ' required' : ''}>${value}</textarea></label>`
 }
 
@@ -223,30 +261,46 @@ export function htmlRows(rows: Row[]) {
 }
 
 function section(p: Proposal, suffix: string, now: number) {
-  const question = htmlRows(dossier(p, now))
+  const { overview, details } = dossier(p, now)
+  const question = htmlRows(overview ?? details)
   const radios = options(p).map(
     ([key, label]) =>
       `<label><input type="radio" name="action${suffix}" value="${key}"${key === 'pending' ? ' checked' : ''}> ${label}</label>`,
   )
-  const label = `${escapeHtml(identity(p))} · ${escapeHtml(p.tree ?? p.stream ?? '')} · Note facultative, requise pour demander une révision`
-  return `<fieldset><p>${question.join('<br>')}</p>\n${radios.join('\n')}\n${noteField(`feedback${suffix}`, label)}</fieldset>`
+  const label = `${escapeHtml(identity(p))} · Note facultative, requise pour demander une révision`
+  // Plain form hosts flatten <details>, so keep the controls before the evidence.
+  const evidence = overview
+    ? `<details><summary>${escapeHtml(String(details[0]))}</summary><p>${htmlRows(details.slice(1)).join('<br>')}</p></details>`
+    : ''
+  return `<fieldset><p>${question.join('<br>')}</p>${radios.join('<br>')}<p>${noteField(`feedback${suffix}`, label)}</p>${evidence}</fieldset>`
 }
 
-async function terminal(ui: UI, p: Proposal, signal?: AbortSignal) {
-  // The standalone inbox monitor loads this module without the OMP host's pi-tui runtime.
-  const { chooseInTerminal } = await import('./terminal.ts')
-  const [title, ...body] = dossier(p, Date.now())
+export function terminalRows([title, ...body]: Row[]) {
   const rows = body.map((row): Row => {
     if (typeof row === 'string') return plain(row)
     if ('heading' in row) return row
     return [plain(row[0]), plain(row[1])]
   })
+  return [plain(String(title)), rows] as const
+}
+
+async function terminal(ui: UI, p: Proposal, signal?: AbortSignal) {
+  // The standalone inbox monitor loads this module without the OMP host's pi-tui runtime.
+  const { chooseInTerminal } = await import('./terminal.ts')
+  const { overview, details } = dossier(p, Date.now())
+  const [title, rows] = terminalRows(overview ?? details)
   const choices = options(p)
+  if (overview) choices.splice(1, 0, ['details', 'Détails'])
   let draft = ''
   while (!signal?.aborted) {
-    const selection = await chooseInTerminal(ui, plain(String(title)), rows, choices, signal, draft)
+    const selection = await chooseInTerminal(ui, title, rows, choices, signal, draft)
     if (!selection || signal?.aborted) return 'cancel'
-    const { key, feedback = draft } = selection
+    const { key, feedback = '' } = selection
+    if (key === 'details' && overview) {
+      draft = feedback
+      await chooseInTerminal(ui, ...terminalRows(details), [['back', 'Retour à la décision']], signal, '', false)
+      continue
+    }
     const revise = key === 'revise'
     if (key !== 'note' && !(revise && !feedback.trim())) return answer(ui, p, key, feedback)
     if (!ui.formDialog) return

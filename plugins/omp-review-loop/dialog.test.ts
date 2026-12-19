@@ -90,7 +90,7 @@ function terminal(...choices: (Selection | (() => Selection))[]) {
 
 describe('terminal review decisions', () => {
   it('distinguishes an interrupted delegation from a live one and presents the evidence behind repeated holds', async () => {
-    const { ctx, pages } = terminal({ key: 'pending' })
+    const { ctx, pages } = terminal({ key: 'details' }, { key: 'back' }, { key: 'pending' })
     const designReview = {
       likelihood: 'medium' as const,
       basis: 'Deux écrans remplacent le même brouillon.',
@@ -114,11 +114,13 @@ describe('terminal review decisions', () => {
     expect(pages[0].text).toContain('Délégation à réactiver')
     expect(pages[0].text).not.toContain('Orchestrateur d’origine habilité')
     expect(pages[0].text).toContain('Arbitrages en chaîne · 2')
-    expect(pages[0].text).toContain('Restaurer à la fermeture du panneau')
-    expect(pages[0].text).toContain('Plan précédent (D005)')
-    expect(pages[0].text).not.toContain('décision 5')
-    expect(pages[0].text).toContain(designReview.callers)
-    expect(pages[0].text).toContain(designReview.codeSmell)
+    expect(pages[0].text).toContain('D005')
+    expect(pages[0].text).not.toContain('Restaurer à la fermeture du panneau')
+    expect(pages[1].text).toContain('Plan précédent (D005)')
+    expect(pages[1].text).toContain('Restaurer à la fermeture du panneau')
+    expect(pages[1].text).not.toContain('décision 5')
+    expect(pages[1].text).toContain(designReview.callers)
+    expect(pages[1].text).toContain(designReview.codeSmell)
   })
 
   it('never advertises the bare technical number', async () => {
@@ -127,21 +129,39 @@ describe('terminal review decisions', () => {
     expect(pages[0].text).not.toMatch(/Décision 7|\b7\b/)
   })
 
-  it('shows the complete dossier and its explicit choices in one scrollable view', async () => {
-    const { ctx, pages } = terminal({ key: 'confirm' })
-    expect(await askOperator(ctx, proposal)).toEqual({ action: 'confirm' })
-    expect(pages).toHaveLength(1)
-    expect(pages[0].title).toContain('Dossier complet')
-    expect(pages[0].actions).toEqual(['pending', 'confirm', 'revise', 'stop'])
-    expect(pages[0].rows.filter((row) => typeof row === 'object' && 'heading' in row)).toEqual([
-      { heading: 'Décision' },
-      { heading: 'Risques' },
-      { heading: 'Diagnostic technique' },
-      { heading: 'Traçabilité' },
-    ])
+  it('keeps the action, consequence and risk visible while the evidence is read-only and preserves the draft', async () => {
+    const { ctx, pages } = terminal({ key: 'details', feedback: 'en cours' }, { key: 'back' }, { key: 'confirm' })
+    const assessment = {
+      level: 'structural' as const,
+      simplification: 'Un seul propriétaire',
+      alternative: 'Copier le texte',
+      progress: 'Perte reproduite',
+    }
+    const item = {
+      ...change,
+      decision: { ...decision, impact: { ...decision.impact, kind: 'scope' as const }, assessment },
+    }
+    // A native field cleared after returning from details sends no feedback.
+    expect(await askOperator(ctx, item)).toEqual({ action: 'confirm' })
     for (const value of [
-      'PR #42',
+      'PR #43',
       'D007',
+      'repo',
+      'Changement de périmètre',
+      decision.brief.recommendation,
+      decision.impact.before,
+      decision.impact.after,
+      decision.brief.tradeoff,
+      decision.brief.risk,
+      'élevée',
+      'moyenne',
+      'ne valide ni ne fusionne',
+    ])
+      expect(pages[0].text).toContain(value)
+    expect(pages[0].actions).toContain('keep')
+    expect(pages[0].actions).toContain('details')
+    expect(pages[1].actions).toEqual(['back'])
+    for (const value of [
       proposal.tree,
       proposal.sha,
       decision.plan,
@@ -150,22 +170,30 @@ describe('terminal review decisions', () => {
       decision.brief.evidence,
       decision.brief.check,
       decision.impact.why,
-      decision.brief.tradeoff,
-    ])
-      expect(pages[0].text).toContain(value)
+      assessment.alternative,
+      assessment.simplification,
+    ]) {
+      expect(pages[0].text).not.toContain(value)
+      expect(pages[1].text).toContain(value)
+    }
+    expect(pages[2].draft).toBe('en cours')
+    expect(pages[2].actions[0]).toBe('pending')
   })
 
-  it('identifies every colliding and legacy proposal in its own complete dossier', async () => {
+  it('keeps incomplete dossiers intact and identifies unnumbered proposals with the same PR number', async () => {
     const old = { ...proposal, pr: 44, decision: { ...legacy, plan: `${'Plan '.repeat(120)}fin` } }
-    const items = [old, proposal, { ...change, pr: 42, tree: '/another/repo' }]
+    const items = [
+      old,
+      { ...proposal, reference: undefined },
+      { ...change, reference: undefined, pr: 42, tree: '/another/repo' },
+    ]
     const { ctx, pages } = terminal({ key: 'confirm' }, { key: 'stop' }, { key: 'keep' })
     expect(await askInbox(ctx, items)).toEqual([{ action: 'confirm' }, { action: 'stop' }, { action: 'keep' }])
-    expect(pages).toHaveLength(3)
-    for (const [i, p] of items.entries()) {
-      for (const value of [p.decision.plan, p.decision.invariant, p.tree, p.sha, 'D007'])
-        expect(pages[i].text).toContain(value)
-      expect(pages[i].title).toContain('Dossier complet')
-    }
+    expect(pages[0].text).toContain(old.decision.plan)
+    expect(pages[0].text).toContain(legacy.invariant)
+    expect(pages[0].actions).not.toContain('details')
+    expect(pages[1].text).toContain('/work/repo')
+    expect(pages[2].text).toContain('/another/repo')
   })
 
   it.each(['pending', 'keep', 'OUI', 'confirm\nstop', 'details'])('ignores a non-vote: %s', async (key) => {
@@ -203,8 +231,8 @@ describe('terminal review decisions', () => {
     for (const html of forms) expect(html).toContain('name="feedback"')
     expect(pages).toHaveLength(4)
     for (const page of pages) {
-      expect(page.title).toContain('Dossier complet')
-      expect(page.text).toContain(decision.brief.evidence)
+      expect(page.title).toContain('D007')
+      expect(page.text).toContain(decision.brief.recommendation)
     }
     expect(pages[1].draft?.trim()).toBe('première note')
     expect(pages[2].draft?.trim()).toBe('première note')
@@ -259,17 +287,19 @@ describe('terminal review decisions', () => {
 })
 
 describe('review decision forms', () => {
-  it('renders the full escaped dossier and choices together in one form', async () => {
+  it('puts choices after the brief and before the escaped technical details even on flat form hosts', async () => {
     const { ctx, forms } = dialogs({ data: { action: 'confirm' } })
     const item = { ...proposal, tree: '/work/<repo>' }
     expect(await askOperator(ctx, item)).toEqual({ action: 'confirm' })
     expect(forms).toHaveLength(1)
     const html = forms[0]
     expect(html.match(/<form>/g)).toHaveLength(1)
+    expect(html.indexOf(decision.brief.recommendation)).toBeLessThan(html.indexOf('name="action"'))
+    expect(html.indexOf('name="feedback"')).toBeLessThan(html.indexOf(decision.plan))
     for (const heading of ['Décision', 'Risques', 'Diagnostic technique', 'Traçabilité'])
       expect(html).toContain(`<strong>${heading}</strong>`)
     for (const value of [
-      'Dossier complet',
+      'Détails',
       '/work/&lt;repo&gt;',
       'PR #42',
       'D007',
