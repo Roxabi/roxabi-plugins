@@ -52,14 +52,14 @@ for anything carrying a relation or a tier.
 
 Every issue carries exactly one `size:` label. No label → M, stated aloud.
 
-| Tier | κ | Delivery and review budget |
+| Tier | κ | Delivery and review requirements |
 |---|---|---|
-| S | 1–3 | No SC→Test matrix or decision brief; one independent reviewer, one round maximum. |
-| M | 4–6 | SC→Test matrix in PR; native `/feature` writes a decision brief. One independent reviewer, two rounds maximum. |
-| L | 7 | As M; one independent reviewer plus one targeted reviewer per affected risk axis; three rounds maximum. |
+| S | 1–3 | No SC→Test matrix or decision brief; one independent reviewer. |
+| M | 4–6 | SC→Test matrix in PR; native `/feature` writes a decision brief. One independent reviewer. |
+| L | 7 | As M; one independent reviewer plus one targeted reviewer per affected risk axis. |
 | XL | 8–10 | Never implemented. Split into ≤L children with `create --parent "#N"` before a branch or worktree; XL remains the parent. |
 
-Review begins on the draft PR head, against acceptance criteria. One round is a full review and its corrections. The same reviewers then check only the delta and each blocker; a closing check is a new round only if a blocker remains or is introduced. A witness test is written only for a blocking finding possible in normal use. The counter belongs to the PR; at the bound the operator chooses redesign, split, abandon, or an explicitly recorded risk exception. R-advisor, elon and R-architect run only on explicit operator request.
+Review the draft PR against the acceptance criteria. Bind each independent verdict to the exact head SHA. After corrections, the same reviewers check the delta and confirm every blocker is fixed. Write a witness test only for a blocking finding possible in normal use. Only the operator can change scope, acceptance criteria or accepted risk. Record any risk exception before merge.
 
 The tier is derived from the body by the κ rubric in the `issue-triage` skill
 (files · risk · architecture · unknowns · domains), so **a body edit that

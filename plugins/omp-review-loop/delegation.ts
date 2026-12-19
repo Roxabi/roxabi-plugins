@@ -44,6 +44,7 @@ export function isWorker() {
     process.env.OMP_REVIEW_COORDINATOR,
     process.env.OMP_REVIEW_COORDINATOR_SESSION,
     process.env.OMP_REVIEW_COORDINATOR_INSTANCE,
+    process.env.OMP_REVIEW_COORDINATOR_AUTONOMY,
     process.env.OMP_REVIEW_BUDGET,
   ].some((value) => value !== undefined)
 }

@@ -23,7 +23,7 @@ import { changesMandate, decisionLimits } from './types.ts'
 export type { Convergence } from './convergence.ts'
 
 export type Action =
-  | ({ kind: 'begin' } & Candidate)
+  | ({ kind: 'begin'; implicitBudget?: boolean } & Candidate)
   | { kind: 'verdict'; review: number; sha: string; verdict: 'approve' | 'block'; findings: Finding[] }
   | { kind: 'retry'; review: number }
   | { kind: 'decision'; review: number; decision: Decision }
@@ -1524,10 +1524,9 @@ export class ReviewLoop {
 
   // Candidate metadata is host-only: build the event from known fields and freeze autonomy
   // only for a new bounded stream that matches the live session grant.
-  private beginEvent(c: Candidate, all: Review[]): Candidate {
+  private beginEvent(c: Candidate, known: boolean): Candidate {
     // A new bounded stream freezes the live opt-in; a supervised continuation re-proves it for
     // the same epoch. A standalone continuation needs no grant (its owner is the lineage).
-    const known = all.some((x) => x.stream === c.stream)
     const autonomy =
       validAutonomy(c.autonomy) &&
       c.budget === 'bounded' &&
@@ -1619,8 +1618,14 @@ export class ReviewLoop {
     if (action.kind === 'begin') {
       if (this.gate()) throw new Error('Finish the pending review before opening another')
       const all = [...this.reviews.values()]
-      validateCandidate(action, all)
-      this.record({ kind: 'begin', ...this.beginEvent(action, all) })
+      // Decide on the snapshot guarded by append, not the one used to offer consent.
+      const known = all.some((x) => x.stream === action.stream)
+      const candidate =
+        known && action.implicitBudget
+          ? { ...action, budget: undefined, launch: undefined, autonomy: undefined }
+          : action
+      validateCandidate(candidate, all)
+      this.record({ kind: 'begin', ...this.beginEvent(candidate, known) })
       return this.status()
     }
     if (action.kind === 'decision') {

@@ -28,10 +28,12 @@ Every issue carries a `size:` label. No label → M, stated aloud.
 
 | Label | κ | Review and delivery |
 |---|---|---|
-| `size:S` | 1–3 | One independent reviewer; one round maximum. |
-| `size:M` | 4–6 | SC→Test matrix and decision brief; one independent reviewer, two rounds maximum. |
-| `size:L` | 7 | As M, plus one targeted reviewer per affected risk axis; three rounds maximum. |
+| `size:S` | 1–3 | One independent reviewer. |
+| `size:M` | 4–6 | SC→Test matrix and decision brief; one independent reviewer. |
+| `size:L` | 7 | As M, plus one targeted reviewer per affected risk axis. |
 | `size:XL` | 8–10 | Never implemented; split into ≤L children with `create --parent "#N"`. |
+
+Reviewers verify the exact PR head independently. Only the operator can change scope, acceptance criteria or accepted risk. Record any risk exception before merge.
 
 ### No `ready-for-agent`
 
