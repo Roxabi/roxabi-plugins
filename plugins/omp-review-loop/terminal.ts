@@ -3,14 +3,15 @@ import type { KeyEvent, PasteEvent, TextEdit } from '@oh-my-pi/pi-tui'
 import { jsx } from '@oh-my-pi/pi-tui/element'
 import { nativeRendering, nativeSupports } from '@oh-my-pi/pi-tui/host'
 import { UiNode } from '@oh-my-pi/pi-tui/node'
-import { onCleanup, signal as revisionSignal, structural, untrack } from '@oh-my-pi/pi-tui/reactive'
+import { onCleanup, signal as revisionSignal, structural } from '@oh-my-pi/pi-tui/reactive'
 import { widgetContext, widgetFor } from '@oh-my-pi/pi-tui/term/widgets'
 import type { Row } from './dialog.ts'
 
 type Scroll = { by: 'line-up' | 'line-down' | 'page-up' | 'page-down'; n: number }
 type Choice = readonly [key: string, label: string, compact?: string]
 type Mode = 'decision' | 'resume' | 'read-only'
-type Page = { title: string; rows: readonly Row[]; options: readonly Choice[]; mode: Mode }
+const fold = [['details', 'Replier les détails']] as const
+const foldHint = '↑ ↓ / Pg : défiler · Entrée ou Échap : replier · F2 : réduire'
 
 function spans(row: Row) {
   if (typeof row === 'string') return [{ t: row }]
@@ -100,14 +101,10 @@ function layout(
     })
   })
   const heading = wrap(title, width)
-  const hints = wrap(
-    locked
-      ? lockHints[locked]
-      : noted
-        ? 'Tab / ← → : choisir · Entrée : valider · ↑ ↓ / Pg : défiler · F2 : réduire · Échap : fermer'
-        : '↑ ↓ / Pg : défiler · F2 : réduire · Entrée ou Échap : fermer',
-    width,
-  )
+  const hint = noted
+    ? 'Tab / ← → : choisir · Entrée : valider · ↑ ↓ / Pg : défiler · F2 : réduire · Échap : fermer'
+    : '↑ ↓ / Pg : défiler · F2 : réduire · Entrée ou Échap : fermer'
+  const hints = wrap(locked ? lockHints[locked] : options === fold ? foldHint : hint, width)
   const note = noted ? [wrap(`Note facultative (600 max) : ${draft || '—'}`, width)[0]] : []
   const available = height - heading.length - hints.length - note.length
   // In a short split, cycle through one full label at a time rather than
@@ -231,18 +228,6 @@ export async function chooseInTerminal(
   evidence?: readonly [title: string, rows: readonly Row[]],
 ): Promise<Answer | undefined> {
   if (signal?.aborted || options.length === 0) return undefined
-  const summary: Page = {
-    title,
-    rows,
-    options: evidence ? [options[0], ['details', 'Détails'], ...options.slice(1)] : options,
-    mode,
-  }
-  const details: Page | undefined = evidence && {
-    title: evidence[0],
-    rows: evidence[1],
-    options: [['back', 'Retour à la décision']],
-    mode: 'read-only',
-  }
   const memo: Memo = {
     restored: false,
     selected: 0,
@@ -250,7 +235,7 @@ export async function chooseInTerminal(
     offset: 0,
     line: revisionSignal({ text: draft, cursor: draft.length }),
   }
-  const show = form(summary, details, signal, memo)
+  const show = form(title, rows, options, mode, memo, signal, evidence)
   try {
     while (!signal?.aborted) {
       const result = await ui.custom<FormResult>(show, {
@@ -275,54 +260,20 @@ export async function chooseInTerminal(
   }
 }
 
-function form(summary: Page, details: Page | undefined, signal: AbortSignal | undefined, memo: Memo) {
-  const page = revisionSignal(summary)
-  return (tui: CustomHost, _theme: unknown, keys: CustomKeys, done: (result: FormResult) => void) => {
-    // Keep the host overlay focused across both pages. Closing even for one microtask would
-    // route the remaining keys of the same stdin read to the composer (double Ctrl+C exits).
-    const navigate = (result: FormResult) => {
-      if (result === minimized || !details) return done(result)
-      const returning = page.peek() === details
-      if (!returning && result?.key !== 'details') return done(result)
-      memo.restored = false
-      memo.selected = 0
-      memo.selectionRevision = 0
-      memo.offset = 0
-      page.set(returning ? { ...summary, mode: 'resume' } : details)
-    }
-    const native = nativeRendering()
-    const render = renderPage(tui, keys, navigate, signal, memo, native)
-    const view = structural(() => {
-      const current = page()
-      // Widget setup reads the input props. Only navigation should rebuild the page, not typing.
-      return untrack(() => render(current))
-    })
-    const onKey = (key: KeyEvent) => view().onKey(key)
-    const onPaste = (paste: PasteEvent) => view().onPaste(paste)
-    const ansi = jsx('canvas', { onKey, onPaste, paint: (columns: number) => view().paint(columns) })
-    if (!native) return ansi
-    return jsx('overlay', {
-      anchor: 'center',
-      size: 'lg',
-      modal: true,
-      head: () => page().title,
-      onKey,
-      onPaste,
-      children: () => view().children?.() ?? [ansi],
-    })
-  }
-}
-
-function renderPage(
-  tui: CustomHost,
-  keys: CustomKeys,
-  done: (result: FormResult) => void,
-  signal: AbortSignal | undefined,
+function form(
+  title: string,
+  rows: readonly Row[],
+  choices: readonly Choice[],
+  mode: Mode,
   memo: Memo,
-  nativeHost: boolean,
+  signal?: AbortSignal,
+  evidence?: readonly [string, readonly Row[]],
 ) {
-  return ({ title, rows, options, mode }: Page) => {
-    const noted = mode !== 'read-only'
+  const noted = mode !== 'read-only'
+  const options: readonly Choice[] = evidence ? [choices[0], ['details', 'Détails'], ...choices.slice(1)] : choices
+  const expanded = revisionSignal(false)
+  const visibleRows = () => (expanded() && evidence ? [...rows, { heading: evidence[0] }, ...evidence[1]] : rows)
+  return (tui: CustomHost, _theme: unknown, keys: CustomKeys, done: (result: FormResult) => void) => {
     let selected = memo.selected
     let selectionRevision = memo.selectionRevision
     let offset = memo.offset
@@ -337,8 +288,7 @@ function renderPage(
     let nativeWidth: number | undefined
     let nativeHeight: number | undefined
     let closed = false
-    // Legacy terminals report held keys as fresh presses. After a child view both exit keys
-    // can still be held; after restoring with F3, even navigation needs a separate F4.
+    // On legacy terminals, held keys look like fresh presses even after collapsing evidence.
     let locked: Lock = memo.restored ? 'restore' : mode === 'resume' ? 'resume' : undefined
     let pasted = false
     let armed = false
@@ -350,6 +300,20 @@ function renderPage(
     const refresh = () => revision.update((value) => value + 1)
     const finish = (key: string | undefined) => {
       if (closed || signal?.aborted) return
+      if (evidence && (key === 'details' || expanded.peek())) {
+        // Never close the overlay to browse evidence: even one tick would leak keys to the composer.
+        if (key !== undefined && key !== 'details') return
+        locked = expanded.peek() ? 'resume' : undefined
+        armed = false
+        selected = 0
+        offset = 0
+        scroll = undefined
+        bodyWidth = undefined
+        actionable = false
+        expanded.set(!expanded.peek())
+        refresh()
+        return
+      }
       closed = true
       const feedback = line.peek().text
       done(key === undefined ? undefined : { key, ...(feedback ? { feedback } : {}) })
@@ -425,6 +389,10 @@ function renderPage(
         (!native && (keys.matches(key, 'tui.editor.cursorRight') || keys.matches(key, 'tui.editor.cursorLeft')))
       // Swallowed, not passed on: the host must not move focus to a button or activate one.
       if (choosing && (locked === 'restore' || key.kind !== 'press')) return true
+      if (choosing && expanded.peek()) {
+        if (confirm) finish('details')
+        return true
+      }
       if (confirm) {
         if (!pasted && (armed || (selected === 0 && !memo.restored))) {
           finish((native ? options : ansiOptions)[selected]?.[0])
@@ -455,7 +423,7 @@ function renderPage(
       if (bodyWidth !== columns) {
         bodyWidth = columns
         const width = Math.max(1, columns)
-        body = rows.flatMap((row) => {
+        body = visibleRows().flatMap((row) => {
           if (typeof row === 'string') return wrap(row, width)
           return wrap('heading' in row ? `── ${row.heading} ──` : `${row[0]} ${row[1]}`, width)
         })
@@ -465,7 +433,7 @@ function renderPage(
         height,
         title,
         body,
-        ansiOptions,
+        expanded() ? fold : ansiOptions,
         selected,
         offset,
         line.peek().text,
@@ -478,7 +446,8 @@ function renderPage(
       actionable = result.actionable
       return result.lines
     }
-    if (!nativeHost) return { onKey, onPaste: markPaste, paint }
+    const ansi = jsx('canvas', { onKey, onPaste: markPaste, paint })
+    if (!nativeRendering()) return ansi
     const content = jsx(
       'col',
       {
@@ -488,14 +457,15 @@ function renderPage(
           revision()
           return scroll
         },
-        children: rows.map((row, index) => [
-          typeof row !== 'string' && 'heading' in row && jsx('spacer', { size: 'sm' }, `gap-${index}`),
-          jsx('text', { spans: spans(row), wrap: 'word' }, String(index)),
-        ]),
+        children: () =>
+          visibleRows().map((row, index) => [
+            typeof row !== 'string' && 'heading' in row && jsx('spacer', { size: 'sm' }, `gap-${index}`),
+            jsx('text', { spans: spans(row), wrap: 'word' }, String(index)),
+          ]),
       },
       'body',
     )
-    const buttons = options.map(([key, label, compact], index) => {
+    const button = ([key, label, compact]: Choice, index: number) => {
       const caption = compact ?? label
       const props = {
         role: 'omp.btn',
@@ -517,7 +487,8 @@ function renderPage(
       return nativeSupports('button')
         ? jsx('button', props, key)
         : jsx('row', { ...props, children: [jsx('text', { text: props.text })] }, key)
-    })
+    }
+    const buttons = options.map(button)
     const minimizeProps = {
       role: 'omp.btn',
       title: 'Lire la conversation sans répondre',
@@ -540,6 +511,10 @@ function renderPage(
         sendable: false,
         text: () => line().text,
         cursor: () => line().cursor,
+        // The panel routes keys to this single field. Keep host focus on that stable panel.
+        onFocus: () => {
+          armed = false
+        },
         onEdit: (edit: TextEdit) => {
           if (closed || signal?.aborted) return
           const current = line.peek()
@@ -572,6 +547,7 @@ function renderPage(
               text: () => {
                 revision()
                 if (locked) return lockHints[locked]
+                if (expanded()) return foldHint
                 return noted
                   ? '↑ ↓ : défiler · Tab : choisir · Entrée : valider · F2 : réduire · Échap : laisser en attente'
                   : '↑ ↓ : défiler · F2 : réduire · Entrée ou Échap : fermer'
@@ -581,7 +557,17 @@ function renderPage(
             'hints',
           ),
           minimizeButton,
-          jsx('row', { role: 'omp.actions', gap: 'sm', align: 'center', wrap: true, children: buttons }, 'actions'),
+          jsx(
+            'row',
+            {
+              role: 'omp.actions',
+              gap: 'sm',
+              align: 'center',
+              wrap: true,
+              children: () => (expanded() ? fold.map(button) : buttons),
+            },
+            'actions',
+          ),
         ],
       },
       'dock',
@@ -621,9 +607,13 @@ function renderPage(
       )
     })
     const scroller = jsx('list', { max: () => ({ lines: evidenceLimit(tui.size()) }), children: [content] }, 'evidence')
+    // ui.custom focuses the first child once. Neither it nor the note is replaced on disclosure.
     const panel = jsx('col', { gap: 'md', children: [scroller, dock] }, 'dossier')
-    return {
-      paint,
+    return jsx('overlay', {
+      anchor: 'center',
+      size: 'lg',
+      modal: true,
+      head: title,
       onKey: (key: KeyEvent) => onKey(key) || editor?.key?.(note, key, field) === true,
       onPaste: (paste: PasteEvent) => {
         markPaste()
@@ -635,8 +625,8 @@ function renderPage(
           selected = 0
           armed = false
         }
-        return nativeRendering() ? [panel, viewport()] : undefined
+        return nativeRendering() ? [panel, viewport()] : [ansi]
       },
-    }
+    })
   }
 }
