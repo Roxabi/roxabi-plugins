@@ -146,7 +146,7 @@ it('tracks Git worktrees, branches, detached HEAD, and keeps approved PR visible
   expect(detectGitIdentity(tree)?.branch).toBe('fix/43')
 })
 
-it('matches omp-review-loop inbox across live grants, EPERM PID reuse, offline/revoked grants, and caps', () => {
+it('matches omp-review-loop inbox across live session mandates, EPERM PID reuse, and offline or revoked grants', () => {
   const root = mkdtempSync(join(tmpdir(), 'identity-decisions-'))
   roots.push(root)
   const journalDir = join(root, 'journals')
@@ -173,7 +173,7 @@ it('matches omp-review-loop inbox across live grants, EPERM PID reuse, offline/r
   )
   orchDb
     .prepare('INSERT INTO events VALUES (?, ?, ?, ?, ?, ?)')
-    .run(1, 100, 'delegate-blocks', 'owner-1', process.pid, 'live-sess')
+    .run(1, 100, 'autonomy', 'owner-1', process.pid, 'live-sess')
   orchDb.close()
 
   const db = new DatabaseSync(dbPath)
@@ -183,8 +183,7 @@ it('matches omp-review-loop inbox across live grants, EPERM PID reuse, offline/r
   const insert = db.prepare('INSERT INTO entries VALUES (?, ?, ?, ?)')
   let ts = 1000
 
-  // PR #10: realistic Tier S sequence (round 1 block + design decision -> round 2 block + technical decision)
-  // with an explicit live block grant -> coordinator handles it (NOT an operator decision).
+  // PR #10: tier S, frozen under the session mandate. The extension is the coordinator's, not the operator's.
   insert.run(
     1,
     ts++,
@@ -199,6 +198,7 @@ it('matches omp-review-loop inbox across live grants, EPERM PID reuse, offline/r
       coordinator: process.pid,
       coordinatorSession: 'live-sess',
       launch: { pid: process.pid, session: 'live-sess', owner: 'owner-1' },
+      autonomy: { id: 1, standalone: false },
     }),
   )
   insert.run(2, ts++, '/wt/pr10', JSON.stringify({ kind: 'verdict', review: 1, verdict: 'block', findings: [{}] }))
@@ -207,7 +207,11 @@ it('matches omp-review-loop inbox across live grants, EPERM PID reuse, offline/r
     4,
     ts++,
     '/wt/pr10',
-    JSON.stringify({ kind: 'decision', review: 1, decision: { impact: { kind: 'technical' }, plan: 'fix r1' } }),
+    JSON.stringify({
+      kind: 'decision',
+      review: 1,
+      decision: { impact: { kind: 'technical' }, plan: 'fix r1', invariant: 'stays' },
+    }),
   )
   insert.run(5, ts++, '/wt/pr10', JSON.stringify({ kind: 'begin', pr: 10, stream: 's10', tier: 'S', sha: 'b' }))
   insert.run(6, ts++, '/wt/pr10', JSON.stringify({ kind: 'verdict', review: 5, verdict: 'block', findings: [{}] }))
@@ -216,7 +220,12 @@ it('matches omp-review-loop inbox across live grants, EPERM PID reuse, offline/r
     8,
     ts++,
     '/wt/pr10',
-    JSON.stringify({ kind: 'decision', review: 5, decision: { impact: { kind: 'technical' }, plan: 'fix r2' } }),
+    JSON.stringify({
+      kind: 'decision',
+      review: 5,
+      decision: { impact: { kind: 'technical' }, plan: 'fix r2', invariant: 'stays' },
+      arbitration: { actor: 'coordinator', reason: 'Within the mandate' },
+    }),
   )
 
   // PR #11: scope change -> ALWAYS requires operator decision.
@@ -270,7 +279,7 @@ it('matches omp-review-loop inbox across live grants, EPERM PID reuse, offline/r
   orchOffline.close()
   expect(expectParityWithReviewLoop()).toEqual([expectedPr10Id, expectedPr11Id].sort())
 
-  // Bringing coordinator back online restores delegation; revoking block grant escalates PR #10 again.
+  // Bringing the coordinator back online restores the mandate.
   const orchOnline = new DatabaseSync(orchDbPath)
   orchOnline
     .prepare('INSERT INTO events VALUES (?, ?, ?, ?, ?, ?)')
@@ -278,19 +287,7 @@ it('matches omp-review-loop inbox across live grants, EPERM PID reuse, offline/r
   orchOnline.close()
   expect(expectParityWithReviewLoop()).toEqual([expectedPr11Id])
 
-  const orchRevoke = new DatabaseSync(orchDbPath)
-  orchRevoke
-    .prepare('INSERT INTO events VALUES (?, ?, ?, ?, ?, ?)')
-    .run(4, 103, 'revoke-blocks', 'owner-1', process.pid, 'live-sess')
-  orchRevoke.close()
-  expect(expectParityWithReviewLoop()).toEqual([expectedPr10Id, expectedPr11Id].sort())
-
-  // Re-granting live delegation and spending the single delegated confirm escalates the next technical block to operator.
-  const orchRegrant = new DatabaseSync(orchDbPath)
-  orchRegrant
-    .prepare('INSERT INTO events VALUES (?, ?, ?, ?, ?, ?)')
-    .run(5, 104, 'delegate-blocks', 'owner-1', process.pid, 'live-sess')
-  orchRegrant.close()
+  // A later technical block stays with the coordinator: the delegated-confirm cap is gone.
   const db2 = new DatabaseSync(dbPath)
   const ins2 = db2.prepare('INSERT INTO entries VALUES (?, ?, ?, ?)')
   ins2.run(13, ts++, '/wt/pr11', JSON.stringify({ kind: 'operator', review: 9, action: 'confirm' }))
@@ -304,8 +301,12 @@ it('matches omp-review-loop inbox across live grants, EPERM PID reuse, offline/r
       decisionId: 8,
       coordinator: process.pid,
       session: 'live-sess',
-      delegationId: 5,
-      blockGrant: { id: 5, target: { owner: 'owner-1', pid: process.pid, session: 'live-sess' } },
+      delegationId: 1,
+      blockGrant: {
+        id: 1,
+        target: { owner: 'owner-1', pid: process.pid, session: 'live-sess' },
+        autonomy: 1,
+      },
       action: 'confirm',
       feedback: 'proceed',
     }),
@@ -317,9 +318,25 @@ it('matches omp-review-loop inbox across live grants, EPERM PID reuse, offline/r
     18,
     ts++,
     '/wt/pr10',
-    JSON.stringify({ kind: 'decision', review: 15, decision: { impact: { kind: 'technical' }, plan: 'fix r3' } }),
+    JSON.stringify({
+      kind: 'decision',
+      review: 15,
+      decision: { impact: { kind: 'technical' }, plan: 'fix r3', invariant: 'stays' },
+      arbitration: { actor: 'coordinator', reason: 'Still within the mandate' },
+    }),
   )
   db2.close()
+  expect(expectParityWithReviewLoop()).toEqual([])
+
+  // Revoking the session mandate sends that proposal to the operator. A legacy block grant still grants nothing.
+  const orchRevoke = new DatabaseSync(orchDbPath)
+  orchRevoke
+    .prepare('INSERT INTO events VALUES (?, ?, ?, ?, ?, ?)')
+    .run(4, 103, 'autonomy-revoke', 'owner-1', process.pid, 'live-sess')
+  orchRevoke
+    .prepare('INSERT INTO events VALUES (?, ?, ?, ?, ?, ?)')
+    .run(5, 104, 'delegate-blocks', 'owner-1', process.pid, 'live-sess')
+  orchRevoke.close()
   expect(expectParityWithReviewLoop()).toEqual([`${hash.slice(0, 12)}:15:18`])
 })
 

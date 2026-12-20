@@ -37,7 +37,7 @@
     },
     {
       "name": "omp-identity",
-      "version": "0.4.0",
+      "version": "0.5.0",
       "description": "Show repository and orchestrator identity in OMP. Distinguish human decisions from automatic confirmations in Tern.",
       "source": "./plugins/omp-identity",
       "category": "development"
