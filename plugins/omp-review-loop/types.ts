@@ -6,9 +6,11 @@ export type Match = { current: number; review: number; previous: number; axis: A
 export type Compare = (current: Finding[], history: Prior[]) => Promise<Match[]>
 
 export type Dispatcher = { pid: number; session: string; owner?: string }
-// `id` changes on reactivation; `autonomy` identifies the original consent.
-export type BlockGrant = { id: number; target?: Dispatcher; autonomy?: number }
-export type ResolveBlocks = (launch: Dispatcher, session?: boolean) => BlockGrant | undefined
+// The session mandate as a review sees it: `id` changes on reactivation, `autonomy` identifies the
+// original consent. Journals before 0.19.0 may carry a manual block grant without `autonomy`;
+// replay reads it, nothing writes it.
+export type SessionGrant = { id: number; target?: Dispatcher; autonomy?: number }
+export type ResolveMandate = (launch: Dispatcher) => SessionGrant | undefined
 
 export type Candidate = {
   stream: string
@@ -131,7 +133,7 @@ export type ReviewEvent =
       pr: number
       expectedDelegationId?: number
       target?: Dispatcher
-      blockGrant?: BlockGrant
+      blockGrant?: SessionGrant
     }
   | {
       kind: 'coordinator'
@@ -140,7 +142,7 @@ export type ReviewEvent =
       coordinator: number
       delegationId?: number
       session?: string
-      blockGrant?: BlockGrant
+      blockGrant?: SessionGrant
       action?: 'confirm' | 'revise' | 'stop' | 'analyze'
       feedback?: string
     }

@@ -316,92 +316,34 @@ export function detectReviewLoopPr(
   }
 }
 
-type ReviewDispatcher = { pid: number; session: string; owner?: string }
-type ReviewGrant = { id: number; target?: ReviewDispatcher }
-
-function readReviewOrchestrators(dir: string) {
-  const blocks = new Map<string, ReviewGrant>()
-  const byInstance = new Map<string, string>()
-  const offline = new Set<string>()
-  const file = join(dir, 'orchestrators.sqlite')
-  if (!existsSync(file)) return { blocks, byInstance, offline }
-  let db: Database | undefined
-  try {
-    db = new Database(file, { readonly: true })
-    db.run('PRAGMA busy_timeout = 500')
-    if (!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'").get()) {
-      return { blocks, byInstance, offline }
-    }
-    const rows = db
-      .query<{ id: number; kind: string; owner: string; pid: number; session: string }, []>(
-        'SELECT id, kind, owner, pid, session FROM events ORDER BY id',
-      )
-      .all()
-    for (const row of rows) {
-      if (row.kind === 'offline') offline.add(row.session)
-      else if (row.kind === 'online') offline.delete(row.session)
-      else if (row.kind === 'delegate-blocks' || row.kind === 'revoke-blocks') {
-        if (row.kind === 'delegate-blocks') byInstance.set(row.session, row.owner)
-        blocks.set(row.owner, {
-          id: row.id,
-          target: row.kind === 'delegate-blocks' ? { owner: row.owner, pid: row.pid, session: row.session } : undefined,
-        })
-      }
-    }
-  } catch {
-    return { blocks, byInstance, offline }
-  } finally {
-    db?.close()
-  }
-  return { blocks, byInstance, offline }
+type LiteReview = {
+  id: number
+  tree: string
+  pr: number
+  decision?: unknown
+  decisionId?: number
+  decisionAt?: number
+  answered?: boolean
+  superseded?: boolean
 }
 
-function decisionChangesMandate(decision: unknown): boolean {
-  if (!decision || typeof decision !== 'object') return false
-  if ('impact' in decision && decision.impact && typeof decision.impact === 'object' && 'kind' in decision.impact) {
-    return !['technical', 'integration'].includes(String(decision.impact.kind))
-  }
-  return 'changesScope' in decision && Boolean(decision.changesScope)
+function arbitrationActor(event: { arbitration?: unknown }): string | undefined {
+  const arbitration = event.arbitration
+  return arbitration &&
+    typeof arbitration === 'object' &&
+    'actor' in arbitration &&
+    typeof arbitration.actor === 'string'
+    ? arbitration.actor
+    : undefined
 }
 
-function validReviewDispatcher(target: ReviewDispatcher | undefined): target is ReviewDispatcher {
-  return (
-    target !== undefined &&
-    positive(target.pid) !== undefined &&
-    typeof target.session === 'string' &&
-    target.session.trim().length > 0 &&
-    (target.owner === undefined || (typeof target.owner === 'string' && target.owner.trim().length > 0))
-  )
+// Identity-only: the latest proposal is pending until a recorded answer or a newer head.
+// An answer is an operator event, a coordinator event, or an independent arbitration on the
+// decision itself. A delegation is not an answer. Tier, block limit, level and mandate are
+// not consulted. Authority stays with the live projection.
+function awaitingAnswer(r: LiteReview): boolean {
+  return r.decision != null && r.decisionId !== undefined && r.decisionAt !== undefined && !r.answered && !r.superseded
 }
-
-function validReviewBlockGrant(launch: ReviewDispatcher | undefined, grant: ReviewGrant | undefined): boolean {
-  if (!validReviewDispatcher(launch) || !grant || !positive(grant.id)) return false
-  if (!grant.target) return true
-  if (!validReviewDispatcher(grant.target)) return false
-  return launch.owner !== undefined
-    ? launch.owner === grant.target.owner
-    : launch.pid === grant.target.pid && launch.session === grant.target.session
-}
-
-// Matches omp-review-loop/orchestrators.ts reachable(): any signal error (including EPERM on PID reuse
-// by another OS user) makes the delegated coordinator unreachable so authority returns to the operator.
-export function reviewDispatcherReachable(
-  target: Pick<ReviewDispatcher, 'pid' | 'session'>,
-  offline: ReadonlySet<string>,
-  probe: (pid: number) => void = (pid) => {
-    process.kill(pid, 0)
-  },
-): boolean {
-  if (offline.has(target.session) || !positive(target.pid)) return false
-  try {
-    probe(target.pid)
-    return true
-  } catch {
-    return false
-  }
-}
-
-const REVIEW_LIMITS: Record<string, number> = { S: 1, M: 2, L: 3 }
 
 type PendingDecision = {
   journal: string
@@ -417,7 +359,6 @@ function scanPendingOperatorDecisions(
   repoKeys: string[],
   treeFilter: string | undefined,
   env: Env,
-  probe: ((pid: number) => void) | undefined,
 ): Map<string, PendingDecision> {
   const ids = new Map<string, PendingDecision>()
   const uniqueRepos = [
@@ -435,13 +376,6 @@ function scanPendingOperatorDecisions(
   const dir = env.OMP_REVIEW_LOOP_DIR || join(homedir(), '.local', 'state', 'omp-review-loop')
   if (!existsSync(dir)) return ids
 
-  const registry = readReviewOrchestrators(dir)
-  const resolveBlocks = (launch: ReviewDispatcher): ReviewGrant | undefined => {
-    const owner = launch.owner ?? registry.byInstance.get(launch.session)
-    return owner ? registry.blocks.get(owner) : undefined
-  }
-  const reachable = (target: ReviewDispatcher): boolean => reviewDispatcherReachable(target, registry.offline, probe)
-
   for (const repoKey of uniqueRepos) {
     const hash = createHash('sha256').update(repoKey).digest('hex')
     const path = join(dir, `${hash}.sqlite`)
@@ -456,210 +390,57 @@ function scanPendingOperatorDecisions(
           'SELECT id, at, tree, payload FROM entries ORDER BY id',
         )
         .all()
-      type LiteReview = {
-        id: number
-        tree: string
-        pr: number
-        stream: string
-        tier: string
-        budget: 'strict' | 'bounded'
-        coordinator?: number
-        coordinatorSession?: string
-        launch?: ReviewDispatcher
-        binding: { delegation?: ReviewGrant }
-        verdict?: 'approve' | 'block'
-        matches?: unknown[]
-        blocks: number
-        delegatedConfirms: number
-        decision?: unknown
-        decisionId?: number
-        decisionAt?: number
-        withdrawn?: number
-        operator?: string
-        coordinatorConfirmed?: boolean
-        coordinatorAction?: string
-        rejected?: boolean
-      }
       const reviews = new Map<number, LiteReview>()
-      const reviewPhase = (r: LiteReview): string => {
-        if (r.operator === 'stop' || r.coordinatorAction === 'stop') return 'stopped'
-        if (!r.verdict) return 'reviewing'
-        if (r.verdict === 'approve') return 'approved'
-        if (!r.matches) return 'comparing'
-        if (r.operator === 'confirm' || r.coordinatorConfirmed) return 'correction'
-        const lim = REVIEW_LIMITS[r.tier] ?? 2
-        if (
-          !r.decision &&
-          (r.matches.length > 0 ||
-            r.blocks >= lim ||
-            r.operator === 'keep' ||
-            r.coordinatorAction === 'revise' ||
-            r.coordinatorAction === 'analyze' ||
-            r.withdrawn !== undefined)
-        ) {
-          return 'diagnosis'
-        }
-        if (r.decision && decisionChangesMandate(r.decision)) return 'operator'
-        if (r.decision && r.blocks > lim) {
-          const extra = r.budget === 'bounded' && r.blocks === lim + 1 && !r.rejected
-          if (!extra || r.coordinator !== undefined) return 'operator'
-        }
-        return 'correction'
-      }
-      const setStreamConfirms = (stream: string, count: number) => {
-        for (const item of reviews.values()) {
-          if (item.stream === stream) item.delegatedConfirms = count
-        }
-      }
 
       for (const row of rows) {
         const event = JSON.parse(row.payload)
         if (event.kind === 'begin') {
-          let latest: LiteReview | undefined
+          const pr = Number(event.pr)
+          reviews.set(row.id, { id: row.id, tree: row.tree, pr })
+          // Only a new head of the same PR, or a successor recording that it applied this decision,
+          // closes it; a parallel prerequisite on the stream does not.
+          const applied = Number.isSafeInteger(event.appliedDecision) ? event.appliedDecision : undefined
           for (const prior of reviews.values()) {
-            if (prior.pr === event.pr) latest = prior
+            if (prior.decisionId === undefined || row.id <= prior.decisionId) continue
+            if (prior.pr === pr || prior.decisionId === applied) prior.superseded = true
           }
-          const budget: 'strict' | 'bounded' = latest?.budget ?? (event.budget === 'bounded' ? 'bounded' : 'strict')
-          const coordinator = latest ? latest.coordinator : positive(event.coordinator)
-          const coordinatorSession = latest
-            ? latest.coordinatorSession
-            : typeof event.coordinatorSession === 'string'
-              ? event.coordinatorSession
-              : undefined
-          const launch: ReviewDispatcher | undefined = latest
-            ? latest.launch
-            : (event.launch ??
-              (budget === 'bounded' && coordinator !== undefined && coordinatorSession
-                ? { pid: coordinator, session: coordinatorSession }
-                : undefined))
-          const streamConfirms =
-            [...reviews.values()].findLast((item) => item.stream === event.stream)?.delegatedConfirms ?? 0
-          reviews.set(row.id, {
-            id: row.id,
-            tree: row.tree,
-            pr: Number(event.pr),
-            stream: String(event.stream || ''),
-            tier: String(event.tier || 'M'),
-            budget,
-            coordinator,
-            coordinatorSession,
-            launch,
-            binding: latest?.binding ?? {},
-            blocks: 0,
-            delegatedConfirms: streamConfirms,
-          })
           continue
         }
         const r = reviews.get(event.review)
         if (!r || r.tree !== row.tree) continue
         switch (event.kind) {
-          case 'verdict':
-            r.verdict = event.verdict
-            if (event.verdict === 'block') {
-              r.blocks = [...reviews.values()].filter((x) => x.pr === r.pr && x.verdict === 'block').length
-            } else {
-              setStreamConfirms(r.stream, 0)
-            }
-            break
-          case 'compared':
-            r.matches = Array.isArray(event.matches) ? event.matches : []
-            break
           case 'decision':
             r.decision = event.decision
             r.decisionId = row.id
             r.decisionAt = row.at
-            r.withdrawn = undefined
-            r.operator = undefined
-            r.coordinatorConfirmed = false
-            r.coordinatorAction = undefined
+            r.answered = arbitrationActor(event) === 'independent'
+            r.superseded = false
             break
           case 'withdraw':
-            r.withdrawn = event.decisionId
+            if (event.decisionId !== undefined && event.decisionId !== r.decisionId) break
             r.decision = undefined
             r.decisionId = undefined
+            r.decisionAt = undefined
+            r.answered = false
             break
           case 'operator':
-            r.operator = event.action
-            if (event.action === 'keep') {
-              r.rejected = true
-              r.decision = undefined
-              r.decisionId = undefined
-            }
-            if (event.action === 'stop') setStreamConfirms(r.stream, 0)
-            break
-          case 'delegation':
-            r.binding.delegation = { id: row.id, target: event.target }
-            break
           case 'coordinator':
-            if (event.delegationId !== undefined) {
-              r.coordinatorAction = event.action
-              if (event.action === 'revise') {
-                r.rejected = true
-                r.decision = undefined
-                r.decisionId = undefined
-              } else if (event.action === 'analyze') {
-                r.decision = undefined
-                r.decisionId = undefined
-              }
-              r.coordinatorConfirmed = event.action === 'confirm'
-            } else if (event.action === 'analyze') {
-              r.coordinatorAction = 'analyze'
-              r.decision = undefined
-              r.decisionId = undefined
-            } else {
-              r.coordinatorConfirmed = true
-            }
-            if (event.action === 'stop') setStreamConfirms(r.stream, 0)
-            else if (event.action === 'confirm' || (event.delegationId === undefined && event.action === undefined)) {
-              setStreamConfirms(r.stream, r.delegatedConfirms + 1)
-            }
+            r.answered = true
             break
         }
       }
 
       for (const r of reviews.values()) {
         if (treeFilter && r.tree !== treeFilter) continue
-        if (reviewPhase(r) !== 'operator' || !r.decision || r.decisionId === undefined) continue
-        const decisionAt = r.decisionAt as number
-        const grant =
-          r.binding.delegation ??
-          (r.launch && validReviewBlockGrant(r.launch, resolveBlocks(r.launch)) ? resolveBlocks(r.launch) : undefined)
-        const changes = decisionChangesMandate(r.decision)
-        const capReached = !changes && r.delegatedConfirms >= 1
-        const lim = REVIEW_LIMITS[r.tier] ?? 2
-        let auth: 'operator' | 'coordinator'
-        if (capReached) auth = 'operator'
-        else if (grant !== undefined) auth = grant.target && !changes ? 'coordinator' : 'operator'
-        else {
-          auth =
-            r.budget === 'bounded' &&
-            r.blocks === lim + 1 &&
-            r.coordinator !== undefined &&
-            r.coordinatorSession !== undefined &&
-            !r.rejected &&
-            !changes
-              ? 'coordinator'
-              : 'operator'
-        }
-        const riskOnly = Boolean(
-          grant?.target &&
-            typeof r.decision === 'object' &&
-            r.decision !== null &&
-            'impact' in r.decision &&
-            typeof (r.decision as { impact?: { kind?: unknown } }).impact === 'object' &&
-            (r.decision as { impact?: { kind?: unknown } }).impact?.kind === 'risk',
-        )
-        const stale =
-          grant?.target !== undefined && (auth === 'coordinator' || riskOnly || capReached) && !reachable(grant.target)
-        if (stale) auth = 'operator'
+        if (!awaitingAnswer(r) || r.decisionId === undefined || r.decisionAt === undefined) continue
         ids.set(`${hash.slice(0, 12)}:${r.id}:${r.decisionId}`, {
           journal: hash,
           entry: r.decisionId,
-          at: decisionAt,
+          at: r.decisionAt,
           pr: r.pr,
           goal: decisionGoal(r.decision),
           project: repoNameFromCommonDir(repoKey),
-          delegated: auth !== 'operator',
+          delegated: false,
         })
       }
     } catch {
@@ -671,21 +452,12 @@ function scanPendingOperatorDecisions(
   return ids
 }
 
-// Attention counters and ids only count what awaits the operator; coordinator-held proposals are not included.
-function operatorIds(pending: Map<string, PendingDecision>): string[] {
-  return [...pending]
-    .filter(([, item]) => !item.delegated)
-    .map(([id]) => id)
-    .sort()
-}
-
 export function detectPendingOperatorDecisionIds(
   repoKeys: string[],
   treeFilter?: string,
   env: Env = process.env,
-  probe?: (pid: number) => void,
 ): string[] {
-  return operatorIds(scanPendingOperatorDecisions(repoKeys, treeFilter, env, probe))
+  return [...scanPendingOperatorDecisions(repoKeys, treeFilter, env).keys()].sort()
 }
 
 // Reader limits: the Tern reader accepts 16 KiB per pane file, so cards stay far below it.
@@ -721,10 +493,9 @@ export function detectPendingOperatorDecisionCards(
   repoKeys: string[],
   treeFilter?: string,
   env: Env = process.env,
-  probe?: (pid: number) => void,
 ): { ids: string[]; cards: DecisionCard[]; missing: number } {
-  const pending = scanPendingOperatorDecisions(repoKeys, treeFilter, env, probe)
-  const ids = operatorIds(pending)
+  const pending = scanPendingOperatorDecisions(repoKeys, treeFilter, env)
+  const ids = [...pending.keys()].sort()
   const cards: DecisionCard[] = []
   let mapped = 0
   const directory = env.OMP_REVIEW_LOOP_DIR || join(homedir(), '.local', 'state', 'omp-review-loop')
@@ -891,9 +662,8 @@ export function detectPendingOperatorDecisions(
   repoKeys: string[],
   treeFilter?: string,
   env: Env = process.env,
-  probe?: (pid: number) => void,
 ): number {
-  return detectPendingOperatorDecisionIds(repoKeys, treeFilter, env, probe).length
+  return detectPendingOperatorDecisionIds(repoKeys, treeFilter, env).length
 }
 
 function matchesOwner(claim: Claim, pid: number, sessionId: string | undefined, pane: string | undefined): boolean {

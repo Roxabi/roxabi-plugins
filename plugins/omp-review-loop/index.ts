@@ -138,7 +138,15 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
       ? dispatcher(origin, instance, coordinator)
       : undefined
   const launchBudget = process.env.OMP_REVIEW_BUDGET
+  // Optional: a launcher older than 0.19.0 may still pass the consent it saw at dispatch.
   const launchConsent = process.env.OMP_REVIEW_COORDINATOR_AUTONOMY
+  // Milliseconds since the epoch, set by the launcher at dispatch and kept on resume.
+  const declaredAt = Number(process.env.OMP_REVIEW_DISPATCH_AT)
+  // Only the launcher sees the dispatch: a worker never infers it, since a resume or a session
+  // relocation resets everything it could read. Without it, or with an instant after this process
+  // started, the worker joins no mandate.
+  const dispatchedAt =
+    Number.isSafeInteger(declaredAt) && declaredAt > 0 && declaredAt <= performance.timeOrigin ? declaredAt : undefined
   const dispatched = isWorker()
   const z = pi.zod
   const review = z.number().int().positive()
@@ -155,8 +163,7 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
     status: empty,
     delegated: empty,
     'prepare-dispatch': empty,
-    'delegate-blocks': empty,
-    'revoke-blocks': empty,
+    'revoke-session': empty,
     'resume-delegations': empty,
     begin: z
       .object({
@@ -199,13 +206,12 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
           .describe('Original inbox binding. For older requests use /review-loop open D###.'),
       })
       .strict(),
-    delegate: assignment,
     revoke: assignment,
     coordinate: z
       .object({
         ...proposal,
         action: z.enum(['confirm', 'revise', 'stop', 'analyze']),
-        feedback: text.optional(),
+        feedback: text,
       })
       .strict(),
     withdraw: z.object(proposal).strict(),
@@ -318,10 +324,8 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
       }
       if (
         action.kind === 'prepare-dispatch' ||
-        action.kind === 'delegate' ||
         action.kind === 'revoke' ||
-        action.kind === 'delegate-blocks' ||
-        action.kind === 'revoke-blocks' ||
+        action.kind === 'revoke-session' ||
         action.kind === 'resume-delegations'
       ) {
         const details =
@@ -375,14 +379,20 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
           }
           if ((freshBounded || (action.from && dispatched)) && holder) {
             const view = registry()
-            const grant = view.resolve(holder, true)
+            const grant = view.resolve(holder)
+            // A worker joins only the epoch its own launching instance held, online, at the declared
+            // dispatch instant, read from the registry itself: consent given later, even in an already
+            // open shell, or bound to that instance later by a reactivation, never reaches it. A
+            // reactivation after the dispatch keeps it: the epoch is the same.
             if (
               grant?.autonomy &&
               grant.target &&
-              (sameInstance(grant.target, holder) ||
-                (action.from && dispatched && grant.target.owner === holder.owner)) &&
               view.reachable(grant.target) &&
-              (!dispatched || launchConsent === String(grant.autonomy))
+              (dispatched && launch
+                ? dispatchedAt !== undefined &&
+                  view.activeAt(launch, dispatchedAt) === grant.autonomy &&
+                  (launchConsent === undefined || launchConsent === String(grant.autonomy))
+                : sameInstance(grant.target, holder))
             ) {
               autonomy = { id: grant.autonomy, standalone: !dispatched }
             } else if (!dispatched) holder = undefined
@@ -534,7 +544,7 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
 
   pi.registerCommand('review-loop', {
     description:
-      'Review decisions: open D001, pending, autonomous, history, inbox [PR], delegate session, delegate/revoke <PR> [tree] or blocks, resume, status or stop <review ID>',
+      'Review decisions: open D001, pending, autonomous, history, inbox [PR], delegate session, revoke session, revoke <PR> [tree], resume, status or stop <review ID>',
     async handler(args, ctx) {
       if (ctx.agent.kind !== 'main') throw new Error('Operator command only')
       const command = args.trim()
@@ -547,39 +557,21 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
         )
         return
       }
-      const delegation = /^(delegate|revoke)\s+#?([1-9]\d*)(?:\s+(.+))?$/.exec(command)
-      if (delegation || command === 'delegate blocks' || command === 'revoke blocks' || command === 'resume') {
+      const exclusion = /^revoke\s+#?([1-9]\d*)(?:\s+(.+))?$/.exec(command)
+      if (exclusion || command === 'revoke session' || command === 'resume') {
         const result = await manageDelegation.change(
           ctx,
-          delegation
-            ? {
-                kind: delegation[1] === 'delegate' ? 'delegate' : 'revoke',
-                pr: Number(delegation[2]),
-                tree: delegation[3],
-              }
-            : {
-                kind:
-                  command === 'resume'
-                    ? 'resume-delegations'
-                    : command === 'delegate blocks'
-                      ? 'delegate-blocks'
-                      : 'revoke-blocks',
-              },
+          exclusion
+            ? { kind: 'revoke', pr: Number(exclusion[1]), tree: exclusion[2] }
+            : { kind: command === 'resume' ? 'resume-delegations' : 'revoke-session' },
         )
         const labels = {
           cancelled: 'Opération annulée',
           delegated: 'Arbitrages techniques délégués à cette session',
-          revoked: 'Délégation révoquée',
+          revoked: exclusion ? 'Exclue du mandat de session' : 'Mandat de session révoqué',
           resumed: 'Délégations réactivées',
-          incomplete: 'Reprise incomplète',
         }
-        const label = `${delegation ? `PR #${delegation[2]} · ` : ''}${labels[result.state]}`
-        if ('failed' in result && result.failed.length)
-          ctx.ui.notify(
-            `${label} · ${result.failed.map((item) => `${item.tree} #${item.pr} : ${item.reason}`).join(' · ')}`,
-            'warning',
-          )
-        else ctx.ui.notify(label, 'info')
+        ctx.ui.notify(`${exclusion ? `PR #${exclusion[1]} · ` : ''}${labels[result.state]}`, 'info')
         return
       }
       const inbox = /^inbox(?:\s+#?([1-9]\d*))?$/.exec(args.trim())
@@ -615,7 +607,7 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
         !loop.gate()
       )
         throw new Error(
-          'Use /review-loop open D001, pending, autonomous, history, inbox [PR], delegate session, delegate/revoke <PR> [tree] or blocks, resume, status or stop <review ID>',
+          'Use /review-loop open D001, pending, autonomous, history, inbox [PR], delegate session, revoke session, revoke <PR> [tree], resume, status or stop <review ID>',
         )
       const title = `Arrêter la revue de la PR #${status.pr} ?`
       if (!(await ctx.ui.confirm(title, 'Aucune correction ni fusion ne sera approuvée.'))) return

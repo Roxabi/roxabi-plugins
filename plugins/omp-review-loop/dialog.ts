@@ -7,9 +7,6 @@ export type Proposal = {
   blocks: number
   limit: number
   exitGate?: boolean
-  delegatedConfirms?: number
-  delegatedConfirmLimit?: number
-  delegatedCapReached?: boolean
   decision: StoredDecision
   tree?: string
   sha?: string
@@ -59,30 +56,15 @@ const grades = { low: 'faible', medium: 'moyenne', high: 'élevée', unknown: 'i
 const causes = { confirmed: 'établie', suspected: 'suspectée', unknown: 'inconnue' }
 const choices = { redesign: 'Refonte', remove: 'Retrait', split: 'Découpage' }
 
-function reason({
-  decision,
-  authority,
-  delegationId,
-  reactivationRequired,
-  blocks,
-  limit,
-  budget,
-  delegatedCapReached,
-  delegatedConfirms,
-  delegatedConfirmLimit,
-}: Proposal) {
-  if (delegatedCapReached)
-    return `À vous de décider · Plafond de confirmations déléguées atteint (${delegatedConfirms}/${delegatedConfirmLimit})`
+function reason({ decision, authority, delegationId, reactivationRequired, blocks, limit, budget }: Proposal) {
   if (reactivationRequired)
     return changesMandate(decision)
       ? 'À vous de décider · Risque supplémentaire · Délégation de révision à réactiver'
       : 'Délégation à réactiver · Vous pouvez toujours décider'
   if (changesMandate(decision))
     return `À vous de décider · ${'impact' in decision ? impacts[decision.impact.kind] : 'Changement de mandat'}`
-  if (authority === 'coordinator')
-    return delegationId === undefined
-      ? 'Orchestrateur d’origine habilité · Dernière correction technique'
-      : 'Arbitrage technique délégué à l’orchestrateur · Vous pouvez toujours décider'
+  if (authority === 'coordinator' && delegationId !== undefined)
+    return 'Arbitrage technique délégué à l’orchestrateur · Vous pouvez toujours décider'
   if (blocks > limit) {
     if (budget === 'strict') return 'À vous de décider · Budget strict épuisé'
     if (budget === 'bounded' && blocks > limit + 1) return 'À vous de décider · Dernière prolongation épuisée'

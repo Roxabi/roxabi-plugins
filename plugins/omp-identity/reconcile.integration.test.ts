@@ -34,12 +34,17 @@ const r1 = add({ kind: 'begin', stream: 's', pr: 7, tier: 'S' })
 add({ kind: 'verdict', review: r1, verdict: 'block' })
 add({ kind: 'compared', review: r1, matches: [] })
 const operatorEntry = add({ kind: 'decision', review: r1, decision: { impact: { kind: 'scope' }, brief: { goal: 'A' } } })
-const r2 = add({ kind: 'begin', stream: 't', pr: 8, tier: 'S', budget: 'bounded', coordinator: process.pid, coordinatorSession: 'x' })
+const owner = 'owner-reconcile'
+const orch = new Database(join(journals, 'orchestrators.sqlite'))
+orch.run('CREATE TABLE events (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, kind TEXT NOT NULL, owner TEXT NOT NULL, pid INTEGER NOT NULL, session TEXT NOT NULL)')
+orch.run('INSERT INTO events VALUES (1, 1, ?, ?, ?, ?)', ['autonomy', owner, process.pid, 'x'])
+orch.close()
+const r2 = add({ kind: 'begin', stream: 't', pr: 8, tier: 'S', budget: 'bounded', coordinator: process.pid, coordinatorSession: 'x', launch: { pid: process.pid, session: 'x', owner }, autonomy: { id: 1, standalone: false } })
 add({ kind: 'verdict', review: r2, verdict: 'block' })
 const r3 = add({ kind: 'begin', stream: 't', pr: 8, tier: 'S' })
 add({ kind: 'verdict', review: r3, verdict: 'block' })
 add({ kind: 'compared', review: r3, matches: [] })
-const delegatedEntry = add({ kind: 'decision', review: r3, decision: { impact: { kind: 'technical' }, brief: { goal: 'B' } } })
+const delegatedEntry = add({ kind: 'decision', review: r3, decision: { impact: { kind: 'technical' }, brief: { goal: 'B' } }, arbitration: { actor: 'coordinator', reason: 'Within the mandate' } })
 db.close()
 
 const dir = process.env.OMP_IDENTITY_DIR
@@ -95,9 +100,9 @@ it('detects unnumbered proposals incl. coordinator-held, signals once, and recov
     })
     expect(child.status, child.stderr).toBe(0)
     expect(JSON.parse(child.stdout.trim().split('\n').pop() ?? '')).toEqual({
-      before: { missing: 2, cards: 0, pending: 1 },
+      before: { missing: 2, cards: 0, pending: 2 },
       calls: 1,
-      after: { refs: ['D001:false', 'D002:true'], pending: 1 },
+      after: { refs: ['D001:false', 'D002:false'], pending: 2 },
       callsAfter: 1,
     })
   } finally {

@@ -1,6 +1,5 @@
 import type {
   Arbitration,
-  BlockGrant,
   Candidate,
   Compare,
   Decision,
@@ -11,8 +10,9 @@ import type {
   Journal,
   Match,
   Prior,
-  ResolveBlocks,
+  ResolveMandate,
   ReviewEvent,
+  SessionGrant,
   StoredDecision,
 } from './types.ts'
 import { changesMandate, cutsBranch, decisionLimits, shippable } from './types.ts'
@@ -72,14 +72,12 @@ type Review = Candidate & {
   rejected?: { id: number; decision: StoredDecision }
   guarded: boolean
   blocks: number
-  delegatedConfirms: number
   attempt?: { review: number; decisionId: number; decision: StoredDecision }
   stopId?: number
   failedFindings?: number[]
 }
 
 const limit = { S: 1, M: 2, L: 3 }
-const DELEGATED_TECHNICAL_CONFIRMS_MAX = 1
 
 type Phase = 'reviewing' | 'approved' | 'comparing' | 'diagnosis' | 'operator' | 'stopped' | 'correction'
 function phase(r: Review): Phase {
@@ -217,8 +215,6 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       findings: [],
       guarded: false,
       blocks: 0,
-      delegatedConfirms:
-        [...reviews.values()].findLast((item) => item.stream === candidate.stream)?.delegatedConfirms ?? 0,
       attempt:
         source?.decision && source.decisionId !== undefined && source.sha !== candidate.sha && authorizesPlan(source)
           ? { review: source.id, decisionId: source.decisionId, decision: source.decision }
@@ -228,9 +224,6 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
   }
   const r = reviews.get(event.review)
   if (!r || r.tree !== tree) throw new Error('Review journal contains an unbound transition')
-  const setStreamConfirms = (count: number) => {
-    for (const item of reviews.values()) if (item.stream === r.stream) item.delegatedConfirms = count
-  }
   switch (event.kind) {
     case 'verdict':
       r.verdict = event.verdict
@@ -238,10 +231,7 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       r.findings = event.findings
       if (r.verdict === 'block')
         r.blocks = [...reviews.values()].filter((x) => x.pr === r.pr && x.verdict === 'block').length
-      else {
-        r.binding.arbitrations = []
-        setStreamConfirms(0)
-      }
+      else r.binding.arbitrations = []
       break
     case 'compared':
       // Journals before 0.18.0 may carry additionalWitnesses for the retired invariant graph; replay ignores them.
@@ -300,13 +290,14 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       if (event.action === 'stop') {
         r.stopId = id
         r.binding.arbitrations = []
-        setStreamConfirms(0)
       }
       break
+    // Since 0.19.0 only a PR exclusion of the session mandate is written. Per-PR grants and block
+    // grants recorded before stay readable and mask the session mandate (see effectiveGrant).
     case 'delegation': {
       const latest = [...reviews.values()].findLast((item) => item.pr === event.pr)
       const inherited =
-        event.blockGrant && validBlockGrant(r.launch, event.blockGrant) && grantApplies(r, event.blockGrant)
+        event.blockGrant && validGrant(r.launch, event.blockGrant) && grantApplies(r, event.blockGrant)
           ? event.blockGrant
           : undefined
       const previous = r.binding.delegation ?? inherited
@@ -328,14 +319,14 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
     case 'coordinator': {
       if (event.delegationId !== undefined) {
         const inherited =
-          event.blockGrant && validBlockGrant(r.launch, event.blockGrant) && grantApplies(r, event.blockGrant)
+          event.blockGrant && validGrant(r.launch, event.blockGrant) && grantApplies(r, event.blockGrant)
             ? event.blockGrant
             : undefined
         const grant = event.blockGrant ? inherited : r.binding.delegation
         if (
           (event.blockGrant !== undefined && r.binding.delegation !== undefined) ||
           phase(r) !== 'operator' ||
-          !canCoordinate(r, event.action, grant, true) ||
+          !canCoordinate(r, event.action, grant) ||
           r.decisionId !== event.decisionId ||
           grant?.id !== event.delegationId ||
           grant.target?.pid !== event.coordinator ||
@@ -349,12 +340,20 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
         if (event.action === 'analyze') analyzePlan(r)
         r.coordinatorConfirmed = event.action === 'confirm'
       } else {
+        // Before 0.19.0 a bounded launch let its coordinator decide the single extension without any
+        // grant. Nothing writes this answer any more; replay keeps its recorded meaning.
         if (r.binding.delegation !== undefined || r.autonomy !== undefined)
           throw new Error('Review journal contains an unbound coordinator decision')
         if (event.action === 'analyze') {
           if (
             phase(r) !== 'operator' ||
-            !canCoordinate(r, 'analyze', undefined, true) ||
+            r.excluded ||
+            r.budget !== 'bounded' ||
+            r.blocks !== limit[r.tier] + 1 ||
+            r.rejected ||
+            !r.decision ||
+            changesMandate(r.decision) ||
+            r.arbitration?.actor === 'operator' ||
             r.decisionId !== event.decisionId ||
             r.coordinator !== event.coordinator ||
             r.coordinatorSession !== event.session ||
@@ -369,9 +368,6 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       if (event.action === 'stop') {
         r.stopId = id
         r.binding.arbitrations = []
-        setStreamConfirms(0)
-      } else if (event.action === 'confirm' || (event.delegationId === undefined && event.action === undefined)) {
-        setStreamConfirms(r.delegatedConfirms + 1)
       }
       break
     }
@@ -543,7 +539,8 @@ function sameDispatcher(a: Dispatcher | undefined, b: Dispatcher) {
   return a?.pid === b.pid && a.session === b.session && a.owner === b.owner
 }
 
-function validBlockGrant(launch: Dispatcher | undefined, grant: BlockGrant) {
+// A grant binds the launch's own session; a pre-0.19.0 launch without owner, its exact instance.
+function validGrant(launch: Dispatcher | undefined, grant: SessionGrant) {
   if (!launch || !validDispatcher(launch) || !Number.isSafeInteger(grant.id) || grant.id < 1) return false
   if (!grant.target) return true
   return (
@@ -555,17 +552,17 @@ function validBlockGrant(launch: Dispatcher | undefined, grant: BlockGrant) {
 }
 
 // A session grant opted in one stream at launch; it never reaches legacy, existing or excluded work.
-function grantApplies(r: Review, grant: BlockGrant) {
+function grantApplies(r: Review, grant: SessionGrant) {
   return r.autonomy ? sessionGrant(r, grant) : grant.autonomy === undefined
 }
 
-function effectiveGrant(r: Review, resolveBlocks?: ResolveBlocks) {
-  if (r.binding.delegation) return { ...r.binding.delegation, scope: 'pr' as const }
-  // Only the grant family this review belongs to is consulted, so one never masks the other.
-  const grant = r.launch && resolveBlocks?.(r.launch, !!r.autonomy)
-  return grant && validBlockGrant(r.launch, grant) && grantApplies(r, grant)
-    ? { ...grant, scope: 'blocks' as const }
-    : undefined
+// The session mandate this review was frozen under, unless a PR override masks it: an exclusion, or
+// a per-PR grant written before 0.19.0, keeps the PR with the operator. Work never opted in, legacy
+// block grants included, has no delegated authority.
+function effectiveGrant(r: Review, resolveMandate?: ResolveMandate) {
+  if (!r.autonomy || r.binding.delegation || !r.launch) return undefined
+  const grant = resolveMandate?.(r.launch)
+  return grant && validGrant(r.launch, grant) && sessionGrant(r, grant) ? grant : undefined
 }
 
 // A plan fails when a later head applying it is matched against the review that proposed it.
@@ -696,13 +693,14 @@ function validateCandidate(c: Candidate, all: Review[]) {
   const base = previous.at(-1) ?? (c.from !== undefined ? all.findLast((x) => x.pr === c.from) : undefined)
   if (!previous.length && all.some((x) => x.stream === c.stream && x.autonomy)) {
     // Any linked successor is allowed, including a strict chain; only a bounded continuation
-    // of an opted-in predecessor must come from its original dispatcher.
+    // of an opted-in predecessor must come from its original dispatcher. A standalone stream is
+    // continued only by its own session, never by a dispatched worker of the same lineage.
     if (!base) throw new Error('Link the predecessor PR of an opted-in stream')
     if (
       base.autonomy &&
       c.budget === 'bounded' &&
       !isExcluded(base) &&
-      (!c.launch || !sameLineage(base.launch, c.launch))
+      (!c.launch || !sameLineage(base.launch, c.launch) || (base.autonomy.standalone && c.coordinator !== undefined))
     )
       throw new Error('An opted-in stream continues only from its original dispatcher')
     // A parallel split can implement a plan from an earlier head. No phase
@@ -738,42 +736,21 @@ function previousBlockers(r: Review, all: Review[]): Prior[] {
   return history.sort((a, b) => Number(b.pr === r.pr) - Number(a.pr === r.pr) || b.review - a.review)
 }
 
-function delegatedCapReached(r: Review, grant?: { id: number; autonomy?: number }) {
-  // The session opt-in has no single-confirm cap: the exit gate bounds it instead.
-  if (sessionGrant(r, grant)) return false
-  return (
-    phase(r) === 'operator' &&
-    !!r.decision &&
-    !changesMandate(r.decision) &&
-    r.delegatedConfirms >= DELEGATED_TECHNICAL_CONFIRMS_MAX
-  )
-}
-
-function authority(r: Review, grant = r.binding.delegation, replay = false): 'operator' | 'coordinator' {
+// Live, `grant` is the session mandate (effectiveGrant); on replay, the grant the event recorded,
+// which may predate 0.19.0. An opted-in stream is decided only through its own session grant.
+function authority(r: Review, grant: SessionGrant | undefined): 'operator' | 'coordinator' {
   if (r.arbitration?.actor === 'operator') return 'operator'
-  // An opted-in stream is decided only through its own session grant, never a manual or launch one.
   if (r.autonomy && !sessionGrant(r, grant)) return 'operator'
-  if (!replay && delegatedCapReached(r, grant)) return 'operator'
-  if (grant !== undefined) return grant.target && r.decision && !changesMandate(r.decision) ? 'coordinator' : 'operator'
-  return !r.excluded &&
-    r.budget === 'bounded' &&
-    r.blocks === limit[r.tier] + 1 &&
-    r.coordinator !== undefined &&
-    r.coordinatorSession !== undefined &&
-    !r.rejected &&
-    r.decision !== undefined &&
-    !changesMandate(r.decision)
-    ? 'coordinator'
-    : 'operator'
+  return grant?.target && r.decision && !changesMandate(r.decision) ? 'coordinator' : 'operator'
 }
 
 // A delegate can send an unsupported risk claim back for a different, in-mandate
 // plan. This never grants authority to accept exposure or start editing.
-function reviewRiskOnly(r: Review, grant = r.binding.delegation) {
+function reviewRiskOnly(r: Review, grant: SessionGrant | undefined) {
   return !!grant?.target && !!r.decision && 'impact' in r.decision && r.decision.impact.kind === 'risk'
 }
 
-function analysisRequired(r: Review, grant = r.binding.delegation) {
+function analysisRequired(r: Review, grant: SessionGrant | undefined) {
   return (
     phase(r) === 'operator' &&
     authority(r, grant) === 'coordinator' &&
@@ -783,12 +760,10 @@ function analysisRequired(r: Review, grant = r.binding.delegation) {
   )
 }
 
-function canCoordinate(r: Review, action: string | undefined, grant = r.binding.delegation, replay = false) {
+function canCoordinate(r: Review, action: string | undefined, grant: SessionGrant | undefined) {
   if (reviewRiskOnly(r, grant)) return action === 'revise'
-  if (!replay && delegatedCapReached(r, grant))
-    return authority(r, grant, true) === 'coordinator' && !!grant?.target && (action === 'revise' || action === 'stop')
   return (
-    authority(r, grant, replay) === 'coordinator' &&
+    authority(r, grant) === 'coordinator' &&
     (action === 'confirm' || action === 'revise' || action === 'stop' || action === 'analyze')
   )
 }
@@ -806,9 +781,6 @@ export type PendingReview = {
   tier: Candidate['tier']
   blocks: number
   limit: number
-  delegatedConfirms: number
-  delegatedConfirmLimit: number
-  delegatedCapReached: boolean
   authority: 'operator' | 'coordinator'
   reviewRiskOnly: boolean
   decision: StoredDecision
@@ -818,7 +790,6 @@ export type PendingReview = {
   coordinatorSession?: string
   coordinatorOwner?: string
   delegationId?: number
-  delegationScope?: 'blocks' | 'pr'
   arbitrationCount: number
   arbitrationChain: boolean
   analysisRequired: boolean
@@ -828,7 +799,7 @@ export type PendingReview = {
 
 export type ProposalKey = Pick<PendingReview, 'tree' | 'review' | 'sha' | 'decisionId'>
 
-function toPending(r: Review, resolveBlocks?: ResolveBlocks, settled = false): PendingReview | undefined {
+function toPending(r: Review, resolveMandate?: ResolveMandate, settled = false): PendingReview | undefined {
   if (
     (phase(r) !== 'operator' && !settled) ||
     r.decision === undefined ||
@@ -836,7 +807,7 @@ function toPending(r: Review, resolveBlocks?: ResolveBlocks, settled = false): P
     r.decisionAt === undefined
   )
     return undefined
-  const grant = effectiveGrant(r, resolveBlocks)
+  const grant = effectiveGrant(r, resolveMandate)
   return {
     tree: r.tree,
     stream: r.stream,
@@ -850,9 +821,6 @@ function toPending(r: Review, resolveBlocks?: ResolveBlocks, settled = false): P
     tier: r.tier,
     blocks: r.blocks,
     limit: limit[r.tier],
-    delegatedConfirms: r.delegatedConfirms,
-    delegatedConfirmLimit: DELEGATED_TECHNICAL_CONFIRMS_MAX,
-    delegatedCapReached: delegatedCapReached(r, grant),
     authority: authority(r, grant),
     reviewRiskOnly: reviewRiskOnly(r, grant),
     decision: r.decision,
@@ -862,7 +830,6 @@ function toPending(r: Review, resolveBlocks?: ResolveBlocks, settled = false): P
     coordinatorSession: grant ? grant.target?.session : r.coordinatorSession,
     coordinatorOwner: grant?.target?.owner,
     delegationId: grant?.target ? grant.id : undefined,
-    delegationScope: grant?.target ? grant.scope : undefined,
     arbitrationCount: r.binding.arbitrations?.length ?? 0,
     arbitrationChain: (r.binding.arbitrations?.length ?? 0) >= 2,
     analysisRequired: analysisRequired(r, grant),
@@ -873,14 +840,14 @@ function toPending(r: Review, resolveBlocks?: ResolveBlocks, settled = false): P
 
 export function pendingReviews(
   entries: Entry[],
-  resolveBlocks?: ResolveBlocks,
+  resolveMandate?: ResolveMandate,
   onConfirmation?: (item: Confirmation, tree: string, review: number) => void,
 ): PendingReview[] {
   const reviews = new Map<number, Review>()
   for (const entry of entries) apply(reviews, entry)
   const pending: PendingReview[] = []
   for (const r of reviews.values()) {
-    const item = toPending(r, resolveBlocks)
+    const item = toPending(r, resolveMandate)
     if (item) pending.push(item)
     if (onConfirmation && r.confirmations) for (const settled of r.confirmations) onConfirmation(settled, r.tree, r.id)
   }
@@ -973,20 +940,19 @@ export function proposalHistory(entries: Entry[]): Proposal[] {
   return history
 }
 
-export function delegationTargets(entries: Entry[], resolveBlocks?: ResolveBlocks) {
+export function delegationTargets(entries: Entry[], resolveMandate?: ResolveMandate) {
   const reviews = new Map<number, Review>()
   for (const entry of entries) apply(reviews, entry)
   const latest = new Map<number, Review>()
   for (const review of reviews.values()) latest.set(review.pr, review)
   return [...latest.values()].map((r) => {
-    const grant = effectiveGrant(r, resolveBlocks)
+    const grant = effectiveGrant(r, resolveMandate)
     return {
       pr: r.pr,
       tree: r.tree,
       sha: r.sha,
       review: r.id,
       delegationId: grant?.id,
-      delegationScope: grant?.scope,
       delegate: grant?.target?.pid,
       delegateSession: grant?.target?.session,
       delegateOwner: grant?.target?.owner,
@@ -1019,7 +985,7 @@ export class ReviewLoop {
   constructor(
     private readonly journal: Journal,
     private readonly tree: string,
-    private readonly resolveBlocks?: ResolveBlocks,
+    private readonly resolveMandate?: ResolveMandate,
     private readonly reachable?: (target: Dispatcher) => boolean,
   ) {}
 
@@ -1128,23 +1094,13 @@ export class ReviewLoop {
     const previous = all.findLast(
       (x) => x.stream === r.stream && x.id !== r.id && x.decision && phase(x) === 'correction',
     )
-    const grant = effectiveGrant(r, this.resolveBlocks)
+    const grant = effectiveGrant(r, this.resolveMandate)
     const stale =
       phase(r) === 'operator' &&
       !!grant?.target &&
       !!this.reachable &&
       !this.reachable(grant.target) &&
-      (authority(r, grant) === 'coordinator' || reviewRiskOnly(r, grant) || delegatedCapReached(r, grant))
-    // A bounded launch without grant has nothing to reactivate: its dead dispatcher leaves the operator.
-    const lost =
-      !stale &&
-      phase(r) === 'operator' &&
-      !grant &&
-      authority(r, grant) === 'coordinator' &&
-      r.coordinator !== undefined &&
-      r.coordinatorSession !== undefined &&
-      !!this.reachable &&
-      !this.reachable({ pid: r.coordinator, session: r.coordinatorSession })
+      (authority(r, grant) === 'coordinator' || reviewRiskOnly(r, grant))
     return {
       ...base,
       phase: phase(r),
@@ -1158,7 +1114,6 @@ export class ReviewLoop {
       budget: r.budget ?? 'strict',
       coordinator: grant ? grant.target?.pid : r.coordinator,
       delegationId: grant?.target ? grant.id : undefined,
-      delegationScope: grant?.target ? grant.scope : undefined,
       coordinatorConfirmed: r.coordinatorConfirmed,
       coordinatorAction: r.coordinatorAction,
       coordinatorFeedback: r.coordinatorFeedback,
@@ -1171,15 +1126,12 @@ export class ReviewLoop {
             : r.integrationParent
               ? ('integration' as const)
               : ('new' as const),
-      authority: stale || lost ? ('operator' as const) : authority(r, grant),
+      authority: stale ? ('operator' as const) : authority(r, grant),
       reviewRiskOnly: !stale && phase(r) === 'operator' && reviewRiskOnly(r, grant),
       reactivationRequired: stale ? (true as const) : undefined,
       decisionAt: r.decisionAt,
       blocks: r.blocks,
       limit: limit[r.tier],
-      delegatedConfirms: r.delegatedConfirms,
-      delegatedConfirmLimit: DELEGATED_TECHNICAL_CONFIRMS_MAX,
-      delegatedCapReached: delegatedCapReached(r, grant),
       verdict: r.verdict,
       findings: r.findings,
       matches: r.matches?.map((m) => {
@@ -1196,7 +1148,7 @@ export class ReviewLoop {
       analyzedDecision: r.analyzed?.decision,
       arbitrationCount: r.binding.arbitrations?.length ?? 0,
       arbitrationChain: (r.binding.arbitrations?.length ?? 0) >= 2,
-      analysisRequired: !stale && !lost && analysisRequired(r, grant),
+      analysisRequired: !stale && analysisRequired(r, grant),
       previousArbitration: r.binding.arbitrations?.findLast((item) => item.decisionId !== r.arbitrationId),
       operator: r.operator,
       operatorFeedback: r.operatorFeedback,
@@ -1261,35 +1213,20 @@ export class ReviewLoop {
     return this.status()
   }
 
-  setDelegation(
-    pr: number,
-    review: number,
-    expectedDelegationId: number | undefined,
-    target?: Dispatcher,
-    expectedScope?: 'pr' | 'blocks',
-  ) {
+  // Exclude this PR, and the PRs linked after it, from the session mandate. Nothing restores it.
+  exclude(pr: number, review: number, expectedDelegationId: number) {
     this.current()
     const r = [...this.reviews.values()].findLast((item) => item.pr === pr)
-    const grant = r && effectiveGrant(r, this.resolveBlocks)
-    if (
-      !r ||
-      r.id !== review ||
-      r.tree !== this.tree ||
-      grant?.id !== expectedDelegationId ||
-      (expectedScope !== undefined ? grant?.scope !== expectedScope : grant?.scope === 'blocks')
-    )
+    const grant = r && effectiveGrant(r, this.resolveMandate)
+    if (!r || r.id !== review || r.tree !== this.tree || !grant?.target || grant.id !== expectedDelegationId)
       throw new Error('Delegation target changed; check the latest PR review')
-    if (
-      (target !== undefined && !validDispatcher(target)) ||
-      (target === undefined && !grant?.target) ||
-      (target !== undefined && grant?.scope === 'pr' && sameDispatcher(grant.target, target))
-    )
-      throw new Error('Invalid or already applied delegation')
-    const blockGrant =
-      grant?.scope === 'blocks'
-        ? { id: grant.id, target: grant.target, ...(grant.autonomy !== undefined && { autonomy: grant.autonomy }) }
-        : undefined
-    this.record({ kind: 'delegation', review, pr, expectedDelegationId, target, blockGrant })
+    this.record({
+      kind: 'delegation',
+      review,
+      pr,
+      expectedDelegationId,
+      blockGrant: { id: grant.id, target: grant.target, autonomy: grant.autonomy },
+    })
   }
 
   coordinate(
@@ -1301,57 +1238,31 @@ export class ReviewLoop {
     feedback?: string,
   ) {
     const r = this.pending(review)
-    const grant = effectiveGrant(r, this.resolveBlocks)
+    const grant = effectiveGrant(r, this.resolveMandate)
+    // Every coordinator answer goes through the live session mandate and carries its justification.
     if (
       phase(r) !== 'operator' ||
-      (r.autonomy && this.superseded(r)) ||
+      this.superseded(r) ||
+      !grant?.target ||
       !canCoordinate(r, action, grant) ||
-      r.decisionId !== decisionId
+      r.decisionId !== decisionId ||
+      grant.target.pid !== coordinator ||
+      grant.target.session !== sessionFingerprint ||
+      !text(feedback)
     )
       throw new Error('No matching coordinator proposal is pending')
-    if (grant?.target) {
-      const { pid, session } = grant.target
-      if (pid !== coordinator || session !== sessionFingerprint || !text(feedback))
-        throw new Error('No matching coordinator proposal is pending')
-      this.record({
-        kind: 'coordinator',
-        review,
-        decisionId,
-        coordinator,
-        delegationId: grant.id,
-        blockGrant:
-          grant.scope === 'blocks'
-            ? { id: grant.id, target: grant.target, ...(grant.autonomy !== undefined && { autonomy: grant.autonomy }) }
-            : undefined,
-        session,
-        action,
-        feedback: feedback.trim(),
-      })
-    } else {
-      if (r.coordinator !== coordinator || r.coordinatorSession !== sessionFingerprint)
-        throw new Error('No matching coordinator proposal is pending')
-      if (action === 'analyze' && text(feedback)) {
-        this.record({
-          kind: 'coordinator',
-          review,
-          decisionId,
-          coordinator,
-          session: sessionFingerprint,
-          action,
-          feedback: feedback.trim(),
-        })
-      } else if (action === 'confirm' && feedback === undefined) {
-        this.record({ kind: 'coordinator', review, decisionId, coordinator })
-      } else throw new Error('No matching coordinator proposal is pending')
-    }
+    this.record({
+      kind: 'coordinator',
+      review,
+      decisionId,
+      coordinator,
+      delegationId: grant.id,
+      blockGrant: { id: grant.id, target: grant.target, autonomy: grant.autonomy },
+      session: grant.target.session,
+      action,
+      feedback: feedback.trim(),
+    })
     return this.status()
-  }
-
-  // The session grant this review is opted in to, if it still holds. Any explicit PR grant,
-  // exclusion or revocation overrides it and the review falls back to the operator.
-  private live(r: Review) {
-    const grant = effectiveGrant(r, this.resolveBlocks)
-    return r.autonomy && grant?.scope === 'blocks' && sessionGrant(r, grant) ? grant : undefined
   }
 
   // Candidate metadata is host-only: build the event from known fields and freeze autonomy
@@ -1365,8 +1276,8 @@ export class ReviewLoop {
       c.launch !== undefined &&
       (!known || !c.autonomy.standalone)
         ? (() => {
-            const grant = this.resolveBlocks?.(c.launch, true)
-            return grant && validBlockGrant(c.launch, grant) && grant.autonomy === c.autonomy.id
+            const grant = this.resolveMandate?.(c.launch)
+            return grant?.target && validGrant(c.launch, grant) && grant.autonomy === c.autonomy.id
               ? { id: c.autonomy.id, standalone: c.autonomy.standalone }
               : undefined
           })()
@@ -1391,7 +1302,7 @@ export class ReviewLoop {
   // Who may authorize this plan, decided before any correction and never retried automatically.
   // The owner corrects locally within the tier limit; a live coordinator decides structural plans
   // and the single extension; past it the operator chooses the exit.
-  private arbitrate(r: Review, grant: BlockGrant | undefined, d: Decision): Arbitration {
+  private arbitrate(r: Review, grant: SessionGrant | undefined, d: Decision): Arbitration {
     if (changesMandate(d)) return { actor: 'operator', reason: 'The proposal changes risk, criteria or scope' }
     if (!needsDecider(r, d)) return { actor: 'local', reason: 'Local correction within the tier limit' }
     if (exitGate(r)) return { actor: 'operator', reason: 'Past the tier limit and its extension; choose the exit' }
@@ -1425,7 +1336,7 @@ export class ReviewLoop {
       validateDecision(action.decision, !!r.matches?.length || r.blocks >= limit[r.tier])
       const change = changesMandate(action.decision)
       if (r.coordinatorAction === 'analyze') validateAnalysisDecision(action.decision)
-      const live = this.live(r)
+      const live = effectiveGrant(r, this.resolveMandate)
       if (r.autonomy && this.superseded(r)) throw new Error('A newer head of this PR exists; use its review')
       if (!change && r.minimumLevel) {
         const next = action.decision.assessment?.level

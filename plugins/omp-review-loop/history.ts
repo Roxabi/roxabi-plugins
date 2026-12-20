@@ -57,11 +57,9 @@ function when(record: DecisionRecord) {
 // The live inbox flags a returned delegation; closed journal records never carry it.
 export type Listed = DecisionRecord & { reactivationRequired?: boolean }
 
-// Risk-only and capped delegates cannot confirm. The live inbox returns
+// Risk-only delegates cannot confirm. The live inbox returns
 // unreachable delegations to the operator before filtering.
-export function awaitsOperator(
-  item: Pick<Listed, 'authority' | 'reactivationRequired' | 'reviewRiskOnly' | 'delegatedCapReached' | 'delegationId'>,
-) {
+export function awaitsOperator(item: Pick<Listed, 'authority' | 'reactivationRequired'>) {
   return item.reactivationRequired === true || item.authority === 'operator'
 }
 

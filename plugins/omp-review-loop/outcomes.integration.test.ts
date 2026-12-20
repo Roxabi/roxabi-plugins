@@ -18,7 +18,7 @@ import { join } from 'node:path'
 import { journalDirectory, journalPath, openJournal } from ${src('./journal.ts')}
 import { decisionHistoryReport } from ${src('./decisions.ts')}
 import { delegated, resolvedOutcomes } from ${src('./inbox.ts')}
-import { dispatcher, withRegistry } from ${src('./orchestrators.ts')}
+import { dispatcher, registry, withRegistry } from ${src('./orchestrators.ts')}
 
 const dir = journalDirectory()
 const inbox = ${src('./inbox.ts')}
@@ -28,6 +28,9 @@ const brief = { goal: 'g', cause: 'confirmed', basis: 'b', evidence: 'e', level:
 const scope = (text) => ({ invariant: 'i', assumption: 'a', choice: 'redesign', plan: text, brief, impact: { kind: 'scope', criterion: 'c', before: 'b', after: 'a', why: 'w' } })
 const who = dispatcher('orch-a')
 const other = dispatcher('orch-b')
+withRegistry((_view, record) => record('autonomy', who))
+const epoch = registry().resolve(who)?.autonomy
+assert.equal(typeof epoch, 'number')
 
 function writeJournal(repo, events, base) {
   const journal = openJournal(repo, dir)
@@ -45,7 +48,7 @@ function writeJournal(repo, events, base) {
   }
 }
 
-function begin(pr, holder) {
+function begin(pr, holder, optedIn = holder.owner === who.owner) {
   return {
     kind: 'begin',
     stream: 's' + pr,
@@ -56,12 +59,13 @@ function begin(pr, holder) {
     coordinator: holder.pid,
     coordinatorSession: holder.session,
     launch: holder,
+    ...(optedIn && { autonomy: { id: epoch, standalone: false } }),
   }
 }
 
-function opened(pr, holder) {
+function opened(pr, holder, optedIn = holder.owner === who.owner) {
   return [
-    begin(pr, holder),
+    begin(pr, holder, optedIn),
     { kind: 'verdict', review: 1, verdict: 'block', findings: [finding] },
     { kind: 'compared', review: 1, matches: [] },
   ]
@@ -117,12 +121,16 @@ const shipped = writeJournal('shipped', [
   { kind: 'decision', review: 1, decision: scope('plan-ship') },
   { kind: 'operator', review: 1, action: 'confirm', exit: 'ship' },
 ], 17000)
+const legacy = writeJournal('legacy', [
+  ...opened(19, previous, false),
+  { kind: 'decision', review: 1, decision: scope('plan-legacy') },
+  { kind: 'operator', review: 1, action: 'stop', feedback: 'not opted in' },
+], 19000)
 assert.equal(withdrawn.id('decision'), 4)
 assert.equal(confirmed.id('decision'), 4)
 assert.equal(confirmed.id('decision', 1), 6)
 assert.equal(explicit.id('decision'), 5)
 
-withRegistry((_view, record) => record('delegate-blocks', who))
 writeFileSync(join(dir, 'e'.repeat(64) + '.sqlite'), 'not a database')
 assert.equal(existsSync(join(dir, 'orchestrators.sqlite')), true)
 
@@ -160,8 +168,8 @@ const swapped = history.records.find((record) => record.path === replaced.path &
 const swappedNext = history.records.find((record) => record.path === replaced.path && record.outcome === 'pending')
 assert.equal(stopped.coordinator, previous.pid)
 assert.equal(stopped.coordinatorOwner, undefined)
-assert.equal(granted.coordinator, grantTarget.pid)
-assert.equal(granted.coordinatorOwner, who.owner)
+assert.equal(granted.coordinator, 9)
+assert.equal(granted.coordinatorOwner, undefined)
 assert.notEqual(granted.coordinator, who.pid)
 
 const keptOutcome = mine.recentOutcomes.find((row) => row.pr === 12 && row.outcome === 'kept')
@@ -188,8 +196,8 @@ assert.equal(mine.recentOutcomes.find((row) => row.pr === 13).outcome, 'stopped'
 assert.equal(mine.recentOutcomes.find((row) => row.pr === 13).responder, 'operator')
 assert.equal(mine.recentOutcomes.find((row) => row.pr === 14).outcome, 'withdrawn')
 assert.equal(mine.recentOutcomes.find((row) => row.pr === 14).reference, dropped.reference)
-assert.equal(mine.recentOutcomes.find((row) => row.pr === 15).outcome, 'stopped')
-assert.equal(mine.recentOutcomes.find((row) => row.pr === 15).feedback, 'enough')
+assert.equal(mine.recentOutcomes.find((row) => row.pr === 15), undefined)
+assert.equal(mine.recentOutcomes.find((row) => row.pr === 19), undefined)
 const replacedOutcome = mine.recentOutcomes.find((row) => row.pr === 17 && row.outcome === 'replaced')
 assert.equal(replacedOutcome.responder, undefined)
 assert.deepEqual(replacedOutcome.replacedBy, { decisionId: swappedNext.decisionId, reference: swappedNext.reference })

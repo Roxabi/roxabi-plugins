@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { compare } from './compare'
 import { delegationTargets, pendingReviews, proposalHistory, ReviewLoop } from './loop'
-import type { BlockGrant, Candidate, Compare, Decision, Entry, Finding, Journal, ReviewEvent } from './types'
+import type { Candidate, Compare, Decision, Entry, Finding, Journal, ReviewEvent, SessionGrant } from './types'
 
 class MemoryJournal implements Journal {
   entries: Entry[] = []
@@ -66,10 +66,11 @@ const plan: Decision = {
 const local: Decision = { ...plan, assessment: { ...assessed, level: 'local' } }
 const reviewed = { likelihood: 'medium' as const, basis: 'Retry trace', failedApproach: 'Retrying in place' }
 
-type Setup = { standalone?: boolean; grant?: BlockGrant | undefined; stream?: string }
+type Setup = { standalone?: boolean; grant?: SessionGrant | undefined; stream?: string }
 function setup({ standalone = true, stream = 'checkout' }: Setup = {}) {
   const journal = new MemoryJournal()
-  let grant: BlockGrant | undefined = { id: 100, target: standalone ? undefined : target, autonomy: 5 }
+  // A live session mandate always names its holder. Standalone is a property of the frozen stream, not a missing target.
+  let grant: SessionGrant | undefined = { id: 100, target, autonomy: 5 }
   const loop = new ReviewLoop(journal, 'tree', () => grant)
   const open = (pr: number, digit: string, extra: Partial<Candidate> = {}) =>
     loop.run(
@@ -92,7 +93,7 @@ function setup({ standalone = true, stream = 'checkout' }: Setup = {}) {
     await loop.run({ kind: 'verdict', review: s.review, sha: sha(digit), verdict: 'block', findings: [first] }, none)
     return s.review
   }
-  return { journal, loop, open, reviewing, revoke: () => (grant = undefined), set: (g: BlockGrant) => (grant = g) }
+  return { journal, loop, open, reviewing, revoke: () => (grant = undefined), set: (g: SessionGrant) => (grant = g) }
 }
 
 describe('autonomy freezing', () => {
@@ -154,18 +155,45 @@ describe('session grants and legacy work', () => {
     expect(delegationTargets(t.journal.read(), resolve)[0]).toMatchObject({ delegationId: undefined })
   })
 
-  it('revoked, obsolete or manual grants never approve a structural plan on an opted-in stream', async () => {
+  it('revoked, obsolete or manual grants never approve a structural plan on an opted-in or legacy stream', async () => {
     const t = setup({ standalone: false })
     const review = await t.reviewing(1, 'a', { coordinator: 7, coordinatorSession: 'launch' })
     t.revoke()
     const s = await t.loop.run({ kind: 'decision', review, decision: plan }, none)
+    const decisionId = 'decisionId' in s ? s.decisionId : undefined
+    if (typeof decisionId !== 'number') throw new Error('Expected a pending proposal')
     expect(s).toMatchObject({ phase: 'operator', authority: 'operator', arbitration: { actor: 'operator' } })
-    // A later manual grant for the same launch does not make the coordinator an approver.
-    t.set({ id: 101, target })
-    expect(t.loop.status()).toMatchObject({ phase: 'operator', authority: 'operator' })
-    expect(() =>
-      t.loop.coordinate(review, (s as { decisionId: number }).decisionId, 7, 'launch', 'confirm', 'Go'),
-    ).toThrow()
+    // A later manual block grant, or a grant for another epoch, does not make the coordinator an approver.
+    for (const manual of [
+      { id: 101, target },
+      { id: 102, target, autonomy: 99 },
+    ] as const) {
+      t.set(manual)
+      expect(t.loop.status()).toMatchObject({ phase: 'operator', authority: 'operator' })
+      expect(delegationTargets(t.journal.read(), () => manual)[0]).toMatchObject({ delegationId: undefined })
+      expect(() => t.loop.coordinate(review, decisionId, 7, 'launch', 'confirm', 'Go')).toThrow()
+    }
+
+    const legacy = setup({ standalone: false })
+    const blockGrant = { id: 101, target }
+    legacy.set(blockGrant)
+    const firstHead = await legacy.reviewing(1, 'a', {
+      tier: 'S',
+      autonomy: undefined,
+      coordinator: 7,
+      coordinatorSession: 'launch',
+    })
+    await legacy.loop.run({ kind: 'decision', review: firstHead, decision: { ...local, designReview: reviewed } }, none)
+    const extension = await legacy.reviewing(1, 'b', { tier: 'S', autonomy: undefined })
+    const held = await legacy.loop.run(
+      { kind: 'decision', review: extension, decision: { ...local, plan: 'Second plan', designReview: reviewed } },
+      none,
+    )
+    expect(held).toMatchObject({ phase: 'operator', authority: 'operator' })
+    const heldId = 'decisionId' in held ? held.decisionId : undefined
+    if (typeof heldId !== 'number') throw new Error('Expected a pending proposal')
+    expect(delegationTargets(legacy.journal.read(), () => blockGrant)[0]).toMatchObject({ delegationId: undefined })
+    expect(() => legacy.loop.coordinate(extension, heldId, 7, 'launch', 'confirm', 'Go')).toThrow()
   })
 })
 
@@ -496,7 +524,7 @@ describe('authority edge cases', () => {
     const review = await t.reviewing(1, 'a')
     const original = await t.loop.run({ kind: 'decision', review, decision: plan }, none)
     t.loop.coordinate(review, (original as { decisionId: number }).decisionId, 7, 'launch', 'confirm', 'Yes')
-    t.loop.setDelegation(1, review, 100, undefined, 'blocks')
+    t.loop.exclude(1, review, 100)
     const other = await t.reviewing(2, 'b', { from: 1, prerequisite: true })
     expect(await t.loop.run({ kind: 'decision', review: other, decision: plan }, none)).toMatchObject({
       phase: 'operator',
@@ -529,7 +557,7 @@ describe('authority edge cases', () => {
         latest = (next as { review: number }).review
         await t.loop.run({ kind: 'verdict', review: latest, sha: sha('c'), verdict: 'approve', findings: [] }, none)
       }
-      t.loop.setDelegation(1, latest, 100, undefined, 'blocks')
+      t.loop.exclude(1, latest, 100)
       const opened = await t.open(2, 'b', { from: 1, prerequisite: true })
       const other = (opened as { review: number }).review
       expect(
@@ -567,7 +595,7 @@ describe('authority edge cases', () => {
     const t = setup({ standalone: false })
     const review = await t.reviewing(1, 'a')
     await confirmed(t, review)
-    t.loop.setDelegation(1, review, 100, undefined, 'blocks')
+    t.loop.exclude(1, review, 100)
     const opened = await t.open(2, 'b', { from: 1, prerequisite: true })
     const other = (opened as { review: number }).review
     const fresh: Finding = { invariant: 'Refunds reach the buyer', surface: 'refund', mechanism: 'lost callback' }
@@ -750,16 +778,27 @@ describe('authority edge cases', () => {
     await expect(t.loop.run({ kind: 'decision', review, decision: plan }, none)).rejects.toThrow('newer head')
   })
 
-  it('does not journal a coordinator stop under a PR delegation that replay would refuse', async () => {
+  it('does not journal a coordinator stop under a historical PR grant', async () => {
     const t = setup({ standalone: false })
     const review = await t.reviewing(1, 'a')
     const s = await t.loop.run({ kind: 'decision', review, decision: plan }, none)
+    const decisionId = 'decisionId' in s ? s.decisionId : undefined
+    if (typeof decisionId !== 'number') throw new Error('Expected a pending proposal')
     const before = t.journal.lastId()
-    t.loop.setDelegation(1, review, 100, { pid: 9, session: 'x' }, 'blocks')
+    t.journal.append(before, 'tree', {
+      kind: 'delegation',
+      review,
+      pr: 1,
+      expectedDelegationId: 100,
+      target: { pid: 9, session: 'x' },
+      blockGrant: { id: 100, target, autonomy: 5 },
+    })
     const after = t.journal.lastId()
-    expect(() => t.loop.coordinate(review, (s as { decisionId: number }).decisionId, 9, 'x', 'stop', 'No')).toThrow()
+    expect(after).toBeGreaterThan(before)
+    expect(() => t.loop.coordinate(review, decisionId, 9, 'x', 'stop', 'No')).toThrow()
+    expect(() => t.loop.coordinate(review, decisionId, 7, 'launch', 'stop', 'No')).toThrow()
     expect(t.journal.lastId()).toBe(after)
-    expect(after).toBeGreaterThanOrEqual(before)
+    expect(t.loop.status()).toMatchObject({ phase: 'operator', authority: 'operator' })
     expect(() => new ReviewLoop(t.journal, 'tree').status()).not.toThrow()
   })
 })

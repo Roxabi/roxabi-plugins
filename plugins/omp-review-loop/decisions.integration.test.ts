@@ -216,7 +216,7 @@ describe('decision registry', () => {
         `
         import { truncateSync, renameSync, symlinkSync, unlinkSync } from 'node:fs'
         import { prepareJournal, observeJournal } from ${src('./journal.ts')}
-        import { delegated, mandates, showInbox } from ${src('./inbox.ts')}
+        import { delegated, showInbox, targets } from ${src('./inbox.ts')}
         import { dispatcher, registry } from ${src('./orchestrators.ts')}
         const healthy = propose('healthy', 1)
         const prior = propose('prior', 10)
@@ -226,14 +226,14 @@ describe('decision registry', () => {
         assert.equal(observe.changes().at(-1).at, 10)
         assert.equal(delegated('dispatcher').unreadable, undefined)
         const who = dispatcher('dispatcher')
-        mandates(who, registry())
+        assert.deepEqual([...targets(registry(), who.owner)], [])
         renameSync(prior.path, prior.path + '.old')
         assert.equal(delegated('dispatcher').unreadable, 1)
         assert.deepEqual([...d.snapshots()].map(x => x.path), [healthy.path])
-        assert.deepEqual(mandates(who, registry()).prs, [])
+        assert.deepEqual([...targets(registry(), who.owner)], [])
         for (const destination of [prior.path + '.old', prior.path + '.missing']) {
           symlinkSync(destination, prior.path)
-          assert.throws(() => mandates(who, registry()), /not a regular file/)
+          assert.throws(() => [...targets(registry(), who.owner)], /not a regular file/)
           assert.equal(delegated('dispatcher').unreadable, 1)
           unlinkSync(prior.path)
         }
@@ -241,9 +241,9 @@ describe('decision registry', () => {
         const partial = delegated('dispatcher')
         assert.equal(partial.unreadable, 1)
         assert.match(partial.next, /Lecture partielle/)
-        assert.throws(() => mandates(who, registry()), /Indexed review journal/)
+        assert.throws(() => [...targets(registry(), who.owner)], /Indexed review journal/)
         openJournal('prior', dir).close()
-        assert.throws(() => mandates(who, registry()), /emptied/)
+        assert.throws(() => [...targets(registry(), who.owner)], /emptied/)
         const replacement = propose('prior', 20)
         assert.equal(replacement.id, prior.id)
         // Same worktree, PR, commit and numeric identifiers. Neither the old

@@ -113,15 +113,15 @@ it('projects live review-loop authority into bounded cards without trusting stal
     expect(child.status, child.stderr + child.stdout).toBe(0)
     const out = JSON.parse(child.stdout.trim().split('\n').pop() ?? '')
     expect(out.unanswered).toBeUndefined()
-    // Both a stale grant and a lost bounded launch bring attention back to the operator.
-    expect(out.unnumbered).toEqual({ missing: 4, cards: 0, ids: 3 })
-    expect(out.ids).toHaveLength(3)
+    // A recorded per-PR grant no longer delegates. Stale grants and a lost bounded launch stay with the operator.
+    expect(out.unnumbered).toEqual({ missing: 4, cards: 0, ids: 4 })
+    expect(out.ids).toHaveLength(4)
     expect(out.missing).toBe(0)
     expect(out.cards).toEqual([
       ['Operator', false, null, 1],
+      ['Held', false, null, 2],
       ['Stale', false, null, 3],
       ['Lost launch', false, null, 7],
-      ['Held', true, null, 2],
       ['Independent', true, 'independent', 5],
       ['Legacy', true, 'coordinator', 4],
     ])

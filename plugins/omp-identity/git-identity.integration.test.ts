@@ -10,14 +10,13 @@ import { registry as reviewLoopRegistry } from '../omp-review-loop/orchestrators
 import {
   countActiveWip,
   detectGitIdentity,
+  detectPendingOperatorDecisionCards,
   detectPendingOperatorDecisionIds,
   detectPendingOperatorDecisions,
   detectReviewLoopPr,
   type PaneState,
-  processAlive,
   processStart,
   pruneStalePaneStates,
-  reviewDispatcherReachable,
   writePaneState,
 } from './state.ts'
 
@@ -146,7 +145,7 @@ it('tracks Git worktrees, branches, detached HEAD, and keeps approved PR visible
   expect(detectGitIdentity(tree)?.branch).toBe('fix/43')
 })
 
-it('matches omp-review-loop inbox across live grants, EPERM PID reuse, offline/revoked grants, and caps', () => {
+it('lists every unanswered latest proposal, including in-tier plans a coordinator would hold', () => {
   const root = mkdtempSync(join(tmpdir(), 'identity-decisions-'))
   roots.push(root)
   const journalDir = join(root, 'journals')
@@ -155,25 +154,18 @@ it('matches omp-review-loop inbox across live grants, EPERM PID reuse, offline/r
   const repoKey = join(root, 'repo-a', '.git')
   const hash = createHash('sha256').update(repoKey).digest('hex')
   const dbPath = join(journalDir, `${hash}.sqlite`)
-  const orchDbPath = join(journalDir, 'orchestrators.sqlite')
+  const prefix = hash.slice(0, 12)
+  const idOf = (review: number, decisionId: number) => `${prefix}:${review}:${decisionId}`
+  const launch = { pid: process.pid, session: 'live-sess', owner: 'owner-1' }
+  const finding = { invariant: 'one charge', surface: 'checkout', mechanism: 'duplicate insert' }
 
-  const expectParityWithReviewLoop = () => {
-    const canonical = reviewLoopInbox(reviewLoopRegistry())
-      .filter((item) => item.authority === 'operator')
-      .map((item) => `${hash.slice(0, 12)}:${item.review}:${item.decisionId}`)
-      .sort()
-    const projected = detectPendingOperatorDecisionIds([repoKey], undefined, { OMP_REVIEW_LOOP_DIR: journalDir })
-    expect(projected).toEqual(canonical)
-    return projected
-  }
-
-  const orchDb = new DatabaseSync(orchDbPath)
+  const orchDb = new DatabaseSync(join(journalDir, 'orchestrators.sqlite'))
   orchDb.exec(
     'CREATE TABLE events (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, kind TEXT NOT NULL, owner TEXT NOT NULL, pid INTEGER NOT NULL, session TEXT NOT NULL)',
   )
   orchDb
     .prepare('INSERT INTO events VALUES (?, ?, ?, ?, ?, ?)')
-    .run(1, 100, 'delegate-blocks', 'owner-1', process.pid, 'live-sess')
+    .run(1, 100, 'autonomy', 'owner-1', process.pid, 'live-sess')
   orchDb.close()
 
   const db = new DatabaseSync(dbPath)
@@ -182,145 +174,296 @@ it('matches omp-review-loop inbox across live grants, EPERM PID reuse, offline/r
   )
   const insert = db.prepare('INSERT INTO entries VALUES (?, ?, ?, ?)')
   let ts = 1000
+  const atOf = new Map<number, number>()
+  const add = (tree: string, event: unknown) => {
+    const at = ts++
+    const id = Number(insert.run(null, at, tree, JSON.stringify(event)).lastInsertRowid)
+    atOf.set(id, at)
+    return id
+  }
 
-  // PR #10: realistic Tier S sequence (round 1 block + design decision -> round 2 block + technical decision)
-  // with an explicit live block grant -> coordinator handles it (NOT an operator decision).
-  insert.run(
-    1,
-    ts++,
-    '/wt/pr10',
-    JSON.stringify({
-      kind: 'begin',
-      pr: 10,
-      stream: 's10',
-      tier: 'S',
-      budget: 'bounded',
-      sha: 'a',
-      coordinator: process.pid,
-      coordinatorSession: 'live-sess',
-      launch: { pid: process.pid, session: 'live-sess', owner: 'owner-1' },
-    }),
-  )
-  insert.run(2, ts++, '/wt/pr10', JSON.stringify({ kind: 'verdict', review: 1, verdict: 'block', findings: [{}] }))
-  insert.run(3, ts++, '/wt/pr10', JSON.stringify({ kind: 'compared', review: 1, matches: [] }))
-  insert.run(
-    4,
-    ts++,
-    '/wt/pr10',
-    JSON.stringify({ kind: 'decision', review: 1, decision: { impact: { kind: 'technical' }, plan: 'fix r1' } }),
-  )
-  insert.run(5, ts++, '/wt/pr10', JSON.stringify({ kind: 'begin', pr: 10, stream: 's10', tier: 'S', sha: 'b' }))
-  insert.run(6, ts++, '/wt/pr10', JSON.stringify({ kind: 'verdict', review: 5, verdict: 'block', findings: [{}] }))
-  insert.run(7, ts++, '/wt/pr10', JSON.stringify({ kind: 'compared', review: 5, matches: [] }))
-  insert.run(
-    8,
-    ts++,
-    '/wt/pr10',
-    JSON.stringify({ kind: 'decision', review: 5, decision: { impact: { kind: 'technical' }, plan: 'fix r2' } }),
-  )
+  // Reachable mandate holder. Review-loop keeps this with the coordinator; the fallback still lists it.
+  add('/wt/pr10', {
+    kind: 'begin',
+    pr: 10,
+    stream: 's10',
+    tier: 'S',
+    budget: 'bounded',
+    sha: 'a',
+    coordinator: process.pid,
+    coordinatorSession: 'live-sess',
+    launch,
+    autonomy: { id: 1, standalone: false },
+  })
+  add('/wt/pr10', { kind: 'verdict', review: 1, verdict: 'block', findings: [finding] })
+  add('/wt/pr10', { kind: 'compared', review: 1, matches: [] })
+  const supersededDecision = add('/wt/pr10', {
+    kind: 'decision',
+    review: 1,
+    decision: { impact: { kind: 'technical' }, plan: 'fix r1', invariant: 'stays' },
+  })
+  const heldReview = add('/wt/pr10', { kind: 'begin', pr: 10, stream: 's10', tier: 'S', sha: 'b' })
+  add('/wt/pr10', { kind: 'verdict', review: heldReview, verdict: 'block', findings: [finding] })
+  add('/wt/pr10', { kind: 'compared', review: heldReview, matches: [] })
+  const heldDecision = add('/wt/pr10', {
+    kind: 'decision',
+    review: heldReview,
+    decision: { impact: { kind: 'technical' }, plan: 'fix r2', invariant: 'stays' },
+    arbitration: { actor: 'coordinator', reason: 'Within the mandate' },
+  })
 
-  // PR #11: scope change -> ALWAYS requires operator decision.
-  insert.run(
-    9,
-    ts++,
-    '/wt/pr11',
-    JSON.stringify({ kind: 'begin', pr: 11, stream: 's11', tier: 'M', budget: 'bounded', sha: 'c' }),
-  )
-  insert.run(10, ts++, '/wt/pr11', JSON.stringify({ kind: 'verdict', review: 9, verdict: 'block', findings: [{}] }))
-  insert.run(11, ts++, '/wt/pr11', JSON.stringify({ kind: 'compared', review: 9, matches: [] }))
-  insert.run(
-    12,
-    ts++,
-    '/wt/pr11',
-    JSON.stringify({ kind: 'decision', review: 9, decision: { impact: { kind: 'scope' }, plan: 'drop feature' } }),
-  )
+  const scopeReview = add('/wt/pr11', { kind: 'begin', pr: 11, stream: 's11', tier: 'M', budget: 'bounded', sha: 'c' })
+  add('/wt/pr11', { kind: 'verdict', review: scopeReview, verdict: 'block', findings: [{}] })
+  add('/wt/pr11', { kind: 'compared', review: scopeReview, matches: [] })
+  const scopeDecision = add('/wt/pr11', {
+    kind: 'decision',
+    review: scopeReview,
+    decision: { impact: { kind: 'scope' }, plan: 'drop feature' },
+  })
+
+  // Excluded linked successor. A recurring local plan keeps a recorded coordinator arbitration,
+  // which review-loop replays as an operator hold.
+  const excludedReview = add('/wt/pr12', {
+    kind: 'begin',
+    pr: 12,
+    stream: 's12',
+    tier: 'L',
+    budget: 'bounded',
+    sha: 'd',
+    launch,
+    autonomy: { id: 1, standalone: false },
+  })
+  add('/wt/pr12', { kind: 'verdict', review: excludedReview, verdict: 'block', findings: [finding] })
+  add('/wt/pr12', {
+    kind: 'delegation',
+    review: excludedReview,
+    pr: 12,
+    expectedDelegationId: 1,
+    blockGrant: { id: 1, target: launch, autonomy: 1 },
+  })
+  const successor = add('/wt/pr12', {
+    kind: 'begin',
+    pr: 13,
+    from: 12,
+    stream: 's13',
+    tier: 'L',
+    budget: 'bounded',
+    sha: 'e',
+    prerequisite: true,
+  })
+  add('/wt/pr12', { kind: 'verdict', review: successor, verdict: 'block', findings: [finding] })
+  add('/wt/pr12', {
+    kind: 'compared',
+    review: successor,
+    matches: [{ current: 0, review: excludedReview, previous: 0, axis: 'invariant', reason: 'same charge' }],
+  })
+  const recurring = add('/wt/pr12', {
+    kind: 'decision',
+    review: successor,
+    decision: {
+      impact: { kind: 'technical' },
+      plan: 'charge once',
+      invariant: 'one charge',
+      assessment: { level: 'local' },
+    },
+    arbitration: { actor: 'coordinator', reason: 'Within the mandate' },
+  })
+
+  const closedReview = add('/wt/pr14', { kind: 'begin', pr: 14, stream: 's14', tier: 'M', sha: 'f' })
+  add('/wt/pr14', { kind: 'verdict', review: closedReview, verdict: 'block', findings: [{}] })
+  add('/wt/pr14', { kind: 'compared', review: closedReview, matches: [] })
+  const closedDecision = add('/wt/pr14', {
+    kind: 'decision',
+    review: closedReview,
+    decision: { impact: { kind: 'scope' }, plan: 'already answered' },
+  })
+  add('/wt/pr14', { kind: 'operator', review: closedReview, action: 'confirm' })
+
+  // Pre-0.18: below-tier structural plan on an excluded linked successor, recorded with no arbitration.
+  const excludedStructural = add('/wt/pr20', {
+    kind: 'begin',
+    pr: 20,
+    stream: 's20',
+    tier: 'L',
+    budget: 'bounded',
+    sha: 'g',
+    launch,
+    autonomy: { id: 1, standalone: false },
+  })
+  add('/wt/pr20', { kind: 'verdict', review: excludedStructural, verdict: 'block', findings: [finding] })
+  add('/wt/pr20', {
+    kind: 'delegation',
+    review: excludedStructural,
+    pr: 20,
+    expectedDelegationId: 1,
+    blockGrant: { id: 1, target: launch, autonomy: 1 },
+  })
+  const structuralSuccessor = add('/wt/pr20', {
+    kind: 'begin',
+    pr: 21,
+    from: 20,
+    stream: 's21',
+    tier: 'L',
+    budget: 'bounded',
+    sha: 'h',
+    prerequisite: true,
+  })
+  add('/wt/pr20', { kind: 'verdict', review: structuralSuccessor, verdict: 'block', findings: [finding] })
+  add('/wt/pr20', { kind: 'compared', review: structuralSuccessor, matches: [] })
+  const structuralDecision = add('/wt/pr20', {
+    kind: 'decision',
+    review: structuralSuccessor,
+    decision: {
+      impact: { kind: 'technical' },
+      plan: 'split the charge',
+      invariant: 'one charge',
+      assessment: { level: 'structural' },
+    },
+  })
+
+  // Pre-0.18: standalone bounded S stream, third blocked head, independent agreement. Not pending.
+  const solo = { pid: 7, session: 'solo', owner: 'owner-1' }
+  const firstHead = add('/wt/pr30', {
+    kind: 'begin',
+    pr: 30,
+    stream: 's30',
+    tier: 'S',
+    budget: 'bounded',
+    sha: '1',
+    launch: solo,
+    autonomy: { id: 9, standalone: true },
+  })
+  add('/wt/pr30', { kind: 'verdict', review: firstHead, verdict: 'block', findings: [finding] })
+  add('/wt/pr30', { kind: 'compared', review: firstHead, matches: [] })
+  const secondHead = add('/wt/pr30', { kind: 'begin', pr: 30, stream: 's30', tier: 'S', sha: '2' })
+  add('/wt/pr30', { kind: 'verdict', review: secondHead, verdict: 'block', findings: [finding] })
+  add('/wt/pr30', { kind: 'compared', review: secondHead, matches: [] })
+  const thirdHead = add('/wt/pr30', { kind: 'begin', pr: 30, stream: 's30', tier: 'S', sha: '3' })
+  add('/wt/pr30', { kind: 'verdict', review: thirdHead, verdict: 'block', findings: [finding] })
+  add('/wt/pr30', { kind: 'compared', review: thirdHead, matches: [] })
+  const independentDecision = add('/wt/pr30', {
+    kind: 'decision',
+    review: thirdHead,
+    decision: {
+      impact: { kind: 'technical' },
+      plan: 'agreed locally',
+      invariant: 'stays put',
+      assessment: { level: 'local' },
+    },
+    arbitration: {
+      actor: 'independent',
+      reason: 'Agreed',
+      advice: { verdict: 'agree', reason: 'Agreed', model: 'judge' },
+    },
+  })
+
+  // In-tier technical plan with no recorded actor: the owner may apply it, and identity-only still lists it.
+  const localReview = add('/wt/pr40', { kind: 'begin', pr: 40, stream: 's40', tier: 'L', sha: 'i' })
+  add('/wt/pr40', { kind: 'verdict', review: localReview, verdict: 'block', findings: [finding] })
+  add('/wt/pr40', { kind: 'compared', review: localReview, matches: [] })
+  const localDecision = add('/wt/pr40', {
+    kind: 'decision',
+    review: localReview,
+    decision: { impact: { kind: 'technical' }, plan: 'fix locally', invariant: 'holds' },
+  })
   db.close()
 
   const env = { OMP_REVIEW_LOOP_DIR: journalDir }
-  const expectedPr11Id = `${hash.slice(0, 12)}:9:12`
-  const expectedPr10Id = `${hash.slice(0, 12)}:5:8`
-  const ids = expectParityWithReviewLoop()
-  expect(ids).toEqual([expectedPr11Id])
-  expect(ids[0]).not.toContain('/')
-  expect(detectPendingOperatorDecisions([repoKey], '/wt/pr11', env)).toBe(1)
-  expect(detectPendingOperatorDecisions([repoKey], '/wt/pr10', env)).toBe(0)
+  const heldId = idOf(heldReview, heldDecision)
+  const scopeId = idOf(scopeReview, scopeDecision)
+  const recurringId = idOf(successor, recurring)
+  const closedId = idOf(closedReview, closedDecision)
+  const structuralId = idOf(structuralSuccessor, structuralDecision)
+  const independentId = idOf(thirdHead, independentDecision)
+  const localId = idOf(localReview, localDecision)
+  const supersededId = idOf(1, supersededDecision)
+  const covers = () => {
+    const items = reviewLoopInbox(reviewLoopRegistry())
+    const operator = items
+      .filter((item) => item.authority === 'operator')
+      .map((item) => idOf(item.review, item.decisionId))
+    const coordinator = items
+      .filter((item) => item.authority === 'coordinator')
+      .map((item) => idOf(item.review, item.decisionId))
+    const projected = detectPendingOperatorDecisionIds([repoKey], undefined, env)
+    for (const id of [...operator, ...coordinator]) expect(projected).toContain(id)
+    return { projected, operator, coordinator }
+  }
 
-  // EPERM on PID probe (PID reused by another OS user) makes delegated coordinator unreachable in BOTH
-  // omp-review-loop and omp-identity, whereas processAlive() retains its pane-liveness EPERM behavior.
-  const eperm = Object.assign(new Error('Operation not permitted'), { code: 'EPERM' })
-  const killSpy = vi.spyOn(process, 'kill').mockImplementation(((pid: number) => {
-    if (pid === process.pid) throw eperm
-    return true
-  }) as typeof process.kill)
-  expect(processAlive(process.pid)).toBe(true)
-  expect(reviewDispatcherReachable({ pid: process.pid, session: 'live-sess' }, new Set())).toBe(false)
-  expect(expectParityWithReviewLoop()).toEqual([expectedPr10Id, expectedPr11Id].sort())
-  expect(
-    detectPendingOperatorDecisionIds([repoKey], '/wt/pr10', env, () => {
-      throw eperm
-    }),
-  ).toEqual([expectedPr10Id])
-  killSpy.mockRestore()
+  const first = covers()
+  expect(first.coordinator).toContain(heldId)
+  expect(first.operator).toEqual(expect.arrayContaining([scopeId, recurringId, structuralId]))
+  expect(first.projected).toContain(structuralId)
+  expect(first.projected).toContain(localId)
+  expect([...first.operator, ...first.coordinator]).not.toContain(localId)
+  expect(first.projected).not.toContain(independentId)
+  expect([...first.operator, ...first.coordinator]).not.toContain(independentId)
+  expect(first.projected).not.toContain(closedId)
+  expect(first.projected).not.toContain(supersededId)
+  expect(detectPendingOperatorDecisions([repoKey], '/wt/pr10', env)).toBe(1)
+  expect(detectPendingOperatorDecisions([repoKey], '/wt/pr14', env)).toBe(0)
 
-  // Marking the coordinator offline makes PR #10 stale -> escalates to operator.
-  const orchOffline = new DatabaseSync(orchDbPath)
-  orchOffline
-    .prepare('INSERT INTO events VALUES (?, ?, ?, ?, ?, ?)')
-    .run(2, 101, 'offline', 'owner-1', process.pid, 'live-sess')
-  orchOffline.close()
-  expect(expectParityWithReviewLoop()).toEqual([expectedPr10Id, expectedPr11Id].sort())
+  const decisions = new DatabaseSync(join(journalDir, 'decisions.sqlite'))
+  decisions.exec('CREATE TABLE decisions (number INTEGER, journal TEXT, entry INTEGER, at INTEGER)')
+  const heldAt = atOf.get(heldDecision)
+  const recurringAt = atOf.get(recurring)
+  if (heldAt === undefined || recurringAt === undefined) throw new Error('missing decision timestamp')
+  decisions.prepare('INSERT INTO decisions VALUES (?, ?, ?, ?)').run(1, hash, heldDecision, heldAt)
+  decisions.prepare('INSERT INTO decisions VALUES (?, ?, ?, ?)').run(2, hash, recurring, recurringAt)
+  decisions.close()
+  const cards = detectPendingOperatorDecisionCards([repoKey], undefined, env).cards
+  expect(cards.filter((card) => card.pr === 10 || card.pr === 13).every((card) => card.delegated === false)).toBe(true)
+  expect(cards.some((card) => card.delegated)).toBe(false)
+})
 
-  // Bringing coordinator back online restores delegation; revoking block grant escalates PR #10 again.
-  const orchOnline = new DatabaseSync(orchDbPath)
-  orchOnline
-    .prepare('INSERT INTO events VALUES (?, ?, ?, ?, ?, ?)')
-    .run(3, 102, 'online', 'owner-1', process.pid, 'live-sess')
-  orchOnline.close()
-  expect(expectParityWithReviewLoop()).toEqual([expectedPr11Id])
-
-  const orchRevoke = new DatabaseSync(orchDbPath)
-  orchRevoke
-    .prepare('INSERT INTO events VALUES (?, ?, ?, ?, ?, ?)')
-    .run(4, 103, 'revoke-blocks', 'owner-1', process.pid, 'live-sess')
-  orchRevoke.close()
-  expect(expectParityWithReviewLoop()).toEqual([expectedPr10Id, expectedPr11Id].sort())
-
-  // Re-granting live delegation and spending the single delegated confirm escalates the next technical block to operator.
-  const orchRegrant = new DatabaseSync(orchDbPath)
-  orchRegrant
-    .prepare('INSERT INTO events VALUES (?, ?, ?, ?, ?, ?)')
-    .run(5, 104, 'delegate-blocks', 'owner-1', process.pid, 'live-sess')
-  orchRegrant.close()
-  const db2 = new DatabaseSync(dbPath)
-  const ins2 = db2.prepare('INSERT INTO entries VALUES (?, ?, ?, ?)')
-  ins2.run(13, ts++, '/wt/pr11', JSON.stringify({ kind: 'operator', review: 9, action: 'confirm' }))
-  ins2.run(
-    14,
-    ts++,
-    '/wt/pr10',
-    JSON.stringify({
-      kind: 'coordinator',
-      review: 5,
-      decisionId: 8,
-      coordinator: process.pid,
-      session: 'live-sess',
-      delegationId: 5,
-      blockGrant: { id: 5, target: { owner: 'owner-1', pid: process.pid, session: 'live-sess' } },
-      action: 'confirm',
-      feedback: 'proceed',
-    }),
+it('closes a proposal only on a same-PR head or a successor that applied it, never on a prerequisite', () => {
+  const root = mkdtempSync(join(tmpdir(), 'identity-delegation-'))
+  roots.push(root)
+  const journalDir = join(root, 'journals')
+  mkdirSync(journalDir)
+  const repoKey = join(root, 'repo-b', '.git')
+  const hash = createHash('sha256').update(repoKey).digest('hex')
+  const db = new DatabaseSync(join(journalDir, `${hash}.sqlite`))
+  db.exec(
+    'CREATE TABLE entries (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, tree TEXT NOT NULL, payload TEXT NOT NULL)',
   )
-  ins2.run(15, ts++, '/wt/pr10', JSON.stringify({ kind: 'begin', pr: 10, stream: 's10', tier: 'S', sha: 'd' }))
-  ins2.run(16, ts++, '/wt/pr10', JSON.stringify({ kind: 'verdict', review: 15, verdict: 'block', findings: [{}] }))
-  ins2.run(17, ts++, '/wt/pr10', JSON.stringify({ kind: 'compared', review: 15, matches: [] }))
-  ins2.run(
-    18,
-    ts++,
-    '/wt/pr10',
-    JSON.stringify({ kind: 'decision', review: 15, decision: { impact: { kind: 'technical' }, plan: 'fix r3' } }),
-  )
-  db2.close()
-  expect(expectParityWithReviewLoop()).toEqual([`${hash.slice(0, 12)}:15:18`])
+  const insert = db.prepare('INSERT INTO entries VALUES (?, ?, ?, ?)')
+  let ts = 1
+  const add = (tree: string, event: unknown) => {
+    const id = Number(insert.run(null, ts++, tree, JSON.stringify(event)).lastInsertRowid)
+    return id
+  }
+  const openReview = add('/wt/a', { kind: 'begin', pr: 60, stream: 'open', tier: 'S' })
+  const openDecision = add('/wt/a', {
+    kind: 'decision',
+    review: openReview,
+    decision: { impact: { kind: 'technical' }, plan: 'still open', brief: { goal: 'Ouverte' } },
+  })
+  add('/wt/a', { kind: 'delegation', review: openReview, pr: 60, expectedDelegationId: 1 })
+  const parent = add('/wt/b', { kind: 'begin', pr: 70, stream: 'shared', tier: 'S' })
+  const parentDecision = add('/wt/b', {
+    kind: 'decision',
+    review: parent,
+    decision: { impact: { kind: 'scope' }, plan: 'awaits the operator' },
+  })
+  // A parallel prerequisite on the same stream, from another worktree, answers nothing.
+  add('/wt/c', { kind: 'begin', pr: 71, stream: 'shared', tier: 'S', from: 70, prerequisite: true })
+  const headed = add('/wt/d', { kind: 'begin', pr: 80, stream: 'next', tier: 'S' })
+  add('/wt/d', { kind: 'decision', review: headed, decision: { impact: { kind: 'scope' }, plan: 'new head' } })
+  add('/wt/d', { kind: 'begin', pr: 80, stream: 'next', tier: 'S' })
+  const linked = add('/wt/e', { kind: 'begin', pr: 90, stream: 'linked', tier: 'S' })
+  const applied = add('/wt/e', {
+    kind: 'decision',
+    review: linked,
+    decision: { impact: { kind: 'technical' }, plan: 'applied by a successor' },
+  })
+  add('/wt/e', { kind: 'begin', pr: 91, stream: 'linked', tier: 'S', from: 90, appliedDecision: applied })
+  db.close()
+  const env = { OMP_REVIEW_LOOP_DIR: journalDir }
+  expect(detectPendingOperatorDecisionIds([repoKey], undefined, env)).toEqual([
+    `${hash.slice(0, 12)}:${openReview}:${openDecision}`,
+    `${hash.slice(0, 12)}:${parent}:${parentDecision}`,
+  ])
 })
 
 it('refuses symlinks, preserves unchanged timestamps and prunes dead owners', () => {

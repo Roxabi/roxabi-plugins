@@ -58,6 +58,7 @@ it('holds owner and child edits until the pinned review is decided, including af
         '-e',
         `
       import assert from 'node:assert/strict'
+      import {Database} from 'bun:sqlite'
       import {realpathSync,readFileSync,writeFileSync,unlinkSync,existsSync} from 'node:fs'
       import * as zod from '@oh-my-pi/omptype/zod'
       import {resolveApproval} from '@oh-my-pi/pi-coding-agent/tools/approval'
@@ -69,6 +70,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       delete process.env.OMP_REVIEW_COORDINATOR_SESSION
       delete process.env.OMP_REVIEW_COORDINATOR_INSTANCE
       delete process.env.OMP_REVIEW_COORDINATOR_AUTONOMY
+      delete process.env.OMP_REVIEW_DISPATCH_AUTONOMY
       installLegacyPiSpecifierShim()
       const {default:extension}=await loadLegacyPiModule(${JSON.stringify(join(plugin, 'index.ts'))})
       const cwd=${JSON.stringify(dir)}
@@ -129,8 +131,13 @@ it('holds owner and child edits until the pinned review is decided, including af
           assert.match(argsSchema.properties.sha.description,/40 or 64/)
         }
         if(kind==='decision') assert.ok(argsSchema.properties.decision.properties.designReview)
-        if(kind==='coordinate') assert.ok(argsSchema.required.includes('action'))
+        if(kind==='coordinate') {
+          assert.ok(argsSchema.required.includes('action'))
+          assert.ok(argsSchema.required.includes('feedback'))
+        }
       }
+      for (const removed of ['delegate','delegate-blocks','revoke-blocks'])
+        assert.equal(catalog.properties.action.properties.kind.enum.includes(removed),false)
       assert.equal((await owner.wire({kind:'status'})).phase,'idle')
       await assert.rejects(child.wire({kind:'begin',help:true}))
       await assert.rejects(owner.wire({kind:'begin',argsJson:'{'}))
@@ -404,7 +411,10 @@ it('holds owner and child edits until the pinned review is decided, including af
       const right=await queue(worker,17)
       const list=()=>JSON.parse(Bun.spawnSync([process.execPath,'--no-install',${JSON.stringify(join(plugin, 'inbox.ts'))}],{env:{...process.env}}).stdout.toString())
       assert.deepEqual(list().map(item=>item.pr),[16,17])
-      const key={kind:'coordinate',action:'confirm',tree:next,sha,review:right.review,decisionId:right.decisionId}
+      const key={kind:'coordinate',action:'confirm',tree:next,sha,review:right.review,decisionId:right.decisionId,feedback:'Not delegated to this session'}
+      await assert.rejects(dispatcher.call({...key,feedback:undefined}),/feedback/)
+      await assert.rejects(dispatcher.call({...key,feedback:' '}))
+      await assert.rejects(dispatcher.call({...key,feedback:'x'.repeat(601)}))
       await assert.rejects(dispatcher.call(key),/No matching technical/)
       assert.deepEqual((await dispatcher.call({kind:'delegated'})).delegated,[])
       dispatcher.ctx.ui.formDialog=async()=>assert.fail('never fall back to the full inbox when a PR is missing')
@@ -453,19 +463,9 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.deepEqual(list(),[])
       restored.close()
 
-      const coordinatorScript=
-        "import {coordinate,delegated} from "+JSON.stringify(${JSON.stringify(join(plugin, 'inbox.ts'))})+
-        ";import {dispatcherInstance} from "+JSON.stringify(${JSON.stringify(join(plugin, 'orchestrators.ts'))})+
-        ";import assert from 'node:assert/strict';console.log(dispatcherInstance);for await(const line of console) {"+
-        "const [prior,key]=JSON.parse(line);assert.throws(()=>coordinate(prior,'supervisor-a'),/No matching/);"+
-        "assert.deepEqual(delegated('different-session').delegated,[]);const mine=delegated('supervisor-a').delegated;"+
-        "assert.deepEqual(mine.map(x=>x.decisionId),[key.decisionId]);assert.ok(!('coordinatorSession' in mine[0])&&!('path' in mine[0]));"+
-        "assert.throws(()=>coordinate(key,'different-session'),/No matching/);coordinate(key,'supervisor-a');"+
-        "assert.deepEqual(delegated('supervisor-a').delegated,[]);break}"
-      const coordinator=Bun.spawn([process.execPath,'--no-install','-e',coordinatorScript],{stdin:'pipe',stdout:'pipe',stderr:'pipe'})
-      // Both workers have the same PID and session. Only the second was actually
-      // launched by this instance, so the first still needs the operator.
-      process.env.OMP_REVIEW_COORDINATOR=String(coordinator.pid)
+      // A bounded launch may name a coordinator. Without a session mandate that was
+      // already live at dispatch, the extension stays with the operator.
+      process.env.OMP_REVIEW_COORDINATOR=String(process.pid+1)
       process.env.OMP_REVIEW_COORDINATOR_SESSION='supervisor-a'
       process.env.OMP_REVIEW_COORDINATOR_INSTANCE='previous-incarnation'
       const delegated=session(next)
@@ -476,16 +476,16 @@ it('holds owner and child edits until the pinned review is decided, including af
       const excess=await delegated.call({...startBounded,sha:sha2})
       await delegated.call({...block,sha:sha2,review:excess.review})
       const waiting=await delegated.call({...choose,review:excess.review,decision:{...decision,plan:'Store drafts in a durable session ledger'}})
-      assert.equal(waiting.authority,'coordinator')
-      assert.equal(list()[0].state,'awaiting_coordinator')
+      assert.equal(waiting.phase,'operator')
+      assert.equal(waiting.authority,'operator')
+      assert.equal(waiting.autonomy,undefined)
+      assert.equal(list()[0].state,'awaiting_operator')
       assert.equal(delegated.check('write').block,true)
       const exact={...key,review:excess.review,decisionId:waiting.decisionId,sha:sha2}
       await assert.rejects(dispatcher.call({...exact,sha}),/No matching/)
       await assert.rejects(dispatcher.call(exact),/No matching/)
       await assert.rejects(delegated.call(exact),/No matching/)
-      const instance=new TextDecoder().decode((await coordinator.stdout.getReader().read()).value).trim()
-      assert.ok(instance)
-      process.env.OMP_REVIEW_COORDINATOR_INSTANCE=instance
+      process.env.OMP_REVIEW_COORDINATOR_INSTANCE='live-instance'
       const coordinatorOwner=session(cwd)
       const another={...startBounded,pr:21,stream:'delegated-correction'}
       const original=await coordinatorOwner.call(another)
@@ -495,30 +495,15 @@ it('holds owner and child edits until the pinned review is decided, including af
       await coordinatorOwner.call({...block,sha:sha2,review:second.review})
       const beforeCoordination=coordinatorOwner.notices.length
       const extra=await coordinatorOwner.call({...choose,review:second.review,decision:{...decision,plan:'Store drafts in a durable session ledger'}})
-      assert.equal(coordinatorOwner.notices.length,beforeCoordination)
-      assert.match(extra.next,/silently/)
-      const delegatedKey={...exact,review:extra.review,decisionId:extra.decisionId,tree:cwd}
+      assert.ok(coordinatorOwner.notices.length>beforeCoordination)
+      assert.equal(extra.authority,'operator')
+      assert.equal(extra.next.includes('silently'),false)
+      assert.match(extra.next,/Hold this checkout/)
       assert.ok(list().every(item=>!('coordinatorSession' in item)))
-      coordinator.stdin.write(JSON.stringify([exact,delegatedKey])+'\\n')
-      await coordinator.stdin.end()
-      assert.equal(await coordinator.exited,0,await new Response(coordinator.stderr).text())
-      coordinatorOwner.tick()
-      assert.equal(coordinatorOwner.wakes.length,1)
-      assert.equal((await coordinatorOwner.call({kind:'status'})).coordinatorConfirmed,true)
-      assert.equal(coordinatorOwner.wakes[0].message.display,false)
-      const delivered=await coordinatorOwner.call({...another,sha:merge})
-      const recap=await coordinatorOwner.call({kind:'verdict',review:delivered.review,sha:merge,verdict:'approve',findings:[]})
-      assert.equal(recap.delivery.count,1)
-      assert.equal(recap.delivery.decisions[0].reference,extra.reference)
-      assert.equal(recap.delivery.decisions[0].actor,'coordinator')
-      assert.equal(recap.delivery.decisions[0].risk,brief.risk)
-      assert.equal(recap.delivery.decisions[0].plan,extra.decision.plan)
-      assert.equal((await coordinatorOwner.call({kind:'status'})).delivery,undefined)
-      let closedDossier
-      coordinatorOwner.ctx.ui.select=async(_,options)=>options.find(x=>x.startsWith(extra.reference))
-      coordinatorOwner.ctx.ui.formDialog=async html=>{closedDossier=html}
-      await coordinatorOwner.command('autonomous')
-      assert.ok(closedDossier.includes(extra.decision.plan) && !closedDossier.includes('name="action'))
+      assert.deepEqual((await coordinatorOwner.call({kind:'delegated'})).delegated,[])
+      await assert.rejects(coordinatorOwner.call({...exact,review:extra.review,decisionId:extra.decisionId,tree:realpathSync(cwd)}),/No matching/)
+      coordinatorOwner.ctx.ui.formDialog=async()=>({data:{action:'confirm',feedback:'Operator confirms the extension.'}})
+      assert.equal((await coordinatorOwner.call({kind:'arbitrate',review:extra.review})).operator,'confirm')
       coordinatorOwner.close()
       dispatcher.ctx.ui.formDialog=async()=>({data:{action0:'confirm'}})
       await dispatcher.command('inbox')
@@ -619,7 +604,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal(offers,2) // only the explicit stop required another confirmation
       assert.equal(secondSolo.autonomy.id,soloReview.autonomy.id)
       await solo.call({kind:'verdict',review:secondSolo.review,sha,verdict:'approve',findings:[]})
-      await solo.command('revoke blocks')
+      await solo.command('revoke session')
       const linked=await solo.call({...bounded,pr:27,stream:'second',from:25,prerequisite:true,sha:sha2})
       await solo.call({...block,review:linked.review,sha:sha2})
       const excludedPlan=await solo.call({...structural,review:linked.review})
@@ -896,257 +881,273 @@ it('holds owner and child edits until the pinned review is decided, including af
         }
       }
 
-      // Explicit delegation is granted by a human in the orchestrator's own
-      // session, not by the worker or by claiming a coordinator in a tool call.
-      process.env.OMP_REVIEW_LOOP_DIR=${JSON.stringify(join(dir, 'explicit-delegation'))}
-      const orchestrator=session(independent,'main',[],'explicit-orchestrator')
-      const impostor=session(independent,'main',[],'different-orchestrator-session')
-      const explicitWorker=session(cwd,'main',[],'explicit-worker')
-      const explicitStart={...startSmall,pr:70,stream:'explicit-technical'}
-      const explicitFirst=await explicitWorker.call(explicitStart)
-      await explicitWorker.call({...block,review:explicitFirst.review})
-      await explicitWorker.call({...choose,review:explicitFirst.review})
-      const explicitSecond=await explicitWorker.call({...explicitStart,sha:sha2})
-      await explicitWorker.call({...block,review:explicitSecond.review,sha:sha2})
+      // The session mandate is the only delegation. A worker inherits it from the
+      // registry when its launch instant is after consent; revoke <PR> is the only override.
+      process.env.OMP_REVIEW_LOOP_DIR=${JSON.stringify(join(dir, 'session-mandate'))}
+      delete process.env.OMP_REVIEW_DISPATCH_AUTONOMY
+      const orchestrator=session(cwd,'main',[],'mandate-orchestrator')
+      const headless=session(cwd,'main',[],'headless-grant')
+      headless.ctx.hasUI=false
+      await assert.rejects(headless.command('delegate session'),/confirmation/)
+      headless.close()
+      for (const removed of ['delegate 70','delegate blocks','revoke blocks'])
+        await assert.rejects(orchestrator.command(removed),/delegate session|revoke session/)
+      let confirms=0
+      orchestrator.ctx.ui.confirm=async()=>{confirms++;return false}
+      await orchestrator.command('delegate session')
+      assert.equal(confirms,1)
+      assert.match(orchestrator.notices.at(-1).message,/annulée/)
+      orchestrator.ctx.ui.confirm=async()=>{confirms++;return true}
+      await orchestrator.command('delegate session')
+      assert.equal(confirms,2)
+      assert.match(orchestrator.notices.at(-1).message,/Autonomie activée/)
+      const epoch=(()=>{
+        const db=new Database(process.env.OMP_REVIEW_LOOP_DIR+'/orchestrators.sqlite',{readonly:true})
+        try { return db.query("SELECT id, at FROM events WHERE kind='autonomy' ORDER BY id DESC LIMIT 1").get() }
+        finally { db.close() }
+      })()
+      assert.equal(typeof epoch.id,'number')
+      const dispatchAt=String(Date.now())
+      const installedIndex=${JSON.stringify(join(plugin, 'index.ts'))}
+      const workerSource=[
+        "import * as zod from '@oh-my-pi/omptype/zod'",
+        "import { installLegacyPiSpecifierShim, loadLegacyPiModule } from '@oh-my-pi/pi-coding-agent/extensibility/plugins/legacy-pi-compat'",
+        "installLegacyPiSpecifierShim()",
+        "const {default:extension}=await loadLegacyPiModule(process.env.WORKER_INDEX)",
+        "function session(cwd,sessionId){",
+        "  const handlers={},timers=new Set(),wakes=[],notices=[]",
+        "  const ctx={cwd,agent:{kind:'main'},hasUI:true,ui:{confirm:async()=>false,notify:(message,level)=>notices.push({message,level})},",
+        "    sessionManager:{getSessionId:()=>sessionId,getBranch:()=>[],getHeader:()=>({id:sessionId,cwd})},",
+        "    setInterval:fn=>{timers.add(fn);return fn},clearTimer:fn=>timers.delete(fn)}",
+        "  extension({zod,registerLinkScheme:()=>{},events:{on:()=>()=>{}},on:(event,fn)=>{",
+        "    const previous=handlers[event]",
+        "    handlers[event]=previous?(...args)=>{previous(...args);return fn(...args)}:fn",
+        "  },registerTool:t=>handlers[t.name]=t,registerCommand:(key,c)=>handlers[key]=c,",
+        "    appendEntry:()=>{},sendMessage:(message,options)=>wakes.push({message,options})})",
+        "  handlers.session_start?.({},ctx)",
+        "  return {wakes,notices,tick:()=>{for(const fn of timers)fn()},",
+        "    call:async ({kind,...args})=>(await handlers.review_loop.execute('test',{action:{kind,argsJson:JSON.stringify(args)}},undefined,undefined,ctx)).details,",
+        "    check:toolName=>handlers.tool_call({toolName},ctx),",
+        "    command:args=>handlers['review-loop'].handler(args,ctx),",
+        "    close:()=>handlers.session_shutdown?.()}}",
+        "const owner=session(process.env.WORKER_CWD,process.env.WORKER_SESSION||'mandate-worker')",
+        "for await (const line of console) {",
+        "  const req=JSON.parse(line)",
+        "  if(req.op==='close'){owner.close();break}",
+        "  let value, error",
+        "  try {",
+        "    if(req.op==='call') value={details:await owner.call(req.args),notices:owner.notices.length}",
+        "    else if(req.op==='command') value=await owner.command(req.args)",
+        "    else if(req.op==='tick'){owner.tick();value={wakes:owner.wakes.map(w=>({display:w.message.display,content:w.message.content,trigger:!!(w.options&&w.options.triggerTurn)}))}}",
+        "    else if(req.op==='check') value=owner.check(req.tool)??null",
+        "    else throw new Error('unknown op')",
+        "  } catch(e) { error=e instanceof Error?e.message:String(e) }",
+        "  console.log(JSON.stringify({id:req.id,value,error}))",
+        "}",
+      ].join('\\n')
+      function launchWorker(workerCwd, extra={}) {
+        const env={...process.env,
+          OMP_REVIEW_COORDINATOR:String(process.pid),
+          OMP_REVIEW_COORDINATOR_SESSION:'mandate-orchestrator',
+          OMP_REVIEW_COORDINATOR_INSTANCE:process.env.OMP_REVIEW_DISPATCH_INSTANCE,
+          OMP_REVIEW_BUDGET:'bounded',
+          OMP_REVIEW_DISPATCH_AT:dispatchAt,
+          WORKER_CWD:workerCwd,
+          WORKER_INDEX:installedIndex,
+          WORKER_SESSION:'mandate-worker'}
+        delete env.OMP_REVIEW_DISPATCH_AUTONOMY
+        delete env.OMP_REVIEW_COORDINATOR_AUTONOMY
+        Object.assign(env, extra)
+        const child=Bun.spawn([process.execPath,'--no-install','-e',workerSource],{env,stdin:'pipe',stdout:'pipe',stderr:'pipe'})
+        const reader=child.stdout.getReader()
+        const decoder=new TextDecoder()
+        let buffer='', nextId=1
+        const pending=new Map()
+        async function send(op, extraArgs={}, expectError) {
+          const id=nextId++
+          child.stdin.write(JSON.stringify({id,op,...extraArgs})+'\\n')
+          while(!pending.has(id)) {
+            const chunk=await reader.read()
+            if(chunk.done) throw new Error('worker exited: '+await new Response(child.stderr).text())
+            buffer+=decoder.decode(chunk.value)
+            let nl
+            while((nl=buffer.indexOf('\\n'))>=0) {
+              const row=buffer.slice(0,nl).trim()
+              buffer=buffer.slice(nl+1)
+              if(!row.startsWith('{')) continue
+              const msg=JSON.parse(row)
+              pending.set(msg.id,msg)
+            }
+          }
+          const msg=pending.get(id)
+          pending.delete(id)
+          if(expectError) { assert.match(msg.error??'', expectError); return msg }
+          if(msg.error) throw new Error(msg.error)
+          return msg.value
+        }
+        return {send, close:async()=>{
+          child.stdin.write(JSON.stringify({id:0,op:'close'})+'\\n')
+          await child.stdin.end()
+          assert.equal(await child.exited,0,await new Response(child.stderr).text())
+        }}
+      }
+      async function approveBegin(worker, pr, stream, extra) {
+        const begun=await worker.send('call',{args:{...startSmall,pr,stream,budget:'bounded',...extra}})
+        await worker.send('call',{args:{kind:'verdict',review:begun.details.review,sha:begun.details.sha,verdict:'approve',findings:[]}})
+        return begun.details
+      }
+      const early=launchWorker(cwd,{OMP_REVIEW_DISPATCH_AT:'1'})
+      assert.equal((await approveBegin(early,80,'before-consent')).autonomy,undefined)
+      await early.close()
+      const wrongConsent=launchWorker(cwd,{OMP_REVIEW_COORDINATOR_AUTONOMY:'999999'})
+      assert.equal((await approveBegin(wrongConsent,81,'wrong-consent')).autonomy,undefined)
+      await wrongConsent.close()
+      const matchedConsent=launchWorker(cwd,{OMP_REVIEW_COORDINATOR_AUTONOMY:String(epoch.id)})
+      const matched=await approveBegin(matchedConsent,82,'matched-consent')
+      assert.equal(matched.autonomy.id,epoch.id)
+      assert.equal(matched.autonomy.standalone,false)
+      await matchedConsent.close()
+      const mandateWorker=launchWorker(cwd)
+      await mandateWorker.send('command',{args:'delegate session'},/pas dans un bloc/)
+      const first=await mandateWorker.send('call',{args:{...startSmall,pr:83,stream:'mandate-technical',budget:'bounded'}})
+      assert.equal(first.details.autonomy.id,epoch.id)
+      assert.equal(first.details.autonomy.standalone,false)
+      await mandateWorker.send('call',{args:{...block,review:first.details.review}})
+      await mandateWorker.send('call',{args:{...choose,review:first.details.review}})
+      const technicalSecond=await mandateWorker.send('call',{args:{...startSmall,pr:83,stream:'mandate-technical',budget:'bounded',sha:sha2}})
+      const technicalBlock=await mandateWorker.send('call',{args:{...block,review:technicalSecond.details.review,sha:sha2}})
       const technicalPlan={...decision,plan:'Keep drafts in the session journal'}
-      const technical=await explicitWorker.call({...choose,review:explicitSecond.review,decision:technicalPlan})
-      assert.equal(technical.phase,'operator')
-      assert.equal(technical.authority,'operator')
-      const technicalKey={kind:'coordinate',action:'confirm',tree:realpathSync(cwd),sha:sha2,review:technical.review,decisionId:technical.decisionId}
-      await assert.rejects(orchestrator.call(technicalKey))
-      await assert.rejects(orchestrator.call({...technicalKey,coordinator:process.pid,session:'explicit-orchestrator'}))
-      assert.deepEqual((await orchestrator.call({kind:'delegated'})).delegated,[])
-      let confirmations=0
-      orchestrator.ctx.ui.confirm=async()=>{confirmations++;return false}
-      const cancelled=await orchestrator.call({kind:'delegate',pr:70})
-      assert.equal(cancelled.state,'cancelled')
-      assert.equal(confirmations,1)
-      assert.deepEqual((await orchestrator.call({kind:'delegated'})).delegated,[])
-      orchestrator.ctx.hasUI=false
-      await assert.rejects(orchestrator.call({kind:'delegate',pr:70}))
-      assert.equal(confirmations,1)
-      assert.deepEqual((await orchestrator.call({kind:'delegated'})).delegated,[])
-      orchestrator.ctx.hasUI=true
-      explicitWorker.ctx.ui.confirm=async()=>true
-      await assert.rejects(explicitWorker.call({kind:'delegate',pr:70}))
-
-      // Same PR number in an unrelated repository must not pick a target.
-      const collisionOwner=session(independent,'main',[],'collision-owner')
-      await collisionOwner.call({...explicitStart,sha:independentSha})
-      orchestrator.ctx.ui.confirm=async()=>{confirmations++;return true}
-      await assert.rejects(orchestrator.call({kind:'delegate',pr:70}))
-      assert.equal(confirmations,1)
-      await orchestrator.call({kind:'delegate',pr:70,tree:realpathSync(cwd)})
-      assert.equal(confirmations,2)
-      const pendingExplicit=(await orchestrator.call({kind:'delegated'})).delegated
-      assert.equal(pendingExplicit.length,1)
-      assert.equal(pendingExplicit[0].decisionId,technical.decisionId)
+      const technical=await mandateWorker.send('call',{args:{...choose,review:technicalSecond.details.review,decision:technicalPlan}})
+      assert.equal(technical.notices,technicalBlock.notices)
+      assert.equal(technical.details.phase,'operator')
+      assert.equal(technical.details.authority,'coordinator')
+      assert.equal(technical.details.delegationId!==undefined,true)
+      const technicalKey={kind:'coordinate',tree:realpathSync(cwd),sha:sha2,review:technical.details.review,decisionId:technical.details.decisionId}
+      orchestrator.tick();orchestrator.tick()
       assert.equal(orchestrator.wakes.length,1)
-      assert.ok(orchestrator.wakes[0].message.content.includes(technical.openCommand))
-      assert.ok(!('coordinatorSession' in pendingExplicit[0]))
-      assert.deepEqual((await impostor.call({kind:'delegated'})).delegated,[])
-      await assert.rejects(impostor.call({...technicalKey,feedback:'Wrong session'}))
-      await assert.rejects(explicitWorker.call({...technicalKey,feedback:'Worker cannot grant itself access'}))
-      await assert.rejects(orchestrator.call({...technicalKey,feedback:' '}))
-      await assert.rejects(orchestrator.call({...technicalKey,feedback:'x'.repeat(601)}))
+      assert.ok(orchestrator.wakes[0].message.content.includes(technical.details.openCommand))
+      assert.match(orchestrator.wakes[0].message.content,/delegated/)
+      assert.equal(orchestrator.wakes[0].message.display,false)
+      assert.equal(orchestrator.wakes[0].options.triggerTurn,true)
+      const listed=(await orchestrator.call({kind:'delegated'})).delegated
+      assert.equal(listed.some(item=>item.decisionId===technical.details.decisionId),true)
+      assert.equal('coordinatorSession' in listed.find(item=>item.decisionId===technical.details.decisionId),false)
+      await mandateWorker.send('call',{args:{...technicalKey,action:'revise',feedback:'Worker cannot grant itself access'}},/No matching/)
+      const impostor=session(cwd,'main',[],'mandate-impostor')
+      await assert.rejects(impostor.call({...technicalKey,action:'revise',feedback:'Wrong session'}),/No matching/)
       const feedback='Use the session journal; keep the lifetime local.'
       const receipt=await orchestrator.call({...technicalKey,action:'revise',feedback:'  '+feedback+'  '})
       assert.ok(!JSON.stringify(receipt).includes(feedback))
-      explicitWorker.tick()
-      assert.equal(explicitWorker.wakes.length,1)
-      assert.equal(explicitWorker.wakes[0].message.display,false)
-      assert.ok(!explicitWorker.wakes[0].message.content.includes(feedback))
-      const revisedTechnical=await explicitWorker.call({kind:'status'})
-      assert.equal(revisedTechnical.phase,'diagnosis')
-      assert.equal(revisedTechnical.rejectedDecisionId,technical.decisionId)
-      assert.equal(revisedTechnical.coordinatorAction,'revise')
-      assert.equal(revisedTechnical.coordinatorFeedback,feedback)
-      assert.equal(explicitWorker.check('edit').block,true)
-      await assert.rejects(explicitWorker.call({...choose,review:technical.review,decision:technicalPlan}))
-      const replanned=await explicitWorker.call({...choose,review:technical.review,decision:{...decision,plan:'Retain the draft in the owning session entry'}})
-      assert.equal(replanned.phase,'operator')
-      assert.equal(replanned.authority,'coordinator')
-      orchestrator.tick()
-      orchestrator.tick()
-      assert.equal(orchestrator.wakes.length,2)
-      const replanWake=orchestrator.wakes[1]
-      assert.notEqual(replanned.openCommand,technical.openCommand)
-      assert.ok(replanWake.message.content.includes(replanned.openCommand))
-      assert.equal(replanWake.message.display,false)
-      assert.equal(replanWake.options.triggerTurn,true)
-      assert.match(replanWake.message.content,/delegated/)
-      assert.match(replanWake.message.content,/analyse facultative/)
-      assert.ok(!replanWake.message.content.includes(feedback))
-      assert.equal((await explicitWorker.call({kind:'status'})).authority,'coordinator')
-      const replanKey={...technicalKey,decisionId:replanned.decisionId}
-      await assert.rejects(orchestrator.command('revoke 70'))
-      await orchestrator.call({kind:'revoke',pr:70,tree:realpathSync(cwd)})
-      assert.deepEqual((await orchestrator.call({kind:'delegated'})).delegated,[])
-      await assert.rejects(orchestrator.call({...replanKey,feedback:'Revoked access'}))
-      await orchestrator.command('delegate 70 '+realpathSync(cwd))
-      const confirmed=await orchestrator.call({...replanKey,action:'confirm',feedback:'The revised plan stays within the mandate.'})
-      assert.ok(!JSON.stringify(confirmed).includes('The revised plan stays within the mandate.'))
-      const confirmedStatus=await explicitWorker.call({kind:'status'})
-      assert.equal(confirmedStatus.phase,'correction')
-      assert.equal(confirmedStatus.coordinatorConfirmed,true)
-      assert.equal(confirmedStatus.coordinatorAction,'confirm')
-      assert.equal(confirmedStatus.coordinatorFeedback,'The revised plan stays within the mandate.')
-      assert.equal(explicitWorker.check('edit'),undefined)
-
-      // An explicit grant never authorizes a change of mandate.
-      const scopePending=await explicitWorker.call({...choose,review:technical.review,decision:change})
-      assert.equal(scopePending.phase,'operator')
-      assert.equal(scopePending.authority,'operator')
-      assert.ok(explicitWorker.notices.at(-1).message.includes(scopePending.openCommand))
-      await assert.rejects(orchestrator.call({...technicalKey,decisionId:scopePending.decisionId,feedback:'Approve scope'}))
-      assert.equal((await explicitWorker.call({kind:'status'})).phase,'operator')
-      await orchestrator.command('revoke 70 '+realpathSync(cwd))
-      assert.deepEqual((await orchestrator.call({kind:'delegated'})).delegated,[])
-      await assert.rejects(orchestrator.call({...technicalKey,decisionId:scopePending.decisionId,feedback:'After revocation'}))
-      orchestrator.close()
-      impostor.close()
-      explicitWorker.close()
-      collisionOwner.close()
-
-      // Commands use the same confirmation gate as the tool.
-      process.env.OMP_REVIEW_LOOP_DIR=${JSON.stringify(join(dir, 'explicit-command'))}
-      const commandOwner=session(cwd,'main',[],'command-worker')
-      const commandReview=await commandOwner.call({...startSmall,pr:71,stream:'command-grant'})
-      await commandOwner.call({...block,review:commandReview.review})
-      const commandCoordinator=session(independent,'main',[],'command-coordinator')
-      commandCoordinator.ctx.ui.confirm=async()=>false
-      await commandCoordinator.command('delegate 71')
-      commandCoordinator.ctx.ui.confirm=async()=>true
-      await commandCoordinator.command('delegate 71')
-      await commandCoordinator.command('revoke 71')
-      assert.deepEqual((await commandCoordinator.call({kind:'delegated'})).delegated,[])
-      commandOwner.close()
-      commandCoordinator.close()
-
-      // A risk-only proposal stays operator-owned, but the delegate can send
-      // it back for diagnosis when the risk has no reachable current trigger.
-      process.env.OMP_REVIEW_LOOP_DIR=${JSON.stringify(join(dir, 'explicit-risk-review'))}
-      const riskOwner=session(cwd,'main',[],'risk-worker')
-      const riskCoordinator=session(independent,'main',[],'risk-coordinator')
-      const wrongRiskSession=session(independent,'main',[],'wrong-risk-coordinator')
-      const riskReview=await riskOwner.call({...startSmall,pr:72,stream:'hypothetical-risk'})
-      await riskOwner.call({...block,review:riskReview.review})
-      const riskChange={...decision,plan:'Add a safeguard for a hypothetical future caller',
-        impact:{...impact,kind:'risk',after:'Accept a hypothetical future failure',why:'A future caller might behave differently'}}
-      const riskProposal=await riskOwner.call({...choose,review:riskReview.review,decision:riskChange})
-      assert.equal(riskProposal.phase,'operator')
-      assert.equal(riskProposal.authority,'operator')
-      riskCoordinator.ctx.ui.confirm=async()=>true
-      await riskCoordinator.call({kind:'delegate',pr:72})
-      const riskDelegated=(await riskCoordinator.call({kind:'delegated'})).delegated
-      assert.equal(riskDelegated.length,1)
-      assert.equal(riskDelegated[0].reviewRiskOnly,true)
-      assert.equal(riskDelegated[0].authority,'operator')
-      const riskKey={kind:'coordinate',action:'confirm',tree:realpathSync(cwd),sha,review:riskReview.review,decisionId:riskProposal.decisionId}
+      const ticked=await mandateWorker.send('tick')
+      assert.equal(ticked.wakes.length,1)
+      assert.equal(ticked.wakes[0].display,false)
+      assert.equal(ticked.wakes[0].trigger,true)
+      assert.ok(!ticked.wakes[0].content.includes(feedback))
+      const revisedTechnical=await mandateWorker.send('call',{args:{kind:'status'}})
+      assert.equal(revisedTechnical.details.phase,'diagnosis')
+      assert.equal(revisedTechnical.details.coordinatorAction,'revise')
+      assert.equal(revisedTechnical.details.coordinatorFeedback,feedback)
+      assert.equal((await mandateWorker.send('check',{tool:'edit'})).block,true)
+      const replanned=await mandateWorker.send('call',{args:{...choose,review:technical.details.review,decision:{...decision,assessment,plan:'Retain the draft in the owning session entry'}}})
+      assert.equal(replanned.details.phase,'operator')
+      assert.equal(replanned.details.authority,'operator')
+      assert.equal(replanned.details.exitGate,true)
+      await assert.rejects(orchestrator.call({...technicalKey,decisionId:replanned.details.decisionId,action:'confirm',feedback:'The spent extension cannot stay with the coordinator.'}),/No matching/)
+      await orchestrator.command('stop '+replanned.details.review)
+      const deliveryStart=await mandateWorker.send('call',{args:{...startSmall,pr:89,stream:'mandate-delivery',budget:'bounded'}})
+      await mandateWorker.send('call',{args:{...block,review:deliveryStart.details.review}})
+      await mandateWorker.send('call',{args:{...choose,review:deliveryStart.details.review}})
+      const deliverySecond=await mandateWorker.send('call',{args:{...startSmall,pr:89,stream:'mandate-delivery',budget:'bounded',sha:sha2}})
+      await mandateWorker.send('call',{args:{...block,review:deliverySecond.details.review,sha:sha2}})
+      const deliveryPlan={...decision,assessment,plan:'Keep the delivered draft in the session journal'}
+      const deliveryDecision=await mandateWorker.send('call',{args:{...choose,review:deliverySecond.details.review,decision:deliveryPlan}})
+      assert.equal(deliveryDecision.details.authority,'coordinator')
+      const deliveryConfirmed=await orchestrator.call({kind:'coordinate',action:'confirm',tree:realpathSync(cwd),sha:sha2,review:deliveryDecision.details.review,decisionId:deliveryDecision.details.decisionId,feedback:'The delivered plan stays within the mandate.'})
+      assert.ok(!JSON.stringify(deliveryConfirmed).includes('The delivered plan stays within the mandate.'))
+      const confirmedStatus=await mandateWorker.send('call',{args:{kind:'status'}})
+      assert.equal(confirmedStatus.details.phase,'correction')
+      assert.equal(confirmedStatus.details.coordinatorConfirmed,true)
+      assert.equal(await mandateWorker.send('check',{tool:'edit'}),null)
+      const delivered=await mandateWorker.send('call',{args:{...startSmall,pr:89,stream:'mandate-delivery',budget:'bounded',sha:merge}})
+      const recap=await mandateWorker.send('call',{args:{kind:'verdict',review:delivered.details.review,sha:merge,verdict:'approve',findings:[]}})
+      assert.equal(recap.details.delivery.count,1)
+      assert.equal(recap.details.delivery.decisions[0].actor,'coordinator')
+      assert.equal(recap.details.delivery.decisions[0].plan,deliveryPlan.plan)
+      let closedDossier
+      orchestrator.ctx.ui.select=async(_,options)=>options.find(x=>x.startsWith(deliveryDecision.details.reference))
+      orchestrator.ctx.ui.formDialog=async html=>{closedDossier=html}
+      await orchestrator.command('autonomous')
+      assert.ok(closedDossier.includes(deliveryPlan.plan) && !closedDossier.includes('name="action"'))
+      const scopeStart=await mandateWorker.send('call',{args:{...startSmall,pr:84,stream:'mandate-scope',budget:'bounded'}})
+      await mandateWorker.send('call',{args:{...block,review:scopeStart.details.review}})
+      const scope=await mandateWorker.send('call',{args:{...choose,review:scopeStart.details.review,decision:change}})
+      assert.equal(scope.details.phase,'operator')
+      assert.equal(scope.details.authority,'operator')
+      assert.ok(scope.notices>scopeStart.notices)
+      await assert.rejects(orchestrator.call({kind:'coordinate',action:'confirm',tree:realpathSync(cwd),sha,review:scope.details.review,decisionId:scope.details.decisionId,feedback:'Approve scope'}),/No matching/)
+      await orchestrator.command('stop '+scope.details.review)
+      const riskStart=await mandateWorker.send('call',{args:{...startSmall,pr:85,stream:'mandate-risk',budget:'bounded'}})
+      await mandateWorker.send('call',{args:{...block,review:riskStart.details.review}})
+      const riskChange={...decision,plan:'Add a safeguard for a hypothetical future caller',impact:{...impact,kind:'risk',after:'Accept a hypothetical future failure',why:'A future caller might behave differently'}}
+      const risk=await mandateWorker.send('call',{args:{...choose,review:riskStart.details.review,decision:riskChange}})
+      assert.equal(risk.details.authority,'operator')
+      assert.equal(risk.details.reviewRiskOnly,true)
+      const riskListed=(await orchestrator.call({kind:'delegated'})).delegated
+      assert.equal(riskListed.find(item=>item.decisionId===risk.details.decisionId).reviewRiskOnly,true)
+      const riskKey={kind:'coordinate',tree:realpathSync(cwd),sha,review:risk.details.review,decisionId:risk.details.decisionId}
       const riskFeedback='No current caller can reach the proposed trigger.'
-      await assert.rejects(riskCoordinator.call({...riskKey,feedback:riskFeedback}))
-      await assert.rejects(riskCoordinator.call({...riskKey,action:'confirm',feedback:riskFeedback}))
-      await assert.rejects(riskCoordinator.call({...riskKey,action:'stop',feedback:riskFeedback}))
-      await assert.rejects(riskCoordinator.call({...riskKey,action:'revise',feedback:' '}))
-      await assert.rejects(wrongRiskSession.call({...riskKey,action:'revise',feedback:riskFeedback}))
-      const riskReceipt=await riskCoordinator.call({...riskKey,action:'revise',feedback:riskFeedback})
+      await assert.rejects(orchestrator.call({...riskKey,action:'confirm',feedback:riskFeedback}),/No matching/)
+      await assert.rejects(orchestrator.call({...riskKey,action:'stop',feedback:riskFeedback}),/No matching/)
+      await assert.rejects(impostor.call({...riskKey,action:'revise',feedback:riskFeedback}),/No matching/)
+      const riskReceipt=await orchestrator.call({...riskKey,action:'revise',feedback:riskFeedback})
       assert.ok(!JSON.stringify(riskReceipt).includes(riskFeedback))
-      riskOwner.tick()
-      riskOwner.tick()
-      assert.equal(riskOwner.wakes.length,1)
-      assert.ok(!riskOwner.wakes[0].message.content.includes(riskFeedback))
-      const riskReturned=await riskOwner.call({kind:'status'})
-      assert.equal(riskReturned.phase,'diagnosis')
-      assert.equal(riskReturned.coordinatorAction,'revise')
-      assert.equal(riskReturned.coordinatorFeedback,riskFeedback)
-      assert.equal(riskReturned.rejectedDecisionId,riskProposal.decisionId)
-      assert.equal(riskOwner.check('edit').block,true)
-      const riskReplanned=await riskOwner.call({...choose,review:riskReview.review,
-        decision:{...decision,plan:'Retain the draft in the owning session entry'}})
-      assert.equal(riskReplanned.phase,'correction')
-      assert.equal(riskReplanned.decision.impact.kind,'technical')
-      assert.equal(riskOwner.check('edit'),undefined)
-      riskOwner.close()
-      riskCoordinator.close()
-      wrongRiskSession.close()
-
-      // Worktree A can still raise a risk while worktree B reviews a new head.
-      // Neither a revoked delegate nor the author in A may arbitrate it.
-      process.env.OMP_REVIEW_LOOP_DIR=${JSON.stringify(join(dir, 'cross-tree-revocation'))}
-      const earlierOwner=session(cwd,'main',[],'original-worker')
-      const successor=session(next,'main',[],'successor-worker')
-      const delegate=session(independent,'main',[],'cross-tree-orchestrator')
-      delegate.ctx.ui.confirm=async()=>true
-      const crossTree={...start,pr:73,stream:'cross-tree'}
-      const originalReview=await earlierOwner.call(crossTree)
-      const correcting=await earlierOwner.call({...block,review:originalReview.review})
-      assert.equal(correcting.phase,'correction')
-      await delegate.call({kind:'delegate',pr:73})
-      await successor.call({...crossTree,sha:sha2})
-      const revoked=await delegate.call({kind:'revoke',pr:73})
-      assert.equal(revoked.tree,realpathSync(next))
-      const lateRisk=await earlierOwner.call({...choose,review:originalReview.review,decision:riskChange})
-      assert.equal(lateRisk.phase,'operator')
-      assert.deepEqual((await delegate.call({kind:'delegated'})).delegated,[])
-      await assert.rejects(delegate.call({...riskKey,review:originalReview.review,decisionId:lateRisk.decisionId,
-        action:'revise',feedback:riskFeedback}),/No matching technical decision/)
-      earlierOwner.ctx.ui.confirm=async()=>true
-      await assert.rejects(earlierOwner.call({kind:'delegate',pr:73}),/not the proposing session/)
-      assert.equal(earlierOwner.check('edit').block,true)
-      earlierOwner.close()
-      successor.close()
-      delegate.close()
-
-      // One PR can have two simultaneous decisions. Neither hides the other,
-      // including when both appear between two journal observations.
-      for (const order of ['risk-first','technical-first','together','revoked']) {
-        process.env.OMP_REVIEW_LOOP_DIR=${JSON.stringify(join(dir, 'parallel-proposals-'))}+order
-        const first=session(cwd,'main',[],'first-author')
-        const second=session(next,'main',[],'second-author')
-        const watcher=session(independent,'main',[],'watcher')
-        const startPR={...startSmall,pr:74,stream:'parallel'}
-        const a=await first.call(startPR)
-        await first.call({...block,review:a.review})
-        await first.call({...choose,review:a.review})
-        const b=await second.call({...startPR,sha:sha2})
-        await second.call({...block,review:b.review,sha:sha2})
-        watcher.ctx.ui.confirm=async()=>true
-        await watcher.call({kind:'delegate',pr:74})
-        const risk=()=>first.call({...choose,review:a.review,decision:riskChange})
-        const technical=()=>second.call({...choose,review:b.review,decision:technicalPlan})
-        const reversed=order==='technical-first'
-        const initial=await (reversed?technical:risk)()
-        if(order!=='together') {
-          watcher.tick()
-          assert.equal(watcher.wakes.length,1)
-          assert.ok(watcher.wakes[0].message.content.includes(initial.openCommand+' :'))
-        }
-        if(order==='revoked') {
-          first.ctx.ui.confirm=async()=>true
-          await first.call({kind:'revoke',pr:74})
-        }
-        const later=await (reversed?risk:technical)()
-        watcher.tick()
-        watcher.tick()
-        const messages=watcher.wakes.map(w=>w.message.content)
-        assert.equal(messages.length,order==='revoked'?1:2)
-        assert.notEqual(initial.reference,later.reference)
-        assert.equal(messages.filter(m=>m.includes(initial.openCommand+' :')).length,1)
-        assert.equal(messages.filter(m=>m.includes(later.openCommand+' :')).length,order==='revoked'?0:1)
-        assert.equal((await first.call({kind:'status'})).authority,'operator')
-        if(order!=='revoked') {
-          const proposal=reversed?initial:later
-          await watcher.call({kind:'coordinate',action:'confirm',tree:realpathSync(next),sha:sha2,review:b.review,
-            decisionId:proposal.decisionId,feedback:'Use the session journal.'})
-          watcher.tick()
-          assert.equal(watcher.wakes.length,2)
-          assert.equal((await second.call({kind:'status'})).phase,'correction')
-        }
-        assert.equal(first.check('edit').block,true)
-        first.close()
-        second.close()
-        watcher.close()
-      }
+      const riskStatus=await mandateWorker.send('call',{args:{kind:'status'}})
+      assert.equal(riskStatus.details.phase,'diagnosis')
+      assert.equal(riskStatus.details.coordinatorAction,'revise')
+      assert.equal(riskStatus.details.coordinatorFeedback,riskFeedback)
+      const riskReplanned=await mandateWorker.send('call',{args:{...choose,review:risk.details.review,decision:{...decision,plan:'Retain the draft after the hypothetical risk'}}})
+      assert.equal(riskReplanned.details.phase,'correction')
+      assert.equal(riskReplanned.details.decision.impact.kind,'technical')
+      const excludeStart=await mandateWorker.send('call',{args:{...startSmall,pr:86,stream:'mandate-exclude',budget:'bounded'}})
+      await mandateWorker.send('call',{args:{...block,review:excludeStart.details.review}})
+      await mandateWorker.send('call',{args:{...choose,review:excludeStart.details.review}})
+      const excludeNext=await mandateWorker.send('call',{args:{...startSmall,pr:86,stream:'mandate-exclude',budget:'bounded',sha:sha2}})
+      await mandateWorker.send('call',{args:{...block,review:excludeNext.details.review,sha:sha2}})
+      const excluded=await mandateWorker.send('call',{args:{...choose,review:excludeNext.details.review,decision:{...decision,plan:'Keep the excluded draft in the session journal'}}})
+      assert.equal(excluded.details.authority,'coordinator')
+      orchestrator.ctx.ui.confirm=async()=>{confirms++;return false}
+      await orchestrator.command('revoke 86 '+realpathSync(cwd))
+      assert.equal((await orchestrator.call({kind:'delegated'})).delegated.some(item=>item.decisionId===excluded.details.decisionId),true)
+      orchestrator.ctx.ui.confirm=async()=>{confirms++;return true}
+      const revoked=await orchestrator.call({kind:'revoke',pr:86,tree:realpathSync(cwd)})
+      assert.equal(revoked.state,'revoked')
+      assert.equal(revoked.tree,realpathSync(cwd))
+      assert.equal((await orchestrator.call({kind:'delegated'})).delegated.some(item=>item.decisionId===excluded.details.decisionId),false)
+      await assert.rejects(orchestrator.call({kind:'coordinate',action:'confirm',tree:realpathSync(cwd),sha:sha2,review:excluded.details.review,decisionId:excluded.details.decisionId,feedback:'Revoked access'}),/No matching/)
+      assert.equal((await mandateWorker.send('call',{args:{kind:'status'}})).details.authority,'operator')
+      await orchestrator.command('stop '+excluded.details.review)
+      const cross=await mandateWorker.send('call',{args:{...startSmall,pr:87,stream:'mandate-cross',budget:'bounded'}})
+      await mandateWorker.send('call',{args:{...block,review:cross.details.review}})
+      assert.equal((await mandateWorker.send('call',{args:{...choose,review:cross.details.review}})).details.phase,'correction')
+      const collision=session(independent,'main',[],'collision-owner')
+      await collision.call({...startSmall,pr:87,sha:independentSha,stream:'other-repo'})
+      await assert.rejects(orchestrator.command('revoke 87'),/Plusieurs/)
+      const successor=launchWorker(next)
+      const newer=await successor.send('call',{args:{...startSmall,pr:87,stream:'mandate-cross',budget:'bounded',sha:sha2}})
+      assert.equal(newer.details.autonomy.id,epoch.id)
+      const crossRevoke=await orchestrator.call({kind:'revoke',pr:87,tree:realpathSync(next)})
+      assert.equal(crossRevoke.tree,realpathSync(next))
+      await successor.send('call',{args:{kind:'verdict',review:newer.details.review,sha:sha2,verdict:'approve',findings:[]}})
+      await successor.close()
+      collision.close()
+      await orchestrator.command('revoke session')
+      assert.match(orchestrator.notices.at(-1).message,/révoqué/)
+      const afterRevoke=launchWorker(cwd)
+      assert.equal((await approveBegin(afterRevoke,88,'after-revoke-session')).autonomy,undefined)
+      await afterRevoke.close()
+      await mandateWorker.close()
+      impostor.close()
+      orchestrator.close()
 
       process.env.OMP_REVIEW_LOOP_DIR=${JSON.stringify(join(dir, 'withdraw-state'))}
       const author=session(cwd,'main',[],'withdraw-author')
@@ -1309,10 +1310,10 @@ it('holds owner and child edits until the pinned review is decided, including af
       }
     `,
       ],
-      { encoding: 'utf8', env: { ...process.env, OMP_REVIEW_LOOP_DIR: join(dir, 'state') }, timeout: 45000 },
+      { encoding: 'utf8', env: { ...process.env, OMP_REVIEW_LOOP_DIR: join(dir, 'state') }, timeout: 80000 },
     )
     expect(result.status, result.error?.message ?? result.stderr).toBe(0)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
-})
+}, 90_000)

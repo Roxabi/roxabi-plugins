@@ -4,14 +4,13 @@ import { autonomous, awaitsOperator } from './history.ts'
 
 type Item = Parameters<typeof awaitsOperator>[0]
 const item = (extra: Record<string, unknown>) =>
-  ({ authority: 'operator', reviewRiskOnly: false, delegatedCapReached: false, ...extra }) as unknown as Item
+  ({ authority: 'operator', reviewRiskOnly: false, ...extra }) as unknown as Item
 
 describe('pending list authority', () => {
-  it('lists operator authority, including stale grants, risk-only and capped delegates; never coordinator', () => {
+  it('lists operator authority, including stale grants and risk-only delegates; never coordinator', () => {
     expect(awaitsOperator(item({}))).toBe(true)
     expect(awaitsOperator(item({ reactivationRequired: true }))).toBe(true)
     expect(awaitsOperator(item({ reviewRiskOnly: true }))).toBe(true)
-    expect(awaitsOperator(item({ delegatedCapReached: true, delegationId: 3 }))).toBe(true)
     expect(awaitsOperator(item({ authority: 'coordinator' }))).toBe(false)
   })
 })
