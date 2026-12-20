@@ -62,6 +62,8 @@ type Review = Candidate & {
   arbitrationId?: number
   arbitration?: Arbitration
   minimumLevel?: 'structural' | 'architecture'
+  // Replay held this decision although its writer recorded no arbitration.
+  derivedHold?: boolean
   // Descends from an explicitly excluded opted-in PR: the operator keeps every decision.
   excluded?: boolean
   analysisReplyId?: number
@@ -171,6 +173,18 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       if (prior.pr === candidate.pr) latest = prior
       else if (prior.pr === candidate.from) predecessor = prior
     }
+    // A head accepted with this applied decision proves its writer authorized it: a hold that
+    // replay derived without a recorded arbitration yields. Live, receipt() rejects such a head first.
+    if (candidate.appliedDecision !== undefined)
+      for (const x of reviews.values())
+        if (
+          x.derivedHold &&
+          x.decisionId === candidate.appliedDecision &&
+          (x.pr === candidate.pr || x.pr === candidate.from)
+        ) {
+          x.arbitration = undefined
+          x.derivedHold = undefined
+        }
     // Resolve the receipt once, on this journal prefix. Never consult the mutable
     // source review again: a later exception can replace or withdraw its decision.
     const applied = receipt(reviews.values(), candidate)
@@ -248,6 +262,7 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       r.coordinatorAction = undefined
       r.coordinatorFeedback = undefined
       r.arbitration = replayArbitration(r, event)
+      r.derivedHold = (event.arbitration === undefined && r.arbitration?.actor === 'operator') || undefined
       // Revisions inherit technical obligations, not a rejected mandate exception.
       if ((r.autonomy || r.excluded) && !changesMandate(event.decision)) {
         const level = planLevel(r, event.decision)

@@ -536,10 +536,25 @@ describe('authority edge cases', () => {
         await t.loop.run({ kind: 'verdict', review: other, sha: sha('b'), verdict: 'block', findings: [first] }, real),
       ).toMatchObject({ matches: [{ axis: 'invariant' }] })
       const held = { phase: 'operator', authority: 'operator', arbitration: { actor: 'operator' } }
-      expect(
-        await t.loop.run({ kind: 'decision', review: other, decision: { ...local, designReview: reviewed } }, real),
-      ).toMatchObject(held)
+      const s = await t.loop.run(
+        { kind: 'decision', review: other, decision: { ...local, designReview: reviewed } },
+        real,
+      )
+      expect(s).toMatchObject(held)
       expect(new ReviewLoop(t.journal, 'tree').status()).toMatchObject(held)
+      // A writer before 0.18.0 kept this plan local and a later head consumed it. The accepted head
+      // proves that authorization, so replay neither holds the consumed review nor blocks new heads.
+      const opening = t.journal.entries.find((e) => e.id === other)?.event
+      if (opening?.kind !== 'begin') throw new Error('Expected the successor begin')
+      const id = t.journal.lastId()
+      const appliedDecision = (s as { decisionId: number }).decisionId
+      t.journal.append(id, 'tree', { ...opening, sha: sha('d'), prerequisite: undefined, appliedDecision })
+      t.journal.append(id + 1, 'tree', { kind: 'verdict', review: id + 1, verdict: 'approve', findings: [] })
+      const replay = new ReviewLoop(t.journal, 'tree')
+      expect(pendingReviews(t.journal.read())).toEqual([])
+      expect(
+        await replay.run({ ...opening, sha: sha('e'), prerequisite: undefined, appliedDecision: undefined }, none),
+      ).toMatchObject({ phase: 'reviewing' })
     },
   )
   it('keeps a local plan on a new finding of an excluded successor local beside a recurring one', async () => {
