@@ -81,7 +81,7 @@ const next = {
     'Read only. Collect all axes on this SHA. Cat A always blocks, any round: data loss/corruption, silent disk mutation, security/ACL/isolation, unintended write, crash, broken normal flow. Cat B blocks on Round 1 only: direct violation of an explicit issue criterion on a normal path. Cat C never blocks: record it in Known limits and a follow-up issue, verdict approve — fail-closed error ergonomics, extreme widths, short races with no bad write or corruption, out-of-criteria or intermediate-patch edge cases. Round 2+ delta lock: check only that prior blockers are closed and no Cat A regression appeared; never re-audit the full diff or promote a prior patch into a new criterion. Exclude hypothetical future development, not unmeasured current exposure. Submit one verdict. Use read git:// or pr:// for diffs.',
   comparing: 'Comparison incomplete. Use retry with this review ID. Corrections remain paused.',
   diagnosis:
-    'Stop local patches. On recurrence or tier limit include decision.designReview: failedApproach, likelihood of a design flaw and basis for that assessment. Contrast local error with structural cause. Name the broken assumption, responsible layer, corrective plan and regression check. Weigh deleting, narrowing or reusing the owning path before a new mechanism. Technical only if a reachable path already breaks an existing requirement; new risk, scope or criteria stay with the operator. On recurrence, state what changed versus the prior plan; that grants no new authority. Recommendation: one plain action plus its benefit or boundary, not a request to approve another fix. before is the observable problem; risk is actual harm; tradeoff is the cost given up. Prefer an in-mandate decision without asking the operator. After keep or withdrawal stay within mandate. Past the tier limit and any bounded extension (exitGate), do not propose another local patch: offer the 3-way exit gate — ship (issue criteria met, no open Cat A; Known limits, final review required), simplify (remove or split plan only), or stop/split.',
+    'Stop local patches. On recurrence or tier limit include decision.designReview: failedApproach, likelihood of a design flaw and basis for that assessment. Contrast local error with structural cause. Name the broken assumption, responsible layer, corrective plan and regression check. Weigh deleting, narrowing or reusing the owning path before a new mechanism. Technical only if a reachable path already breaks an existing requirement; new risk, scope or criteria stay with the operator. On recurrence, state what changed versus the prior plan; that grants no new authority. Recommendation: one plain action plus its benefit or boundary, not a request to approve another fix. before is the observable problem; risk is actual harm; tradeoff is the cost given up. Prefer an in-mandate decision without asking the operator. After keep or withdrawal stay within mandate. Past the tier limit and any bounded extension (exitGate), do not propose another local patch: offer the 3-way exit gate — ship (issue criteria met, every open finding category B; Known limits, final review required), simplify (remove or split plan only), or stop/split. Classify each blocking finding category A or B in verdict.',
   operator:
     'Hold this checkout. Check status. Stay silent for a live coordinator; report only operator decisions. Never poll, repeat the question or arbitrate without an explicit request.',
   stopped: 'Review stopped. No approval or permission to resume is implied.',
@@ -213,7 +213,11 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
         review,
         sha,
         verdict: z.enum(['approve', 'block']),
-        findings: z.array(z.object({ surface: text, invariant: text, mechanism: text }).strict()),
+        findings: z.array(
+          z
+            .object({ surface: text, invariant: text, mechanism: text, category: z.enum(['A', 'B']).optional() })
+            .strict(),
+        ),
       })
       .strict(),
     retry: z.object({ review }).strict(),

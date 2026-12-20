@@ -1,5 +1,5 @@
 import type { ExtensionContext } from '@oh-my-pi/pi-coding-agent'
-import { changesMandate, cutsBranch, type ExitChoice, type Finding, type StoredDecision } from './types.ts'
+import { changesMandate, cutsBranch, type ExitChoice, type Finding, type StoredDecision, shippable } from './types.ts'
 
 export type Proposal = {
   pr: number
@@ -129,6 +129,7 @@ function summary(p: Proposal): Row[] {
     rows.push(`Bilan de sortie : plafond atteint (${blockCount(p)}) — livrer (Known limits), simplifier ou arrêter.`)
     if (!cutsBranch(p.decision))
       rows.push('Ce plan ne coupe rien : pour simplifier, demandez une coupe (remove ou split).')
+    if (!shippable(p.findings ?? [])) rows.push('Livraison indisponible : un constat ouvert est Cat A ou non classé.')
   }
   rows.push('Cette décision ne valide ni ne fusionne la PR.')
   return rows
@@ -195,6 +196,7 @@ export function dossier(p: Proposal, now: number, closed: Row[] = []) {
   } else {
     for (const finding of p.findings ?? []) {
       add('Opération', finding.surface)
+      add('Catégorie', finding.category && `Cat ${finding.category}`)
       add('Mécanisme', finding.mechanism)
       add('Critère du blocage', finding.invariant)
     }
@@ -219,11 +221,15 @@ function options(p: Proposal): Option[] {
   if (isExitGate(p))
     return [
       ['pending', 'Laisser en attente'],
-      [
-        'ship',
-        'Livrer si les critères de l’issue sont atteints et aucun Cat A ouvert (reste en Known limits, revue finale requise)',
-        'Livrer (Known limits)',
-      ],
+      ...(shippable(p.findings ?? [])
+        ? [
+            [
+              'ship',
+              'Livrer : critères de l’issue atteints, constats Cat B en Known limits (revue finale requise)',
+              'Livrer (Known limits)',
+            ] satisfies Option,
+          ]
+        : []),
       ...(cutsBranch(p.decision)
         ? [['confirm', 'Simplifier / couper selon ce plan', 'Simplifier / couper'] satisfies Option]
         : []),
@@ -244,7 +250,7 @@ function options(p: Proposal): Option[] {
 }
 
 function answer(ui: UI, p: Proposal, key: unknown, note: unknown): Reply | undefined {
-  if (key === 'ship' && !isExitGate(p)) return
+  if (key === 'ship' && (!isExitGate(p) || !shippable(p.findings ?? []))) return
   if (key === 'confirm' && isExitGate(p) && !cutsBranch(p.decision)) return
   if (key !== 'confirm' && key !== 'stop' && key !== 'revise' && key !== 'keep' && key !== 'ship') return
   if (key === 'keep' && !changesMandate(p.decision)) return

@@ -83,12 +83,16 @@ function answer(loop: ReviewLoop, review: number, action: 'confirm' | 'keep' | '
   return loop.operator(review, action, state.decisionId)
 }
 
-async function exhausted(loop: ReviewLoop, choice: Decision['choice'] = 'remove') {
+async function exhausted(
+  loop: ReviewLoop,
+  choice: Decision['choice'] = 'remove',
+  current: Finding = { ...first, category: 'B' },
+) {
   const firstReview = await begin(loop, candidate(1, 'a', 'S'))
   await block(loop, firstReview, 'a', [first])
   await loop.run({ kind: 'decision', review: firstReview, decision: design }, realCompare)
   const review = await begin(loop, candidate(1, 'b', 'S'))
-  await block(loop, review, 'b', [first])
+  await block(loop, review, 'b', [current])
   const proposal = await loop.run(
     {
       kind: 'decision',
@@ -2457,6 +2461,32 @@ describe('review loop', () => {
       phase: 'correction',
       operatorExit: 'ship',
     })
+  })
+
+  it.each([
+    ['Cat A', { ...first, category: 'A' as const }],
+    ['unclassified', first],
+  ])('refuses ship while a %s finding is open', async (_, current) => {
+    const journal = new MemoryJournal()
+    const loop = new ReviewLoop(journal, 'tree-a')
+    const { review, decisionId } = await exhausted(loop, 'remove', current)
+    const before = journal.read()
+    expect(() => loop.operator(review, 'confirm', decisionId, undefined, 'ship')).toThrow(
+      'Ship needs every open finding classified Cat B',
+    )
+    expect(journal.read()).toEqual(before)
+    expect(loop.operator(review, 'confirm', decisionId, undefined, 'simplify')).toMatchObject({
+      phase: 'correction',
+      operatorExit: 'simplify',
+    })
+  })
+
+  it('rejects a finding category outside the blocking floor', async () => {
+    const loop = new ReviewLoop(new MemoryJournal(), 'tree-a')
+    const review = await begin(loop, candidate(1, 'a', 'S'))
+    await expect(block(loop, review, 'a', [{ ...first, category: 'C' as 'A' }])).rejects.toThrow(
+      'Supply complete blocking findings only',
+    )
   })
 
   it('refuses an exit while no exit gate is open', async () => {

@@ -37,6 +37,7 @@ const proposal: Proposal = {
   blocks: 5,
   limit: 2,
   exitGate: true,
+  findings: [{ surface: 'Rechargement', invariant: 'Brouillon conservé', mechanism: 'Vue recréée', category: 'B' }],
   decision,
   tree: '/work/repo',
   review: 5,
@@ -532,7 +533,7 @@ describe('exit gate', () => {
     ['pending', 'Laisser en attente'],
     [
       'ship',
-      'Livrer si les critères de l’issue sont atteints et aucun Cat A ouvert (reste en Known limits, revue finale requise)',
+      'Livrer : critères de l’issue atteints, constats Cat B en Known limits (revue finale requise)',
       'Livrer (Known limits)',
     ],
     ['confirm', 'Simplifier / couper selon ce plan', 'Simplifier / couper'],
@@ -594,6 +595,23 @@ describe('exit gate', () => {
       revision: true,
       feedback: 'autre coupe',
     })
+  })
+
+  it.each([
+    ['Cat A', 'A'],
+    ['unclassified', undefined],
+  ] as const)('withholds ship while a %s finding is open', async (_, category) => {
+    const blocked: Proposal = {
+      ...proposal,
+      findings: [{ surface: 'Rechargement', invariant: 'Brouillon conservé', mechanism: 'Vue recréée', category }],
+    }
+    const { ctx, pages } = terminal({ key: 'ship' })
+    expect(await askOperator(ctx, blocked)).toBeUndefined()
+    expect(pages[0].text).toContain('Livraison indisponible')
+    expect(pages[0].actions).toEqual(['pending', 'confirm', 'revise', 'stop'])
+    const form = dialogs({ data: { action: 'ship' } })
+    expect(await askOperator(form.ctx, blocked)).toBeUndefined()
+    expect(form.forms[0]).not.toContain('value="ship"')
   })
 
   it('withholds simplify when the plan cuts nothing', async () => {

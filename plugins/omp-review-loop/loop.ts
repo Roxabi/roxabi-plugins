@@ -19,7 +19,7 @@ import type {
   ReviewEvent,
   StoredDecision,
 } from './types.ts'
-import { changesMandate, cutsBranch, decisionLimits } from './types.ts'
+import { changesMandate, cutsBranch, decisionLimits, shippable } from './types.ts'
 
 export type { Convergence } from './convergence.ts'
 
@@ -1378,6 +1378,10 @@ export class ReviewLoop {
       if (!gate) throw new Error('No exit gate is open')
       if (exit === 'simplify' && r.decision && !cutsBranch(r.decision))
         throw new Error('Simplify needs a plan that removes or splits the churning branch')
+      if (exit === 'ship' && !shippable(r.findings))
+        throw new Error(
+          'Ship needs every open finding classified Cat B; a Cat A or unclassified finding stays blocking',
+        )
     }
     if (action === 'keep' && (!r.decision || (!changesMandate(r.decision) && feedback === undefined)))
       throw new Error('No change of mandate is proposed')
@@ -1773,7 +1777,11 @@ export class ReviewLoop {
       if (
         !['approve', 'block'].includes(verdict) ||
         (verdict === 'block') !== findings.length > 0 ||
-        findings.some((f) => ![f.invariant, f.mechanism, f.surface].every((value) => text(value)))
+        findings.some(
+          (f) =>
+            ![f.invariant, f.mechanism, f.surface].every((value) => text(value)) ||
+            (f.category !== undefined && f.category !== 'A' && f.category !== 'B'),
+        )
       )
         throw new Error('Supply complete blocking findings only. Approvals carry none.')
       this.record({ kind: 'verdict', review: r.id, verdict, findings })
