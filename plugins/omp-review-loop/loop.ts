@@ -1,8 +1,4 @@
-import type { Charge, Convergence, Traced } from './convergence.ts'
-import { chargeable, converge, decisionLevel, normalized, project } from './convergence.ts'
 import type {
-  Advice,
-  Arbiter,
   Arbitration,
   BlockGrant,
   Candidate,
@@ -21,7 +17,7 @@ import type {
 } from './types.ts'
 import { changesMandate, cutsBranch, decisionLimits, shippable } from './types.ts'
 
-export type { Convergence } from './convergence.ts'
+const normalized = (value: string) => value.trim().replace(/\s+/g, ' ').toLowerCase()
 
 export type Action =
   | ({ kind: 'begin'; implicitBudget?: boolean } & Candidate)
@@ -65,11 +61,9 @@ type Review = Candidate & {
   }
   arbitrationId?: number
   arbitration?: Arbitration
-  escalations?: { id: number; target: string }[]
-  unreceipted?: boolean
-  // Revisions inherit technical obligations, not a rejected mandate exception.
   minimumLevel?: 'structural' | 'architecture'
-  evidence?: number[]
+  // Replay held this decision although its writer recorded no arbitration.
+  derivedHold?: boolean
   // Descends from an explicitly excluded opted-in PR: the operator keeps every decision.
   excluded?: boolean
   analysisReplyId?: number
@@ -79,11 +73,8 @@ type Review = Candidate & {
   guarded: boolean
   blocks: number
   delegatedConfirms: number
-  attempt?: Traced['attempt']
-  charge?: Charge
+  attempt?: { review: number; decisionId: number; decision: StoredDecision }
   stopId?: number
-  comparedId?: number
-  witnesses?: Match[]
   failedFindings?: number[]
 }
 
@@ -110,15 +101,16 @@ function phase(r: Review): Phase {
     return 'diagnosis'
   if (r.decision && changesMandate(r.decision)) return 'operator'
   if (r.decision && (r.arbitration?.actor === 'operator' || r.arbitration?.actor === 'coordinator')) return 'operator'
-  // An independently agreed extension authorizes itself; the tier limit no longer holds it.
+  // A pre-0.18.0 independent agreement authorized itself; the tier limit no longer holds it.
   if (r.decision && r.arbitration?.actor === 'independent') return 'correction'
   if (r.decision && r.blocks > limit[r.tier] && (!extension(r) || r.coordinator !== undefined)) return 'operator'
   return 'correction'
 }
 
 // The bounded budget's single extension is still within budget: the exit gate opens after it.
+// An opted-in stream gets the same single extension; past it the operator chooses the exit.
 function extension(r: Review) {
-  return !r.autonomy && !r.excluded && r.budget === 'bounded' && r.blocks === limit[r.tier] + 1 && !r.rejected
+  return !r.excluded && r.budget === 'bounded' && r.blocks === limit[r.tier] + 1 && !r.rejected
 }
 
 function exitGate(r: Review) {
@@ -160,16 +152,6 @@ function receipt(reviews: Iterable<Review>, c: Candidate) {
       return x
 }
 
-// Freeze what a new head is meant to correct, on the evidence the decision was made on. Only an
-// assessed in-mandate plan at structural level or above, explicitly applied, can consume an attempt.
-function freezeCharge(reviews: Map<number, Review>, x: Review | undefined): Charge | undefined {
-  const d = x?.decision
-  if (!x || !d || x.decisionId === undefined || !('impact' in d) || !d.assessment || changesMandate(d)) return undefined
-  const target = normalized(d.invariant)
-  const level = decisionLevel(d, project([...reviews.values()], x.stream, x.decisionId).recurs(target))
-  return chargeable(level) ? { review: x.id, decisionId: x.decisionId, level, target, plan: d.plan } : undefined
-}
-
 function rejectPlan(r: Review) {
   if (r.decision && r.decisionId !== undefined) {
     r.rejected = { id: r.decisionId, decision: r.decision }
@@ -191,6 +173,18 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       if (prior.pr === candidate.pr) latest = prior
       else if (prior.pr === candidate.from) predecessor = prior
     }
+    // A head accepted with this applied decision proves its writer authorized it: a hold that
+    // replay derived without a recorded arbitration yields. Live, receipt() rejects such a head first.
+    if (candidate.appliedDecision !== undefined)
+      for (const x of reviews.values())
+        if (
+          x.derivedHold &&
+          x.decisionId === candidate.appliedDecision &&
+          (x.pr === candidate.pr || x.pr === candidate.from)
+        ) {
+          x.arbitration = undefined
+          x.derivedHold = undefined
+        }
     // Resolve the receipt once, on this journal prefix. Never consult the mutable
     // source review again: a later exception can replace or withdraw its decision.
     const applied = receipt(reviews.values(), candidate)
@@ -217,9 +211,6 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       coordinatorSession: latest ? latest.coordinatorSession : candidate.coordinatorSession,
       launch,
       excluded: excluded || undefined,
-      // The head of an opted-in stream that does not apply the plan it follows hides its failure
-      // from the convergence evidence, so every later plan in the cycle reaches the operator.
-      unreceipted: owesReceipt(latest, applied) || undefined,
       binding: latest?.binding ?? {},
       id,
       tree,
@@ -228,7 +219,6 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       blocks: 0,
       delegatedConfirms:
         [...reviews.values()].findLast((item) => item.stream === candidate.stream)?.delegatedConfirms ?? 0,
-      charge: freezeCharge(reviews, applied),
       attempt:
         source?.decision && source.decisionId !== undefined && source.sha !== candidate.sha && authorizesPlan(source)
           ? { review: source.id, decisionId: source.decisionId, decision: source.decision }
@@ -254,10 +244,9 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       }
       break
     case 'compared':
+      // Journals before 0.18.0 may carry additionalWitnesses for the retired invariant graph; replay ignores them.
       r.matches = event.matches
-      r.comparedId = id
-      r.witnesses = event.additionalWitnesses ? [...event.matches, ...event.additionalWitnesses] : event.matches
-      if (!r.charge) markFailures(r, r.witnesses)
+      markFailures(r, event.matches)
       break
     case 'decision': {
       const afterAnalysis = r.coordinatorAction === 'analyze'
@@ -272,16 +261,12 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       r.coordinatorConfirmed = false
       r.coordinatorAction = undefined
       r.coordinatorFeedback = undefined
-      r.arbitration = replayArbitration(reviews, r, id, event)
-      if (r.arbitration?.actor === 'operator' && !changesMandate(event.decision)) {
-        r.escalations ??= []
-        r.escalations.push({ id, target: normalized(event.decision.invariant) })
-      }
+      r.arbitration = replayArbitration(r, event)
+      r.derivedHold = (event.arbitration === undefined && r.arbitration?.actor === 'operator') || undefined
+      // Revisions inherit technical obligations, not a rejected mandate exception.
       if ((r.autonomy || r.excluded) && !changesMandate(event.decision)) {
-        const all = [...reviews.values()]
-        const { level } = decideLevel(all, r, event.decision, id)
-        if (level === 'architecture' || level === 'structural') r.minimumLevel = level
-        r.evidence = r.arbitration?.actor === 'coordinator' ? [...failedPlans(all, r).keys()] : undefined
+        const level = planLevel(r, event.decision)
+        if (level !== 'local') r.minimumLevel = level
       }
       if (phase(r) === 'operator' && !changesMandate(event.decision)) {
         r.binding.arbitrations ??= []
@@ -420,13 +405,6 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
 const text = (value: unknown, max = 600): value is string =>
   typeof value === 'string' && value.trim().length > 0 && value.length <= max
 
-// An integration-only head applies no correction, so it owes no receipt.
-function owesReceipt(base: Review | undefined, applied: Review | undefined) {
-  const d = base?.decision
-  if (!base?.autonomy || !d || !('impact' in d) || !d.assessment || d.impact.kind === 'integration') return false
-  return authorizesPlan(base) && applied?.decisionId !== base.decisionId
-}
-
 function isExcluded(r: Review | undefined) {
   return !!r && (r.excluded || (!!r.autonomy && !!r.binding.delegation && !r.binding.delegation.target))
 }
@@ -472,133 +450,62 @@ function sessionGrant(r: Review, grant: { id: number; autonomy?: number } | unde
   return r.autonomy !== undefined && grant?.autonomy === r.autonomy.id
 }
 
-function validAdvice(a: Advice | undefined): a is Advice {
-  return !!a && (a.verdict === 'agree' || a.verdict === 'escalate') && text(a.reason) && text(a.model)
-}
+const declaredLevel = (d: StoredDecision) => ('impact' in d ? d.assessment?.level : undefined)
 
-// The level a plan carries and whether it needs a decider: a structural claim or an extension
-// beyond the tier limit. Everything else stays a local correction.
-function decideLevel(all: Review[], r: Review, d: StoredDecision, upTo: number) {
-  const stated = decisionLevel(d, project(all, r.stream, upTo).recurs(normalized(d.invariant)))
-  const level = stated === 'tradeoff' || stated === 'architecture' ? stated : (r.minimumLevel ?? stated)
-  return { level, needs: r.blocks > limit[r.tier] || level !== 'local' }
-}
-
-// Conditions that always reach the operator before any correction, whoever else could decide.
-function forcedOperator(all: Review[], r: Review, d: StoredDecision, conv: Convergence | undefined) {
-  const now = project(all, r.stream)
+// The plan's own invariant recurs when compare.ts matched it on the invariant axis to another
+// blocked commit. Compare keeps one witness per finding, so the removed graph's per-cycle rule
+// cannot be rebuilt; any such match counts and replay errs to a hold.
+function recurs(r: Review, d: StoredDecision) {
   const target = normalized(d.invariant)
-  const obligations = new Set([target, ...r.findings.map((f) => normalized(f.invariant))].map((k) => now.root(k)))
-  const progress = (x: StoredDecision) =>
-    'impact' in x && x.assessment ? normalized(x.assessment.progress) : undefined
-  // Only an unresolved escalation on the same obligation taints it; unrelated ones do not.
-  if (escalated(all, r, d)) return 'An earlier autonomous assessment of this obligation escalated; the operator decides'
-  if (all.some((x) => x.stream === r.stream && x.unreceipted && x.id > now.cutoff))
-    return 'A head did not name the plan it follows; the operator decides'
-  if (conv?.operatorRequired) return 'Convergence evidence requires the operator'
-  for (const attempt of now.firstFailure.values()) {
-    const charge = attempt.charge
-    if (!charge || !obligations.has(now.root(charge.target))) continue
-    if (charge.level === 'architecture') return 'A major redesign already failed on this obligation'
-    if (!now.same(charge.target, target)) continue
-    const source = attempt.attempt?.decision
-    if (source && normalized(source.assumption) === normalized(d.assumption))
-      return 'The failed design assumption is unchanged'
-    if (source && progress(source) !== undefined && progress(source) === progress(d))
-      return 'The reported progress repeats the failed attempt'
-  }
-  if (!('brief' in d) || d.brief.cause !== 'confirmed') return 'The cause is not confirmed'
-}
-
-// An obligation whose autonomous assessment already reached the operator stays with the operator.
-function escalated(all: Review[], r: Review, d: StoredDecision) {
-  const now = project(all, r.stream)
-  const target = normalized(d.invariant)
-  return all.some(
-    (x) => x.stream === r.stream && x.escalations?.some((e) => e.id > now.cutoff && now.same(e.target, target)),
+  return !!r.matches?.some(
+    (m) => m.axis === 'invariant' && normalized(r.findings?.[m.current]?.invariant ?? '') === target,
   )
 }
 
-// Every failed attempt, on any obligation the review currently blocks on, in journal order.
-function failedPlans(all: Review[], r: Review) {
-  const now = project(all, r.stream)
-  const obligations = new Set(r.findings.map((f) => now.root(normalized(f.invariant))))
-  const plans = new Map<number, string>()
-  for (const attempt of all) {
-    if (attempt.stream !== r.stream || !attempt.comparedId || attempt.comparedId <= now.cutoff) continue
-    if (attempt.charge) {
-      if (now.failed(attempt) && obligations.has(now.root(attempt.charge.target)))
-        plans.set(attempt.charge.decisionId, attempt.charge.plan)
-      continue
-    }
-    // A failed local correction informs the next assessment without spending
-    // a structural attempt. Use the same direct witnesses as plan rejection.
-    if (
-      !attempt.attempt ||
-      !attempt.failedFindings?.some((i) => obligations.has(now.root(normalized(attempt.findings[i].invariant))))
-    )
-      continue
-    const { decisionId, decision } = attempt.attempt
-    if (decisionId > now.cutoff) plans.set(decisionId, decision.plan)
-  }
-  return plans
+// The level a plan carries: its declared assessment, raised to structural when its invariant
+// recurs, and never below an earlier plan on this review.
+function planLevel(r: Review, d: StoredDecision) {
+  const declared = declaredLevel(d)
+  if (declared === 'architecture') return 'architecture'
+  if (r.minimumLevel) return r.minimumLevel
+  return declared === 'structural' || recurs(r, d) ? 'structural' : 'local'
 }
 
-// Evidence that arrived after a coordinator hold was recorded (a late link, a sibling's failure)
-// can only move the decision to the operator; it never leaves a stale proposal confirmable.
-function outdated(r: Review, reviews: Iterable<Review>) {
-  if (!r.autonomy || r.arbitration?.actor !== 'coordinator' || !r.decision || r.decisionId === undefined) return false
-  const all = [...reviews]
-  // Reconstruct the evidence at proposal time during replay. New failures
-  // invalidate an answer even if the numeric threshold has not changed.
-  const current = failedPlans(all, r)
-  if (current.size !== r.evidence?.length || r.evidence.some((id) => !current.has(id))) return true
-  const conv = converge(r, all)
-  const { level } = decideLevel(all, r, r.decision, Number.POSITIVE_INFINITY)
-  return (
-    !!forcedOperator(all, r, r.decision, conv) ||
-    (expertNeeded(conv, level) && r.arbitration.advice?.verdict !== 'agree')
-  )
+// An extension beyond the tier limit or a structural plan needs a decider. Everything else stays
+// a local correction.
+function needsDecider(r: Review, d: StoredDecision) {
+  return r.blocks > limit[r.tier] || planLevel(r, d) !== 'local'
 }
-
-const expertNeeded = (conv: Convergence | undefined, level: string) =>
-  conv ? conv.expertRequired : level === 'architecture'
 
 // Replay never trusts a recorded arbitration beyond what the journal itself proves. Anything it
-// cannot prove falls back to the operator; it never widens authority.
-function replayArbitration(
-  reviews: Map<number, Review>,
-  r: Review,
-  id: number,
-  event: Extract<ReviewEvent, { kind: 'decision' }>,
-) {
+// cannot prove falls back to the operator; it never widens authority. Journals written before
+// 0.18.0 may carry the retired independent judge's `advice`: an `independent` actor still needs
+// its recorded agreement, and the advice itself is not kept.
+const excludedHold: Arbitration = {
+  actor: 'operator',
+  reason: 'The predecessor did not delegate this technical correction',
+}
+
+function replayArbitration(r: Review, event: Extract<ReviewEvent, { kind: 'decision' }>) {
   const a = event.arbitration
-  if (r.excluded && decideLevel([...reviews.values()], r, event.decision, id).needs)
-    return {
-      actor: 'operator',
-      reason: 'The predecessor did not delegate this technical correction',
-    } satisfies Arbitration
+  const d = event.decision
+  if (r.excluded && needsDecider(r, d)) return excludedHold
   if (!r.autonomy) return undefined
   const closed: Arbitration = { actor: 'operator', reason: 'Unverifiable autonomous arbitration' }
-  if (a === undefined) {
-    // An opted-in plan that needs a decider never proceeds without a recorded arbitration.
-    const d = event.decision
-    return 'impact' in d && decideLevel([...reviews.values()], r, d, id).needs ? closed : undefined
-  }
+  // An opted-in plan that needs a decider never proceeds without a recorded arbitration.
+  if (a === undefined) return 'impact' in d && needsDecider(r, d) ? closed : undefined
   if (!['independent', 'coordinator', 'operator', 'local'].includes(a.actor) || !text(a.reason)) return closed
-  if (a.advice !== undefined && !validAdvice(a.advice)) return closed
-  const clean: Arbitration = { actor: a.actor, reason: a.reason, ...(a.advice && { advice: a.advice }) }
+  const clean: Arbitration = { actor: a.actor, reason: a.reason }
   if (a.actor === 'operator') return clean
-  const d = event.decision
   if (!('impact' in d) || changesMandate(d)) return closed
-  const all = [...reviews.values()]
-  const { level, needs } = decideLevel(all, r, d, id)
-  if (a.actor === 'local') return !needs && !a.advice && !escalated(all, r, d) ? clean : closed
-  if (!needs || forcedOperator(all, r, d, converge(r, all))) return closed
-  const expert = expertNeeded(converge(r, all), level)
-  if (a.actor === 'independent') return r.autonomy.standalone && a.advice?.verdict === 'agree' ? clean : closed
-  // coordinator
-  return !r.autonomy.standalone && (!expert || a.advice?.verdict === 'agree') ? clean : closed
+  // Only what the plan itself declared: a recorded local answer predates any recurrence rule change.
+  const declared = declaredLevel(d)
+  if (a.actor === 'local')
+    return r.blocks <= limit[r.tier] && (!declared || declared === 'local') && a.advice === undefined ? clean : closed
+  if (a.actor === 'independent')
+    return r.autonomy.standalone && a.advice?.verdict === 'agree' && text(a.advice.reason) ? clean : closed
+  // A coordinator only receives the question; its confirmation is checked on its own event.
+  return !r.autonomy.standalone && (a.advice === undefined || a.advice.verdict === 'agree') ? clean : closed
 }
 
 function analyzePlan(r: Review) {
@@ -661,30 +568,14 @@ function effectiveGrant(r: Review, resolveBlocks?: ResolveBlocks) {
     : undefined
 }
 
+// A plan fails when a later head applying it is matched against the review that proposed it.
+// Only these direct witnesses establish a failed attempt.
 async function repeatsFailedPlan(reviews: Map<number, Review>, review: Review, decision: Decision, compare: Compare) {
   const proposed = normalized(decision.plan)
-  const obligation = normalized(decision.invariant)
-  // Assessed plans have a validated target; older plans may instead summarize a group of blockers.
-  const targeted = review.findings.some((f) => normalized(f.invariant) === obligation)
   const failures: Prior[] = []
-  let cycle: ReturnType<typeof project> | undefined
   for (const prior of reviews.values()) {
     if (prior.stream !== review.stream || !prior.attempt || normalized(prior.attempt.decision.plan) !== proposed)
       continue
-    // Structural rejection and the expertise threshold must see exactly the same failures,
-    // including semantic links learned from a sibling after the attempt was recorded.
-    if (prior.charge) {
-      cycle ??= project([...reviews.values()], review.stream)
-      const { failed, same } = cycle
-      const { target } = prior.charge
-      if (
-        failed(prior) &&
-        (targeted ? same(obligation, target) : review.findings.some((f) => same(normalized(f.invariant), target)))
-      )
-        return true
-      continue
-    }
-    // Legacy plans have no target. Only their direct witnesses establish a failed attempt.
     if (!review.matches?.length || !prior.failedFindings) continue
     const failed = prior.failedFindings
     if (prior === review || review.matches?.some((m) => m.review === prior.id && failed.includes(m.previous)))
@@ -699,21 +590,6 @@ async function repeatsFailedPlan(reviews: Map<number, Review>, review: Review, d
   if (!failures.length) return false
   const current = review.matches?.map((m) => review.findings[m.current]) ?? []
   return (await compare(current, failures)).length > 0
-}
-
-// The single witness chosen for display can hide the plan source. Check only those
-// findings again against that source, preserving their original indices for replay.
-async function additionalWitnesses(r: Review, matches: Match[], history: Prior[], compare: Compare) {
-  if (!r.attempt) return
-  const source = history.find((prior) => prior.review === r.attempt?.review)
-  if (!source) return
-  const hidden = matches.filter((match) => match.review !== source.review)
-  if (!hidden.length) return
-  const direct = await compare(
-    hidden.map((match) => r.findings[match.current]),
-    [source],
-  )
-  if (direct.length) return direct.map((match) => ({ ...match, current: hidden[match.current].current }))
 }
 
 function validateDecision(d: Decision, requiresDesignReview: boolean) {
@@ -863,7 +739,7 @@ function previousBlockers(r: Review, all: Review[]): Prior[] {
 }
 
 function delegatedCapReached(r: Review, grant?: { id: number; autonomy?: number }) {
-  // The session opt-in has no single-confirm cap: the engine escalates on evidence instead.
+  // The session opt-in has no single-confirm cap: the exit gate bounds it instead.
   if (sessionGrant(r, grant)) return false
   return (
     phase(r) === 'operator' &&
@@ -947,18 +823,12 @@ export type PendingReview = {
   arbitrationChain: boolean
   analysisRequired: boolean
   previousArbitration?: { review: number; decisionId: number; plan: string }
-  convergence?: Convergence
   exitGate: boolean
 }
 
 export type ProposalKey = Pick<PendingReview, 'tree' | 'review' | 'sha' | 'decisionId'>
 
-function toPending(
-  r: Review,
-  all: Map<number, Review>,
-  resolveBlocks?: ResolveBlocks,
-  settled = false,
-): PendingReview | undefined {
+function toPending(r: Review, resolveBlocks?: ResolveBlocks, settled = false): PendingReview | undefined {
   if (
     (phase(r) !== 'operator' && !settled) ||
     r.decision === undefined ||
@@ -967,7 +837,6 @@ function toPending(
   )
     return undefined
   const grant = effectiveGrant(r, resolveBlocks)
-  const convergence = converge(r, [...all.values()])
   return {
     tree: r.tree,
     stream: r.stream,
@@ -984,7 +853,7 @@ function toPending(
     delegatedConfirms: r.delegatedConfirms,
     delegatedConfirmLimit: DELEGATED_TECHNICAL_CONFIRMS_MAX,
     delegatedCapReached: delegatedCapReached(r, grant),
-    authority: outdated(r, all.values()) ? 'operator' : authority(r, grant),
+    authority: authority(r, grant),
     reviewRiskOnly: reviewRiskOnly(r, grant),
     decision: r.decision,
     ...(r.autonomy && { autonomy: r.autonomy }),
@@ -999,7 +868,6 @@ function toPending(
     analysisRequired: analysisRequired(r, grant),
     previousArbitration: r.binding.arbitrations?.findLast((item) => item.decisionId !== r.arbitrationId),
     exitGate: exitGate(r),
-    ...(convergence && { convergence }),
   }
 }
 
@@ -1012,7 +880,7 @@ export function pendingReviews(
   for (const entry of entries) apply(reviews, entry)
   const pending: PendingReview[] = []
   for (const r of reviews.values()) {
-    const item = toPending(r, reviews, resolveBlocks)
+    const item = toPending(r, resolveBlocks)
     if (item) pending.push(item)
     if (onConfirmation && r.confirmations) for (const settled of r.confirmations) onConfirmation(settled, r.tree, r.id)
   }
@@ -1070,10 +938,10 @@ export function proposalHistory(entries: Entry[]): Proposal[] {
       case 'decision': {
         close('replaced')
         const r = reviews.get(event.review)
-        const proposal = r && toPending(r, reviews)
+        const proposal = r && toPending(r)
         if (r && !proposal && r.arbitration?.actor === 'independent') {
           // An autonomous outcome never waits for a human, but stays visible in the history.
-          const settled = toPending(r, reviews, undefined, true)
+          const settled = toPending(r, undefined, true)
           if (settled)
             history.push({
               ...settled,
@@ -1261,7 +1129,6 @@ export class ReviewLoop {
       (x) => x.stream === r.stream && x.id !== r.id && x.decision && phase(x) === 'correction',
     )
     const grant = effectiveGrant(r, this.resolveBlocks)
-    const convergence = converge(r, all)
     const stale =
       phase(r) === 'operator' &&
       !!grant?.target &&
@@ -1304,7 +1171,7 @@ export class ReviewLoop {
             : r.integrationParent
               ? ('integration' as const)
               : ('new' as const),
-      authority: stale || lost || outdated(r, all) ? ('operator' as const) : authority(r, grant),
+      authority: stale || lost ? ('operator' as const) : authority(r, grant),
       reviewRiskOnly: !stale && phase(r) === 'operator' && reviewRiskOnly(r, grant),
       reactivationRequired: stale ? (true as const) : undefined,
       decisionAt: r.decisionAt,
@@ -1336,7 +1203,6 @@ export class ReviewLoop {
       operatorExit: r.operatorExit,
       exitGate: exitGate(r),
       priorDecision: previous?.decision,
-      ...(convergence && { convergence }),
     } as const
   }
 
@@ -1440,8 +1306,7 @@ export class ReviewLoop {
       phase(r) !== 'operator' ||
       (r.autonomy && this.superseded(r)) ||
       !canCoordinate(r, action, grant) ||
-      r.decisionId !== decisionId ||
-      outdated(r, this.reviews.values())
+      r.decisionId !== decisionId
     )
       throw new Error('No matching coordinator proposal is pending')
     if (grant?.target) {
@@ -1480,83 +1345,6 @@ export class ReviewLoop {
       } else throw new Error('No matching coordinator proposal is pending')
     }
     return this.status()
-  }
-
-  // The all-time display witness can mask the current cycle. Compare only the
-  // missing obligations; keep the original indices so replay needs no inference.
-  private async cycleWitnesses(r: Review, history: Prior[], found: Match[], compare: Compare) {
-    const all = [...this.reviews.values()]
-    if (!history.length && !all.some((x) => x.stream === r.stream && x.charge)) return []
-    const cycle = project(all, r.stream, undefined, { review: r, matches: found })
-    const card = (f: Finding): Finding => ({ invariant: f.invariant, surface: '', mechanism: '' })
-    const extra: Match[] = []
-    const current = (m: Match) => (this.reviews.get(m.review)?.verdictId ?? 0) > cycle.cutoff
-    // Compare against a representative of each failed obligation, not the whole
-    // history: an exact match to a prior paraphrase would shadow the failed target.
-    const targets = new Set<string>()
-    const failed: Prior[] = []
-    const indices = new Map<number, number>()
-    // Unlike display history, the failure index includes the same SHA on a sibling PR.
-    // Looking up a receipt does not count another attempt.
-    for (const attempt of all) {
-      if (attempt.stream !== r.stream || !attempt.charge || !cycle.failed(attempt)) continue
-      const target = cycle.root(attempt.charge.target)
-      if (targets.has(target)) continue
-      const index = attempt.findings.findIndex((f) => cycle.root(normalized(f.invariant)) === target)
-      targets.add(target)
-      indices.set(attempt.id, index)
-      failed.push({ review: attempt.id, pr: attempt.pr, sha: attempt.sha, findings: [card(attempt.findings[index])] })
-    }
-    if (failed.length) {
-      const unresolved = r.findings.flatMap((f, index) =>
-        targets.has(cycle.root(normalized(f.invariant))) ? [] : [index],
-      )
-      if (unresolved.length) {
-        const links = await compare(
-          unresolved.map((i) => card(r.findings[i])),
-          failed,
-        )
-        for (const m of links) {
-          const previous = indices.get(m.review)
-          if (m.axis === 'invariant' && previous !== undefined)
-            extra.push({ ...m, current: unresolved[m.current], previous })
-        }
-      }
-    }
-
-    // Independently recover ordinary recurrence behind an old or surface-only
-    // display witness. A failed checkout plan says nothing about a stock rule.
-    const masked = new Set(
-      found.filter((m) => !current(m) || (failed.length && m.axis !== 'invariant')).map((m) => m.current),
-    )
-    if (masked.size) {
-      const active = history.filter((p) => (this.reviews.get(p.review)?.verdictId ?? 0) > cycle.cutoff)
-      // An inferred identity on the same SHA proves no recurrence. Only skip
-      // the ordinary comparison when we already have two distinct commits.
-      const linked = extra.length
-        ? project(all, r.stream, undefined, { review: r, matches: [...found, ...extra] })
-        : cycle
-      const missing = [...masked].filter((i) => !linked.recurs(normalized(r.findings[i].invariant)))
-      if (active.length && missing.length) {
-        const matches = await compare(
-          missing.map((i) => card(r.findings[i])),
-          active.map((p) => ({ ...p, findings: p.findings.map(card) })),
-        )
-        for (const m of matches) if (m.axis === 'invariant') extra.push({ ...m, current: missing[m.current] })
-      }
-    }
-
-    const charge = r.charge
-    if (!charge || charge.decisionId <= cycle.cutoff || cycle.failed({ ...r, comparedId: r.id })) return extra
-    const source = this.reviews.get(charge.review)
-    if (!source) return extra
-    const previous = source.findings.findIndex((f) => normalized(f.invariant) === charge.target)
-    if (previous < 0 || extra.some((m) => m.review === charge.review && m.previous === previous)) return extra
-    const witnesses = await compare(r.findings.map(card), [
-      { review: source.id, pr: source.pr, sha: source.sha, findings: [card(source.findings[previous])] },
-    ])
-    for (const m of witnesses) if (m.axis === 'invariant') extra.push({ ...m, previous })
-    return extra
   }
 
   // The session grant this review is opted in to, if it still holds. Any explicit PR grant,
@@ -1600,64 +1388,22 @@ export class ReviewLoop {
     }
   }
 
-  private async advise(
-    r: Review,
-    d: Decision,
-    conv: Convergence | undefined,
-    expert: boolean,
-    failedPlans: string[],
-    arbiter?: Arbiter,
-  ) {
-    if (!arbiter) return 'No independent advisor is available'
-    let advice: Advice
-    try {
-      advice = await arbiter.assess({
-        decision: d,
-        findings: r.findings,
-        failures: conv?.failures ?? 0,
-        ...(failedPlans.length && { failedPlans }),
-        ...(conv?.previousPlan !== undefined && { previousPlan: conv.previousPlan }),
-        expertRequired: expert,
-      })
-    } catch {
-      return 'The independent advisor failed'
-    }
-    const reason = typeof advice?.reason === 'string' ? advice.reason.trim().slice(0, 600) : ''
-    const model = typeof advice?.model === 'string' ? advice.model.trim().slice(0, 200) : ''
-    if ((advice?.verdict !== 'agree' && advice?.verdict !== 'escalate') || !reason || !model)
-      return 'The independent advice was inconclusive'
-    return { verdict: advice.verdict, reason, model } satisfies Advice
-  }
-
-  // Who may authorize this plan. The operator is the answer to anything the engine cannot
-  // prove convergent; it is decided before any correction and is never retried automatically.
-  private async arbitrate(r: Review, grant: BlockGrant | undefined, d: Decision, arbiter?: Arbiter) {
-    const operator = (reason: string, advice?: Advice): Arbitration => ({
-      actor: 'operator',
-      reason,
-      ...(advice && { advice }),
-    })
-    if (changesMandate(d)) return operator('The proposal changes risk, criteria or scope')
-    const all = [...this.reviews.values()]
-    const { level, needs } = decideLevel(all, r, d, Number.POSITIVE_INFINITY)
-    if (!needs) return { actor: 'local', reason: 'Local correction within the tier limit' } satisfies Arbitration
+  // Who may authorize this plan, decided before any correction and never retried automatically.
+  // The owner corrects locally within the tier limit; a live coordinator decides structural plans
+  // and the single extension; past it the operator chooses the exit.
+  private arbitrate(r: Review, grant: BlockGrant | undefined, d: Decision): Arbitration {
+    if (changesMandate(d)) return { actor: 'operator', reason: 'The proposal changes risk, criteria or scope' }
+    if (!needsDecider(r, d)) return { actor: 'local', reason: 'Local correction within the tier limit' }
+    if (exitGate(r)) return { actor: 'operator', reason: 'Past the tier limit and its extension; choose the exit' }
     // A revoked, obsolete or excluded opt-in neither falls back to legacy nor to a launch coordinator.
-    if (!grant) return operator('The opted-in session authority is no longer live')
-    const conv = converge({ ...r, decision: d, decisionId: this.version + 1 }, all)
-    const forced = forcedOperator(all, r, d, conv)
-    if (forced) return operator(forced)
-    const standalone = r.autonomy?.standalone === true
-    if (!standalone && !grant.target) return operator('No coordinator holds this stream')
-    const expert = expertNeeded(conv, level)
-    if (!standalone && !expert)
-      return { actor: 'coordinator', reason: 'A structural correction awaits its coordinator' } satisfies Arbitration
-    const advice = await this.advise(r, d, conv, expert, [...failedPlans(all, r).values()], arbiter)
-    if (typeof advice === 'string') return operator(advice)
-    if (advice.verdict === 'escalate') return operator(advice.reason, advice)
-    return { actor: standalone ? 'independent' : 'coordinator', reason: advice.reason, advice } satisfies Arbitration
+    if (!grant) return { actor: 'operator', reason: 'The opted-in session authority is no longer live' }
+    if (d.brief.cause !== 'confirmed') return { actor: 'operator', reason: 'The cause is not confirmed' }
+    if (r.autonomy?.standalone || !grant.target)
+      return { actor: 'operator', reason: 'No coordinator holds this stream' }
+    return { actor: 'coordinator', reason: 'A technical extension awaits its coordinator' }
   }
 
-  async run(action: Action, compare: Compare, arbiter?: Arbiter) {
+  async run(action: Action, compare: Compare) {
     if (action.kind === 'status') return this.status()
     if (action.kind === 'begin') {
       if (this.gate()) throw new Error('Finish the pending review before opening another')
@@ -1686,8 +1432,6 @@ export class ReviewLoop {
         if (!next || next === 'local' || (r.minimumLevel === 'architecture' && next !== 'architecture'))
           throw new Error(`Reassess the technical plan at its original level (${r.minimumLevel}) or higher`)
       }
-      if ((r.autonomy || r.excluded) && !action.decision.assessment && (r.matches?.length || r.blocks >= limit[r.tier]))
-        throw new Error('An opted-in stream requires an assessment for a recurring or threshold diagnosis')
       if (action.decision.impact.kind === 'integration' && (!r.integrationParent || r.matches?.length !== 0))
         throw new Error('Integration impact requires an approved integration parent and no recurrence matches')
       const currentPhase = phase(r)
@@ -1705,13 +1449,6 @@ export class ReviewLoop {
         !(currentPhase === 'correction' && (change || action.decision.impact.kind === 'integration'))
       )
         throw new Error('No design decision for this active review')
-      // An assessed in-mandate plan targets exactly one blocking obligation, copied verbatim.
-      if (
-        action.decision.assessment !== undefined &&
-        !change &&
-        !r.findings.some((f) => normalized(f.invariant) === normalized(action.decision.invariant))
-      )
-        throw new Error('An assessed plan must name one current blocking invariant verbatim')
       if ((r.operator === 'keep' || r.coordinatorAction === 'revise' || r.withdrawn !== undefined) && change)
         throw new Error('Design a correction within the original mandate')
       if (r.rejectedPlans?.includes(normalized(action.decision.plan)))
@@ -1724,48 +1461,15 @@ export class ReviewLoop {
         throw new Error(
           'This correction plan already failed for a matched finding; propose a materially different plan',
         )
+      // An excluded hold is recorded so that replay never mistakes it for a pre-0.18.0 local plan.
       const arbitration = !r.autonomy
-        ? undefined
+        ? r.excluded && needsDecider(r, action.decision)
+          ? excludedHold
+          : undefined
         : repeated
           ? ({ actor: 'operator', reason: 'This plan already failed for a matched finding' } satisfies Arbitration)
-          : await this.arbitrate(r, live, action.decision, arbiter)
-      if (version !== this.version || this.journal.lastId() !== version)
-        throw new Error('Review state changed during arbitration; check status and retry')
-      const event: ReviewEvent = {
-        kind: 'decision',
-        review: r.id,
-        decision: action.decision,
-        ...(arbitration && { arbitration }),
-      }
-      if (live && arbiter && r.launch && r.autonomy && arbitration?.actor === 'independent') {
-        // This decision authorizes edits: the registry re-verifies the dispatcher, the grant and
-        // the standalone caller at the append, and the journal still guards the order.
-        let recorded = false
-        arbiter.guarded(
-          r.launch,
-          { id: live.id, target: live.target, autonomy: live.autonomy },
-          () => {
-            if (this.journal.lastId() !== version) throw new Error('Review state changed during arbitration')
-            const fresh = effectiveGrant(r, this.resolveBlocks)
-            if (fresh?.scope !== 'blocks' || fresh.id !== live.id || !sessionGrant(r, fresh)) return
-            this.record(event)
-            recorded = true
-          },
-          r.autonomy.standalone,
-        )
-        if (!recorded) {
-          if (this.journal.lastId() !== version) throw new Error('Review state changed during arbitration')
-          this.record({
-            ...event,
-            arbitration: {
-              actor: 'operator',
-              reason: 'The autonomy authority changed before the decision was recorded',
-            },
-          })
-        }
-      } else if (arbitration?.actor === 'independent') {
-        throw new Error('An independent decision requires a verified launch')
-      } else this.record(event)
+          : this.arbitrate(r, live, action.decision)
+      this.record({ kind: 'decision', review: r.id, decision: action.decision, ...(arbitration && { arbitration }) })
       // Ownership follows this append, never a later proposal from a concurrent writer.
       return this.snapshot(r)
     }
@@ -1792,11 +1496,8 @@ export class ReviewLoop {
     const history = previousBlockers(r, [...this.reviews.values()])
     const version = this.version
     const matches = history.length ? await compare(r.findings, history) : []
-    let extra = await additionalWitnesses(r, matches, history, compare)
-    const targeted = await this.cycleWitnesses(r, history, extra ? [...matches, ...extra] : matches, compare)
-    if (targeted.length) extra = [...(extra ?? []), ...targeted]
     if (version !== this.version) throw new Error('Review state changed during comparison; check status and retry')
-    this.record({ kind: 'compared', review: r.id, matches, additionalWitnesses: extra })
+    this.record({ kind: 'compared', review: r.id, matches })
     return this.status()
   }
 }

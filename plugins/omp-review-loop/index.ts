@@ -4,14 +4,13 @@ import { compare } from './compare.ts'
 import { decisionBinding, decisionNumber, existingDecisionNumber, existingDecisionNumbers } from './decisions.ts'
 import { delegations, isWorker } from './delegation.ts'
 import { askOperator } from './dialog.ts'
-import { independentAdvice } from './expert.ts'
 import { coordinate, delegated, showInbox } from './inbox.ts'
 import type { PendingReview, ReviewLoop } from './loop.ts'
 import { decisionLink, registerNavigation } from './navigation.ts'
-import { dispatcher, dispatcherInstance, registry, sameInstance, withRegistry } from './orchestrators.ts'
+import { dispatcher, dispatcherInstance, registry, sameInstance } from './orchestrators.ts'
 import { registerPaneProjection } from './pane.ts'
 import { continuations } from './resume.ts'
-import { type Arbiter, type Candidate, decisionLimits } from './types.ts'
+import { type Candidate, decisionLimits } from './types.ts'
 import { reviewWorkspace } from './workspace.ts'
 
 const reviewers = ['reviewer', 'security-reviewer', 'R-adversarial', 'R-security-auditor']
@@ -141,38 +140,6 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
   const launchBudget = process.env.OMP_REVIEW_BUDGET
   const launchConsent = process.env.OMP_REVIEW_COORDINATOR_AUTONOMY
   const dispatched = isWorker()
-
-  // A worker never grants itself its dispatcher's rights. A standalone author
-  // can only submit the plan: the isolated assessment makes the decision.
-  function arbiter(ctx: ExtensionContext, signal?: AbortSignal): Arbiter {
-    const sessionId = ctx.sessionManager.getSessionId()
-    return {
-      assess: (packet) => independentAdvice(ctx, packet, signal),
-      guarded: (original, expected, commit, standalone) =>
-        withRegistry((view) => {
-          if (standalone === dispatched || signal?.aborted || sessionId !== ctx.sessionManager.getSessionId())
-            return false
-          const current = view.resolve(original, true)
-          if (
-            !expected.autonomy ||
-            current?.autonomy !== expected.autonomy ||
-            current.id !== expected.id ||
-            !current.target ||
-            !sameInstance(expected.target, current.target) ||
-            !view.reachable(current.target)
-          )
-            return false
-          if (
-            dispatched
-              ? !launch || !sameInstance(launch, original)
-              : !sameInstance(current.target, dispatcher(sessionId))
-          )
-            return false
-          commit()
-          return true
-        }),
-    }
-  }
   const z = pi.zod
   const review = z.number().int().positive()
   const sha = z
@@ -440,20 +407,15 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
       let status =
         request.kind === 'withdraw'
           ? loop?.withdraw(request, (decision) => resume.owns(ctx, request, decision))
-          : await loop?.run(
-              request,
-              (current, history) => compare(current, history, (prompt) => infer(ctx, prompt, signal)),
-              action.kind === 'decision' ? arbiter(ctx, signal) : undefined,
+          : await loop?.run(request, (current, history) =>
+              compare(current, history, (prompt) => infer(ctx, prompt, signal)),
             )
       if (action.kind === 'arbitrate' && (status?.phase !== 'operator' || status.review !== action.review))
         throw new Error('No question pending for this review. Check review_loop status.')
       if (action.kind === 'decision' && status?.phase === 'operator' && status.decisionId !== undefined)
         resume.queue(ctx, status.review, status.decisionId, status.sha)
       const pendingReference = () =>
-        status &&
-        status.phase !== 'idle' &&
-        (status.phase === 'operator' || (action.kind === 'decision' && status.arbitration?.actor === 'independent')) &&
-        status.decisionId !== undefined
+        status?.phase === 'operator' && status.decisionId !== undefined
           ? decisionNumber(workspace.journalPath(ctx.cwd), status.decisionId, status.decisionAt)
           : undefined
       let reference = pendingReference()

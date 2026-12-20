@@ -177,9 +177,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal(resume.check('edit').block,true)
       const resumed=await resume.call({...choose,decision:{...decision,assessment}})
       assert.equal(resumed.phase,'correction')
-      assert.equal(resumed.convergence.level,'architecture')
-      assert.equal(resumed.convergence.expertRequired,true)
-      assert.equal((await resume.call({kind:'status'})).convergence.failures,0)
+      assert.equal('convergence' in resumed,false)
       assert.equal(resume.check('edit'),undefined)
       assert.equal(resumed.stats.crossPR,1)
       const c=await resume.call({...start,pr:12,from:11,sha})
@@ -609,12 +607,11 @@ it('holds owner and child edits until the pinned review is decided, including af
       await solo.call({...block,review:soloReview.review})
       const structural={...choose,review:soloReview.review,decision:{...decision,assessment:{...assessment,level:'structural'}}}
       await assert.rejects(solo.call({...structural,arbitration:{actor:'independent',reason:'self'}}))
-      // No configured model in this session: a missing independent assessment
-      // must not be interpreted as agreement, even on the first review.
+      // A standalone session has no technical decider: its structural plan waits for the operator.
       const unanswered=await solo.call(structural)
       assert.equal(unanswered.phase,'operator')
       assert.equal(unanswered.authority,'operator')
-      assert.equal(unanswered.arbitration.advice.verdict,'escalate')
+      assert.equal(unanswered.arbitration.actor,'operator')
       assert.equal(solo.check('edit').block,true)
       assert.deepEqual((await solo.call({kind:'delegated'})).delegated,[])
       await solo.command('stop '+soloReview.review)

@@ -23,7 +23,7 @@
     },
     {
       "name": "omp-review-loop",
-      "version": "0.17.0",
+      "version": "0.18.0",
       "description": "Delegate technical corrections by session, inspect autonomous decisions and minimize a pending decision to read the chat. No GitHub writes.",
       "source": "./plugins/omp-review-loop",
       "category": "development"
