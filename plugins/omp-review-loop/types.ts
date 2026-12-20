@@ -107,6 +107,10 @@ export type StoredDecision =
 export function changesMandate(d: StoredDecision): boolean {
   return 'impact' in d ? !['technical', 'integration'].includes(d.impact.kind) : d.changesScope
 }
+// Past the budget, only a plan that removes or splits the churning branch may be applied as `simplify`.
+export function cutsBranch(d: StoredDecision): boolean {
+  return d.choice !== 'redesign'
+}
 export type ReviewEvent =
   | ({ kind: 'begin' } & Candidate)
   | { kind: 'verdict'; review: number; verdict: 'approve' | 'block'; findings: Finding[] }

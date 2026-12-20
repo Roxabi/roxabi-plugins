@@ -1,11 +1,12 @@
 import type { ExtensionContext } from '@oh-my-pi/pi-coding-agent'
-import { changesMandate, type ExitChoice, type Finding, type StoredDecision } from './types.ts'
+import { changesMandate, cutsBranch, type ExitChoice, type Finding, type StoredDecision } from './types.ts'
 
 export type Proposal = {
   pr: number
   tier: string
   blocks: number
   limit: number
+  exitGate?: boolean
   delegatedConfirms?: number
   delegatedConfirmLimit?: number
   delegatedCapReached?: boolean
@@ -30,7 +31,7 @@ export type Proposal = {
 
 type Action = 'confirm' | 'keep' | 'stop'
 type Reply = { action: Action; feedback?: string; revision?: true; exit?: ExitChoice }
-const isExitGate = (p: Proposal) => !changesMandate(p.decision) && p.blocks > p.limit
+const isExitGate = (p: Proposal) => p.exitGate === true && !changesMandate(p.decision)
 type UI = ExtensionContext['ui']
 const maxNote = 600
 
@@ -124,8 +125,11 @@ function summary(p: Proposal): Row[] {
     rows.push(
       `Arbitrages en chaîne · ${p.arbitrationCount}${p.previousReference ? ` · après ${p.previousReference}` : ''}`,
     )
-  if (isExitGate(p))
+  if (isExitGate(p)) {
     rows.push(`Bilan de sortie : plafond atteint (${blockCount(p)}) — livrer (Known limits), simplifier ou arrêter.`)
+    if (!cutsBranch(p.decision))
+      rows.push('Ce plan ne coupe rien : pour simplifier, demandez une coupe (remove ou split).')
+  }
   rows.push('Cette décision ne valide ni ne fusionne la PR.')
   return rows
 }
@@ -215,8 +219,14 @@ function options(p: Proposal): Option[] {
   if (isExitGate(p))
     return [
       ['pending', 'Laisser en attente'],
-      ['ship', 'Livrer (classer le reste en Known limits, revue finale requise)', 'Livrer (Known limits)'],
-      ['confirm', 'Simplifier / couper selon ce plan', 'Simplifier / couper'],
+      [
+        'ship',
+        'Livrer si les critères de l’issue sont atteints et aucun Cat A ouvert (reste en Known limits, revue finale requise)',
+        'Livrer (Known limits)',
+      ],
+      ...(cutsBranch(p.decision)
+        ? [['confirm', 'Simplifier / couper selon ce plan', 'Simplifier / couper'] satisfies Option]
+        : []),
       ['revise', 'Demander une autre coupe avec un commentaire', 'Couper autrement…'],
       ['stop', 'Arrêter ou découper la PR (sans approuver)', 'Arrêter / découper'],
     ]
@@ -235,6 +245,7 @@ function options(p: Proposal): Option[] {
 
 function answer(ui: UI, p: Proposal, key: unknown, note: unknown): Reply | undefined {
   if (key === 'ship' && !isExitGate(p)) return
+  if (key === 'confirm' && isExitGate(p) && !cutsBranch(p.decision)) return
   if (key !== 'confirm' && key !== 'stop' && key !== 'revise' && key !== 'keep' && key !== 'ship') return
   if (key === 'keep' && !changesMandate(p.decision)) return
   const feedback = typeof note === 'string' ? note.trim() : ''

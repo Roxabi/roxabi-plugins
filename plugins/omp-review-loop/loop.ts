@@ -19,7 +19,7 @@ import type {
   ReviewEvent,
   StoredDecision,
 } from './types.ts'
-import { changesMandate, decisionLimits } from './types.ts'
+import { changesMandate, cutsBranch, decisionLimits } from './types.ts'
 
 export type { Convergence } from './convergence.ts'
 
@@ -112,11 +112,22 @@ function phase(r: Review): Phase {
   if (r.decision && (r.arbitration?.actor === 'operator' || r.arbitration?.actor === 'coordinator')) return 'operator'
   // An independently agreed extension authorizes itself; the tier limit no longer holds it.
   if (r.decision && r.arbitration?.actor === 'independent') return 'correction'
-  if (r.decision && r.blocks > limit[r.tier]) {
-    const extra = !r.autonomy && !r.excluded && r.budget === 'bounded' && r.blocks === limit[r.tier] + 1 && !r.rejected
-    if (!extra || r.coordinator !== undefined) return 'operator'
-  }
+  if (r.decision && r.blocks > limit[r.tier] && (!extension(r) || r.coordinator !== undefined)) return 'operator'
   return 'correction'
+}
+
+// The bounded budget's single extension is still within budget: the exit gate opens after it.
+function extension(r: Review) {
+  return !r.autonomy && !r.excluded && r.budget === 'bounded' && r.blocks === limit[r.tier] + 1 && !r.rejected
+}
+
+function exitGate(r: Review) {
+  return r.blocks > limit[r.tier] && !extension(r)
+}
+
+// Ship accepts the remaining findings as Known limits; it never authorizes the declined plan.
+function authorizesPlan(r: Review) {
+  return phase(r) === 'correction' && r.operatorExit !== 'ship'
 }
 
 function held(r: Review) {
@@ -144,7 +155,7 @@ function receipt(reviews: Iterable<Review>, c: Candidate) {
       x.decisionId === c.appliedDecision &&
       (x.pr === c.pr || x.pr === c.from) &&
       x.sha !== c.sha &&
-      phase(x) === 'correction'
+      authorizesPlan(x)
     )
       return x
 }
@@ -219,10 +230,7 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
         [...reviews.values()].findLast((item) => item.stream === candidate.stream)?.delegatedConfirms ?? 0,
       charge: freezeCharge(reviews, applied),
       attempt:
-        source?.decision &&
-        source.decisionId !== undefined &&
-        source.sha !== candidate.sha &&
-        phase(source) === 'correction'
+        source?.decision && source.decisionId !== undefined && source.sha !== candidate.sha && authorizesPlan(source)
           ? { review: source.id, decisionId: source.decisionId, decision: source.decision }
           : undefined,
     })
@@ -416,7 +424,7 @@ const text = (value: unknown, max = 600): value is string =>
 function owesReceipt(base: Review | undefined, applied: Review | undefined) {
   const d = base?.decision
   if (!base?.autonomy || !d || !('impact' in d) || !d.assessment || d.impact.kind === 'integration') return false
-  return phase(base) === 'correction' && applied?.decisionId !== base.decisionId
+  return authorizesPlan(base) && applied?.decisionId !== base.decisionId
 }
 
 function isExcluded(r: Review | undefined) {
@@ -990,7 +998,7 @@ function toPending(
     arbitrationChain: (r.binding.arbitrations?.length ?? 0) >= 2,
     analysisRequired: analysisRequired(r, grant),
     previousArbitration: r.binding.arbitrations?.findLast((item) => item.decisionId !== r.arbitrationId),
-    exitGate: r.blocks > limit[r.tier],
+    exitGate: exitGate(r),
     ...(convergence && { convergence }),
   }
 }
@@ -1326,7 +1334,7 @@ export class ReviewLoop {
       operator: r.operator,
       operatorFeedback: r.operatorFeedback,
       operatorExit: r.operatorExit,
-      exitGate: r.blocks > limit[r.tier],
+      exitGate: exitGate(r),
       priorDecision: previous?.decision,
       ...(convergence && { convergence }),
     } as const
@@ -1362,10 +1370,14 @@ export class ReviewLoop {
       if (typeof feedback !== 'string' || !text(feedback.trim())) throw new Error('Invalid operator feedback')
       feedback = feedback.trim()
     }
+    const gate = exitGate(r) && r.decision !== undefined && !changesMandate(r.decision)
     if (exit !== undefined) {
       if (exit !== 'ship' && exit !== 'simplify' && exit !== 'stop') throw new Error('Invalid exit choice')
       if (exit === 'stop' ? action !== 'stop' : action !== 'confirm')
         throw new Error('Exit choice does not match the operator action')
+      if (!gate) throw new Error('No exit gate is open')
+      if (exit === 'simplify' && r.decision && !cutsBranch(r.decision))
+        throw new Error('Simplify needs a plan that removes or splits the churning branch')
     }
     if (action === 'keep' && (!r.decision || (!changesMandate(r.decision) && feedback === undefined)))
       throw new Error('No change of mandate is proposed')

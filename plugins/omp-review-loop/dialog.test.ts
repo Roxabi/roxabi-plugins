@@ -7,7 +7,7 @@ import type { Decision, StoredDecision } from './types.ts'
 const decision: Decision = {
   invariant: 'Le brouillon survit au rechargement',
   assumption: 'Le panneau reste ouvert',
-  choice: 'redesign',
+  choice: 'remove',
   plan: 'Déplacer la propriété du brouillon hors du panneau',
   brief: {
     goal: 'Reprendre sa rédaction après un rechargement',
@@ -36,6 +36,7 @@ const proposal: Proposal = {
   tier: 'M',
   blocks: 5,
   limit: 2,
+  exitGate: true,
   decision,
   tree: '/work/repo',
   review: 5,
@@ -523,12 +524,17 @@ describe('review decision forms', () => {
 })
 
 describe('exit gate', () => {
-  const under = { ...proposal, blocks: 2, limit: 2 }
+  const redesign: Proposal = { ...proposal, decision: { ...decision, choice: 'redesign' } }
+  const under = { ...proposal, blocks: 2, limit: 2, exitGate: false }
   const gateLine =
     'Bilan de sortie : plafond atteint (5 blocages, seuil 2) — livrer (Known limits), simplifier ou arrêter.'
   const gateOptions = [
     ['pending', 'Laisser en attente'],
-    ['ship', 'Livrer (classer le reste en Known limits, revue finale requise)', 'Livrer (Known limits)'],
+    [
+      'ship',
+      'Livrer si les critères de l’issue sont atteints et aucun Cat A ouvert (reste en Known limits, revue finale requise)',
+      'Livrer (Known limits)',
+    ],
     ['confirm', 'Simplifier / couper selon ce plan', 'Simplifier / couper'],
     ['revise', 'Demander une autre coupe avec un commentaire', 'Couper autrement…'],
     ['stop', 'Arrêter ou découper la PR (sans approuver)', 'Arrêter / découper'],
@@ -590,8 +596,18 @@ describe('exit gate', () => {
     })
   })
 
+  it('withholds simplify when the plan cuts nothing', async () => {
+    const { ctx, pages } = terminal({ key: 'confirm' })
+    expect(await askOperator(ctx, redesign)).toBeUndefined()
+    expect(pages[0].text).toContain('Ce plan ne coupe rien')
+    expect(pages[0].actions).toEqual(['pending', 'ship', 'revise', 'stop'])
+    const form = dialogs({ data: { action: 'confirm' } })
+    expect(await askOperator(form.ctx, redesign)).toBeUndefined()
+    expect(form.forms[0]).not.toContain('value="confirm"')
+  })
+
   it('ignores ship below the ceiling and on a mandate change', async () => {
-    for (const item of [under, { ...proposal, blocks: 1, limit: 2 }, change]) {
+    for (const item of [under, { ...proposal, blocks: 1, exitGate: false }, change]) {
       expect(await askOperator(terminal({ key: 'ship', feedback: 'non' }).ctx, item)).toBeUndefined()
       expect(await askOperator(dialogs({ data: { action: 'ship', feedback: 'non' } }).ctx, item)).toBeUndefined()
     }
