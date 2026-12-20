@@ -1,11 +1,12 @@
 import type { ExtensionContext } from '@oh-my-pi/pi-coding-agent'
-import { changesMandate, type Finding, type StoredDecision } from './types.ts'
+import { changesMandate, cutsBranch, type ExitChoice, type Finding, type StoredDecision, shippable } from './types.ts'
 
 export type Proposal = {
   pr: number
   tier: string
   blocks: number
   limit: number
+  exitGate?: boolean
   delegatedConfirms?: number
   delegatedConfirmLimit?: number
   delegatedCapReached?: boolean
@@ -29,7 +30,8 @@ export type Proposal = {
 }
 
 type Action = 'confirm' | 'keep' | 'stop'
-type Reply = { action: Action; feedback?: string; revision?: true }
+type Reply = { action: Action; feedback?: string; revision?: true; exit?: ExitChoice }
+const isExitGate = (p: Proposal) => p.exitGate === true && !changesMandate(p.decision)
 type UI = ExtensionContext['ui']
 const maxNote = 600
 
@@ -123,6 +125,12 @@ function summary(p: Proposal): Row[] {
     rows.push(
       `Arbitrages en chaîne · ${p.arbitrationCount}${p.previousReference ? ` · après ${p.previousReference}` : ''}`,
     )
+  if (isExitGate(p)) {
+    rows.push(`Bilan de sortie : plafond atteint (${blockCount(p)}) — livrer (Known limits), simplifier ou arrêter.`)
+    if (!cutsBranch(p.decision))
+      rows.push('Ce plan ne coupe rien : pour simplifier, demandez une coupe (remove ou split).')
+    if (!shippable(p.findings ?? [])) rows.push('Livraison indisponible : un constat ouvert est Cat A ou non classé.')
+  }
   rows.push('Cette décision ne valide ni ne fusionne la PR.')
   return rows
 }
@@ -188,6 +196,7 @@ export function dossier(p: Proposal, now: number, closed: Row[] = []) {
   } else {
     for (const finding of p.findings ?? []) {
       add('Opération', finding.surface)
+      add('Catégorie', finding.category && `Cat ${finding.category}`)
       add('Mécanisme', finding.mechanism)
       add('Critère du blocage', finding.invariant)
     }
@@ -206,9 +215,27 @@ export function dossier(p: Proposal, now: number, closed: Row[] = []) {
   return { expanded, details: rows }
 }
 
-type Option = [key: Action | 'pending' | 'revise', label: string, compact?: string]
+type Option = [key: Action | 'pending' | 'revise' | 'ship', label: string, compact?: string]
 
-function options(p: Proposal) {
+function options(p: Proposal): Option[] {
+  if (isExitGate(p))
+    return [
+      ['pending', 'Laisser en attente'],
+      ...(shippable(p.findings ?? [])
+        ? [
+            [
+              'ship',
+              'Livrer : critères de l’issue atteints, constats Cat B en Known limits (revue finale requise)',
+              'Livrer (Known limits)',
+            ] satisfies Option,
+          ]
+        : []),
+      ...(cutsBranch(p.decision)
+        ? [['confirm', 'Simplifier / couper selon ce plan', 'Simplifier / couper'] satisfies Option]
+        : []),
+      ['revise', 'Demander une autre coupe avec un commentaire', 'Couper autrement…'],
+      ['stop', 'Arrêter ou découper la PR (sans approuver)', 'Arrêter / découper'],
+    ]
   const change = changesMandate(p.decision)
   const choices: Option[] = [
     ['pending', 'Laisser en attente'],
@@ -223,7 +250,9 @@ function options(p: Proposal) {
 }
 
 function answer(ui: UI, p: Proposal, key: unknown, note: unknown): Reply | undefined {
-  if (key !== 'confirm' && key !== 'stop' && key !== 'revise' && key !== 'keep') return
+  if (key === 'ship' && (!isExitGate(p) || !shippable(p.findings ?? []))) return
+  if (key === 'confirm' && isExitGate(p) && !cutsBranch(p.decision)) return
+  if (key !== 'confirm' && key !== 'stop' && key !== 'revise' && key !== 'keep' && key !== 'ship') return
   if (key === 'keep' && !changesMandate(p.decision)) return
   const feedback = typeof note === 'string' ? note.trim() : ''
   if (
@@ -237,6 +266,10 @@ function answer(ui: UI, p: Proposal, key: unknown, note: unknown): Reply | undef
     return
   }
   if (key === 'revise') return { action: 'keep', feedback, revision: true }
+  if (key === 'ship') return { action: 'confirm', exit: 'ship', ...(feedback && { feedback }) }
+  if (key === 'confirm')
+    return { action: 'confirm', ...(isExitGate(p) && { exit: 'simplify' }), ...(feedback && { feedback }) }
+  if (key === 'stop') return { action: 'stop', ...(isExitGate(p) && { exit: 'stop' }), ...(feedback && { feedback }) }
   return feedback ? { action: key, feedback } : { action: key }
 }
 

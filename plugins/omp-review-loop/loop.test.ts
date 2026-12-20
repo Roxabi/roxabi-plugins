@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { compare } from './compare'
-import { delegationTargets, pendingReviews, ReviewLoop } from './loop'
+import { delegationTargets, pendingReviews, proposalHistory, ReviewLoop } from './loop'
 import type { Candidate, Compare, Decision, Entry, Finding, Journal, Match, ReviewEvent, StoredDecision } from './types'
 
 class MemoryJournal implements Journal {
@@ -83,14 +83,22 @@ function answer(loop: ReviewLoop, review: number, action: 'confirm' | 'keep' | '
   return loop.operator(review, action, state.decisionId)
 }
 
-async function exhausted(loop: ReviewLoop) {
+async function exhausted(
+  loop: ReviewLoop,
+  choice: Decision['choice'] = 'remove',
+  current: Finding = { ...first, category: 'B' },
+) {
   const firstReview = await begin(loop, candidate(1, 'a', 'S'))
   await block(loop, firstReview, 'a', [first])
   await loop.run({ kind: 'decision', review: firstReview, decision: design }, realCompare)
   const review = await begin(loop, candidate(1, 'b', 'S'))
-  await block(loop, review, 'b', [first])
+  await block(loop, review, 'b', [current])
   const proposal = await loop.run(
-    { kind: 'decision', review, decision: { ...design, plan: 'Serialize charges through the purchase ledger' } },
+    {
+      kind: 'decision',
+      review,
+      decision: { ...design, choice, plan: 'Serialize charges through the purchase ledger' },
+    },
     realCompare,
   )
   if (proposal.phase !== 'operator' || proposal.decisionId === undefined) throw new Error('Expected proposal')
@@ -1852,6 +1860,7 @@ describe('review loop', () => {
       phase: 'correction',
       budget: 'bounded',
       blocks: 2,
+      exitGate: false,
     })
     const exhausted = await begin(resumed, candidate(1, 'c', 'S'))
     await block(resumed, exhausted, 'c', [first])
@@ -1862,6 +1871,7 @@ describe('review loop', () => {
       phase: 'operator',
       authority: 'operator',
       blocks: 3,
+      exitGate: true,
     })
   })
 
@@ -2379,5 +2389,170 @@ describe('review loop', () => {
     resolve([{ current: 0, review: a, previous: 0, axis: 'invariant', reason: 'same invariant' }])
     await expect(pending).rejects.toThrow('Stale journal')
     expect(new ReviewLoop(journal, 'tree-a').status()).toMatchObject({ phase: 'stopped', operator: 'stop' })
+  })
+
+  it('flags the exit gate only after the tier ceiling', async () => {
+    const loop = new ReviewLoop(new MemoryJournal(), 'tree-a')
+    const review = await begin(loop, candidate(1, 'a', 'S'))
+    expect(loop.status()).toMatchObject({ blocks: 0, limit: 1, exitGate: false })
+    expect(await block(loop, review, 'a', [first])).toMatchObject({ blocks: 1, limit: 1, exitGate: false })
+    await loop.run({ kind: 'decision', review, decision: design }, realCompare)
+    const next = await begin(loop, candidate(1, 'b', 'S'))
+    expect(await block(loop, next, 'b', [first])).toMatchObject({ blocks: 2, limit: 1, exitGate: true })
+  })
+
+  it.each([
+    ['confirm', 'ship', 'correction'],
+    ['confirm', 'simplify', 'correction'],
+    ['stop', 'stop', 'stopped'],
+  ] as const)('records exit %s and replays it', async (action, exit, phase) => {
+    const journal = new MemoryJournal()
+    const loop = new ReviewLoop(journal, 'tree-a')
+    const { review, decisionId } = await exhausted(loop)
+    const answered = loop.operator(review, action, decisionId, '  note  ', exit)
+    expect(answered).toMatchObject({
+      phase,
+      operator: action,
+      operatorExit: exit,
+      operatorFeedback: 'note',
+      exitGate: true,
+    })
+    expect(journal.read().at(-1)?.event).toEqual({ kind: 'operator', review, action, feedback: 'note', exit })
+    expect(proposalHistory(journal.read())).toMatchObject([
+      { outcome: action === 'stop' ? 'stopped' : 'confirmed', exit },
+    ])
+    expect(new ReviewLoop(journal, 'tree-a').status()).toMatchObject({ phase, operatorExit: exit })
+  })
+
+  it('rejects an exit that does not match the action and leaves the journal unchanged', async () => {
+    const journal = new MemoryJournal()
+    const loop = new ReviewLoop(journal, 'tree-a')
+    const { review, decisionId } = await exhausted(loop)
+    const before = journal.read()
+    expect(() => loop.operator(review, 'confirm', decisionId, undefined, 'stop')).toThrow(
+      'Exit choice does not match the operator action',
+    )
+    expect(() => loop.operator(review, 'stop', decisionId, undefined, 'ship')).toThrow(
+      'Exit choice does not match the operator action',
+    )
+    expect(() => loop.operator(review, 'stop', decisionId, undefined, 'simplify')).toThrow(
+      'Exit choice does not match the operator action',
+    )
+    expect(() => loop.operator(review, 'keep', decisionId, 'redo', 'simplify')).toThrow(
+      'Exit choice does not match the operator action',
+    )
+    expect(() => loop.operator(review, 'confirm', decisionId, undefined, 'later' as 'ship')).toThrow(
+      'Invalid exit choice',
+    )
+    expect(journal.read()).toEqual(before)
+    expect(loop.status()).toMatchObject({ phase: 'operator', operatorExit: undefined })
+  })
+
+  it('refuses a simplify that cuts nothing past the budget', async () => {
+    const journal = new MemoryJournal()
+    const loop = new ReviewLoop(journal, 'tree-a')
+    const { review, decisionId } = await exhausted(loop, 'redesign')
+    const before = journal.read()
+    expect(() => loop.operator(review, 'confirm', decisionId, undefined, 'simplify')).toThrow(
+      'Simplify needs a plan that removes or splits the churning branch',
+    )
+    expect(journal.read()).toEqual(before)
+    expect(loop.operator(review, 'confirm', decisionId, undefined, 'ship')).toMatchObject({
+      phase: 'correction',
+      operatorExit: 'ship',
+    })
+  })
+
+  it.each([
+    ['Cat A', { ...first, category: 'A' as const }],
+    ['unclassified', first],
+  ])('refuses ship while a %s finding is open', async (_, current) => {
+    const journal = new MemoryJournal()
+    const loop = new ReviewLoop(journal, 'tree-a')
+    const { review, decisionId } = await exhausted(loop, 'remove', current)
+    const before = journal.read()
+    expect(() => loop.operator(review, 'confirm', decisionId, undefined, 'ship')).toThrow(
+      'Ship needs every open finding classified Cat B',
+    )
+    expect(journal.read()).toEqual(before)
+    expect(loop.operator(review, 'confirm', decisionId, undefined, 'simplify')).toMatchObject({
+      phase: 'correction',
+      operatorExit: 'simplify',
+    })
+  })
+
+  it('rejects a finding category outside the blocking floor', async () => {
+    const loop = new ReviewLoop(new MemoryJournal(), 'tree-a')
+    const review = await begin(loop, candidate(1, 'a', 'S'))
+    await expect(block(loop, review, 'a', [{ ...first, category: 'C' as 'A' }])).rejects.toThrow(
+      'Supply complete blocking findings only',
+    )
+  })
+
+  it('refuses an exit while no exit gate is open', async () => {
+    const loop = new ReviewLoop(new MemoryJournal(), 'tree-a')
+    const review = await begin(loop, candidate(1, 'a', 'S'))
+    await block(loop, review, 'a', [first])
+    const proposal = await loop.run(
+      { kind: 'decision', review, decision: { ...design, impact: { ...design.impact, kind: 'scope' } } },
+      realCompare,
+    )
+    if (proposal.phase !== 'operator') throw new Error('Expected proposal')
+    expect(() => loop.operator(review, 'confirm', proposal.decisionId, undefined, 'ship')).toThrow(
+      'No exit gate is open',
+    )
+  })
+
+  it('never treats a shipped plan as an applied correction', async () => {
+    const journal = new MemoryJournal()
+    const loop = new ReviewLoop(journal, 'tree-a')
+    const { review, decisionId } = await exhausted(loop)
+    loop.operator(review, 'confirm', decisionId, undefined, 'ship')
+    await expect(begin(loop, { ...candidate(1, 'c', 'S'), appliedDecision: decisionId })).rejects.toThrow(
+      'Applied decision is not an authorized correction',
+    )
+    const documented = await begin(loop, candidate(1, 'c', 'S'))
+    expect(loop.status()).toMatchObject({ review: documented, phase: 'reviewing' })
+  })
+
+  it('replays an operator event that has no exit', async () => {
+    const journal = new MemoryJournal()
+    const loop = new ReviewLoop(journal, 'tree-a')
+    const { review } = await exhausted(loop)
+    journal.append(journal.lastId(), 'tree-a', { kind: 'operator', review, action: 'confirm' })
+    const restored = new ReviewLoop(journal, 'tree-a').status()
+    expect(restored).toMatchObject({ phase: 'correction', operator: 'confirm', operatorExit: undefined })
+    expect(proposalHistory(journal.read())[0]).not.toHaveProperty('exit')
+  })
+
+  it('clears operatorExit on the next decision and on withdrawal', async () => {
+    const journal = new MemoryJournal()
+    const loop = new ReviewLoop(journal, 'tree-a')
+    const { review, decisionId } = await exhausted(loop)
+    expect(loop.operator(review, 'confirm', decisionId, undefined, 'ship')).toMatchObject({
+      phase: 'correction',
+      operatorExit: 'ship',
+    })
+    const replacement = await loop.run(
+      {
+        kind: 'decision',
+        review,
+        decision: { ...design, plan: 'Accept a narrower checkout', impact: { ...design.impact, kind: 'scope' } },
+      },
+      realCompare,
+    )
+    expect(replacement).toMatchObject({ phase: 'operator', operator: undefined, operatorExit: undefined })
+    expect(new ReviewLoop(journal, 'tree-a').status()).toMatchObject({ phase: 'operator', operatorExit: undefined })
+
+    const withdrawn = new ReviewLoop(new MemoryJournal(), 'tree-a')
+    const held = await begin(withdrawn, candidate(1, 'a'))
+    await block(withdrawn, held, 'a', [first])
+    const pending = await withdrawn.run(
+      { kind: 'decision', review: held, decision: { ...design, impact: { ...design.impact, kind: 'scope' } } },
+      realCompare,
+    )
+    if (pending.phase !== 'operator' || pending.decisionId === undefined) throw new Error('Expected proposal')
+    withdrawn.withdraw({ tree: 'tree-a', review: held, sha: sha('a'), decisionId: pending.decisionId }, () => true)
+    expect(withdrawn.status()).toMatchObject({ phase: 'diagnosis', operator: undefined, operatorExit: undefined })
   })
 })

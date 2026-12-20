@@ -27,6 +27,13 @@ const unanswered: Partial<Record<DecisionRecord['outcome'], string>> = {
   replaced: 'Personne : dossier remplacé par une nouvelle décision',
 }
 
+function outcomeLabel(record: Pick<DecisionRecord, 'outcome' | 'exit'>) {
+  if (record.exit === 'ship') return 'Livraison avec Known limits autorisée (revue finale requise)'
+  if (record.exit === 'simplify') return 'Coupe / simplification autorisée'
+  if (record.exit === 'stop') return 'PR arrêtée ou à découper sans approbation'
+  return outcomes[record.outcome]
+}
+
 export type HistoryView = { title: string; empty: string; sort?: boolean }
 const fullHistory: HistoryView = {
   title: 'Historique des décisions',
@@ -62,7 +69,7 @@ function line(record: Listed) {
   const d = record.decision
   const goal = plain('brief' in d ? d.brief.goal : d.plan)
   const short = goal.length > 60 ? `${goal.slice(0, 59)}…` : goal
-  const status = record.reactivationRequired ? 'Délégation à réactiver' : outcomes[record.outcome]
+  const status = record.reactivationRequired ? 'Délégation à réactiver' : outcomeLabel(record)
   const by = autonomous(record)
     ? ` · ${record.responder === 'independent' ? 'Arbitre indépendant' : 'Orchestrateur'}`
     : ''
@@ -70,7 +77,7 @@ function line(record: Listed) {
 }
 
 export function closedRows(record: DecisionRecord): Row[] {
-  const rows: Row[] = [{ heading: 'Réponse' }, ['Statut :', outcomes[record.outcome]]]
+  const rows: Row[] = [{ heading: 'Réponse' }, ['Statut :', outcomeLabel(record)]]
   const by = record.responder ? responders[record.responder] : unanswered[record.outcome]
   if (by) rows.push(['Décidé par :', by])
   if (record.answeredAt !== undefined) rows.push(['Date de réponse :', date(record.answeredAt)])
