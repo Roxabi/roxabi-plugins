@@ -13,14 +13,6 @@ import { continuations } from './resume.ts'
 import { type Candidate, decisionLimits } from './types.ts'
 import { reviewWorkspace } from './workspace.ts'
 
-// Earliest instant this worker is known to exist: its process start, or the creation of a session it
-// opened (a resumed Tern block keeps its original session). It only moves earlier, so a mandate granted
-// after the launch never reaches the worker, even after a restart.
-let launchedAt = Math.floor(performance.timeOrigin)
-function pinLaunch(ctx: ExtensionContext) {
-  const created = Date.parse(ctx.sessionManager.getHeader()?.timestamp ?? '')
-  if (created < launchedAt) launchedAt = created
-}
 const reviewers = ['reviewer', 'security-reviewer', 'R-adversarial', 'R-security-auditor']
 const inspection = ['read', 'find', 'grep', 'glob', 'web_search', 'wait', 'todo', 'ask']
 const tool = 'review_loop'
@@ -148,10 +140,13 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
   const launchBudget = process.env.OMP_REVIEW_BUDGET
   // Optional: a launcher older than 0.19.0 may still pass the consent it saw at dispatch.
   const launchConsent = process.env.OMP_REVIEW_COORDINATOR_AUTONOMY
-  // A launcher may name its dispatch instant; it can only move the anchor earlier, never later.
+  // Milliseconds since the epoch, set by the launcher at dispatch and kept on resume.
   const declaredAt = Number(process.env.OMP_REVIEW_DISPATCH_AT)
-  const dispatchedAt = () =>
-    Number.isSafeInteger(declaredAt) && declaredAt > 0 ? Math.min(declaredAt, launchedAt) : launchedAt
+  // Only the launcher sees the dispatch: a worker never infers it, since a resume or a session
+  // relocation resets everything it could read. Without it, or with an instant after this process
+  // started, the worker joins no mandate.
+  const dispatchedAt =
+    Number.isSafeInteger(declaredAt) && declaredAt > 0 && declaredAt <= performance.timeOrigin ? declaredAt : undefined
   const dispatched = isWorker()
   const z = pi.zod
   const review = z.number().int().positive()
@@ -385,17 +380,17 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
           if ((freshBounded || (action.from && dispatched)) && holder) {
             const view = registry()
             const grant = view.resolve(holder)
-            pinLaunch(ctx)
-            // A worker joins only the epoch its own launching instance already held when it was
-            // launched, read from the registry itself: consent given later, even in an already open
-            // shell, or bound to that instance later by a reactivation, never reaches it. A reactivation
-            // after the launch keeps it: the epoch is the same.
+            // A worker joins only the epoch its own launching instance held, online, at the declared
+            // dispatch instant, read from the registry itself: consent given later, even in an already
+            // open shell, or bound to that instance later by a reactivation, never reaches it. A
+            // reactivation after the dispatch keeps it: the epoch is the same.
             if (
               grant?.autonomy &&
               grant.target &&
               view.reachable(grant.target) &&
               (dispatched && launch
-                ? view.activeAt(launch, dispatchedAt()) === grant.autonomy &&
+                ? dispatchedAt !== undefined &&
+                  view.activeAt(launch, dispatchedAt) === grant.autonomy &&
                   (launchConsent === undefined || launchConsent === String(grant.autonomy))
                 : sameInstance(grant.target, holder))
             ) {
@@ -620,6 +615,5 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
       ctx.ui.notify(phaseLabel[result.phase], 'info')
     },
   })
-  pi.on('session_start', (_, ctx) => pinLaunch(ctx))
   pi.on('session_shutdown', () => workspace.close())
 }

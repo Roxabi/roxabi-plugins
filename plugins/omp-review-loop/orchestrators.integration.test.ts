@@ -108,6 +108,28 @@ it('keeps one autonomy epoch across rebinds and never revives it after revocatio
         assert.equal(registry().activeAt(second, 401), undefined)
         assert.equal(registry().mandates.get(manual.owner), undefined)
         assert.equal(registry().resolve(manual), undefined)
+
+        insert(500, 'offline', first)
+        insert(700, 'autonomy-resume', second)
+        assert.equal(
+          registry().activeAt(first, 550),
+          undefined,
+          'a launch naming the old instance inside the offline interval gets none',
+        )
+        insert(600, 'online', first)
+        assert.equal(
+          registry().activeAt(first, 550),
+          undefined,
+          'an instant inside the offline interval stays ineligible after the holder returns',
+        )
+        assert.equal(
+          registry().activeAt(first, 650),
+          reopened.autonomy,
+          'an online event restores eligibility after the offline interval',
+        )
+        assert.equal(registry().activeAt(first, 600), undefined, 'an online event at T is not held at T')
+        assert.equal(registry().activeAt(first, 750), undefined)
+        assert.equal(registry().activeAt(second, 750), reopened.autonomy)
         db.close()
         `,
       ],

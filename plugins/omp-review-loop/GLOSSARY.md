@@ -22,7 +22,7 @@
 
 **Session mandate**: The operator's explicit, revocable consent, stored in `orchestrators.sqlite`, for one orchestrator session to decide structural plans and the single extension on new bounded workstreams within the original mandate. It is the only technical delegation. It never authorizes approval or merge. Past the extension the operator holds the exit gate. A new mandate does not restore revoked work.
 
-**Launch instant**: The moment a supervised worker was launched. The worker joins only a session mandate that was already live at that instant; later consent never reaches it.
+**Launch instant**: The moment a supervised worker was dispatched, declared by the launcher in `OMP_REVIEW_DISPATCH_AT`. The worker joins only a session mandate its launching orchestrator already held at that instant; later consent never reaches it, and a worker without a declared instant joins none.
 
 **Exclusion**: The operator's removal of one PR, and the PRs linked after it, from the session mandate. Nothing restores it.
 

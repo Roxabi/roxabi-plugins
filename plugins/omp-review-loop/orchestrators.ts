@@ -43,8 +43,8 @@ export type Registry = {
   mandates: Map<string, Mandate>
   offline: Set<string>
   resolve: ResolveMandate
-  // The epoch this exact launch instance held at a launch instant: never one granted, or bound to
-  // it, at or after that instant.
+  // The epoch this exact launch instance held, online, at a dispatch instant: never one granted, or
+  // bound to it, at or after that instant.
   activeAt: (launch: Required<Dispatcher>, at: number) => number | undefined
   reachable: (target: Dispatcher) => boolean
 }
@@ -53,13 +53,17 @@ function project(db?: Database): Registry {
   const mandates = new Map<string, Mandate>()
   const epochs = new Map<string, Epoch[]>()
   const offline = new Set<string>()
+  // Shutdowns and returns per instance, so a dispatch can be checked against the holder's presence.
+  const presence = new Map<string, { at: number; online: boolean }[]>()
   let version = 0
   if (db) {
     for (const { id, at, kind, owner, pid, session } of db.query<Event, []>('SELECT * FROM events ORDER BY id').all()) {
       version = id
-      if (kind === 'offline') offline.add(session)
-      else if (kind === 'online') offline.delete(session)
-      else if (kind === 'autonomy') {
+      if (kind === 'offline' || kind === 'online') {
+        if (kind === 'offline') offline.add(session)
+        else offline.delete(session)
+        presence.set(session, [...(presence.get(session) ?? []), { at, online: kind === 'online' }])
+      } else if (kind === 'autonomy') {
         // An opt-in over a live epoch cannot be written; a replayed one closes the previous epoch.
         const open = epochs.get(owner)?.at(-1)
         if (open && open.revokedAt === undefined) open.revokedAt = at
@@ -91,7 +95,12 @@ function project(db?: Database): Registry {
     const epoch = epochs.get(launch.owner)?.findLast((e) => e.bindings[0].at < at)
     if (!epoch || (epoch.revokedAt !== undefined && epoch.revokedAt <= at)) return undefined
     const holder = epoch.bindings.findLast((b) => b.at < at)
-    return holder?.pid === launch.pid && holder.session === launch.session ? epoch.id : undefined
+    if (holder?.pid !== launch.pid || holder.session !== launch.session) return undefined
+    // A holder that had shut down cannot have dispatched; a stale shell launching in its name gets nothing.
+    const seen = presence.get(holder.session) ?? []
+    if (seen.some((p) => p.at === at && !p.online) || seen.findLast((p) => p.at < at)?.online === false)
+      return undefined
+    return epoch.id
   }
   function reachable(target: Dispatcher) {
     if (offline.has(target.session)) return false
