@@ -67,6 +67,7 @@ it('keeps one autonomy epoch across rebinds and never revives it after revocatio
         assert.equal(registry().activeAt(stranger, 150), undefined)
 
         insert(200, 'autonomy-resume', second)
+        insert(250, 'offline', first)
         const rebound = registry().resolve(second)
         assert.equal(rebound.autonomy, opened.autonomy)
         assert.ok(rebound.id > opened.id)
@@ -74,11 +75,20 @@ it('keeps one autonomy epoch across rebinds and never revives it after revocatio
         assert.equal(registry().mandates.get(first.owner).id, opened.autonomy)
         assert.equal(registry().mandates.get(first.owner).event, rebound.id)
         assert.equal(registry().mandates.get(first.owner).target.session, second.session)
-        assert.equal(registry().activeAt(first, 150), opened.autonomy)
-        assert.equal(registry().activeAt(first, 200), opened.autonomy, 'a rebind at T still leaves the previous instance holding at T')
+        assert.equal(
+          registry().activeAt(first, 150),
+          opened.autonomy,
+          'a clean shutdown after dispatch keeps the superseded holder',
+        )
+        assert.equal(
+          registry().activeAt(first, 200),
+          opened.autonomy,
+          'a rebind at T still leaves the previous instance holding at T when it shuts down after T',
+        )
         assert.equal(registry().activeAt(second, 200), undefined, 'a rebind at T is not held by the new instance at T')
         assert.equal(registry().activeAt(first, 201), undefined)
         assert.equal(registry().activeAt(second, 201), opened.autonomy)
+        insert(260, 'online', first)
 
         insert(300, 'autonomy-revoke', second)
         const revoked = registry().resolve(second)
@@ -117,6 +127,7 @@ it('keeps one autonomy epoch across rebinds and never revives it after revocatio
           'a launch naming the old instance inside the offline interval gets none',
         )
         insert(600, 'online', first)
+        insert(680, 'offline', first)
         assert.equal(
           registry().activeAt(first, 550),
           undefined,
@@ -125,11 +136,71 @@ it('keeps one autonomy epoch across rebinds and never revives it after revocatio
         assert.equal(
           registry().activeAt(first, 650),
           reopened.autonomy,
-          'an online event restores eligibility after the offline interval',
+          'an online return keeps a superseded holder only when shutdown is recorded after that instant',
         )
         assert.equal(registry().activeAt(first, 600), undefined, 'an online event at T is not held at T')
         assert.equal(registry().activeAt(first, 750), undefined)
         assert.equal(registry().activeAt(second, 750), reopened.autonomy)
+        db.close()
+        `,
+      ],
+      { env: { ...process.env, OMP_REVIEW_LOOP_DIR: join(root, 'state') }, encoding: 'utf8', timeout: 20_000 },
+    )
+    expect(child.status, `${child.error ?? ''}\n${child.stderr}\n${child.stdout}`).toBe(0)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+it('counts a superseded holder only after that session records offline past the dispatch', () => {
+  const root = mkdtempSync(join(tmpdir(), 'review-autonomy-'))
+  try {
+    const child = spawnSync(
+      'bun',
+      [
+        '-e',
+        `
+        import assert from 'node:assert/strict'
+        import { Database } from 'bun:sqlite'
+        import { join } from 'node:path'
+        import { dispatcher, registry, withRegistry } from ${JSON.stringify(orchestrators)}
+        const first = dispatcher('session', 'instance-1', process.pid)
+        const second = dispatcher('session', 'instance-2', process.pid)
+        withRegistry(() => {})
+        const db = new Database(join(process.env.OMP_REVIEW_LOOP_DIR, 'orchestrators.sqlite'))
+        const insert = (at, kind, who) =>
+          db.run('INSERT INTO events (at,kind,owner,pid,session) VALUES (?,?,?,?,?)', [
+            at,
+            kind,
+            who.owner,
+            who.pid,
+            who.session,
+          ])
+
+        insert(100, 'autonomy', first)
+        const epoch = registry().resolve(first).autonomy
+        assert.equal(registry().activeAt(first, 120), epoch, 'a holder that is still current needs no presence row')
+        insert(400, 'autonomy-resume', second)
+        assert.equal(
+          registry().activeAt(first, 120),
+          undefined,
+          'a superseded holder with no offline row after dispatch gets none',
+        )
+        assert.equal(registry().activeAt(second, 450), epoch, 'the current holder needs no presence row')
+        insert(450, 'offline', second)
+        assert.equal(registry().activeAt(second, 450), undefined, 'an offline event at the dispatch instant grants none')
+        insert(200, 'offline', first)
+        insert(250, 'offline', first)
+        assert.equal(
+          registry().activeAt(first, 200),
+          undefined,
+          'an offline event exactly at dispatch grants none even when a later shutdown exists',
+        )
+        assert.equal(
+          registry().activeAt(first, 150),
+          epoch,
+          'a superseded holder that recorded offline after dispatch keeps the epoch',
+        )
         db.close()
         `,
       ],

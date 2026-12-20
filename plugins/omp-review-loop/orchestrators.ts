@@ -94,12 +94,16 @@ function project(db?: Database): Registry {
   function activeAt(launch: Required<Dispatcher>, at: number) {
     const epoch = epochs.get(launch.owner)?.findLast((e) => e.bindings[0].at < at)
     if (!epoch || (epoch.revokedAt !== undefined && epoch.revokedAt <= at)) return undefined
-    const holder = epoch.bindings.findLast((b) => b.at < at)
+    const index = epoch.bindings.findLastIndex((b) => b.at < at)
+    const holder = epoch.bindings[index]
     if (holder?.pid !== launch.pid || holder.session !== launch.session) return undefined
     // A holder that had shut down cannot have dispatched; a stale shell launching in its name gets nothing.
     const seen = presence.get(holder.session) ?? []
     if (seen.some((p) => p.at === at && !p.online) || seen.findLast((p) => p.at < at)?.online === false)
       return undefined
+    // A holder replaced by a reactivation counts only if it shut down cleanly after the dispatch: a crash
+    // leaves no row, so nothing proves it was still running when the worker was dispatched.
+    if (index < epoch.bindings.length - 1 && !seen.some((p) => p.at > at && !p.online)) return undefined
     return epoch.id
   }
   function reachable(target: Dispatcher) {

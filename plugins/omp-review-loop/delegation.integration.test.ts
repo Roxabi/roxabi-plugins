@@ -545,6 +545,8 @@ run(
   assert.ok(epoch.at<dispatched,JSON.stringify(events()))
   const kept=await shell.spawn(repos[1],'held-by-old',{dispatchAt:dispatched})
   await O1.close()
+  const shutdown=events().find(row=>row.kind==='offline'&&row.pid===O1.pid)
+  assert.ok(shutdown&&shutdown.at>dispatched,'clean shutdown records offline after dispatch')
   const O2=await orchestrator(repos[2],'kept',{confirm:false})
   await O2.ui(true,true)
   await O2.command('resume')
@@ -552,5 +554,32 @@ run(
   assert.ok(rebound&&rebound.pid===O2.pid,JSON.stringify(events()))
   const held=await kept.call({kind:'begin',pr:14,tier:'S',stream:'held-by-old',sha:repos[1].sha,budget:'bounded'})
   assert.deepEqual(held.autonomy,{id:epoch.id,standalone:false})
+`,
+)
+
+run(
+  'a worker launched by a crashed holder gets no autonomy after reactivation',
+  `
+  const O1=await orchestrator(repos[0],'crashed')
+  const shell=await parent(O1)
+  assert.equal((await O1.call({kind:'prepare-dispatch'})).state,'delegated')
+  const epoch=events().find(row=>row.kind==='autonomy')
+  assert.ok(epoch)
+  await Bun.sleep(5) // registry at is Date.now() in the child; fake timers cannot place this stamp after consent
+  const dispatched=Date.now()
+  const crashed=await shell.spawn(repos[1],'held-by-crash',{dispatchAt:dispatched})
+  const index=live.indexOf(O1)
+  assert.ok(index>=0)
+  live.splice(index,1)
+  O1.proc.kill('SIGKILL')
+  await O1.proc.exited
+  const O2=await orchestrator(repos[2],'crashed',{confirm:false})
+  await O2.ui(true,true)
+  await O2.command('resume')
+  const rebound=events().find(row=>row.kind==='autonomy-resume')
+  assert.ok(rebound&&rebound.pid===O2.pid,JSON.stringify(events()))
+  assert.equal(events().some(row=>row.kind==='offline'&&row.at>dispatched),false,JSON.stringify(events()))
+  const held=await crashed.call({kind:'begin',pr:15,tier:'S',stream:'held-by-crash',sha:repos[1].sha,budget:'bounded'})
+  assert.equal(held.autonomy,undefined,'a crashed holder leaves no offline row, so the worker joins no epoch')
 `,
 )
