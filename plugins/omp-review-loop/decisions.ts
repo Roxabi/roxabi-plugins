@@ -372,8 +372,12 @@ export function ensureDecisionNumbers(): void {
   }
 }
 
-// Resolve by number first: opening a known dossier needs just its origin journal.
 export function findDecision(reference: string): (DecisionRecord & { reference: string }) | undefined {
+  return decisionSnapshot(reference)?.record
+}
+
+// Keep the identity and the actionable state on the same read of the origin journal.
+export function decisionSnapshot(reference: string) {
   const number = Number(reference.slice(1))
   if (!Number.isSafeInteger(number) || number < 1 || format(number) !== reference) return
   const find = () =>
@@ -397,8 +401,10 @@ export function findDecision(reference: string): (DecisionRecord & { reference: 
   if (!row) return
   for (const path of journalPaths()) {
     if (journalName(path) !== row.journal) continue
-    const proposal = project(path)?.proposals.find((p) => p.decisionId === row.entry && p.at === row.at)
-    return proposal && { ...proposal, path, reference }
+    const origin = project(path, true)
+    const proposal = origin?.proposals.find((p) => p.decisionId === row.entry && p.at === row.at)
+    if (origin && proposal) return { record: { ...proposal, path, reference }, entries: origin.entries }
+    return
   }
 }
 

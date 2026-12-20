@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { realpathSync } from 'node:fs'
+import { realpathSync, statSync } from 'node:fs'
 import { existingJournal, journalPath, openJournal } from './journal.ts'
-import { ReviewLoop } from './loop.ts'
+import { ReviewLoop, StaleProposal } from './loop.ts'
 import { type Registry, registry } from './orchestrators.ts'
 import type { Journal } from './types.ts'
 
@@ -13,7 +13,12 @@ function probe(cwd: string) {
     encoding: 'utf8',
     env: { ...process.env, LC_ALL: 'C' },
   })
-  if (git.error) return git.error
+  if (git.error) {
+    // ENOENT can mean either a moved checkout or a missing Git executable.
+    if ('code' in git.error && git.error.code === 'ENOENT' && !statSync(cwd, { throwIfNoEntry: false }))
+      return undefined
+    return git.error
+  }
   if (git.status !== 0) {
     if (git.stderr.includes('not a git repository')) return undefined
     return new Error('Cannot resolve the review checkout')
@@ -37,7 +42,7 @@ export function reviewedRepo(tree: string, path: string) {
 export function inReviewedTree<T>(tree: string, path: string, run: (loop: ReviewLoop) => T, view?: Registry): T {
   const repo = reviewedRepo(tree, path)
   if (repo instanceof Error) throw repo
-  if (!repo) throw new Error('Review checkout no longer matches the original journal')
+  if (!repo) throw new StaleProposal('Review checkout no longer matches the original journal')
   const journal = existingJournal(repo)
   if (!journal) throw new Error('Missing review journal')
   try {

@@ -17,10 +17,10 @@ it('records only a specifically confirmed technical response and guards cancelle
         `
       import assert from 'node:assert/strict'
       import { execFileSync } from 'node:child_process'
-      import { mkdirSync, realpathSync } from 'node:fs'
+      import { existsSync, mkdirSync, realpathSync, renameSync, rmSync, statSync, truncateSync } from 'node:fs'
       import { join } from 'node:path'
       import { openJournal, journalPath, readEntries } from ${src('./journal.ts')}
-      import { decisionNumber } from ${src('./decisions.ts')}
+      import { decisionNumber, findDecision } from ${src('./decisions.ts')}
       import { proposalHistory, ReviewLoop } from ${src('./loop.ts')}
       import { acceptResponse, confirmResponse, declineResponse } from ${src('./dialog.ts')}
       import { respondToDecision, invalidateResponses } from ${src('./inbox.ts')}
@@ -194,6 +194,45 @@ it('records only a specifically confirmed technical response and guards cancelle
       assert.deepEqual(await respondToDecision(tui, choice), closed)
       assert.deepEqual(events(h).slice(before).map(e => e.event.action), ['stop'])
       const other = make(); assert.equal(events(other).at(-1).event.kind, 'decision')
+
+      // Opening the dossier needs only the journal. Replying also needs the original checkout.
+      for (const replacement of ['absent', 'directory', 'other clone']) {
+        const original = make()
+        const {tree, reference} = original
+        const moved = session(async()=>{
+          renameSync(tree, tree + '-away')
+          if (replacement !== 'absent') mkdirSync(tree)
+          if (replacement === 'other clone') {
+            execFileSync('git', ['init', '-q', '--separate-git-dir', tree + '-clone', tree])
+          }
+          return acceptResponse
+        })
+        const refused = await respondToDecision(moved, {reference, action:'confirm'})
+        assert.deepEqual(refused, {state:'not_recorded', openCommand:'/review-loop open '+reference})
+        assert.equal(findDecision(reference).decisionId, original.id)
+        assert.equal(events(original).at(-1).id, original.id)
+      }
+      const unavailable = make()
+      const savedPath = process.env.PATH
+      try {
+        const noGit = session(async()=>{ process.env.PATH = process.env.TEST_ROOT; return acceptResponse })
+        await assert.rejects(respondToDecision(noGit, {reference:unavailable.reference, action:'confirm'}), {code:'ENOENT'})
+      } finally { process.env.PATH = savedPath }
+      assert.equal(events(unavailable).at(-1).id, unavailable.id)
+      const lost = make(), truncated = make()
+      for (const original of [lost, truncated]) {
+        const broken = session(async()=>{
+          if (original === lost) rmSync(original.path)
+          else truncateSync(original.path, 0)
+          return acceptResponse
+        })
+        const readError = original === lost ? /journal d’origine indisponible/ : /Journal has no entries table/
+        for (const ctx of [broken, rpc, tui]) {
+          await assert.rejects(respondToDecision(ctx, {reference:original.reference, action:'confirm'}), readError)
+        }
+        if (original === lost) assert.equal(existsSync(original.path), false)
+        else assert.equal(statSync(original.path).size, 0)
+      }
     `,
       ],
       { env: { ...process.env, TEST_ROOT: root }, encoding: 'utf8', timeout: 20_000 },

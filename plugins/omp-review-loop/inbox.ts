@@ -2,9 +2,9 @@ import type { ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import {
   decisionBinding,
   decisionNumber,
+  decisionSnapshot,
   existingDecisionNumber,
   existingDecisionNumbers,
-  findDecision,
   snapshots,
 } from './decisions.ts'
 import { askInbox, confirmResponse, maxNote, type ResponseBrief } from './dialog.ts'
@@ -347,12 +347,14 @@ function requireDossier(reference: string) {
 }
 
 function pendingTarget(reference: string, view: Registry, shown?: RecordedItem) {
-  const record = findDecision(reference)
-  if (!record && !shown) throw new Error(`Décision ${reference} introuvable.`)
-  if (record?.outcome !== 'pending') return
+  const origin = decisionSnapshot(reference)
+  if (!origin) throw new Error(`Décision ${reference} introuvable ou journal d’origine indisponible.`)
+  const { record, entries } = origin
   const { path, at, pr } = record
-  if (shown && (shown.path !== path || shown.at !== at || shown.pr !== pr || !matchesProposal(record, shown))) return
-  const item = pendingItems([{ path, entries: readEntries(path) ?? [] }], view).find(
+  if (shown && (shown.path !== path || shown.at !== at || shown.pr !== pr || !matchesProposal(record, shown)))
+    throw new Error(`Le dossier initial de ${reference} n’est plus disponible.`)
+  if (record.outcome !== 'pending') return
+  const item = pendingItems([{ path, entries }], view).find(
     (row) => row.at === at && row.pr === pr && row.reference === reference && matchesProposal(row, record),
   )
   if (!item || item.outdatedEvidence || item.reactivationRequired || changesMandate(item.decision)) return
