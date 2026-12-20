@@ -239,9 +239,7 @@ function options(p: Proposal): Option[] {
       ...(cutsBranch(p.decision)
         ? [['confirm', 'Simplifier / couper selon ce plan', 'Simplifier / couper'] satisfies Option]
         : []),
-      cutsBranch(p.decision)
-        ? ['revise', 'Demander une autre coupe avec un commentaire', 'Couper autrement…']
-        : ['revise', 'Demander un autre plan avec un commentaire', 'Demander une révision…'],
+      ['revise', 'Demander un autre plan avec un commentaire', 'Demander une révision…'],
       ['stop', 'Arrêter ou découper la PR (sans approuver)', 'Arrêter / découper'],
     ]
   const change = changesMandate(p.decision)

@@ -589,8 +589,7 @@ describe('exit gate', () => {
     gateOptions[0],
     shipOption,
     ['confirm', 'Simplifier / couper selon ce plan', 'Simplifier / couper'],
-    ['revise', 'Demander une autre coupe avec un commentaire', 'Couper autrement…'],
-    gateOptions[3],
+    ...gateOptions.slice(2),
   ]
 
   it('hides simplify for a new decision and shows the scope hint', async () => {
