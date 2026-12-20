@@ -164,3 +164,52 @@ it('serializes competing writes from independent Bun processes', () => {
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+it('fails closed without mutating truncated, schema-less, or corrupted existing journals', () => {
+  const root = mkdtempSync(join(tmpdir(), 'review-journal-'))
+  try {
+    run(
+      `
+      import assert from 'node:assert/strict'
+      import { Database } from 'bun:sqlite'
+      import { mkdirSync, readFileSync, statSync, truncateSync, writeFileSync } from 'node:fs'
+      import { join } from 'node:path'
+      import { existingJournal, journalPath, openJournal } from ${JSON.stringify(journal)}
+      const root = process.env.TEST_ROOT
+      const dir = join(root, 'state')
+      mkdirSync(dir, { recursive: true })
+
+      // 1. Truncated 0-byte existing journal stays 0 bytes and throws
+      const truncatedRepo = join(root, 'truncated', '.git')
+      const opened = openJournal(truncatedRepo, dir)
+      opened.append(0, root, { kind: 'guard', review: 1, tool: 'test' })
+      opened.close()
+      const truncatedPath = journalPath(truncatedRepo, dir)
+      truncateSync(truncatedPath, 0)
+      assert.throws(() => existingJournal(truncatedRepo, dir), /Unable to open journal/)
+      assert.equal(statSync(truncatedPath).size, 0)
+
+      // 2. Valid SQLite file missing the entries table stays untouched and throws
+      const schemaLessRepo = join(root, 'schemaless', '.git')
+      const schemaLessPath = journalPath(schemaLessRepo, dir)
+      const seed = new Database(schemaLessPath, { create: true })
+      seed.run('CREATE TABLE other (x INTEGER)')
+      seed.close()
+      const beforeSchemaLess = readFileSync(schemaLessPath)
+      assert.throws(() => existingJournal(schemaLessRepo, dir), /Unable to open journal/)
+      assert.deepEqual(readFileSync(schemaLessPath), beforeSchemaLess)
+
+      // 3. Corrupted non-SQLite file stays untouched and throws
+      const corruptRepo = join(root, 'corrupt', '.git')
+      const corruptPath = journalPath(corruptRepo, dir)
+      const garbage = Buffer.from('not a sqlite journal')
+      writeFileSync(corruptPath, garbage)
+      assert.throws(() => existingJournal(corruptRepo, dir), /Unable to open journal/)
+      assert.deepEqual(readFileSync(corruptPath), garbage)
+    `,
+      root,
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
