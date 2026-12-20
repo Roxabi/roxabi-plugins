@@ -529,6 +529,25 @@ describe('authority edge cases', () => {
     ).toMatchObject(held)
     expect(new ReviewLoop(t.journal, 'tree').status()).toMatchObject(held)
   })
+  it('keeps a local plan on a new finding of an excluded successor local beside a recurring one', async () => {
+    const real: Compare = (current, history) => compare(current, history, async () => [])
+    const t = setup({ standalone: false })
+    const review = await t.reviewing(1, 'a')
+    await confirmed(t, review)
+    t.loop.setDelegation(1, review, 100, undefined, 'blocks')
+    const opened = await t.open(2, 'b', { from: 1, prerequisite: true })
+    const other = (opened as { review: number }).review
+    const fresh: Finding = { invariant: 'Refunds reach the buyer', surface: 'refund', mechanism: 'lost callback' }
+    await t.loop.run(
+      { kind: 'verdict', review: other, sha: sha('b'), verdict: 'block', findings: [first, fresh] },
+      real,
+    )
+    const decision = { ...local, invariant: fresh.invariant, designReview: reviewed }
+    expect(await t.loop.run({ kind: 'decision', review: other, decision }, real)).toMatchObject({
+      phase: 'correction',
+    })
+    expect(new ReviewLoop(t.journal, 'tree').status()).toMatchObject({ phase: 'correction' })
+  })
   it.each(['analyze', 'keep'] as const)(
     'keeps a structural revision at its original level after %s',
     async (action) => {
