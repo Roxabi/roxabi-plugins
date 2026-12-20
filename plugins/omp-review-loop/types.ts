@@ -73,6 +73,7 @@ export type Decision = {
   }
   unblocks?: string
 }
+export type ExitChoice = 'ship' | 'simplify' | 'stop'
 export type Advice = { verdict: 'agree' | 'escalate'; reason: string; model: string }
 export type Arbitration = {
   actor: 'independent' | 'coordinator' | 'operator' | 'local'
@@ -112,7 +113,13 @@ export type ReviewEvent =
   | { kind: 'compared'; review: number; matches: Match[]; additionalWitnesses?: Match[] }
   | { kind: 'decision'; review: number; decision: StoredDecision; arbitration?: Arbitration }
   | { kind: 'withdraw'; review: number; decisionId: number }
-  | { kind: 'operator'; review: number; action: 'confirm' | 'keep' | 'stop'; feedback?: string }
+  | {
+      kind: 'operator'
+      review: number
+      action: 'confirm' | 'keep' | 'stop'
+      feedback?: string
+      exit?: ExitChoice
+    }
   | {
       kind: 'delegation'
       review: number
