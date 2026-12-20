@@ -353,10 +353,10 @@ function pendingTarget(reference: string, shown?: RecordedItem) {
     (row) => row.at === at && row.pr === pr && row.reference === reference && matchesProposal(row, record),
   )
   if (!item) throw new Error('This decision is no longer pending. Check the review inbox.')
-  if (changesMandate(item.decision))
-    throw new Error('Scope, criteria and accepted-risk choices stay in the full decision dialog.')
-  if (item.reactivationRequired) throw new Error('This decision is stale. Open the full inbox before answering.')
-  return item
+  const recommendation = 'brief' in item.decision ? item.decision.brief.recommendation : undefined
+  if (item.reactivationRequired || changesMandate(item.decision) || !recommendation?.trim())
+    return { state: 'not_recorded' as const, openCommand: `/review-loop open ${reference}` }
+  return { item, recommendation }
 }
 
 function interactive(ctx: ExtensionContext) {
@@ -374,10 +374,9 @@ export async function respondToDecision(ctx: ExtensionContext, request: Response
     throw new Error('Invalid response action')
   const feedback = boundedText(request.feedback, maxNote, 'Invalid operator feedback')
   const reason = boundedText(request.reason, responseReasonLimit, 'Invalid response reason')
-  const item = pendingTarget(request.reference)
-  const recommendation = 'brief' in item.decision ? item.decision.brief.recommendation : undefined
-  if (!recommendation?.trim())
-    return { state: 'not_recorded' as const, openCommand: `/review-loop open ${request.reference}` }
+  const target = pendingTarget(request.reference)
+  if (!target.item) return target
+  const { item, recommendation } = target
   const opened = responseEpoch
   const sessionId = ctx.sessionManager.getSessionId()
   const brief: ResponseBrief = {
@@ -402,7 +401,8 @@ export async function respondToDecision(ctx: ExtensionContext, request: Response
   if (!accepted || signal?.aborted || opened !== responseEpoch || sessionId !== ctx.sessionManager.getSessionId())
     return { state: 'not_recorded' as const }
   const current = pendingTarget(brief.reference, item)
-  const status = recordOperatorAnswer(current, {
+  if (!current.item) return current
+  const status = recordOperatorAnswer(current.item, {
     action: brief.action === 'revise' ? 'keep' : brief.action,
     feedback,
     source: 'respond',

@@ -31,7 +31,7 @@ it('records only a specifically confirmed technical response and guards cancelle
       const decision = { invariant: 'One charge', assumption: 'Single submit', choice: 'redesign', plan: 'Lock purchase before charging',
         brief: { goal: 'Safe checkout', risk: 'Duplicate payment', severity: 'high', recommendation: 'Lock the purchase row', tradeoff: 'A lock is required', likelihood: 'unknown', basis: 'No rate', cause: 'confirmed', evidence: 'Two writes', level: 'Storage', check: 'Retry once' },
         impact: { kind: 'technical', criterion: 'One charge', before: 'Duplicate charge', after: 'One charge', why: 'Serialize writes' } }
-      function make(kind = 'technical', proposal = {...decision, impact:{...decision.impact, kind}}) {
+      function make(proposal = decision) {
         const tree = join(process.env.TEST_ROOT, 'repo-' + ++n); mkdirSync(tree)
         execFileSync('git', ['init', '-q', tree])
         const repo = realpathSync(join(tree, '.git')); const j = openJournal(repo)
@@ -112,12 +112,23 @@ it('records only a specifically confirmed technical response and guards cancelle
         assert.ok(!all.some(e => e.event.kind === 'verdict' && e.event.verdict === 'approve'))
       }
       const {brief, impact, ...legacy} = decision
-      for (const proposal of [{...legacy, changesScope:false}, {...decision, brief:{...brief, recommendation:undefined}}]) {
-        const old = make('technical', proposal)
-        const result = await respondToDecision(session(() => assert.fail('No recommendation to confirm')),
-          {reference:old.reference, action:'confirm'})
-        assert.deepEqual(result, {state:'not_recorded', openCommand:'/review-loop open '+old.reference})
-        assert.equal(events(old).at(-1).event.kind, 'decision')
+      const noPrompt = () => assert.fail('Quick reply must not open for a dossier-only decision')
+      const rpc = session(noPrompt)
+      const tui = {...rpc, mode:'tui', ui:{custom:noPrompt}}
+      for (const proposal of [
+        {...legacy, changesScope:false},
+        {...legacy, changesScope:true},
+        {...decision, brief:{...brief, recommendation:undefined}},
+        ...['scope','criteria','risk'].map(kind => ({...decision, impact:{...impact, kind}})),
+      ]) {
+        const pending = make(proposal)
+        for (const ctx of [rpc, tui]) {
+          for (const action of ['confirm','revise','stop']) {
+            const result = await respondToDecision(ctx, {reference:pending.reference, action})
+            assert.deepEqual(result, {state:'not_recorded', openCommand:'/review-loop open '+pending.reference})
+          }
+          assert.equal(events(pending).at(-1).id, pending.id)
+        }
       }
       const h = make(); const before = events(h).length
       for (const choice of [undefined, '', ' ', declineResponse]) {
@@ -132,9 +143,6 @@ it('records only a specifically confirmed technical response and guards cancelle
       await assert.rejects(respondToDecision(session(), {reference:h.reference, action:'confirm', reason:'  '}))
       await assert.rejects(respondToDecision({...session(), hasUI:false}, {reference:h.reference, action:'confirm'}))
       await assert.rejects(respondToDecision({...session(), agent:{kind:'sub'}}, {reference:h.reference, action:'confirm'}))
-      const scope = make('scope')
-      await assert.rejects(respondToDecision(session(), {reference:scope.reference, action:'confirm'}), /full decision dialog/)
-      assert.equal(events(scope).at(-1).event.kind, 'decision')
       await assert.rejects(respondToDecision(session(async()=>{
         const j = openJournal(h.repo); const loop = new ReviewLoop(j, h.tree)
         loop.operator(h.review, 'stop', h.id); j.close(); return acceptResponse
