@@ -150,6 +150,26 @@ it('records only a specifically confirmed technical response and guards cancelle
       withRegistry((_, record) => record('online', owner))
       assert.equal((await respondToDecision(session(), request)).state, 'recorded')
       assert.equal(events(delegated).at(-1).event.action, 'confirm')
+      // Place a real second writer between the decision check and the guarded SQLite append.
+      const race = make()
+      const otherWriter = openJournal(race.repo)
+      const record = ReviewLoop.prototype.record
+      try {
+        ReviewLoop.prototype.record = function(event) {
+          if (event.kind === 'operator') {
+            ReviewLoop.prototype.record = record
+            new ReviewLoop(otherWriter, race.tree).gate('edit')
+          }
+          return record.call(this, event)
+        }
+        const reply = await respondToDecision(session(), {reference:race.reference, action:'confirm'})
+        assert.deepEqual(reply, {state:'not_recorded', openCommand:'/review-loop open '+race.reference})
+        assert.deepEqual(events(race).filter(e=>e.id>race.id).map(e=>e.event.kind), ['guard'])
+        assert.equal(new ReviewLoop(otherWriter, race.tree).status().phase, 'operator')
+      } finally {
+        ReviewLoop.prototype.record = record
+        otherWriter.close()
+      }
       const h = make(); const before = events(h).length
       for (const choice of [undefined, '', ' ', declineResponse]) {
         assert.equal((await respondToDecision(session(async()=>choice), {reference:h.reference, action:'confirm'})).state, 'not_recorded')

@@ -8,7 +8,7 @@ import {
   snapshots,
 } from './decisions.ts'
 import { askInbox, confirmResponse, maxNote, type ResponseBrief } from './dialog.ts'
-import { readEntries } from './journal.ts'
+import { readEntries, StaleJournal } from './journal.ts'
 import { delegationTargets, type PendingReview, type ProposalKey, pendingReviews } from './loop.ts'
 import { dispatcher, type Registry, registry, sameInstance, withRegistry } from './orchestrators.ts'
 import { changesMandate, type Dispatcher, type Entry } from './types.ts'
@@ -408,22 +408,28 @@ export async function respondToDecision(ctx: ExtensionContext, request: Response
   return withRegistry((view) => {
     const current = pendingTarget(brief.reference, view, item)
     if ('openCommand' in current) return current
-    const status = recordOperatorAnswer(current.item, {
-      action: brief.action === 'revise' ? 'keep' : brief.action,
-      feedback,
-      source: 'respond',
-    })
-    if (status.phase === 'operator' && status.decisionId === item.decisionId) return requireDossier(brief.reference)
-    return {
-      state: 'recorded' as const,
-      reference: brief.reference,
-      action: brief.action,
-      noted: feedback !== undefined,
-      pr: item.pr,
-      review: item.review,
-      decisionId: item.decisionId,
-      phase: status.phase,
-      next: responseNext[brief.action],
+    try {
+      const status = recordOperatorAnswer(current.item, {
+        action: brief.action === 'revise' ? 'keep' : brief.action,
+        feedback,
+        source: 'respond',
+      })
+      if (status.phase === 'operator' && status.decisionId === item.decisionId) return requireDossier(brief.reference)
+      return {
+        state: 'recorded' as const,
+        reference: brief.reference,
+        action: brief.action,
+        noted: feedback !== undefined,
+        pr: item.pr,
+        review: item.review,
+        decisionId: item.decisionId,
+        phase: status.phase,
+        next: responseNext[brief.action],
+      }
+    } catch (error) {
+      // The confirmation belongs to the old journal version. Never replay it on a newer one.
+      if (error instanceof StaleJournal) return requireDossier(brief.reference)
+      throw error
     }
   })
 }
