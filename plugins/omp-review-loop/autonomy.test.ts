@@ -813,9 +813,19 @@ describe('authority edge cases', () => {
       real,
     )
     expect(u.loop.status()).toMatchObject({ phase: 'operator', authority: 'operator' })
-    expect(() =>
-      u.loop.coordinate(linked, (held as { decisionId: number }).decisionId, 7, 'launch', 'confirm', 'Go'),
-    ).toThrow()
+    if (!('decisionId' in held) || !held.decisionId) throw new Error('Expected a pending linked decision')
+    const id = held.decisionId
+    expect(() => u.loop.coordinate(linked, id, 7, 'launch', 'confirm', 'Go')).toThrow()
+    expect(pendingReviews(u.journal.read()).find((p) => p.decisionId === id)?.outdatedEvidence).toBe(true)
+    const cursor = u.journal.lastId()
+    for (const action of ['confirm', 'keep', 'stop'] as const) {
+      expect(u.loop.operator(linked, action, id, undefined, 'respond')).toMatchObject({
+        phase: 'operator',
+        decisionId: id,
+      })
+    }
+    expect(u.journal.lastId()).toBe(cursor)
+    expect(u.loop.operator(linked, 'confirm', id).phase).toBe('correction')
   })
   it.each(['analyze', 'keep'] as const)(
     'does not make the structural decision local after %s without assessment',

@@ -920,6 +920,7 @@ export type PendingReview = {
   delegatedConfirmLimit: number
   delegatedCapReached: boolean
   authority: 'operator' | 'coordinator'
+  outdatedEvidence?: true
   reviewRiskOnly: boolean
   decision: StoredDecision
   autonomy?: Candidate['autonomy']
@@ -953,6 +954,7 @@ function toPending(
     return undefined
   const grant = effectiveGrant(r, resolveBlocks)
   const convergence = converge(r, [...all.values()])
+  const outdatedEvidence = outdated(r, all.values())
   return {
     tree: r.tree,
     stream: r.stream,
@@ -969,7 +971,8 @@ function toPending(
     delegatedConfirms: r.delegatedConfirms,
     delegatedConfirmLimit: DELEGATED_TECHNICAL_CONFIRMS_MAX,
     delegatedCapReached: delegatedCapReached(r, grant),
-    authority: outdated(r, all.values()) ? 'operator' : authority(r, grant),
+    authority: outdatedEvidence ? 'operator' : authority(r, grant),
+    ...(outdatedEvidence && { outdatedEvidence: true }),
     reviewRiskOnly: reviewRiskOnly(r, grant),
     decision: r.decision,
     ...(r.autonomy && { autonomy: r.autonomy }),
@@ -1350,6 +1353,9 @@ export class ReviewLoop {
     const r = this.pending(review)
     if (r.decisionId !== decisionId) throw new Error('The active proposal has changed')
     if (action !== 'stop' && phase(r) !== 'operator') throw new Error('No operator decision is pending')
+    // A linked failure can invalidate the summary without changing this proposal's id.
+    // Recheck on the journal version guarded by append; only the full dossier can proceed.
+    if (source === 'respond' && outdated(r, this.reviews.values())) return this.snapshot(r)
     if (source === 'dialog' && typeof feedback === 'string') feedback = feedback.trim()
     if (feedback !== undefined && !text(feedback)) throw new Error('Invalid operator feedback')
     if (

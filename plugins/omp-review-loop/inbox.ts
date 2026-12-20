@@ -342,6 +342,10 @@ export async function showInbox(ctx: ExtensionContext, pr?: number, target?: Sel
   return { state: recorded.length ? 'recorded' : 'not_recorded', recorded } as const
 }
 
+function requireDossier(reference: string) {
+  return { state: 'not_recorded' as const, openCommand: `/review-loop open ${reference}` }
+}
+
 function pendingTarget(reference: string, view: Registry, shown?: RecordedItem) {
   const record = findDecision(reference)
   if (!record) throw new Error(`Décision ${reference} introuvable.`)
@@ -354,8 +358,8 @@ function pendingTarget(reference: string, view: Registry, shown?: RecordedItem) 
   )
   if (!item) throw new Error('This decision is no longer pending. Check the review inbox.')
   const recommendation = 'brief' in item.decision ? item.decision.brief.recommendation : undefined
-  if (item.reactivationRequired || changesMandate(item.decision) || !recommendation?.trim())
-    return { state: 'not_recorded' as const, openCommand: `/review-loop open ${reference}` }
+  if (item.outdatedEvidence || item.reactivationRequired || changesMandate(item.decision) || !recommendation?.trim())
+    return requireDossier(reference)
   return { item, recommendation }
 }
 
@@ -375,7 +379,7 @@ export async function respondToDecision(ctx: ExtensionContext, request: Response
   const feedback = boundedText(request.feedback, maxNote, 'Invalid operator feedback')
   const reason = boundedText(request.reason, responseReasonLimit, 'Invalid response reason')
   const target = pendingTarget(request.reference, registry())
-  if (!target.item) return target
+  if ('openCommand' in target) return target
   const { item, recommendation } = target
   const opened = responseEpoch
   const sessionId = ctx.sessionManager.getSessionId()
@@ -403,12 +407,13 @@ export async function respondToDecision(ctx: ExtensionContext, request: Response
   // Coordinator shutdown writes to the registry, not the journal. Serialize only the final check and append.
   return withRegistry((view) => {
     const current = pendingTarget(brief.reference, view, item)
-    if (!current.item) return current
+    if ('openCommand' in current) return current
     const status = recordOperatorAnswer(current.item, {
       action: brief.action === 'revise' ? 'keep' : brief.action,
       feedback,
       source: 'respond',
     })
+    if (status.phase === 'operator' && status.decisionId === item.decisionId) return requireDossier(brief.reference)
     return {
       state: 'recorded' as const,
       reference: brief.reference,
