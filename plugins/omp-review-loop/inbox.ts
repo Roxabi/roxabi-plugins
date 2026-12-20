@@ -9,7 +9,7 @@ import {
 } from './decisions.ts'
 import { askInbox, confirmResponse, maxNote, type ResponseBrief } from './dialog.ts'
 import { readEntries, StaleJournal } from './journal.ts'
-import { delegationTargets, type PendingReview, type ProposalKey, pendingReviews } from './loop.ts'
+import { delegationTargets, type PendingReview, type ProposalKey, pendingReviews, StaleProposal } from './loop.ts'
 import { dispatcher, type Registry, registry, sameInstance, withRegistry } from './orchestrators.ts'
 import { changesMandate, type Dispatcher, type Entry } from './types.ts'
 import { inReviewedTree, reviewedRepo } from './workspace.ts'
@@ -50,7 +50,7 @@ function recordOperatorAnswer(item: RecordedItem, answer: OperatorAnswer) {
       current.decisionId !== item.decisionId ||
       current.decisionAt !== item.at
     )
-      throw new Error('Proposition périmée')
+      throw new StaleProposal('Proposition périmée')
     return loop.operator(item.review, answer.action, item.decisionId, answer.feedback, answer.source)
   })
 }
@@ -348,18 +348,16 @@ function requireDossier(reference: string) {
 
 function pendingTarget(reference: string, view: Registry, shown?: RecordedItem) {
   const record = findDecision(reference)
-  if (!record) throw new Error(`Décision ${reference} introuvable.`)
-  if (record.outcome !== 'pending') throw new Error('This decision is no longer pending. Check the review inbox.')
+  if (!record && !shown) throw new Error(`Décision ${reference} introuvable.`)
+  if (record?.outcome !== 'pending') return
   const { path, at, pr } = record
-  if (shown && (shown.path !== path || shown.at !== at || shown.pr !== pr || !matchesProposal(record, shown)))
-    throw new Error('Proposition périmée')
+  if (shown && (shown.path !== path || shown.at !== at || shown.pr !== pr || !matchesProposal(record, shown))) return
   const item = pendingItems([{ path, entries: readEntries(path) ?? [] }], view).find(
     (row) => row.at === at && row.pr === pr && row.reference === reference && matchesProposal(row, record),
   )
-  if (!item) throw new Error('This decision is no longer pending. Check the review inbox.')
+  if (!item || item.outdatedEvidence || item.reactivationRequired || changesMandate(item.decision)) return
   const recommendation = 'brief' in item.decision ? item.decision.brief.recommendation : undefined
-  if (item.outdatedEvidence || item.reactivationRequired || changesMandate(item.decision) || !recommendation?.trim())
-    return requireDossier(reference)
+  if (!recommendation?.trim()) return
   return { item, recommendation }
 }
 
@@ -379,7 +377,7 @@ export async function respondToDecision(ctx: ExtensionContext, request: Response
   const feedback = boundedText(request.feedback, maxNote, 'Invalid operator feedback')
   const reason = boundedText(request.reason, responseReasonLimit, 'Invalid response reason')
   const target = pendingTarget(request.reference, registry())
-  if ('openCommand' in target) return target
+  if (!target) return requireDossier(request.reference)
   const { item, recommendation } = target
   const opened = responseEpoch
   const sessionId = ctx.sessionManager.getSessionId()
@@ -407,14 +405,13 @@ export async function respondToDecision(ctx: ExtensionContext, request: Response
   // Coordinator shutdown writes to the registry, not the journal. Serialize only the final check and append.
   return withRegistry((view) => {
     const current = pendingTarget(brief.reference, view, item)
-    if ('openCommand' in current) return current
+    if (!current) return requireDossier(brief.reference)
     try {
       const status = recordOperatorAnswer(current.item, {
         action: brief.action === 'revise' ? 'keep' : brief.action,
         feedback,
         source: 'respond',
       })
-      if (status.phase === 'operator' && status.decisionId === item.decisionId) return requireDossier(brief.reference)
       return {
         state: 'recorded' as const,
         reference: brief.reference,
@@ -427,8 +424,8 @@ export async function respondToDecision(ctx: ExtensionContext, request: Response
         next: responseNext[brief.action],
       }
     } catch (error) {
-      // The confirmation belongs to the old journal version. Never replay it on a newer one.
-      if (error instanceof StaleJournal) return requireDossier(brief.reference)
+      // Never replay a human confirmation on another proposal or journal version.
+      if (error instanceof StaleProposal || error instanceof StaleJournal) return requireDossier(brief.reference)
       throw error
     }
   })

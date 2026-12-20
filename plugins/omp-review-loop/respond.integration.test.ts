@@ -183,12 +183,16 @@ it('records only a specifically confirmed technical response and guards cancelle
       await assert.rejects(respondToDecision(session(), {reference:h.reference, action:'confirm', reason:'  '}))
       await assert.rejects(respondToDecision({...session(), hasUI:false}, {reference:h.reference, action:'confirm'}))
       await assert.rejects(respondToDecision({...session(), agent:{kind:'sub'}}, {reference:h.reference, action:'confirm'}))
-      await assert.rejects(respondToDecision(session(async()=>{
+      const choice = {reference:h.reference, action:'confirm'}
+      const closed = {state:'not_recorded', openCommand:'/review-loop open '+h.reference}
+      const competing = session(async()=>{
         const j = openJournal(h.repo); const loop = new ReviewLoop(j, h.tree)
         loop.operator(h.review, 'stop', h.id); j.close(); return acceptResponse
-      }), {reference:h.reference, action:'confirm'}), /no longer pending/)
-      assert.equal(events(h).at(-1).event.action, 'stop')
-      await assert.rejects(respondToDecision(session(), {reference:h.reference, action:'confirm'}), /no longer pending/)
+      })
+      assert.deepEqual(await respondToDecision(competing, choice), closed)
+      assert.deepEqual(await respondToDecision(rpc, choice), closed)
+      assert.deepEqual(await respondToDecision(tui, choice), closed)
+      assert.deepEqual(events(h).slice(before).map(e => e.event.action), ['stop'])
       const other = make(); assert.equal(events(other).at(-1).event.kind, 'decision')
     `,
       ],

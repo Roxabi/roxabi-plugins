@@ -939,6 +939,8 @@ export type PendingReview = {
 
 export type ProposalKey = Pick<PendingReview, 'tree' | 'review' | 'sha' | 'decisionId'>
 
+export class StaleProposal extends Error {}
+
 function toPending(
   r: Review,
   all: Map<number, Review>,
@@ -1175,7 +1177,7 @@ export class ReviewLoop {
 
   private pending(id: number) {
     const r = this.current()
-    if (!r || r.id !== id || !held(r)) throw new Error('Not the active review. Check review_loop status.')
+    if (!r || r.id !== id || !held(r)) throw new StaleProposal('Not the active review. Check review_loop status.')
     return r
   }
 
@@ -1351,11 +1353,12 @@ export class ReviewLoop {
     source: 'dialog' | 'respond' = 'dialog',
   ) {
     const r = this.pending(review)
-    if (r.decisionId !== decisionId) throw new Error('The active proposal has changed')
-    if (action !== 'stop' && phase(r) !== 'operator') throw new Error('No operator decision is pending')
+    if (r.decisionId !== decisionId) throw new StaleProposal('The active proposal has changed')
+    if ((source === 'respond' || action !== 'stop') && phase(r) !== 'operator')
+      throw new StaleProposal('No operator decision is pending')
     // A linked failure can invalidate the summary without changing this proposal's id.
-    // Recheck on the journal version guarded by append; only the full dossier can proceed.
-    if (source === 'respond' && outdated(r, this.reviews.values())) return this.snapshot(r)
+    if (source === 'respond' && outdated(r, this.reviews.values()))
+      throw new StaleProposal('The evidence for this proposal has changed')
     if (source === 'dialog' && typeof feedback === 'string') feedback = feedback.trim()
     if (feedback !== undefined && !text(feedback)) throw new Error('Invalid operator feedback')
     if (

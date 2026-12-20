@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { compare } from './compare'
-import { delegationTargets, pendingReviews, proposalHistory, ReviewLoop } from './loop'
+import { delegationTargets, pendingReviews, proposalHistory, ReviewLoop, StaleProposal } from './loop'
 import type {
   Advice,
   Arbiter,
@@ -819,10 +819,7 @@ describe('authority edge cases', () => {
     expect(pendingReviews(u.journal.read()).find((p) => p.decisionId === id)?.outdatedEvidence).toBe(true)
     const cursor = u.journal.lastId()
     for (const action of ['confirm', 'keep', 'stop'] as const) {
-      expect(u.loop.operator(linked, action, id, undefined, 'respond')).toMatchObject({
-        phase: 'operator',
-        decisionId: id,
-      })
+      expect(() => u.loop.operator(linked, action, id, undefined, 'respond')).toThrow(StaleProposal)
     }
     expect(u.journal.lastId()).toBe(cursor)
     expect(u.loop.operator(linked, 'confirm', id).phase).toBe('correction')
