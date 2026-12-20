@@ -61,6 +61,7 @@ type Review = Candidate & {
   }
   arbitrationId?: number
   arbitration?: Arbitration
+  minimumLevel?: 'structural' | 'architecture'
   // Descends from an explicitly excluded opted-in PR: the operator keeps every decision.
   excluded?: boolean
   analysisReplyId?: number
@@ -247,6 +248,11 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       r.coordinatorAction = undefined
       r.coordinatorFeedback = undefined
       r.arbitration = replayArbitration(r, event)
+      // Revisions inherit technical obligations, not a rejected mandate exception.
+      if ((r.autonomy || r.excluded) && !changesMandate(event.decision)) {
+        const level = planLevel(r, event.decision)
+        if (level !== 'local') r.minimumLevel = level
+      }
       if (phase(r) === 'operator' && !changesMandate(event.decision)) {
         r.binding.arbitrations ??= []
         const requests = r.binding.arbitrations
@@ -429,10 +435,21 @@ function sessionGrant(r: Review, grant: { id: number; autonomy?: number } | unde
   return r.autonomy !== undefined && grant?.autonomy === r.autonomy.id
 }
 
-// An extension beyond the tier limit or a plan declared structural needs a decider. Everything
-// else stays a local correction.
+const declaredLevel = (d: StoredDecision) => ('impact' in d ? d.assessment?.level : undefined)
+
+// The level a plan carries: its declared assessment, raised to structural when an invariant
+// recurs across commits (compare.ts), and never below an earlier plan on this review.
+function planLevel(r: Review, d: StoredDecision): 'local' | 'structural' | 'architecture' {
+  const declared = declaredLevel(d)
+  if (declared === 'architecture') return 'architecture'
+  if (r.minimumLevel) return r.minimumLevel
+  return declared === 'structural' || r.matches?.some((m) => m.axis === 'invariant') ? 'structural' : 'local'
+}
+
+// An extension beyond the tier limit or a structural plan needs a decider. Everything else stays
+// a local correction.
 function needsDecider(r: Review, d: StoredDecision) {
-  return r.blocks > limit[r.tier] || ('impact' in d && !!d.assessment && d.assessment.level !== 'local')
+  return r.blocks > limit[r.tier] || planLevel(r, d) !== 'local'
 }
 
 // Replay never trusts a recorded arbitration beyond what the journal itself proves. Anything it
@@ -455,7 +472,10 @@ function replayArbitration(r: Review, event: Extract<ReviewEvent, { kind: 'decis
   const clean: Arbitration = { actor: a.actor, reason: a.reason }
   if (a.actor === 'operator') return clean
   if (!('impact' in d) || changesMandate(d)) return closed
-  if (a.actor === 'local') return !needsDecider(r, d) && a.advice === undefined ? clean : closed
+  // Only what the plan itself declared: a recorded local answer predates any recurrence rule change.
+  const declared = declaredLevel(d)
+  if (a.actor === 'local')
+    return r.blocks <= limit[r.tier] && (!declared || declared === 'local') && a.advice === undefined ? clean : closed
   if (a.actor === 'independent')
     return r.autonomy.standalone && a.advice?.verdict === 'agree' && text(a.advice.reason) ? clean : closed
   // A coordinator only receives the question; its confirmation is checked on its own event.
@@ -1381,6 +1401,11 @@ export class ReviewLoop {
       if (r.coordinatorAction === 'analyze') validateAnalysisDecision(action.decision)
       const live = this.live(r)
       if (r.autonomy && this.superseded(r)) throw new Error('A newer head of this PR exists; use its review')
+      if (!change && r.minimumLevel) {
+        const next = action.decision.assessment?.level
+        if (!next || next === 'local' || (r.minimumLevel === 'architecture' && next !== 'architecture'))
+          throw new Error(`Reassess the technical plan at its original level (${r.minimumLevel}) or higher`)
+      }
       if (action.decision.impact.kind === 'integration' && (!r.integrationParent || r.matches?.length !== 0))
         throw new Error('Integration impact requires an approved integration parent and no recurrence matches')
       const currentPhase = phase(r)

@@ -27,7 +27,7 @@ const rights =
 const scope =
   'Tous les blocs déjà lancés et futurs de cette session, tous dépôts locaux confondus. Les délégations et exclusions par PR restent prioritaires.'
 const autonomyRights =
-  'Pour les nouveaux travaux en mode bounded, l’orchestrateur pourra autoriser une correction technique au-delà du plafond du tier, une seule par cycle de revue. Sans orchestrateur, ces décisions vous reviennent. Vous gardez les choix de périmètre, de critères et de risque, et le bilan de sortie. Aucune approbation de PR ni fusion. Révocation : /review-loop revoke blocks.'
+  'Pour les nouveaux travaux en mode bounded, l’orchestrateur pourra autoriser les plans structurels, même avant le plafond du tier, et une seule correction technique au-delà de ce plafond par cycle de revue. Sans orchestrateur, ces décisions vous reviennent. Vous gardez les choix de périmètre, de critères et de risque, et le bilan de sortie. Aucune approbation de PR ni fusion. Révocation : /review-loop revoke blocks.'
 const next =
   'Check delegated now. Use coordinate with feedback only on listed proposals. Prefer removing or reusing a path if it meets the existing criteria. On recurrence, state what changed and why. For reviewRiskOnly, only revise speculative hardening.'
 

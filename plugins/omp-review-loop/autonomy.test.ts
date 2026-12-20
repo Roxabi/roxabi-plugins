@@ -512,6 +512,51 @@ describe('authority edge cases', () => {
       ),
     ).toMatchObject({ phase: 'operator', authority: 'operator' })
   })
+  it('holds a recurring local plan of an excluded successor for the operator, live and on replay', async () => {
+    const real: Compare = (current, history) => compare(current, history, async () => [])
+    const t = setup({ standalone: false })
+    const review = await t.reviewing(1, 'a')
+    await confirmed(t, review)
+    t.loop.setDelegation(1, review, 100, undefined, 'blocks')
+    const opened = await t.open(2, 'b', { from: 1, prerequisite: true })
+    const other = (opened as { review: number }).review
+    expect(
+      await t.loop.run({ kind: 'verdict', review: other, sha: sha('b'), verdict: 'block', findings: [first] }, real),
+    ).toMatchObject({ matches: [{ axis: 'invariant' }] })
+    const held = { phase: 'operator', authority: 'operator', arbitration: { actor: 'operator' } }
+    expect(
+      await t.loop.run({ kind: 'decision', review: other, decision: { ...local, designReview: reviewed } }, real),
+    ).toMatchObject(held)
+    expect(new ReviewLoop(t.journal, 'tree').status()).toMatchObject(held)
+  })
+  it.each(['analyze', 'keep'] as const)(
+    'keeps a structural revision at its original level after %s',
+    async (action) => {
+      const t = setup({ standalone: action === 'keep' })
+      const review = await t.reviewing(1, 'a')
+      const s = await t.loop.run({ kind: 'decision', review, decision: plan }, none)
+      if (s.phase !== 'operator' || !s.decisionId) throw new Error('Expected a pending proposal')
+      if (action === 'analyze') t.loop.coordinate(review, s.decisionId, 7, 'launch', action, 'Which callers?')
+      else t.loop.operator(review, action, s.decisionId, 'Try another approach')
+      const revised: Decision = {
+        ...plan,
+        assessment: undefined,
+        plan: action === 'keep' ? 'Store retries by order id' : plan.plan,
+        designReview: { ...reviewed, callers: 'Checkout and retry', codeSmell: 'Duplicate ownership' },
+      }
+      for (const assessment of [undefined, { ...assessed, level: 'local' as const }])
+        await expect(
+          t.loop.run({ kind: 'decision', review, decision: { ...revised, assessment } }, none),
+        ).rejects.toThrow('original level')
+      expect(t.loop.gate('edit')).toMatchObject({ phase: 'diagnosis' })
+      expect(
+        await t.loop.run({ kind: 'decision', review, decision: { ...revised, assessment: assessed } }, none),
+      ).toMatchObject({ phase: 'operator' })
+      expect(pendingReviews(t.journal.read(), () => ({ id: 100, target, autonomy: 5 }))).toMatchObject([
+        { authority: action === 'keep' ? 'operator' : 'coordinator' },
+      ])
+    },
+  )
   it('lets a split implement its actual decision while a later predecessor head awaits a decision', async () => {
     const t = setup({ standalone: false })
     const review = await t.reviewing(1, 'a')
