@@ -126,6 +126,7 @@ export type ResolvedOutcome = {
   decisionId: number
   reference?: string
   outcome: Exclude<DecisionRecord['outcome'], 'pending'>
+  exit?: DecisionRecord['exit']
   responder?: DecisionRecord['responder']
   answeredAt: number
   feedback?: string
@@ -183,6 +184,7 @@ export function resolvedOutcomes(records: DecisionRecord[], limit = 20): Resolve
       decisionId: record.decisionId,
       ...(record.reference !== undefined && { reference: record.reference }),
       outcome: record.outcome,
+      ...(record.exit !== undefined && { exit: record.exit }),
       ...(record.responder !== undefined && { responder: record.responder }),
       answeredAt: record.answeredAt,
       ...(record.feedback !== undefined && { feedback: record.feedback }),
@@ -248,7 +250,7 @@ export function delegated(
   const grants: string[] = []
   const held = mandates(who, view, grants)
   for (const path of grants) missed.add(path)
-  const history = decisionHistoryReport()
+  const history = decisionHistoryReport({ allocate: false })
   for (const path of history.unreadable) if (!stillPublishing(path)) missed.add(path)
   const grantMisses: string[] = []
   const covered = mandatedPairs(who, view, report.items, held, grantMisses)
@@ -429,7 +431,7 @@ export async function showInbox(ctx: ExtensionContext, pr?: number, target?: Sel
 // Read-only bridge for monitors. Only the interactive command records human decisions.
 if (import.meta.main) {
   if (process.argv.includes('--outcomes')) {
-    const history = decisionHistoryReport()
+    const history = decisionHistoryReport({ allocate: false })
     if (history.unreadable.length) console.error(incomplete(history.unreadable.length))
     console.log(
       JSON.stringify({

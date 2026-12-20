@@ -112,6 +112,11 @@ const pending = writeJournal('pending', [
   ...opened(16, who),
   { kind: 'decision', review: 1, decision: scope('plan-wait') },
 ], 13000)
+const shipped = writeJournal('shipped', [
+  ...opened(18, who),
+  { kind: 'decision', review: 1, decision: scope('plan-ship') },
+  { kind: 'operator', review: 1, action: 'confirm', exit: 'ship' },
+], 17000)
 assert.equal(withdrawn.id('decision'), 4)
 assert.equal(confirmed.id('decision'), 4)
 assert.equal(confirmed.id('decision', 1), 6)
@@ -121,12 +126,29 @@ withRegistry((_view, record) => record('delegate-blocks', who))
 writeFileSync(join(dir, 'e'.repeat(64) + '.sqlite'), 'not a database')
 assert.equal(existsSync(join(dir, 'orchestrators.sqlite')), true)
 
+function runInbox(args) {
+  return spawnSync(process.execPath, ['--no-install', inbox, ...args], { env: process.env, encoding: 'utf8' })
+}
+const registryFile = join(dir, 'decisions.sqlite')
+const unnumbered = delegated('orch-a')
+const early = runInbox(['--outcomes'])
+assert.equal(early.status, 0, early.stderr)
+assert.equal(existsSync(registryFile), false)
+assert.ok(unnumbered.recentOutcomes.length > 0)
+assert.equal(unnumbered.recentOutcomes.some((row) => 'reference' in row), false)
+assert.equal(JSON.parse(early.stdout).outcomes.some((row) => 'reference' in row), false)
+
+const history = decisionHistoryReport()
+assert.equal(existsSync(registryFile), true)
+const registryBefore = readFileSync(registryFile)
 const mine = delegated('orch-a')
 const theirs = delegated('orch-b')
-assert.equal(existsSync(join(dir, 'decisions.sqlite')), true)
 assert.ok(mine.unreadable > 0)
 assert.match(mine.next, /Lecture partielle/)
-const history = decisionHistoryReport()
+const shippedOutcome = mine.recentOutcomes.find((row) => row.pr === 18)
+assert.equal(shippedOutcome.outcome, 'confirmed')
+assert.equal(shippedOutcome.exit, 'ship')
+assert.equal(mine.recentOutcomes.find((row) => row.pr === 12 && row.outcome === 'confirmed').exit, undefined)
 const kept = history.records.find((record) => record.path === confirmed.path && record.outcome === 'kept')
 const successor = history.records.find((record) => record.path === confirmed.path && record.decisionId === confirmed.id('decision', 1))
 const held = history.records.find((record) => record.path === revised.path && record.outcome === 'kept')
@@ -198,9 +220,6 @@ assert.equal(newest[0].answeredAt, Math.max(...history.records.flatMap((record) 
 assert.equal(resolvedOutcomes(history.records, 2).length, 2)
 
 const before = readFileSync(confirmed.path)
-function runInbox(args) {
-  return spawnSync(process.execPath, ['--no-install', inbox, ...args], { env: process.env, encoding: 'utf8' })
-}
 const bare = runInbox([])
 assert.equal(bare.status, 0, bare.stderr)
 const pendingItems = JSON.parse(bare.stdout)
@@ -220,6 +239,7 @@ assert.deepEqual(snapshot.outcomes.find((row) => row.pr === 12 && row.outcome ==
 assert.equal(snapshot.outcomes.some((row) => row.outcome === 'stopped' && row.pr === 13), true)
 assert.equal(snapshot.outcomes.some((row) => row.outcome === 'withdrawn'), true)
 assert.deepEqual(readFileSync(confirmed.path), before)
+assert.deepEqual(readFileSync(registryFile), registryBefore)
 assert.equal(swapped.outcome, 'replaced')
 assert.equal(dropped.outcome, 'withdrawn')
 `
