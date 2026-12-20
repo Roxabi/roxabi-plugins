@@ -20,13 +20,13 @@
 
 **Coordinator**: The dispatching session responsible for delegated technical decisions on supervised work. It cannot change the mandate.
 
-**Technical delegation**: The operator's authorization for an orchestrator to arbitrate technical decisions within the original mandate. It covers one PR or the orchestrator's blocks, and never authorizes approval or merge.
+**Session mandate**: The operator's explicit, revocable consent, stored in `orchestrators.sqlite`, for one orchestrator session to decide structural plans and the single extension on new bounded workstreams within the original mandate. It is the only technical delegation. It never authorizes approval or merge. Past the extension the operator holds the exit gate. A new mandate does not restore revoked work.
 
-**Block delegation**: A technical delegation covering current and future blocks launched by one orchestrator, across clones. An explicit PR grant or revocation overrides it for that PR.
+**Launch instant**: The moment a supervised worker was launched. The worker joins only a session mandate that was already live at that instant; later consent never reaches it.
 
-**Session autonomy**: Explicit, revocable consent for the orchestrator to decide structural plans and the single extension on new bounded workstreams. Past the extension the operator holds the exit gate. A restart requires confirmation. A new grant does not restore revoked work.
+**Exclusion**: The operator's removal of one PR, and the PRs linked after it, from the session mandate. Nothing restores it.
 
-**Reactivation**: The operator's confirmed restoration of recoverable technical delegations in the restored orchestrator session. It does not answer a pending decision.
+**Reactivation**: The operator's confirmed rebinding of the session mandate to the restored orchestrator session. It does not answer a pending decision and keeps exclusions.
 
 **Arbitration chain**: Two or more technical holds on the same PR since its last favorable verdict or stop. It signals a repeated interruption, not by itself a design flaw.
 

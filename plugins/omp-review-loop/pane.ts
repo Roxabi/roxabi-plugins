@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs'
 import { basename } from 'node:path'
 import type { ExtensionAPI } from '@oh-my-pi/pi-coding-agent'
 import { decisionBinding, existingDecisionNumbers } from './decisions.ts'
-import { launchLost, needsReactivation } from './inbox.ts'
+import { needsReactivation } from './inbox.ts'
 import { journalPath, readEntries } from './journal.ts'
 import { pendingReviews } from './loop.ts'
 import { dispatcher, type Registry, registry } from './orchestrators.ts'
@@ -104,7 +104,7 @@ export function projectPaneDecisions(scope: PaneScope, view: Registry): PaneProj
         review: row.review,
         at: row.at,
         goal: goalOf(row.decision),
-        delegated: row.authority === 'coordinator' && !needsReactivation(row, view, who) && !launchLost(row, view),
+        delegated: row.authority === 'coordinator' && !needsReactivation(row, view, who),
       }
       pending.push(item)
     }

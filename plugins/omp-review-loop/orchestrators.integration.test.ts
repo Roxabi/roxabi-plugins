@@ -16,58 +16,87 @@ it('keeps one autonomy epoch across rebinds and never revives it after revocatio
         '-e',
         `
         import assert from 'node:assert/strict'
+        import { Database } from 'bun:sqlite'
+        import { join } from 'node:path'
         import { dispatcher, registry, withRegistry } from ${JSON.stringify(orchestrators)}
         const first = dispatcher('session', 'instance-1', process.pid)
         const second = dispatcher('session', 'instance-2', process.pid)
         const stranger = dispatcher('other', 'instance-1', process.pid)
-        const record = (kind, who) => withRegistry((_, add) => add(kind, who))
+        const manual = dispatcher('manual', 'instance-1', process.pid)
+        withRegistry(() => {})
+        const db = new Database(join(process.env.OMP_REVIEW_LOOP_DIR, 'orchestrators.sqlite'))
+        const insert = (at, kind, who) =>
+          db.run('INSERT INTO events (at,kind,owner,pid,session) VALUES (?,?,?,?,?)', [
+            at,
+            kind,
+            who.owner,
+            who.pid,
+            who.session,
+          ])
 
-        // A rebind or revocation without a live epoch opens nothing.
-        record('autonomy-resume', first)
+        insert(1, 'delegate-blocks', first)
+        insert(2, 'revoke-blocks', first)
+        insert(3, 'delegate-blocks', manual)
+        insert(4, 'revoke-blocks', manual)
+        assert.equal(registry().mandates.get(first.owner), undefined)
+        assert.equal(registry().mandates.get(manual.owner), undefined)
         assert.equal(registry().resolve(first), undefined)
-        record('autonomy-revoke', first)
-        assert.equal(registry().resolve(first), undefined)
+        assert.equal(registry().resolve(manual), undefined)
+        assert.equal(registry().activeAt(first.owner, 4), undefined)
+        assert.equal(registry().activeAt(manual.owner, 4), undefined)
 
-        record('delegate-blocks', first)
-        record('revoke-blocks', first)
-        const revokedManual = registry().resolve(first, false)
-        record('autonomy', first)
+        insert(10, 'autonomy-resume', first)
+        insert(11, 'autonomy-revoke', first)
+        assert.equal(registry().resolve(first), undefined)
+        assert.equal(registry().mandates.get(first.owner), undefined)
+
+        insert(100, 'autonomy', first)
         const opened = registry().resolve(first)
-        assert.deepEqual(registry().resolve(first, false), revokedManual)
-        assert.equal(registry().resolve(first, false).target, undefined)
-        assert.ok(opened?.target && opened.autonomy === opened.id)
+        assert.equal(opened.autonomy, opened.id)
+        assert.equal(opened.target.session, first.session)
+        assert.equal(registry().mandates.get(first.owner).id, opened.autonomy)
+        assert.equal(registry().mandates.get(first.owner).event, opened.id)
+        assert.equal(registry().mandates.get(first.owner).target.session, first.session)
         assert.equal(registry().resolve(stranger), undefined)
+        assert.equal(registry().activeAt(first.owner, 99), undefined)
+        assert.equal(registry().activeAt(first.owner, 100), opened.autonomy)
+        assert.equal(registry().activeAt(first.owner, 150), opened.autonomy)
 
-        // Reactivation rebinds the holder but keeps the original consent identity.
-        record('autonomy-resume', second)
+        insert(200, 'autonomy-resume', second)
         const rebound = registry().resolve(second)
         assert.equal(rebound.autonomy, opened.autonomy)
         assert.ok(rebound.id > opened.id)
         assert.equal(rebound.target.session, second.session)
+        assert.equal(registry().mandates.get(first.owner).id, opened.autonomy)
+        assert.equal(registry().mandates.get(first.owner).event, rebound.id)
+        assert.equal(registry().mandates.get(first.owner).target.session, second.session)
+        assert.equal(registry().activeAt(first.owner, 150), opened.autonomy)
+        assert.equal(registry().activeAt(first.owner, 200), opened.autonomy)
 
-        // Revocation ends the epoch: its id is closed and a rebind cannot revive it.
-        record('autonomy-revoke', second)
+        insert(300, 'autonomy-revoke', second)
         const revoked = registry().resolve(second)
         assert.equal(revoked.autonomy, opened.autonomy)
         assert.equal(revoked.target, undefined)
-        record('autonomy-resume', first)
+        assert.equal(registry().mandates.get(first.owner).target, undefined)
+        assert.equal(registry().activeAt(first.owner, 299), opened.autonomy)
+        assert.equal(registry().activeAt(first.owner, 300), undefined)
+        assert.equal(registry().activeAt(first.owner, 301), undefined)
+        insert(310, 'autonomy-resume', first)
         assert.equal(registry().resolve(first).target, undefined)
+        assert.equal(registry().activeAt(first.owner, 310), undefined)
 
-        // A new opt-in is a new epoch; frozen reviews of the old one do not match it.
-        record('autonomy', first)
+        insert(400, 'autonomy', first)
         const reopened = registry().resolve(first)
         assert.ok(reopened.target)
         assert.notEqual(reopened.autonomy, opened.autonomy)
-
-        // A manual block grant keeps its legacy shape and takes precedence while active.
-        record('delegate-blocks', second)
-        const manual = registry().resolve(first)
-        assert.equal(manual.autonomy, undefined)
-        assert.equal(manual.target.session, second.session)
-        record('revoke-blocks', second)
-        assert.equal(registry().resolve(first).autonomy, reopened.autonomy)
-        record('autonomy-revoke', first)
-        assert.equal(registry().resolve(first).target, undefined)
+        assert.equal(registry().activeAt(first.owner, 100), opened.autonomy)
+        assert.equal(registry().activeAt(first.owner, 150), opened.autonomy)
+        assert.equal(registry().activeAt(first.owner, 399), undefined)
+        assert.equal(registry().activeAt(first.owner, 400), reopened.autonomy)
+        assert.notEqual(registry().activeAt(first.owner, 100), reopened.autonomy)
+        assert.equal(registry().mandates.get(manual.owner), undefined)
+        assert.equal(registry().resolve(manual), undefined)
+        db.close()
         `,
       ],
       { env: { ...process.env, OMP_REVIEW_LOOP_DIR: join(root, 'state') }, encoding: 'utf8', timeout: 20_000 },

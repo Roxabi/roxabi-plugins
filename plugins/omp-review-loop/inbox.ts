@@ -13,14 +13,13 @@ import { openReader, readEntries } from './journal.ts'
 import { delegationTargets, type PendingReview, type ProposalKey, pendingReviews } from './loop.ts'
 import { dispatcher, type Registry, registry, sameInstance, withRegistry } from './orchestrators.ts'
 import type { Dispatcher, Entry } from './types.ts'
-import { inReviewedTree, reviewedRepo } from './workspace.ts'
+import { inReviewedTree } from './workspace.ts'
 
 export function assignedTo(row: PendingReview & { reactivationRequired?: boolean }, who: Dispatcher) {
   return (
     !row.reactivationRequired &&
-    (row.authority === 'coordinator' ||
-      row.reviewRiskOnly ||
-      (row.delegatedCapReached && row.delegationId !== undefined)) &&
+    row.delegationId !== undefined &&
+    (row.authority === 'coordinator' || row.reviewRiskOnly) &&
     row.coordinator === who.pid &&
     row.coordinatorSession === who.session
   )
@@ -34,23 +33,11 @@ export function needsReactivation(proposal: PendingReview, view: Registry, who?:
   const { coordinator: pid, coordinatorSession: session, coordinatorOwner: owner } = proposal
   return (
     proposal.delegationId !== undefined &&
-    (proposal.authority === 'coordinator' || proposal.reviewRiskOnly || proposal.delegatedCapReached) &&
+    (proposal.authority === 'coordinator' || proposal.reviewRiskOnly) &&
     pid !== undefined &&
     session !== undefined &&
     (!view.reachable({ pid, session }) ||
       (who !== undefined && owner === who.owner && !sameInstance({ pid, session }, who)))
-  )
-}
-
-// A bounded launch has no grant to resume: once its dispatcher is gone, only the operator can answer.
-export function launchLost(proposal: PendingReview, view: Registry) {
-  const { coordinator: pid, coordinatorSession: session } = proposal
-  return (
-    proposal.delegationId === undefined &&
-    proposal.authority === 'coordinator' &&
-    pid !== undefined &&
-    session !== undefined &&
-    !view.reachable({ pid, session })
   )
 }
 
@@ -66,7 +53,7 @@ function pendingItems(source: Iterable<{ path: string; entries: Entry[] }>, view
   for (const { path, entries } of source) {
     for (const proposal of pendingReviews(entries, view.resolve)) {
       const stale = needsReactivation(proposal, view, who)
-      if (stale || launchLost(proposal, view)) {
+      if (stale) {
         proposal.authority = 'operator'
         proposal.reviewRiskOnly = false
         proposal.analysisRequired = false
@@ -93,31 +80,6 @@ export function* targets(view: Registry, delegatedOwner?: string, unreadable?: s
   }
 }
 
-export function mandates(who: Required<Dispatcher>, view: Registry, unreadable?: string[]) {
-  const blocks = view.blocks.get(who.owner)
-  const prs: { path: string; tree: string; pr: number; review: number; delegationId?: number }[] = []
-  const activePaths = new Set<string>()
-  // Per-PR grants commit to the clone journal, independently of the block registry.
-  for (const item of targets(view, who.owner, unreadable)) {
-    if (item.delegationScope !== 'pr' || item.delegateOwner !== who.owner) continue
-    if (item.delegateSession === who.session && item.delegate === who.pid) activePaths.add(item.path)
-    else
-      prs.push({
-        path: item.path,
-        tree: item.tree,
-        pr: item.pr,
-        review: item.review,
-        delegationId: item.delegationId,
-      })
-  }
-  return {
-    blocks: blocks?.target && !sameInstance(blocks.target, who) ? blocks.id : undefined,
-    prs,
-    activePaths,
-    recoverable: () => prs.filter(({ tree, path }) => typeof reviewedRepo(tree, path) === 'string'),
-  }
-}
-
 export type ResolvedOutcome = {
   tree: string
   pr: number
@@ -133,26 +95,24 @@ export type ResolvedOutcome = {
   replacedBy?: { decisionId: number; reference?: string }
 }
 
-// History replay does not resolve block grants. A bounded launch still matches its recorded
-// coordinator, and an explicit PR grant matches coordinatorOwner. Mandates contribute (tree, pr)
-// so a resolved proposal stays with the orchestrator who holds the grant.
+// History replay does not resolve the session mandate. A launch still matches its recorded
+// coordinator; the mandate contributes (tree, pr) so a resolved proposal stays with the
+// orchestrator who holds the grant.
 function mandatedPairs(
   who: Required<Dispatcher>,
   view: Registry,
   items: { tree: string; pr: number; coordinator?: number; coordinatorSession?: string }[],
-  held: { prs: { tree: string; pr: number }[] },
   unreadable: string[],
 ) {
   const covered = new Set<string>()
   for (const row of items)
     if (row.coordinator === who.pid && row.coordinatorSession === who.session) covered.add(`${row.tree}\0${row.pr}`)
-  for (const pr of held.prs) covered.add(`${pr.tree}\0${pr.pr}`)
-  for (const item of targets(view, who.owner, unreadable)) {
-    const holder =
-      item.delegateOwner === who.owner || (item.delegate === who.pid && item.delegateSession === who.session)
-    if (holder && (item.delegationScope === 'pr' || item.delegationScope === 'blocks'))
+  for (const item of targets(view, who.owner, unreadable))
+    if (
+      item.delegationId !== undefined &&
+      (item.delegateOwner === who.owner || (item.delegate === who.pid && item.delegateSession === who.session))
+    )
       covered.add(`${item.tree}\0${item.pr}`)
-  }
   return covered
 }
 
@@ -229,7 +189,7 @@ export function delegated(
       })
     }
     if (row.reactivationRequired) {
-      const { tree, pr, sha, review, decisionId, reference, delegationScope, state } = row
+      const { tree, pr, sha, review, decisionId, reference, delegationId, state } = row
       unavailable.push({
         tree,
         pr,
@@ -237,7 +197,7 @@ export function delegated(
         review,
         decisionId,
         reference,
-        delegationScope,
+        delegationId,
         state,
         reactivationRequired: true,
       })
@@ -247,13 +207,10 @@ export function delegated(
       delivered?.({ path: row.path, decisionId: row.decisionId, at: row.at })
     }
   }
-  const grants: string[] = []
-  const held = mandates(who, view, grants)
-  for (const path of grants) missed.add(path)
   const history = decisionHistoryReport({ allocate: false })
   for (const path of history.unreadable) if (!stillPublishing(path)) missed.add(path)
   const grantMisses: string[] = []
-  const covered = mandatedPairs(who, view, report.items, held, grantMisses)
+  const covered = mandatedPairs(who, view, report.items, grantMisses)
   for (const path of grantMisses) missed.add(path)
   const recentOutcomes = resolvedOutcomes(
     history.records.filter(
@@ -264,26 +221,19 @@ export function delegated(
     ),
     10,
   )
-  const { blocks, recoverable } = held
-  const session = view.autonomy.get(who.owner)?.target
-  const autonomy = session && !sameInstance(session, who)
-  const prs = recoverable()
-  const next =
-    autonomy || blocks || prs.length
-      ? 'Délégation à réactiver : /review-loop resume dans cette session. Seule la liste delegated autorise coordinate.'
-      : unavailable.length
-        ? 'Décisions en attente ailleurs. Réactiver dans la session d’origine ou déléguer explicitement par PR et dépôt.'
-        : undefined
+  const session = view.mandates.get(who.owner)?.target
+  const stale = !!session && !sameInstance(session, who)
+  const next = stale
+    ? 'Délégation à réactiver : /review-loop resume dans cette session. Seule la liste delegated autorise coordinate.'
+    : unavailable.length
+      ? 'Décisions en attente ailleurs. Réactiver dans la session d’origine.'
+      : undefined
   return {
     delegated: actionable,
     recentOutcomes,
     arbitrationAlerts,
     unavailable,
-    reactivation: {
-      blocks: blocks !== undefined,
-      ...(autonomy && { autonomy: true }),
-      prs: prs.map(({ tree, pr }) => ({ tree, pr })),
-    },
+    reactivation: { session: stale },
     ...(missed.size > 0 && { unreadable: missed.size }),
     next: missed.size
       ? `Lecture partielle : journaux absents ou illisibles (${missed.size}). ${next ?? 'Des décisions peuvent manquer.'}`
@@ -314,8 +264,7 @@ export function coordinate(key: Coordination, sessionId: string, owns?: (proposa
           current.review !== review ||
           current.decisionId !== decisionId ||
           current.sha !== sha ||
-          current.delegationId !== item.delegationId ||
-          current.delegationScope !== item.delegationScope
+          current.delegationId !== item.delegationId
         )
           throw new Error('The active delegation or proposal has changed')
         if (process.env.TERN_PANE && current.analysisRequired && (action === 'confirm' || action === 'revise'))

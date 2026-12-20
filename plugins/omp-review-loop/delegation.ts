@@ -1,12 +1,11 @@
-import { isDeepStrictEqual } from 'node:util'
 import type { ExtensionAPI, ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import { decisionBinding, decisionNumber } from './decisions.ts'
-import { assignedTo, inbox, mandates, targets } from './inbox.ts'
-import { type JournalObserver, journalPaths, observeJournal, UnreadableJournal } from './journal.ts'
+import { assignedTo, targets } from './inbox.ts'
+import { type JournalObserver, journalPaths, observeJournal } from './journal.ts'
 import { type PendingReview, type ProposalKey, pendingReviews } from './loop.ts'
 import {
-  type Autonomy,
   dispatcher,
+  type Mandate,
   type Registry,
   type RegistryEvent,
   registry,
@@ -16,18 +15,15 @@ import {
 import type { Dispatcher, StoredDecision } from './types.ts'
 import { inReviewedTree } from './workspace.ts'
 
+// The session mandate is the only delegation. A PR exclusion is its only override.
 type Request =
-  | { kind: 'delegate' | 'revoke'; pr: number; tree?: string }
-  | { kind: 'delegate-blocks' | 'revoke-blocks' | 'resume-delegations' | 'autonomy' }
+  | { kind: 'revoke'; pr: number; tree?: string }
+  | { kind: 'session' | 'revoke-session' | 'resume-delegations' }
 type Owns = (ctx: ExtensionContext, key: ProposalKey, decision: StoredDecision) => boolean
 
 type Identity = Required<Dispatcher>
 const rights =
-  'Autoriser une correction technique, demander un autre plan ou arrêter la revue, même après épuisement du budget. Un risque hypothétique peut être renvoyé pour révision. Aucun changement de périmètre, de critères ou de risque accepté, aucune approbation ni fusion.'
-const scope =
-  'Tous les blocs déjà lancés et futurs de cette session, tous dépôts locaux confondus. Les délégations et exclusions par PR restent prioritaires.'
-const autonomyRights =
-  'Pour les nouveaux travaux en mode bounded, l’orchestrateur pourra autoriser les plans structurels, même avant le plafond du tier, et une seule correction technique au-delà de ce plafond par cycle de revue. Sans orchestrateur, ces décisions vous reviennent. Vous gardez les choix de périmètre, de critères et de risque, et le bilan de sortie. Aucune approbation de PR ni fusion. Révocation : /review-loop revoke blocks.'
+  'Pour les nouveaux travaux en mode bounded, l’orchestrateur pourra autoriser les plans structurels, même avant le plafond du tier, et une seule correction technique au-delà de ce plafond par cycle de revue ; il peut aussi demander un autre plan ou arrêter la revue. Un risque hypothétique peut être renvoyé pour révision. Sans orchestrateur, ces décisions vous reviennent. Vous gardez les choix de périmètre, de critères et de risque, et le bilan de sortie. Aucune approbation de PR ni fusion. Exclure une PR : /review-loop revoke <PR>. Révocation : /review-loop revoke session.'
 const next =
   'Check delegated now. Use coordinate with feedback only on listed proposals. Prefer removing or reusing a path if it meets the existing criteria. On recurrence, state what changed and why. For reviewRiskOnly, only revise speculative hardening.'
 
@@ -45,26 +41,23 @@ export function isWorker() {
     process.env.OMP_REVIEW_COORDINATOR_SESSION,
     process.env.OMP_REVIEW_COORDINATOR_INSTANCE,
     process.env.OMP_REVIEW_COORDINATOR_AUTONOMY,
+    process.env.OMP_REVIEW_DISPATCH_AT,
     process.env.OMP_REVIEW_BUDGET,
   ].some((value) => value !== undefined)
 }
 
-// The registry allows one active grant kind per session: manual blocks or autonomy.
 function holds(view: Registry, who: Identity) {
-  return (
-    sameInstance(view.blocks.get(who.owner)?.target, who) || sameInstance(view.autonomy.get(who.owner)?.target, who)
-  )
+  return sameInstance(view.mandates.get(who.owner)?.target, who)
 }
 
-function staleAutonomy(view: Registry, who: Identity): Autonomy | undefined {
-  const own = view.autonomy.get(who.owner)
+// A live mandate of this session held by a previous instance: only a confirmed resume rebinds it.
+function staleMandate(view: Registry, who: Identity): Mandate | undefined {
+  const own = view.mandates.get(who.owner)
   return own?.target && !sameInstance(own.target, who) ? own : undefined
 }
 
 function guidance(item: PendingReview) {
   if (item.reviewRiskOnly) return 'Risque hypothétique : revise uniquement, jamais accepter de risque.'
-  if (item.delegatedCapReached)
-    return 'Plafond atteint : revise ou stop uniquement ; la confirmation revient à l’opérateur.'
   const advice = 'Recommande l’action la plus simple qui respecte le mandat et dis ce qu’elle résout.'
   if (!item.arbitrationChain) return `Arbitrage technique. ${advice}`
   const chain = `Arbitrages en chaîne (${item.arbitrationCount}). Compare les causes et dis ce qui change par rapport au plan précédent`
@@ -89,134 +82,64 @@ function targetFor(view: Registry, pr: number, tree?: string) {
   return matches[0]
 }
 
-// Collect a closed set of PR grants before opening the dialog. Confirmation covers no later grants.
-function prepare(request: Request, who: Identity, owns: (item: ProposalKey, decision: StoredDecision) => boolean) {
+// Each plan names exactly what the operator confirms. Its write re-checks that nothing changed meanwhile.
+function prepare(request: Request, who: Identity) {
   const view = registry()
-  if ('pr' in request) {
-    const { pr, tree, path, sha, review, delegationId, delegationScope, delegate } = targetFor(
-      view,
-      request.pr,
-      request.tree,
-    )
-    const grant = request.kind === 'delegate'
-    if (grant) {
-      if (inbox(view).some((item) => item.path === path && item.pr === pr && owns(item, item.decision)))
-        throw new Error('Delegate from the orchestrator, not the proposing session')
-    } else if (!delegate) throw new Error('No explicit delegation to revoke for this PR')
+  if (request.kind === 'revoke') {
+    const { pr, tree, path, sha, review, delegationId, delegate } = targetFor(view, request.pr, request.tree)
+    if (delegationId === undefined || delegate === undefined)
+      throw new Error('Aucun mandat de session ne couvre cette PR.')
     return {
-      title: grant ? `Déléguer la PR #${pr} à cette session ?` : `Révoquer la délégation de la PR #${pr} ?`,
-      description: `${tree} · ${sha.slice(0, 8)}\n${
-        grant
-          ? `Cette session (${who.pid}) pour les arbitrages restants de cette PR. ${rights}${delegate ? ` Remplace la délégation au processus ${delegate}.` : ''}`
-          : `Exclure cette PR de la délégation, y compris après une reprise. Les décisions déjà enregistrées restent valables.`
-      }`,
+      title: `Exclure la PR #${pr} du mandat de session ?`,
+      description: `${tree} · ${sha.slice(0, 8)}\nCette PR et les PR liées après elle reviennent à l’opérateur, y compris après une reprise. Les décisions déjà enregistrées restent valables.`,
       apply(current: Registry) {
-        inReviewedTree(
-          tree,
-          path,
-          (loop) => loop.setDelegation(pr, review, delegationId, grant ? who : undefined, delegationScope),
-          current,
-        )
-        return {
-          state: grant ? ('delegated' as const) : ('revoked' as const),
-          pr,
-          tree,
-          next: grant ? next : undefined,
-        }
+        inReviewedTree(tree, path, (loop) => loop.exclude(pr, review, delegationId), current)
+        return { state: 'revoked' as const, pr, tree }
       },
     }
   }
-  const previous = view.blocks.get(who.owner)
-  const own = view.autonomy.get(who.owner)
-  if (request.kind === 'autonomy') {
-    if (previous?.target || own?.target)
+  const own = view.mandates.get(who.owner)
+  if (request.kind === 'session') {
+    if (own?.target)
       throw new Error('Mandat déjà accordé. Révoquez-le, ou après redémarrage utilisez /review-loop resume.')
     return {
-      title: 'Autoriser l’autonomie technique de cette session ?',
-      description: `Session ${who.pid} · OMP et Tern, tous dépôts. Aucun travail déjà engagé ne change de régime.\n${autonomyRights}`,
+      title: 'Déléguer les arbitrages techniques à cette session ?',
+      description: `Session ${who.pid} · OMP et Tern, tous dépôts. Aucun travail déjà engagé ne change de régime.\n${rights}`,
       apply(current: Registry, record: (kind: RegistryEvent, who: Identity) => void) {
-        if (current.autonomy.get(who.owner)?.event !== own?.event || current.blocks.get(who.owner)?.id !== previous?.id)
-          throw new Error('Autonomy changed; check delegated')
+        if (current.mandates.get(who.owner)?.event !== own?.event) throw new Error('Mandate changed; check delegated')
         record('autonomy', who)
-        return { state: 'delegated' as const, scope: 'autonomy', next }
+        return { state: 'delegated' as const, next }
       },
     }
   }
-  if (request.kind !== 'resume-delegations') {
-    const grant = request.kind === 'delegate-blocks'
-    if (grant && (previous?.target || own?.target))
-      throw new Error('Mandat déjà accordé. Après redémarrage, utilisez /review-loop resume.')
-    if (!grant && !previous?.target && !own?.target)
-      throw new Error('Aucun mandat de blocs à révoquer pour cette session.')
+  if (request.kind === 'revoke-session') {
+    if (!own?.target) throw new Error('Aucun mandat de session à révoquer.')
     return {
-      title: grant ? 'Déléguer les arbitrages de vos blocs à cette session ?' : 'Révoquer la délégation des blocs ?',
-      description: `Session ${who.pid} · ${scope}\n${grant ? rights : `Met aussi fin à l’autonomie de session si elle est active. Les décisions enregistrées restent valables.`}`,
+      title: 'Révoquer le mandat de session ?',
+      description: `Session ${who.pid} · Les travaux couverts reviennent à l’opérateur, pour de bon. Les décisions enregistrées restent valables.`,
       apply(current: Registry, record: (kind: RegistryEvent, who: Identity) => void) {
-        if (previous?.id !== current.blocks.get(who.owner)?.id || own?.event !== current.autonomy.get(who.owner)?.event)
-          throw new Error('Block delegation changed; check delegated')
-        if (grant) record('delegate-blocks', who)
-        else {
-          if (previous?.target) record('revoke-blocks', who)
-          if (own?.target) record('autonomy-revoke', who)
-        }
-        return {
-          state: grant ? ('delegated' as const) : ('revoked' as const),
-          scope: 'blocks',
-          next: grant ? next : undefined,
-        }
+        if (current.mandates.get(who.owner)?.event !== own.event) throw new Error('Mandate changed; check delegated')
+        record('autonomy-revoke', who)
+        return { state: 'revoked' as const }
       },
     }
   }
-  const plan = recoveryPlan(who, mandates(who, view), staleAutonomy(view, who))
+  const plan = recoveryPlan(who, staleMandate(view, who))
   if (!plan) throw new Error('Aucune délégation à réactiver pour cette session.')
   return plan
 }
 
-function recoveryPlan(who: Identity, inventory: ReturnType<typeof mandates>, session?: Autonomy) {
-  const { blocks } = inventory
-  const prs = inventory.recoverable()
-  if (!blocks && !prs.length && !session) return
-  const list = prs.map(({ pr, tree }) => `PR #${pr} · ${tree}`)
-  if (blocks) list.unshift(scope)
-  if (session)
-    list.unshift(
-      'Autonomie : travaux déjà couverts et nouveaux travaux de cette session. Les exclusions restent en place.',
-    )
+function recoveryPlan(who: Identity, mandate?: Mandate) {
+  if (!mandate) return
   return {
-    autonomy: !!session,
-    title: 'Réactiver ces délégations dans cette session ?',
-    description: `Session ${who.pid} · Les anciens titulaires sont remplacés. Aucune décision ne sera prise.\n${list.join('\n')}\n${blocks || prs.length ? rights : ''}${session ? `\n${autonomyRights}` : ''}`,
+    title: 'Réactiver le mandat de session ?',
+    description: `Session ${who.pid} · L’ancien titulaire est remplacé. Aucune décision ne sera prise.\nTravaux déjà couverts et nouveaux travaux de cette session. Les exclusions restent en place.\n${rights}`,
     apply(current: Registry, record: (kind: RegistryEvent, who: Identity) => void) {
-      const latest = mandates(who, current)
-      // Only a change of mandate invalidates consent for the whole group.
-      // A checkout removed while the dialog was open fails its own write below.
-      if (
-        latest.blocks !== blocks ||
-        !isDeepStrictEqual(latest.prs, inventory.prs) ||
-        // Autonomy is part of the consent only when it was listed in the dialog.
-        (session && current.autonomy.get(who.owner)?.event !== session.event)
-      )
+      if (current.mandates.get(who.owner)?.event !== mandate.event)
         throw new Error('Delegations changed during confirmation; check delegated')
       // The epoch keeps its original id: reviews frozen under it stay covered, none is added.
-      if (session) record('autonomy-resume', who)
-      if (blocks) record('delegate-blocks', who)
-      const failed = []
-      for (const { path, tree, pr, review, delegationId } of prs) {
-        try {
-          inReviewedTree(tree, path, (loop) => loop.setDelegation(pr, review, delegationId, who, 'pr'), current)
-        } catch (error) {
-          // A removed checkout cannot be rebound. Never claim that it was restored.
-          failed.push({ tree, pr, reason: error instanceof Error ? error.message : String(error) })
-        }
-      }
-      return {
-        state: failed.length ? ('incomplete' as const) : ('resumed' as const),
-        blocks: !!blocks,
-        autonomy: !!session,
-        prs: prs.length - failed.length,
-        failed,
-        next,
-      }
+      record('autonomy-resume', who)
+      return { state: 'resumed' as const, next }
     },
   }
 }
@@ -234,7 +157,6 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
     decisionBinding(path, row.decisionId, row.at)
 
   function clear() {
-    delete process.env.OMP_REVIEW_DISPATCH_AUTONOMY
     epoch++
     stop?.()
     seen.clear()
@@ -244,24 +166,14 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
     if (who) withRegistry((_, record) => record('offline', who))
   }
 
+  // Workers resolve the mandate from the registry at their own launch instant; nothing is published here.
   function watch(ctx: ExtensionContext, who: Identity) {
     stop?.()
     const initial = registry()
-    // Launched workers carry the consent that existed at dispatch, not at
-    // first review. It is an identifier, never proof of a live authorization.
-    const sessionGrant = initial.autonomy.get(who.owner)
-    if (sessionGrant && sameInstance(sessionGrant.target, who))
-      process.env.OMP_REVIEW_DISPATCH_AUTONOMY = String(sessionGrant.id)
-    else delete process.env.OMP_REVIEW_DISPATCH_AUTONOMY
-    // Returning to this exact instance restores presence even without explicit grants:
+    // Returning to this exact instance restores presence even without a grant:
     // it may still be responsible for a separate bounded launch.
     if (initial.offline.has(who.session)) withRegistry((_, record) => record('online', who))
-    // The subscription needs only readable journals. Grant changes re-read every journal and fail closed.
-    const unreadable: string[] = []
-    const inventory = { ...mandates(who, initial, unreadable), partial: false }
-    inventory.partial = unreadable.length > 0
-    const { activePaths } = inventory
-    if (!activePaths.size && !holds(initial, who) && !launchers.has(who.session)) return inventory
+    if (!holds(initial, who) && !launchers.has(who.session)) return
     holder = who
     const readers = new Map<string, JournalObserver>()
     const sessionId = ctx.sessionManager.getSessionId()
@@ -269,9 +181,8 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
     const check = () => {
       if (ctx.sessionManager.getSessionId() !== sessionId) return clear()
       view = registry(view)
-      const all = holds(view, who) || launchers.has(who.session)
-      if (!all && !activePaths.size) return stop?.()
-      const paths = new Set(all ? journalPaths() : activePaths)
+      if (!holds(view, who) && !launchers.has(who.session)) return stop?.()
+      const paths = new Set(journalPaths())
       // A removed journal releases its handle; the observer itself detects a replaced file.
       for (const [path, reader] of readers) {
         if (paths.has(path)) continue
@@ -322,14 +233,12 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
       stop = undefined
     }
     check()
-    return inventory
   }
 
   async function change(ctx: ExtensionContext, request: Request, signal?: AbortSignal) {
     if (!ctx.hasUI || !ctx.ui.confirm) throw new Error('Delegation requires interactive operator confirmation')
     const who = dispatcher(ctx.sessionManager.getSessionId())
-    const plan = prepare(request, who, (item, decision) => owns(ctx, item, decision))
-    return confirm(ctx, who, plan, signal)
+    return confirm(ctx, who, prepare(request, who), signal)
   }
 
   async function confirm(ctx: ExtensionContext, who: Identity, plan: ReturnType<typeof prepare>, signal?: AbortSignal) {
@@ -367,57 +276,41 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
   async function offerDispatch(ctx: ExtensionContext, who: Identity, signal?: AbortSignal) {
     const view = registry()
     if (holds(view, who)) return { state: 'active' as const }
-    const manual = view.blocks.get(who.owner)
-    const own = view.autonomy.get(who.owner)
-    // Refusal and revocation are final until the operator enables the session explicitly.
-    if (!manual?.target && !own?.target && (manual || own)) return { state: 'revoked' as const }
-    const prior = manual?.target || own?.target
-    const offered = prior ? recoveryOffers : launchOffers
+    const own = view.mandates.get(who.owner)
+    // Revocation is final until the operator enables the session explicitly.
+    if (own && !own.target) return { state: 'revoked' as const }
+    const offered = own ? recoveryOffers : launchOffers
     if (offered.has(who.session)) return { state: 'already-offered' as const }
     if (!ctx.hasUI || !ctx.ui.confirm) return { state: 'unavailable' as const }
     offered.add(who.session)
-    try {
-      return await change(ctx, { kind: prior ? 'resume-delegations' : 'autonomy' }, signal)
-    } catch (error) {
-      // An unreadable journal blocks a grant change, never the preparation itself.
-      if (!(error instanceof UnreadableJournal)) throw error
-      offered.delete(who.session)
-      ctx.ui.notify('Un journal de revue est illisible : délégation non modifiée.', 'warning')
-      return { state: 'unavailable' as const }
-    }
+    return change(ctx, { kind: own ? 'resume-delegations' : 'session' }, signal)
   }
 
   // Explicit opt-in after a refusal or revocation. It opens a new epoch for new work only.
   async function enableSession(ctx: ExtensionContext, signal?: AbortSignal) {
     if (isWorker() || ctx.agent.kind !== 'main')
       throw new Error('Activez la délégation dans la session d’origine, pas dans un bloc.')
-    return change(ctx, { kind: 'autonomy' }, signal)
+    return change(ctx, { kind: 'session' }, signal)
   }
 
   async function restore(ctx: ExtensionContext) {
     if (ctx.agent.kind !== 'main') return
     const who = dispatcher(ctx.sessionManager.getSessionId())
-    const inventory = watch(ctx, who)
+    watch(ctx, who)
     if (!ctx.hasUI) return
-    if (inventory.partial) {
-      ctx.ui.notify('Un journal de revue est illisible : délégations non vérifiées · /review-loop resume', 'warning')
-      return
-    }
-    const plan = recoveryPlan(who, inventory, staleAutonomy(registry(), who))
+    const plan = recoveryPlan(who, staleMandate(registry(), who))
     if (!plan) return
-    // Autonomy asks for consent outside Tern too; legacy-only grants stay on request there.
-    if ((!process.env.TERN_PANE && !plan.autonomy) || !ctx.ui.confirm || recoveryOffers.has(who.session)) {
+    if (!ctx.ui.confirm || recoveryOffers.has(who.session)) {
       ctx.ui.notify('Délégation à réactiver · /review-loop resume', 'warning')
       return
     }
-    // A restart offers only the existing set, never a new blanket grant for a PR-only holder.
+    // A restart offers only the existing mandate, never a new one.
     recoveryOffers.add(who.session)
     const result = await confirm(ctx, who, plan)
-    if (result.state === 'resumed') ctx.ui.notify('Délégations réactivées', 'info')
-    else if (result.state === 'incomplete') {
-      const missing = result.failed.map((item) => `${item.tree} #${item.pr}`).join(' · ')
-      ctx.ui.notify(`Reprise incomplète : ${missing}`, 'warning')
-    } else ctx.ui.notify('Délégations non réactivées · /review-loop resume', 'warning')
+    ctx.ui.notify(
+      result.state === 'resumed' ? 'Délégations réactivées' : 'Délégations non réactivées · /review-loop resume',
+      result.state === 'resumed' ? 'info' : 'warning',
+    )
   }
 
   pi.on('session_start', (_, ctx) => restore(ctx))

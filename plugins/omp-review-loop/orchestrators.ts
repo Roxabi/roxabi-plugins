@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { journalDirectory, openReader, prepareJournal } from './journal.ts'
-import type { BlockGrant, Dispatcher, ResolveBlocks } from './types.ts'
+import type { Dispatcher, ResolveMandate } from './types.ts'
 
 // The stable hash finds a previous grant. Only the fresh instance fingerprint can exercise it.
 export const dispatcherInstance = randomUUID()
@@ -25,75 +25,64 @@ export function sameInstance(a: Dispatcher | undefined, b: Dispatcher) {
   return a?.pid === b.pid && a.session === b.session
 }
 
-// 'autonomy' opens a session epoch; its event id is the stable autonomy id. 'autonomy-resume' rebinds the
-// same epoch to a new instance after a confirmed reactivation. 'autonomy-revoke' ends it for good:
-// a later opt-in opens a new epoch, so reviews frozen under the old id are never revived.
-export type RegistryEvent =
-  | 'delegate-blocks'
-  | 'revoke-blocks'
-  | 'autonomy'
-  | 'autonomy-resume'
-  | 'autonomy-revoke'
-  | 'online'
-  | 'offline'
-type Event = Required<Dispatcher> & { id: number; kind: RegistryEvent }
+// The session mandate is the only delegated authority. 'autonomy' opens an epoch; its event id is the
+// stable mandate id. 'autonomy-resume' rebinds the same epoch to a new instance after a confirmed
+// reactivation. 'autonomy-revoke' ends it for good: a later opt-in opens a new epoch, so reviews frozen
+// under the old id are never revived. Registries written before 0.19.0 may also hold 'delegate-blocks'
+// and 'revoke-blocks'; they are read and grant nothing.
+export type RegistryEvent = 'autonomy' | 'autonomy-resume' | 'autonomy-revoke' | 'online' | 'offline'
+type Event = Required<Dispatcher> & { id: number; at: number; kind: string }
 
 // `id` is the original opt-in; `event` the latest binding. Without `target` the epoch is over.
-export type Autonomy = { id: number; event: number; target?: Dispatcher }
+export type Mandate = { id: number; event: number; target?: Dispatcher }
+type Epoch = { id: number; grantedAt: number; revokedAt?: number }
 
 export type Registry = {
   version: number
-  blocks: Map<string, BlockGrant>
-  autonomy: Map<string, Autonomy>
+  mandates: Map<string, Mandate>
   offline: Set<string>
-  resolve: ResolveBlocks
+  resolve: ResolveMandate
+  // The epoch that was live for this owner at a launch instant, never one granted later.
+  activeAt: (owner: string, at: number) => number | undefined
   reachable: (target: Dispatcher) => boolean
 }
 
 function project(db?: Database): Registry {
-  const blocks = new Map<string, BlockGrant>()
-  const autonomy = new Map<string, Autonomy>()
-  const byInstance = new Map<string, string>()
+  const mandates = new Map<string, Mandate>()
+  const epochs = new Map<string, Epoch[]>()
   const offline = new Set<string>()
   let version = 0
   if (db) {
-    for (const { id, kind, owner, pid, session } of db.query<Event, []>('SELECT * FROM events ORDER BY id').all()) {
+    for (const { id, at, kind, owner, pid, session } of db.query<Event, []>('SELECT * FROM events ORDER BY id').all()) {
       version = id
       if (kind === 'offline') offline.add(session)
       else if (kind === 'online') offline.delete(session)
       else if (kind === 'autonomy') {
-        byInstance.set(session, owner)
-        autonomy.set(owner, { id, event: id, target: { owner, pid, session } })
+        // An opt-in over a live epoch cannot be written; a replayed one closes the previous epoch.
+        const open = epochs.get(owner)?.at(-1)
+        if (open && open.revokedAt === undefined) open.revokedAt = at
+        mandates.set(owner, { id, event: id, target: { owner, pid, session } })
+        epochs.set(owner, [...(epochs.get(owner) ?? []), { id, grantedAt: at }])
       } else if (kind === 'autonomy-resume') {
         // Only a live epoch can be rebound; a revoked or unknown one stays closed.
-        const previous = autonomy.get(owner)
-        if (previous?.target) {
-          byInstance.set(session, owner)
-          autonomy.set(owner, { id: previous.id, event: id, target: { owner, pid, session } })
-        }
+        const previous = mandates.get(owner)
+        if (previous?.target) mandates.set(owner, { id: previous.id, event: id, target: { owner, pid, session } })
       } else if (kind === 'autonomy-revoke') {
-        const previous = autonomy.get(owner)
-        if (previous) autonomy.set(owner, { id: previous.id, event: id })
-      } else {
-        if (kind === 'delegate-blocks') byInstance.set(session, owner)
-        blocks.set(owner, { id, target: kind === 'delegate-blocks' ? { owner, pid, session } : undefined })
+        const previous = mandates.get(owner)
+        if (previous) mandates.set(owner, { id: previous.id, event: id })
+        const open = epochs.get(owner)?.at(-1)
+        if (open && open.revokedAt === undefined) open.revokedAt = at
       }
     }
   }
-  // A manual block grant keeps its legacy meaning. An autonomy grant carries its original id so that
-  // the loop only honors it for reviews frozen under that id. They are never active together.
-  const resolve: ResolveBlocks = (launch, session) => {
-    const owner = launch.owner ?? byInstance.get(launch.session)
-    if (!owner) return undefined
-    const manual = blocks.get(owner)
-    // A session opt-in must never replace a legacy review's revocation.
-    if (session === false) return manual
-    const own = autonomy.get(owner)
-    if (session && !own) return undefined
-    if (manual?.target && !session) return manual
-    if (own?.target) return { id: own.event, target: own.target, autonomy: own.id }
-    if (own && (session || !manual || own.event > manual.id)) return { id: own.event, autonomy: own.id }
-    return manual
+  // The loop only honors the grant for reviews frozen under its original id.
+  const resolve: ResolveMandate = (launch) => {
+    const own = launch.owner === undefined ? undefined : mandates.get(launch.owner)
+    if (!own) return undefined
+    return own.target ? { id: own.event, target: own.target, autonomy: own.id } : { id: own.event, autonomy: own.id }
+  }
+  function activeAt(owner: string, at: number) {
+    return epochs.get(owner)?.findLast((e) => e.grantedAt <= at && (e.revokedAt === undefined || e.revokedAt > at))?.id
   }
   function reachable(target: Dispatcher) {
     if (offline.has(target.session)) return false
@@ -105,7 +94,7 @@ function project(db?: Database): Registry {
       return false
     }
   }
-  return { version, blocks, autonomy, offline, resolve, reachable }
+  return { version, mandates, offline, resolve, activeAt, reachable }
 }
 
 const filename = 'orchestrators.sqlite'
