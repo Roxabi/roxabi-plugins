@@ -481,14 +481,15 @@ function needsDecider(r: Review, d: StoredDecision) {
 // cannot prove falls back to the operator; it never widens authority. Journals written before
 // 0.18.0 may carry the retired independent judge's `advice`: an `independent` actor still needs
 // its recorded agreement, and the advice itself is not kept.
+const excludedHold: Arbitration = {
+  actor: 'operator',
+  reason: 'The predecessor did not delegate this technical correction',
+}
+
 function replayArbitration(r: Review, event: Extract<ReviewEvent, { kind: 'decision' }>) {
   const a = event.arbitration
   const d = event.decision
-  if (r.excluded && needsDecider(r, d))
-    return {
-      actor: 'operator',
-      reason: 'The predecessor did not delegate this technical correction',
-    } satisfies Arbitration
+  if (r.excluded && needsDecider(r, d)) return excludedHold
   if (!r.autonomy) return undefined
   const closed: Arbitration = { actor: 'operator', reason: 'Unverifiable autonomous arbitration' }
   // An opted-in plan that needs a decider never proceeds without a recorded arbitration.
@@ -1460,8 +1461,11 @@ export class ReviewLoop {
         throw new Error(
           'This correction plan already failed for a matched finding; propose a materially different plan',
         )
+      // An excluded hold is recorded so that replay never mistakes it for a pre-0.18.0 local plan.
       const arbitration = !r.autonomy
-        ? undefined
+        ? r.excluded && needsDecider(r, action.decision)
+          ? excludedHold
+          : undefined
         : repeated
           ? ({ actor: 'operator', reason: 'This plan already failed for a matched finding' } satisfies Arbitration)
           : this.arbitrate(r, live, action.decision)

@@ -542,14 +542,19 @@ describe('authority edge cases', () => {
       )
       expect(s).toMatchObject(held)
       expect(new ReviewLoop(t.journal, 'tree').status()).toMatchObject(held)
-      // A writer before 0.18.0 kept this plan local and a later head consumed it. The accepted head
-      // proves that authorization, so replay neither holds the consumed review nor blocks new heads.
+      // Another writer's head applying the decision never releases a hold this version recorded.
       const opening = t.journal.entries.find((e) => e.id === other)?.event
       if (opening?.kind !== 'begin') throw new Error('Expected the successor begin')
       const id = t.journal.lastId()
       const appliedDecision = (s as { decisionId: number }).decisionId
       t.journal.append(id, 'tree', { ...opening, sha: sha('d'), prerequisite: undefined, appliedDecision })
+      expect(pendingReviews(t.journal.read())).toMatchObject([{ review: other }])
       t.journal.append(id + 1, 'tree', { kind: 'verdict', review: id + 1, verdict: 'approve', findings: [] })
+      // A writer before 0.18.0 recorded no arbitration: the accepted head proves it kept the plan
+      // local, so replay neither holds the consumed review nor blocks new heads.
+      const decision = t.journal.entries.find((e) => e.id === appliedDecision)?.event
+      if (decision?.kind !== 'decision') throw new Error('Expected the decision')
+      delete decision.arbitration
       const replay = new ReviewLoop(t.journal, 'tree')
       expect(pendingReviews(t.journal.read())).toEqual([])
       expect(
