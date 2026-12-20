@@ -181,4 +181,39 @@ describe('closed dossier authorship', () => {
     await showHistory(context({ notify }), [], vi.fn(), undefined, { title: 'T', empty: 'Rien' })
     expect(notify).toHaveBeenCalledWith('Rien', 'info')
   })
+
+  it('labels an exit-gate reply and keeps the historical label without one', async () => {
+    expect(await text(record(1, { outcome: 'confirmed', exit: 'ship', responder: 'operator' }))).toContain(
+      'Livraison avec Known limits autorisée (revue finale requise)',
+    )
+    expect(await text(record(2, { outcome: 'confirmed', exit: 'simplify' }))).toContain(
+      'Coupe / simplification autorisée',
+    )
+    const stopped = await text(record(3, { outcome: 'stopped', exit: 'stop' }))
+    expect(stopped).toContain('PR arrêtée ou à découper sans approbation')
+    expect(stopped).not.toContain('Arrêtée sans approbation')
+    const historical = await text(record(4, { outcome: 'confirmed' }))
+    expect(historical).toContain('Proposition acceptée')
+    expect(historical).not.toContain('Known limits')
+
+    let labels: string[] = []
+    const select = vi.fn(async (_title: string, items: string[]) => {
+      labels = items
+      return undefined
+    })
+    await showHistory(
+      context({ select }),
+      [
+        record(1, { exit: 'ship', outcome: 'confirmed' }),
+        record(2, { exit: 'simplify', outcome: 'confirmed' }),
+        record(3, { exit: 'stop', outcome: 'stopped' }),
+        record(4, { outcome: 'stopped' }),
+      ],
+      vi.fn(),
+    )
+    expect(labels.join('\n')).toContain('Livraison avec Known limits autorisée (revue finale requise)')
+    expect(labels.join('\n')).toContain('Coupe / simplification autorisée')
+    expect(labels.join('\n')).toContain('PR arrêtée ou à découper sans approbation')
+    expect(labels.find((label) => label.startsWith('D004'))).toContain('Arrêtée sans approbation')
+  })
 })

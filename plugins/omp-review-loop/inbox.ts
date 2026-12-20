@@ -413,7 +413,7 @@ export async function showInbox(ctx: ExtensionContext, pr?: number, target?: Sel
           current.decisionAt !== item.at
         )
           throw new Error('Proposition périmée')
-        loop.operator(item.review, answer.action, item.decisionId, answer.feedback)
+        loop.operator(item.review, answer.action, item.decisionId, answer.feedback, answer.exit)
       })
     } catch (error) {
       ctx.ui.notify(`${label} : réponse non enregistrée. ${error instanceof Error ? error.message : error}`, 'error')

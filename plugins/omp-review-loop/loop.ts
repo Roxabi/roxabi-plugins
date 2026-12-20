@@ -10,6 +10,7 @@ import type {
   Decision,
   Dispatcher,
   Entry,
+  ExitChoice,
   Finding,
   Journal,
   Match,
@@ -18,7 +19,7 @@ import type {
   ReviewEvent,
   StoredDecision,
 } from './types.ts'
-import { changesMandate, decisionLimits } from './types.ts'
+import { changesMandate, cutsBranch, decisionLimits, shippable } from './types.ts'
 
 export type { Convergence } from './convergence.ts'
 
@@ -53,6 +54,7 @@ type Review = Candidate & {
   withdrawn?: number
   operator?: Extract<ReviewEvent, { kind: 'operator' }>['action']
   operatorFeedback?: string
+  operatorExit?: ExitChoice
   coordinatorConfirmed?: boolean
   coordinatorAction?: 'confirm' | 'revise' | 'stop' | 'analyze'
   coordinatorFeedback?: string
@@ -110,11 +112,22 @@ function phase(r: Review): Phase {
   if (r.decision && (r.arbitration?.actor === 'operator' || r.arbitration?.actor === 'coordinator')) return 'operator'
   // An independently agreed extension authorizes itself; the tier limit no longer holds it.
   if (r.decision && r.arbitration?.actor === 'independent') return 'correction'
-  if (r.decision && r.blocks > limit[r.tier]) {
-    const extra = !r.autonomy && !r.excluded && r.budget === 'bounded' && r.blocks === limit[r.tier] + 1 && !r.rejected
-    if (!extra || r.coordinator !== undefined) return 'operator'
-  }
+  if (r.decision && r.blocks > limit[r.tier] && (!extension(r) || r.coordinator !== undefined)) return 'operator'
   return 'correction'
+}
+
+// The bounded budget's single extension is still within budget: the exit gate opens after it.
+function extension(r: Review) {
+  return !r.autonomy && !r.excluded && r.budget === 'bounded' && r.blocks === limit[r.tier] + 1 && !r.rejected
+}
+
+function exitGate(r: Review) {
+  return r.blocks > limit[r.tier] && !extension(r)
+}
+
+// Ship accepts the remaining findings as Known limits; it never authorizes the declined plan.
+function authorizesPlan(r: Review) {
+  return phase(r) === 'correction' && r.operatorExit !== 'ship'
 }
 
 function held(r: Review) {
@@ -142,7 +155,7 @@ function receipt(reviews: Iterable<Review>, c: Candidate) {
       x.decisionId === c.appliedDecision &&
       (x.pr === c.pr || x.pr === c.from) &&
       x.sha !== c.sha &&
-      phase(x) === 'correction'
+      authorizesPlan(x)
     )
       return x
 }
@@ -217,10 +230,7 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
         [...reviews.values()].findLast((item) => item.stream === candidate.stream)?.delegatedConfirms ?? 0,
       charge: freezeCharge(reviews, applied),
       attempt:
-        source?.decision &&
-        source.decisionId !== undefined &&
-        source.sha !== candidate.sha &&
-        phase(source) === 'correction'
+        source?.decision && source.decisionId !== undefined && source.sha !== candidate.sha && authorizesPlan(source)
           ? { review: source.id, decisionId: source.decisionId, decision: source.decision }
           : undefined,
     })
@@ -258,6 +268,7 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       r.withdrawn = undefined
       r.operator = undefined
       r.operatorFeedback = undefined
+      r.operatorExit = undefined
       r.coordinatorConfirmed = false
       r.coordinatorAction = undefined
       r.coordinatorFeedback = undefined
@@ -293,10 +304,13 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       r.decision = undefined
       r.decisionId = undefined
       r.decisionAt = undefined
+      r.operator = undefined
+      r.operatorExit = undefined
       break
     case 'operator':
       r.operator = event.action
       r.operatorFeedback = event.feedback
+      r.operatorExit = event.exit
       if (event.action === 'keep') rejectPlan(r)
       if (event.action === 'stop') {
         r.stopId = id
@@ -410,7 +424,7 @@ const text = (value: unknown, max = 600): value is string =>
 function owesReceipt(base: Review | undefined, applied: Review | undefined) {
   const d = base?.decision
   if (!base?.autonomy || !d || !('impact' in d) || !d.assessment || d.impact.kind === 'integration') return false
-  return phase(base) === 'correction' && applied?.decisionId !== base.decisionId
+  return authorizesPlan(base) && applied?.decisionId !== base.decisionId
 }
 
 function isExcluded(r: Review | undefined) {
@@ -934,6 +948,7 @@ export type PendingReview = {
   analysisRequired: boolean
   previousArbitration?: { review: number; decisionId: number; plan: string }
   convergence?: Convergence
+  exitGate: boolean
 }
 
 export type ProposalKey = Pick<PendingReview, 'tree' | 'review' | 'sha' | 'decisionId'>
@@ -983,6 +998,7 @@ function toPending(
     arbitrationChain: (r.binding.arbitrations?.length ?? 0) >= 2,
     analysisRequired: analysisRequired(r, grant),
     previousArbitration: r.binding.arbitrations?.findLast((item) => item.decisionId !== r.arbitrationId),
+    exitGate: exitGate(r),
     ...(convergence && { convergence }),
   }
 }
@@ -1017,6 +1033,7 @@ export type Proposal = PendingReview & {
   responder?: 'operator' | 'coordinator' | 'independent'
   feedback?: string
   answeredAt?: number
+  exit?: ExitChoice
 }
 
 const operatorOutcome = { confirm: 'confirmed', keep: 'kept', stop: 'stopped' } as const
@@ -1039,12 +1056,14 @@ export function proposalHistory(entries: Entry[]): Proposal[] {
       outcome: DecisionOutcome,
       responder?: 'operator' | 'coordinator' | 'independent',
       feedback?: string,
+      exit?: ExitChoice,
     ) => {
       if (!target) return
       target.outcome = outcome
       target.responder = responder
       target.feedback = feedback
       target.answeredAt = at
+      if (exit) target.exit = exit
       open.delete(target.review)
     }
     switch (event.kind) {
@@ -1075,7 +1094,7 @@ export function proposalHistory(entries: Entry[]): Proposal[] {
         if (target?.decisionId === event.decisionId) close('withdrawn')
         break
       case 'operator':
-        if (answers) close(operatorOutcome[event.action], 'operator', event.feedback)
+        if (answers) close(operatorOutcome[event.action], 'operator', event.feedback, event.exit)
         break
       case 'coordinator':
         if (answers && target.decisionId === event.decisionId)
@@ -1314,6 +1333,8 @@ export class ReviewLoop {
       previousArbitration: r.binding.arbitrations?.findLast((item) => item.decisionId !== r.arbitrationId),
       operator: r.operator,
       operatorFeedback: r.operatorFeedback,
+      operatorExit: r.operatorExit,
+      exitGate: exitGate(r),
       priorDecision: previous?.decision,
       ...(convergence && { convergence }),
     } as const
@@ -1335,7 +1356,13 @@ export class ReviewLoop {
     return this.status()
   }
 
-  operator(review: number, action: NonNullable<Review['operator']>, decisionId: number | undefined, feedback?: string) {
+  operator(
+    review: number,
+    action: NonNullable<Review['operator']>,
+    decisionId: number | undefined,
+    feedback?: string,
+    exit?: ExitChoice,
+  ) {
     const r = this.pending(review)
     if (r.decisionId !== decisionId) throw new Error('The active proposal has changed')
     if (action !== 'stop' && phase(r) !== 'operator') throw new Error('No operator decision is pending')
@@ -1343,11 +1370,28 @@ export class ReviewLoop {
       if (typeof feedback !== 'string' || !text(feedback.trim())) throw new Error('Invalid operator feedback')
       feedback = feedback.trim()
     }
+    const gate = exitGate(r) && r.decision !== undefined && !changesMandate(r.decision)
+    if (exit !== undefined) {
+      if (exit !== 'ship' && exit !== 'simplify' && exit !== 'stop') throw new Error('Invalid exit choice')
+      if (exit === 'stop' ? action !== 'stop' : action !== 'confirm')
+        throw new Error('Exit choice does not match the operator action')
+      if (!gate) throw new Error('No exit gate is open')
+      if (exit === 'simplify' && r.decision && !cutsBranch(r.decision))
+        throw new Error('Simplify needs a plan that removes or splits the churning branch')
+      if (exit === 'ship' && !shippable(r.findings))
+        throw new Error(
+          'Ship needs every open finding classified Cat B; a Cat A or unclassified finding stays blocking',
+        )
+    }
     if (action === 'keep' && (!r.decision || (!changesMandate(r.decision) && feedback === undefined)))
       throw new Error('No change of mandate is proposed')
-    this.record(
-      feedback === undefined ? { kind: 'operator', review, action } : { kind: 'operator', review, action, feedback },
-    )
+    this.record({
+      kind: 'operator',
+      review,
+      action,
+      ...(feedback !== undefined && { feedback }),
+      ...(exit && { exit }),
+    })
     return this.status()
   }
 
@@ -1733,7 +1777,11 @@ export class ReviewLoop {
       if (
         !['approve', 'block'].includes(verdict) ||
         (verdict === 'block') !== findings.length > 0 ||
-        findings.some((f) => ![f.invariant, f.mechanism, f.surface].every((value) => text(value)))
+        findings.some(
+          (f) =>
+            ![f.invariant, f.mechanism, f.surface].every((value) => text(value)) ||
+            (f.category !== undefined && f.category !== 'A' && f.category !== 'B'),
+        )
       )
         throw new Error('Supply complete blocking findings only. Approvals carry none.')
       this.record({ kind: 'verdict', review: r.id, verdict, findings })

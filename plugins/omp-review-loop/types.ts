@@ -1,5 +1,6 @@
 export type Axis = 'invariant' | 'surface' | 'mechanism'
-export type Finding = Record<Axis, string>
+// The reviewer classifies each blocking finding under the blocking floor: A always blocks, B is a round-1 criterion gap.
+export type Finding = Record<Axis, string> & { category?: 'A' | 'B' }
 export type Prior = { review: number; pr: number; sha: string; findings: Finding[] }
 export type Match = { current: number; review: number; previous: number; axis: Axis; reason: string }
 export type Compare = (current: Finding[], history: Prior[]) => Promise<Match[]>
@@ -73,6 +74,7 @@ export type Decision = {
   }
   unblocks?: string
 }
+export type ExitChoice = 'ship' | 'simplify' | 'stop'
 export type Advice = { verdict: 'agree' | 'escalate'; reason: string; model: string }
 export type Arbitration = {
   actor: 'independent' | 'coordinator' | 'operator' | 'local'
@@ -106,13 +108,28 @@ export type StoredDecision =
 export function changesMandate(d: StoredDecision): boolean {
   return 'impact' in d ? !['technical', 'integration'].includes(d.impact.kind) : d.changesScope
 }
+// Ship needs every open finding classified Cat B; a Cat A or an unclassified finding stays blocking.
+export function shippable(findings: Finding[]): boolean {
+  return findings.every((f) => f.category === 'B')
+}
+
+// Past the budget, only a plan that removes or splits the churning branch may be applied as `simplify`.
+export function cutsBranch(d: StoredDecision): boolean {
+  return d.choice !== 'redesign'
+}
 export type ReviewEvent =
   | ({ kind: 'begin' } & Candidate)
   | { kind: 'verdict'; review: number; verdict: 'approve' | 'block'; findings: Finding[] }
   | { kind: 'compared'; review: number; matches: Match[]; additionalWitnesses?: Match[] }
   | { kind: 'decision'; review: number; decision: StoredDecision; arbitration?: Arbitration }
   | { kind: 'withdraw'; review: number; decisionId: number }
-  | { kind: 'operator'; review: number; action: 'confirm' | 'keep' | 'stop'; feedback?: string }
+  | {
+      kind: 'operator'
+      review: number
+      action: 'confirm' | 'keep' | 'stop'
+      feedback?: string
+      exit?: ExitChoice
+    }
   | {
       kind: 'delegation'
       review: number

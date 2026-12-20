@@ -14,11 +14,11 @@ Help is read-only. Execution retains write-tier approval. For `coordinate`, alwa
 
 | State | Next action |
 | --- | --- |
-| `reviewing` | Review the pinned local commit. The owner submits one consolidated verdict after all required axes return. |
+| `reviewing` | Review the pinned commit. Cat A always blocks; Cat B blocks on round 1 only; Cat C goes to Known limits with approve. From round 2, check only closed blockers and no Cat A regression. |
 | `comparing` | The refusal is already durable. On error, fix the model availability or response issue, then use `retry` with the same review ID. |
-| `diagnosis` | The owner steps back from the failing patch and proposes a redesign, removal or split. This does not by itself require a human decision. |
-| `operator` | The proposal is in the inbox. The affected checkout stays read-only. The tool returns without a modal, so independent work can continue. |
-| `correction` | The owner corrects within the mandate, verifies and dispatches the delta review. Declare any change to scope, criteria or accepted risk before editing, even below the limit. |
+| `diagnosis` | Step back from the failing patch. Past the tier limit (`exitGate`), propose ship, simplify or stop instead of another local patch. |
+| `operator` | The proposal is in the inbox. Past the limit, the within-mandate exit gate is ship, simplify or stop. The checkout stays read-only. |
+| `correction` | Correct within the mandate, or, after ship, record non-Cat-A findings in Known limits and request the final approve verdict. Ship is not approval and adds no feature edits. |
 | `approved` or `stopped` | No automatic publication, delivery or further review. |
 
 ## Decisions
@@ -106,7 +106,9 @@ Seek independent expertise for major architecture choices and after two failures
 
 Use one stable workstream across worktrees of the same clone. Pass the predecessor PR as `from` when replacing or splitting. A new PR has a fresh tier budget but inherits the workstream’s evidence. Only refusals consume the PR budget: S one, M two, L three. Approval never resets it. A merge whose first parent was approved on this PR and whose findings do not recur is classified as an integration, not a recurrence. This does not reset the budget either.
 
-On recurrence or at the tier limit, avoid stacking client state machines on the same invariant: prefer simplifying away the race surface, splitting, or removing it. Data loss/corruption, security/ACL/isolation failures, crashes and broken normal flow block even at unmeasured frequency. Transient sub-second UI concurrency artifacts protected by an existing server/write guard belong in `Known limits` and a follow-up issue.
+On recurrence or at the tier limit, avoid stacking client state machines on the same invariant: prefer simplifying away the race surface, splitting, or removing it. Blocking floor: Cat A always blocks (data loss or corruption, silent disk mutation, security/ACL/isolation, unintended write, crash, broken normal flow). Cat B blocks on round 1 only (a direct violation of an explicit issue criterion on a normal path). Cat C never blocks and goes to `Known limits` with a follow-up issue and an approve verdict (fail-closed error ergonomics, extreme widths, short races with no bad write or corruption, out-of-criteria or intermediate-patch edge cases). From round 2, delta lock checks only that prior blockers are closed and that no Cat A regression appeared.
+
+Past the tier limit and any bounded extension (`exitGate`), a within-mandate proposal offers a 3-way exit gate: ship (issue criteria met; offered only when every open finding is classified Cat B, which then goes to Known limits; final review still required), simplify (only for a `remove` or `split` plan) or stop (stop or split without approval). The gate offers no plain confirmation. Reviewers classify each blocking finding `category: "A"` or `"B"`; an unclassified finding keeps ship unavailable. Ship is not approval, authorizes no new feature edits and never counts as an applied plan (`appliedDecision`).
 
 **Step back before another fix.** On a recurrence or at the tier limit, the owner must explain why the current approach fails and assess how likely a design flaw is. The assessment distinguishes a local mistake from a structural problem, such as two modules owning the same state. It names evidence or a way to resolve uncertainty. This is separate from the likelihood of harm to users. The owner identifies where the invariant belongs, corrects there and verifies a regression case with the affected callers. The dossier shows the reasoning when arbitration is needed.
 
