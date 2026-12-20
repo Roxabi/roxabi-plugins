@@ -342,14 +342,14 @@ export async function showInbox(ctx: ExtensionContext, pr?: number, target?: Sel
   return { state: recorded.length ? 'recorded' : 'not_recorded', recorded } as const
 }
 
-function pendingTarget(reference: string, shown?: RecordedItem) {
+function pendingTarget(reference: string, view: Registry, shown?: RecordedItem) {
   const record = findDecision(reference)
   if (!record) throw new Error(`Décision ${reference} introuvable.`)
   if (record.outcome !== 'pending') throw new Error('This decision is no longer pending. Check the review inbox.')
   const { path, at, pr } = record
   if (shown && (shown.path !== path || shown.at !== at || shown.pr !== pr || !matchesProposal(record, shown)))
     throw new Error('Proposition périmée')
-  const item = pendingItems([{ path, entries: readEntries(path) ?? [] }], registry()).find(
+  const item = pendingItems([{ path, entries: readEntries(path) ?? [] }], view).find(
     (row) => row.at === at && row.pr === pr && row.reference === reference && matchesProposal(row, record),
   )
   if (!item) throw new Error('This decision is no longer pending. Check the review inbox.')
@@ -374,7 +374,7 @@ export async function respondToDecision(ctx: ExtensionContext, request: Response
     throw new Error('Invalid response action')
   const feedback = boundedText(request.feedback, maxNote, 'Invalid operator feedback')
   const reason = boundedText(request.reason, responseReasonLimit, 'Invalid response reason')
-  const target = pendingTarget(request.reference)
+  const target = pendingTarget(request.reference, registry())
   if (!target.item) return target
   const { item, recommendation } = target
   const opened = responseEpoch
@@ -400,24 +400,27 @@ export async function respondToDecision(ctx: ExtensionContext, request: Response
   }
   if (!accepted || signal?.aborted || opened !== responseEpoch || sessionId !== ctx.sessionManager.getSessionId())
     return { state: 'not_recorded' as const }
-  const current = pendingTarget(brief.reference, item)
-  if (!current.item) return current
-  const status = recordOperatorAnswer(current.item, {
-    action: brief.action === 'revise' ? 'keep' : brief.action,
-    feedback,
-    source: 'respond',
+  // Coordinator shutdown writes to the registry, not the journal. Serialize only the final check and append.
+  return withRegistry((view) => {
+    const current = pendingTarget(brief.reference, view, item)
+    if (!current.item) return current
+    const status = recordOperatorAnswer(current.item, {
+      action: brief.action === 'revise' ? 'keep' : brief.action,
+      feedback,
+      source: 'respond',
+    })
+    return {
+      state: 'recorded' as const,
+      reference: brief.reference,
+      action: brief.action,
+      noted: feedback !== undefined,
+      pr: item.pr,
+      review: item.review,
+      decisionId: item.decisionId,
+      phase: status.phase,
+      next: responseNext[brief.action],
+    }
   })
-  return {
-    state: 'recorded' as const,
-    reference: brief.reference,
-    action: brief.action,
-    noted: feedback !== undefined,
-    pr: item.pr,
-    review: item.review,
-    decisionId: item.decisionId,
-    phase: status.phase,
-    next: responseNext[brief.action],
-  }
 }
 
 // Read-only bridge for monitors. Answers are recorded only after interactive confirmation.

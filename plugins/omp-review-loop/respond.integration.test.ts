@@ -24,6 +24,7 @@ it('records only a specifically confirmed technical response and guards cancelle
       import { proposalHistory, ReviewLoop } from ${src('./loop.ts')}
       import { acceptResponse, confirmResponse, declineResponse } from ${src('./dialog.ts')}
       import { respondToDecision, invalidateResponses } from ${src('./inbox.ts')}
+      import { dispatcher, withRegistry } from ${src('./orchestrators.ts')}
       process.env.OMP_REVIEW_LOOP_DIR = join(process.env.TEST_ROOT, 'state')
       delete process.env.TERN_PANE
       let n = 0
@@ -130,6 +131,25 @@ it('records only a specifically confirmed technical response and guards cancelle
           assert.equal(events(pending).at(-1).id, pending.id)
         }
       }
+      // The coordinator can shut down during a human prompt. Its registry write must win.
+      const delegated = make()
+      const owner = dispatcher('review-owner')
+      const journal = openJournal(delegated.repo)
+      new ReviewLoop(journal, delegated.tree).setDelegation(42, delegated.review, undefined, owner)
+      const pendingId = journal.lastId()
+      journal.close()
+      const closing = session(async () => {
+        withRegistry((_, record) => record('offline', owner))
+        return acceptResponse
+      })
+      const request = {reference:delegated.reference, action:'confirm'}
+      const hold = {state:'not_recorded', openCommand:'/review-loop open '+delegated.reference}
+      assert.deepEqual(await respondToDecision(closing, request), hold)
+      assert.equal(events(delegated).at(-1).id, pendingId)
+      assert.deepEqual(await respondToDecision(session(noPrompt), request), hold)
+      withRegistry((_, record) => record('online', owner))
+      assert.equal((await respondToDecision(session(), request)).state, 'recorded')
+      assert.equal(events(delegated).at(-1).event.action, 'confirm')
       const h = make(); const before = events(h).length
       for (const choice of [undefined, '', ' ', declineResponse]) {
         assert.equal((await respondToDecision(session(async()=>choice), {reference:h.reference, action:'confirm'})).state, 'not_recorded')
