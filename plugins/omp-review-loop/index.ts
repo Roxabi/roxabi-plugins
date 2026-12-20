@@ -13,8 +13,14 @@ import { continuations } from './resume.ts'
 import { type Candidate, decisionLimits } from './types.ts'
 import { reviewWorkspace } from './workspace.ts'
 
-// Fixed once per process: a session mandate granted after this instant never reaches this worker.
-const launchedAt = Date.now()
+// Earliest instant this worker is known to exist: its process start, or the creation of a session it
+// opened (a resumed Tern block keeps its original session). It only moves earlier, so a mandate granted
+// after the launch never reaches the worker, even after a restart.
+let launchedAt = Math.floor(performance.timeOrigin)
+function pinLaunch(ctx: ExtensionContext) {
+  const created = Date.parse(ctx.sessionManager.getHeader()?.timestamp ?? '')
+  if (created < launchedAt) launchedAt = created
+}
 const reviewers = ['reviewer', 'security-reviewer', 'R-adversarial', 'R-security-auditor']
 const inspection = ['read', 'find', 'grep', 'glob', 'web_search', 'wait', 'todo', 'ask']
 const tool = 'review_loop'
@@ -144,7 +150,7 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
   const launchConsent = process.env.OMP_REVIEW_COORDINATOR_AUTONOMY
   // A launcher may name its dispatch instant; it can only move the anchor earlier, never later.
   const declaredAt = Number(process.env.OMP_REVIEW_DISPATCH_AT)
-  const dispatchedAt =
+  const dispatchedAt = () =>
     Number.isSafeInteger(declaredAt) && declaredAt > 0 ? Math.min(declaredAt, launchedAt) : launchedAt
   const dispatched = isWorker()
   const z = pi.zod
@@ -379,17 +385,19 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
           if ((freshBounded || (action.from && dispatched)) && holder) {
             const view = registry()
             const grant = view.resolve(holder)
-            // A worker joins only the epoch that was already live when it was launched, read from the
-            // registry itself: consent given later, even in an already open shell, never reaches it.
+            pinLaunch(ctx)
+            // A worker joins only the epoch its own launching instance already held when it was
+            // launched, read from the registry itself: consent given later, even in an already open
+            // shell, or bound to that instance later by a reactivation, never reaches it. A reactivation
+            // after the launch keeps it: the epoch is the same.
             if (
               grant?.autonomy &&
               grant.target &&
-              (sameInstance(grant.target, holder) ||
-                (action.from && dispatched && grant.target.owner === holder.owner)) &&
               view.reachable(grant.target) &&
-              (!dispatched ||
-                (view.activeAt(holder.owner, dispatchedAt) === grant.autonomy &&
-                  (launchConsent === undefined || launchConsent === String(grant.autonomy))))
+              (dispatched && launch
+                ? view.activeAt(launch, dispatchedAt()) === grant.autonomy &&
+                  (launchConsent === undefined || launchConsent === String(grant.autonomy))
+                : sameInstance(grant.target, holder))
             ) {
               autonomy = { id: grant.autonomy, standalone: !dispatched }
             } else if (!dispatched) holder = undefined
@@ -612,5 +620,6 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
       ctx.ui.notify(phaseLabel[result.phase], 'info')
     },
   })
+  pi.on('session_start', (_, ctx) => pinLaunch(ctx))
   pi.on('session_shutdown', () => workspace.close())
 }

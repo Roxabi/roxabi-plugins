@@ -35,15 +35,17 @@ type Event = Required<Dispatcher> & { id: number; at: number; kind: string }
 
 // `id` is the original opt-in; `event` the latest binding. Without `target` the epoch is over.
 export type Mandate = { id: number; event: number; target?: Dispatcher }
-type Epoch = { id: number; grantedAt: number; revokedAt?: number }
+// Each binding names the instance that held the epoch from `at` on.
+type Epoch = { id: number; revokedAt?: number; bindings: { at: number; pid: number; session: string }[] }
 
 export type Registry = {
   version: number
   mandates: Map<string, Mandate>
   offline: Set<string>
   resolve: ResolveMandate
-  // The epoch that was live for this owner at a launch instant, never one granted later.
-  activeAt: (owner: string, at: number) => number | undefined
+  // The epoch this exact launch instance held at a launch instant: never one granted, or bound to
+  // it, at or after that instant.
+  activeAt: (launch: Required<Dispatcher>, at: number) => number | undefined
   reachable: (target: Dispatcher) => boolean
 }
 
@@ -62,11 +64,14 @@ function project(db?: Database): Registry {
         const open = epochs.get(owner)?.at(-1)
         if (open && open.revokedAt === undefined) open.revokedAt = at
         mandates.set(owner, { id, event: id, target: { owner, pid, session } })
-        epochs.set(owner, [...(epochs.get(owner) ?? []), { id, grantedAt: at }])
+        epochs.set(owner, [...(epochs.get(owner) ?? []), { id, bindings: [{ at, pid, session }] }])
       } else if (kind === 'autonomy-resume') {
         // Only a live epoch can be rebound; a revoked or unknown one stays closed.
         const previous = mandates.get(owner)
-        if (previous?.target) mandates.set(owner, { id: previous.id, event: id, target: { owner, pid, session } })
+        if (previous?.target) {
+          mandates.set(owner, { id: previous.id, event: id, target: { owner, pid, session } })
+          epochs.get(owner)?.at(-1)?.bindings.push({ at, pid, session })
+        }
       } else if (kind === 'autonomy-revoke') {
         const previous = mandates.get(owner)
         if (previous) mandates.set(owner, { id: previous.id, event: id })
@@ -81,8 +86,12 @@ function project(db?: Database): Registry {
     if (!own) return undefined
     return own.target ? { id: own.event, target: own.target, autonomy: own.id } : { id: own.event, autonomy: own.id }
   }
-  function activeAt(owner: string, at: number) {
-    return epochs.get(owner)?.findLast((e) => e.grantedAt <= at && (e.revokedAt === undefined || e.revokedAt > at))?.id
+  // Same-millisecond events count as later than the launch: an ambiguous order never grants.
+  function activeAt(launch: Required<Dispatcher>, at: number) {
+    const epoch = epochs.get(launch.owner)?.findLast((e) => e.bindings[0].at < at)
+    if (!epoch || (epoch.revokedAt !== undefined && epoch.revokedAt <= at)) return undefined
+    const holder = epoch.bindings.findLast((b) => b.at < at)
+    return holder?.pid === launch.pid && holder.session === launch.session ? epoch.id : undefined
   }
   function reachable(target: Dispatcher) {
     if (offline.has(target.session)) return false

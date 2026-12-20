@@ -1616,6 +1616,34 @@ describe('review loop', () => {
     expect(new ReviewLoop(journal, 'manual').status()).toMatchObject({ budget: 'strict' })
   })
 
+  it('rejects a dispatched continuation of a standalone opted-in stream', async () => {
+    const journal = new MemoryJournal()
+    const owner = 'owner'
+    const launch = { pid: 1, session: 'manual', owner }
+    const loop = new ReviewLoop(journal, 'tree-a', () => ({ id: 9, target: launch, autonomy: 3 }))
+    const opened = await begin(loop, {
+      ...candidate(1, 'a', 'S'),
+      budget: 'bounded',
+      launch,
+      autonomy: { id: 3, standalone: true },
+    })
+    expect(loop.status()).toMatchObject({ autonomy: { id: 3, standalone: true } })
+    await loop.run({ kind: 'verdict', review: opened, sha: sha('a'), verdict: 'approve', findings: [] }, realCompare)
+    await expect(
+      begin(loop, {
+        ...candidate(2, 'b', 'S'),
+        from: 1,
+        prerequisite: true,
+        budget: 'bounded',
+        coordinator: 9,
+        coordinatorSession: 'dispatched',
+        launch: { pid: 9, session: 'dispatched', owner },
+        autonomy: { id: 3, standalone: false },
+      }),
+    ).rejects.toThrow('An opted-in stream continues only from its original dispatcher')
+    expect(journal.read().filter((entry) => entry.event.kind === 'begin')).toHaveLength(1)
+  })
+
   it('replays a begin without a recorded budget as strict, never reclassifying earlier receipts', async () => {
     const journal = new MemoryJournal()
     const loop = new ReviewLoop(journal, 'tree-a')

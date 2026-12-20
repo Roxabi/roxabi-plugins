@@ -74,7 +74,7 @@ if (process.env.TEST_ROLE==='instance') {
     const hooks={}
     const ctx={cwd,agent:{kind:'main'},hasUI:ui,
       ui:{confirm:async()=>{confirmations++;return confirmation},notify:()=>{},formDialog:async()=>undefined},
-      sessionManager:{getSessionId:()=>sessionId,getBranch:()=>entries,getHeader:()=>({id:sessionId,cwd})},
+      sessionManager:{getSessionId:()=>sessionId,getBranch:()=>entries,getHeader:()=>({id:sessionId,cwd,timestamp:process.env.TEST_HEADER_AT})},
       setInterval:fn=>fn,clearTimer:()=>{}}
     extension({zod:(await import('@oh-my-pi/omptype/zod')),
       registerLinkScheme:()=>{},
@@ -128,7 +128,9 @@ if (process.env.TEST_ROLE==='instance') {
         delete env.OMP_REVIEW_COORDINATOR_AUTONOMY
         delete env.OMP_REVIEW_DISPATCH_AT
         delete env.TEST_CONFIRM
+        delete env.TEST_HEADER_AT
         if(req.dispatchAt!==undefined) env.OMP_REVIEW_DISPATCH_AT=String(req.dispatchAt)
+        if(req.headerAt!==undefined) env.TEST_HEADER_AT=String(req.headerAt)
         if(req.budget) env.OMP_REVIEW_BUDGET=req.budget
         const proc=Bun.spawn([process.execPath,'--no-install','-e',readFileSync(runner,'utf8')],{env,stdin:'pipe',stdout:'pipe',stderr:'pipe'})
         const io=attach(proc)
@@ -215,7 +217,7 @@ if (process.env.TEST_ROLE==='instance') {
     let seq=0
     return {pid:proc.pid,async spawn(repo,session,options={}) {
       const id=++seq
-      const ready=await proc.request({op:'spawn',id,cwd:repo.cwd,session,dispatchAt:options.dispatchAt,budget:options.budget})
+      const ready=await proc.request({op:'spawn',id,cwd:repo.cwd,session,dispatchAt:options.dispatchAt,budget:options.budget,headerAt:options.headerAt})
       return {pid:ready.pid,instance:ready.instance,
         call:action=>proc.request({op:'worker',id,req:{op:'call',action}}),
         env:()=>proc.request({op:'worker',id,req:{op:'env'}})}
@@ -456,5 +458,70 @@ run(
   const fresh=await worker.call({kind:'begin',pr:8,tier:'S',stream:'after-history',sha:repos[1].sha,budget:'bounded'})
   assert.equal(fresh.autonomy,undefined,'historical rows grant nothing to a new worker')
   assert.equal(fresh.budget,'bounded')
+`,
+)
+
+run(
+  'a resumed session created before consent does not join an epoch granted after it',
+  `
+  const O=await orchestrator(repos[0],'orchestrator')
+  const shell=await parent(O)
+  const created=new Date(Date.now()-60_000).toISOString()
+  assert.equal((await O.call({kind:'prepare-dispatch'})).state,'delegated')
+  const epoch=events().find(row=>row.kind==='autonomy')
+  assert.ok(epoch&&Date.parse(created)<epoch.at,JSON.stringify(events()))
+  const resumed=await shell.spawn(repos[0],'resumed-before',{headerAt:created})
+  const missed=await resumed.call({kind:'begin',pr:10,tier:'S',stream:'resumed-before',sha:repos[0].sha,budget:'bounded'})
+  assert.equal(missed.autonomy,undefined,'a session header before consent anchors the launch before the epoch')
+  assert.equal(missed.budget,'bounded')
+  const live=await shell.spawn(repos[1],'after-consent')
+  const held=await live.call({kind:'begin',pr:11,tier:'S',stream:'after-consent',sha:repos[1].sha,budget:'bounded'})
+  assert.deepEqual(held.autonomy,{id:epoch.id,standalone:false})
+`,
+)
+
+run(
+  'a worker dispatched by a restarted instance before reactivation does not join the epoch',
+  `
+  const O1=await orchestrator(repos[0],'restarted')
+  assert.equal((await O1.call({kind:'prepare-dispatch'})).state,'delegated')
+  const epoch=events().find(row=>row.kind==='autonomy')
+  assert.ok(epoch)
+  await O1.close()
+  const O2=await orchestrator(repos[1],'restarted',{confirm:false})
+  assert.equal(events().some(row=>row.kind==='autonomy-resume'),false)
+  const shell=await parent(O2)
+  const early=await shell.spawn(repos[2],'before-resume')
+  await Bun.sleep(5) // registry at is Date.now() in the child; a same-ms resume would fail closed
+  await O2.ui(true,true)
+  await O2.command('resume')
+  const rebound=events().find(row=>row.kind==='autonomy-resume')
+  assert.ok(rebound&&rebound.pid===O2.pid,JSON.stringify(events()))
+  const missed=await early.call({kind:'begin',pr:12,tier:'S',stream:'before-resume',sha:repos[2].sha,budget:'bounded'})
+  assert.equal(missed.autonomy,undefined,'reactivation after launch does not backdate this instance')
+  const late=await shell.spawn(repos[3],'after-resume')
+  const held=await late.call({kind:'begin',pr:13,tier:'S',stream:'after-resume',sha:repos[3].sha,budget:'bounded'})
+  assert.deepEqual(held.autonomy,{id:epoch.id,standalone:false})
+`,
+)
+
+run(
+  'a worker launched by the instance that held consent keeps the epoch after reactivation',
+  `
+  const O1=await orchestrator(repos[0],'kept')
+  const shell=await parent(O1)
+  assert.equal((await O1.call({kind:'prepare-dispatch'})).state,'delegated')
+  const epoch=events().find(row=>row.kind==='autonomy')
+  assert.ok(epoch)
+  await Bun.sleep(5) // registry at is Date.now() in the child; a same-ms launch would fail closed
+  const kept=await shell.spawn(repos[1],'held-by-old')
+  await O1.close()
+  const O2=await orchestrator(repos[2],'kept',{confirm:false})
+  await O2.ui(true,true)
+  await O2.command('resume')
+  const rebound=events().find(row=>row.kind==='autonomy-resume')
+  assert.ok(rebound&&rebound.pid===O2.pid,JSON.stringify(events()))
+  const held=await kept.call({kind:'begin',pr:14,tier:'S',stream:'held-by-old',sha:repos[1].sha,budget:'bounded'})
+  assert.deepEqual(held.autonomy,{id:epoch.id,standalone:false})
 `,
 )

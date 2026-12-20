@@ -693,13 +693,14 @@ function validateCandidate(c: Candidate, all: Review[]) {
   const base = previous.at(-1) ?? (c.from !== undefined ? all.findLast((x) => x.pr === c.from) : undefined)
   if (!previous.length && all.some((x) => x.stream === c.stream && x.autonomy)) {
     // Any linked successor is allowed, including a strict chain; only a bounded continuation
-    // of an opted-in predecessor must come from its original dispatcher.
+    // of an opted-in predecessor must come from its original dispatcher. A standalone stream is
+    // continued only by its own session, never by a dispatched worker of the same lineage.
     if (!base) throw new Error('Link the predecessor PR of an opted-in stream')
     if (
       base.autonomy &&
       c.budget === 'bounded' &&
       !isExcluded(base) &&
-      (!c.launch || !sameLineage(base.launch, c.launch))
+      (!c.launch || !sameLineage(base.launch, c.launch) || (base.autonomy.standalone && c.coordinator !== undefined))
     )
       throw new Error('An opted-in stream continues only from its original dispatcher')
     // A parallel split can implement a plan from an earlier head. No phase
