@@ -56,7 +56,7 @@ console.log(JSON.stringify({
 }))
 `
 
-it('projects every pending proposal as a bounded card while counting only operator ones', () => {
+it('projects every pending proposal as an operator card and marks none delegated', () => {
   const root = mkdtempSync(join(tmpdir(), 'omp-identity-cards-'))
   try {
     const child = spawnSync('bun', ['-e', script], {
@@ -65,9 +65,9 @@ it('projects every pending proposal as a bounded card while counting only operat
     })
     expect(child.status, child.stderr).toBe(0)
     const result = JSON.parse(child.stdout)
-    expect(result.ids).toHaveLength(1)
+    expect(result.ids).toHaveLength(2)
     expect(result.cards).toHaveLength(2)
-    const [card, delegated] = result.cards
+    const [card, held] = result.cards
     expect(card).toMatchObject({
       reference: 'D012',
       pr: 7,
@@ -76,12 +76,12 @@ it('projects every pending proposal as a bounded card while counting only operat
       project: result.project,
       delegated: false,
     })
-    expect(delegated).toMatchObject({
+    expect(held).toMatchObject({
       reference: 'D014',
       pr: 8,
       goal: 'Déléguée',
       binding: result.bindings[1],
-      delegated: true,
+      delegated: false,
     })
     expect(card.goal.startsWith('Choisir la voie é')).toBe(true)
     expect(Buffer.byteLength(card.goal)).toBeLessThanOrEqual(240)

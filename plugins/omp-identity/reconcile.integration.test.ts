@@ -100,9 +100,9 @@ it('detects unnumbered proposals incl. coordinator-held, signals once, and recov
     })
     expect(child.status, child.stderr).toBe(0)
     expect(JSON.parse(child.stdout.trim().split('\n').pop() ?? '')).toEqual({
-      before: { missing: 2, cards: 0, pending: 1 },
+      before: { missing: 2, cards: 0, pending: 2 },
       calls: 1,
-      after: { refs: ['D001:false', 'D002:true'], pending: 1 },
+      after: { refs: ['D001:false', 'D002:false'], pending: 2 },
       callsAfter: 1,
     })
   } finally {
