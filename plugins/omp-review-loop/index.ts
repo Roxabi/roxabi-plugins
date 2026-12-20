@@ -10,7 +10,7 @@ import { decisionLink, registerNavigation } from './navigation.ts'
 import { dispatcher, dispatcherInstance, registry, sameInstance } from './orchestrators.ts'
 import { registerPaneProjection } from './pane.ts'
 import { continuations } from './resume.ts'
-import { type Candidate, decisionLimits } from './types.ts'
+import { type Candidate, decisionTitle, isCurrent, planOf } from './types.ts'
 import { reviewWorkspace } from './workspace.ts'
 
 const reviewers = ['reviewer', 'security-reviewer', 'R-adversarial', 'R-security-auditor']
@@ -80,7 +80,7 @@ const next = {
     'Read only. Collect all axes on this SHA. Cat A always blocks, any round: data loss/corruption, silent disk mutation, security/ACL/isolation, unintended write, crash, broken normal flow. Cat B blocks on Round 1 only: direct violation of an explicit issue criterion on a normal path. Cat C never blocks: record it in Known limits and a follow-up issue, verdict approve — fail-closed error ergonomics, extreme widths, short races with no bad write or corruption, out-of-criteria or intermediate-patch edge cases. Round 2+ delta lock: check only that prior blockers are closed and no Cat A regression appeared; never re-audit the full diff or promote a prior patch into a new criterion. Exclude hypothetical future development, not unmeasured current exposure. Submit one verdict. Use read git:// or pr:// for diffs.',
   comparing: 'Comparison incomplete. Use retry with this review ID. Corrections remain paused.',
   diagnosis:
-    'Stop local patches. On recurrence or tier limit include decision.designReview: failedApproach, likelihood of a design flaw and basis for that assessment. Contrast local error with structural cause. Name the broken assumption, responsible layer, corrective plan and regression check. Weigh deleting, narrowing or reusing the owning path before a new mechanism. Technical only if a reachable path already breaks an existing requirement; new risk, scope or criteria stay with the operator. On recurrence, state what changed versus the prior plan; that grants no new authority. Recommendation: one plain action plus its benefit or boundary, not a request to approve another fix. before is the observable problem; risk is actual harm; tradeoff is the cost given up. Prefer an in-mandate decision without asking the operator. After keep or withdrawal stay within mandate. Past the tier limit and any bounded extension (exitGate), do not propose another local patch: offer the 3-way exit gate — ship (issue criteria met, every open finding category B; Known limits, final review required), simplify (remove or split plan only), or stop/split. Classify each blocking finding category A or B in verdict.',
+    'Stop local patches. Submit decision with five short fields: kind, problem (observable failure and reachable trigger), action (the change, naming what it removes or simplifies), cost (concrete downside) and check (a case that fails before and passes after). Weigh deleting, narrowing or reusing the owning path before a new mechanism. technical only if a reachable path already breaks an existing requirement; new risk, scope or criteria stay with the operator. On recurrence, say in action what changed versus the prior plan; that grants no new authority. Prefer an in-mandate decision without asking the operator. After keep or withdrawal stay within mandate. Past the tier limit and any bounded extension (exitGate), do not propose another local patch: the operator chooses ship (issue criteria met, every open finding category B; Known limits, final review required) or stop/split; propose a cut as a scope decision. Classify each blocking finding category A or B in verdict.',
   operator:
     'Hold this checkout. Check status. Stay silent for a live coordinator; report only operator decisions. Never poll, repeat the question or arbitrate without an explicit request.',
   stopped: 'Review stopped. No approval or permission to resume is implied.',
@@ -112,10 +112,11 @@ function deliveryRecap(loop: ReviewLoop, review: number, path: string) {
       reference: refs[i],
       pr,
       actor,
-      plan: decision.plan,
+      plan: planOf(decision),
       rationale: reason || ('impact' in decision ? decision.impact.why : undefined),
       alternative: 'impact' in decision ? decision.assessment?.alternative : undefined,
       risk: 'brief' in decision ? decision.brief.risk : undefined,
+      cost: isCurrent(decision) ? decision.cost : undefined,
     })),
     history: '/review-loop autonomous',
   }
@@ -155,7 +156,6 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
     .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
     .describe('Full commit SHA: 40 or 64 lowercase hex digits')
   const text = z.string().trim().min(1).max(600)
-  const grade = z.enum(['low', 'medium', 'high', 'unknown'])
   const empty = z.object({}).strict()
   const assignment = z.object({ pr: review, tree: z.string().min(1).optional() }).strict()
   const proposal = { tree: z.string().min(1), sha, review, decisionId: review }
@@ -220,54 +220,13 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
         review,
         decision: z
           .object({
-            invariant: text,
-            assumption: text,
-            choice: z.enum(['redesign', 'remove', 'split']),
-            plan: text,
-            assessment: z
-              .object({
-                level: z.enum(['local', 'structural', 'architecture', 'tradeoff']),
-                simplification: text,
-                alternative: text,
-                progress: text,
-              })
-              .strict()
-              .optional(),
-            designReview: z
-              .object({
-                likelihood: grade,
-                basis: text,
-                failedApproach: text,
-                codeSmell: text.optional(),
-                callers: text.optional(),
-              })
-              .strict()
-              .optional(),
-            brief: z
-              .object({
-                goal: z.string().max(decisionLimits.goal).trim().min(1),
-                risk: z.string().max(decisionLimits.risk).trim().min(1),
-                severity: grade,
-                recommendation: z.string().max(decisionLimits.recommendation).trim().min(1),
-                tradeoff: z.string().max(decisionLimits.tradeoff).trim().min(1),
-                likelihood: grade,
-                basis: text,
-                cause: z.enum(['confirmed', 'suspected', 'unknown']),
-                evidence: text,
-                level: z.string().max(decisionLimits.level).trim().min(1),
-                check: text,
-              })
-              .strict(),
-            impact: z
-              .object({
-                kind: z.enum(['technical', 'integration', 'scope', 'criteria', 'risk']),
-                criterion: text,
-                before: z.string().max(decisionLimits.before).trim().min(1),
-                after: text,
-                why: text,
-              })
-              .strict(),
-            unblocks: text.optional(),
+            kind: z
+              .enum(['technical', 'scope', 'criteria', 'risk'])
+              .describe('technical keeps the mandate; scope, criteria and risk go to the operator'),
+            problem: text.describe('Observable failure and its reachable trigger'),
+            action: text.describe('The chosen change, naming what it removes or simplifies'),
+            cost: text.describe('Concrete downside or tradeoff'),
+            check: text.describe('A case that fails before and passes after'),
           })
           .strict(),
       })
@@ -448,7 +407,7 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
         } else {
           if (ctx.hasUI && status.authority === 'operator') {
             const recipient = status.reactivationRequired ? 'Délégation à réactiver' : 'Opérateur'
-            const goal = 'brief' in decision ? decision.brief.goal : status.stream
+            const goal = decisionTitle(decision)
             const open = reference ? `/review-loop open ${reference}` : '/review-loop inbox'
             ctx.ui.notify(
               `${recipient} · PR #${status.pr} · ${status.arbitrationChain ? `Arbitrages en chaîne (${status.arbitrationCount}) · ` : ''}${goal.replace(/\p{Cc}/gu, ' ')} · ${open}`,
@@ -492,7 +451,7 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
             : stale
               ? 'Délégation à réactiver dans l’orchestrateur. Arbitrage humain toujours possible. Attendre sans relancer la question.'
               : state.phase === 'diagnosis' && state.coordinatorAction === 'analyze'
-                ? 'No edits. Read coordinatorFeedback. Trace affected callers to the layer enforcing the invariant. Submit designReview.callers, designReview.codeSmell, rationale in impact.why and a regression in brief.check. Declare any newly discovered scope, criteria or risk change for the operator.'
+                ? 'No edits. Read coordinatorFeedback. Trace affected callers to the layer enforcing the invariant. Submit a fresh decision: the cause and layer in problem, the plan in action, a regression across callers in check. Declare any newly discovered scope, criteria or risk change in kind for the operator.'
                 : state.phase === 'correction' && state.operatorExit === 'ship'
                   ? 'Exit gate: ship. Record accepted non-Cat-A findings in Known limits and request the final approve verdict on the delta review. No new feature edits; this is not approval.'
                   : next[state.phase],

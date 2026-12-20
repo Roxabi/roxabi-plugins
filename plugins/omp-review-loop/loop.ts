@@ -15,7 +15,7 @@ import type {
   SessionGrant,
   StoredDecision,
 } from './types.ts'
-import { changesMandate, cutsBranch, decisionLimits, shippable } from './types.ts'
+import { changesMandate, cutsBranch, isCurrent, mandateKind, planOf, shippable } from './types.ts'
 
 const normalized = (value: string) => value.trim().replace(/\s+/g, ' ').toLowerCase()
 
@@ -154,7 +154,7 @@ function rejectPlan(r: Review) {
   if (r.decision && r.decisionId !== undefined) {
     r.rejected = { id: r.decisionId, decision: r.decision }
     r.rejectedPlans ??= []
-    r.rejectedPlans.push(normalized(r.decision.plan))
+    r.rejectedPlans.push(normalized(planOf(r.decision)))
   }
   r.decision = undefined
   r.decisionId = undefined
@@ -261,7 +261,7 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       if (phase(r) === 'operator' && !changesMandate(event.decision)) {
         r.binding.arbitrations ??= []
         const requests = r.binding.arbitrations
-        const current = { review: r.id, decisionId: id, plan: event.decision.plan }
+        const current = { review: r.id, decisionId: id, plan: planOf(event.decision) }
         // An analysis reply supersedes the proposal within the same request.
         const index = afterAnalysis ? requests.findLastIndex((item) => item.decisionId === r.arbitrationId) : -1
         if (index >= 0) requests[index] = current
@@ -450,8 +450,10 @@ const declaredLevel = (d: StoredDecision) => ('impact' in d ? d.assessment?.leve
 
 // The plan's own invariant recurs when compare.ts matched it on the invariant axis to another
 // blocked commit. Compare keeps one witness per finding, so the removed graph's per-cycle rule
-// cannot be rebuilt; any such match counts and replay errs to a hold.
+// cannot be rebuilt; any such match counts and replay errs to a hold. A new decision names no
+// invariant: any invariant match on its review counts.
 function recurs(r: Review, d: StoredDecision) {
+  if (isCurrent(d)) return !!r.matches?.some((m) => m.axis === 'invariant')
   const target = normalized(d.invariant)
   return !!r.matches?.some(
     (m) => m.axis === 'invariant' && normalized(r.findings?.[m.current]?.invariant ?? '') === target,
@@ -489,11 +491,11 @@ function replayArbitration(r: Review, event: Extract<ReviewEvent, { kind: 'decis
   if (!r.autonomy) return undefined
   const closed: Arbitration = { actor: 'operator', reason: 'Unverifiable autonomous arbitration' }
   // An opted-in plan that needs a decider never proceeds without a recorded arbitration.
-  if (a === undefined) return 'impact' in d && needsDecider(r, d) ? closed : undefined
+  if (a === undefined) return !('changesScope' in d) && needsDecider(r, d) ? closed : undefined
   if (!['independent', 'coordinator', 'operator', 'local'].includes(a.actor) || !text(a.reason)) return closed
   const clean: Arbitration = { actor: a.actor, reason: a.reason }
   if (a.actor === 'operator') return clean
-  if (!('impact' in d) || changesMandate(d)) return closed
+  if ('changesScope' in d || changesMandate(d)) return closed
   // Only what the plan itself declared: a recorded local answer predates any recurrence rule change.
   const declared = declaredLevel(d)
   if (a.actor === 'local')
@@ -513,7 +515,9 @@ function analyzePlan(r: Review) {
   r.decisionAt = undefined
 }
 
+// A new decision answers an analysis with its five fields; a 0.19 reply carried a design review.
 function validateAnalysisDecision(decision: StoredDecision) {
+  if (isCurrent(decision)) return
   if (
     !('impact' in decision) ||
     !decision.designReview ||
@@ -568,10 +572,10 @@ function effectiveGrant(r: Review, resolveMandate?: ResolveMandate) {
 // A plan fails when a later head applying it is matched against the review that proposed it.
 // Only these direct witnesses establish a failed attempt.
 async function repeatsFailedPlan(reviews: Map<number, Review>, review: Review, decision: Decision, compare: Compare) {
-  const proposed = normalized(decision.plan)
+  const proposed = normalized(planOf(decision))
   const failures: Prior[] = []
   for (const prior of reviews.values()) {
-    if (prior.stream !== review.stream || !prior.attempt || normalized(prior.attempt.decision.plan) !== proposed)
+    if (prior.stream !== review.stream || !prior.attempt || normalized(planOf(prior.attempt.decision)) !== proposed)
       continue
     if (!review.matches?.length || !prior.failedFindings) continue
     const failed = prior.failedFindings
@@ -589,58 +593,18 @@ async function repeatsFailedPlan(reviews: Map<number, Review>, review: Review, d
   return (await compare(current, failures)).length > 0
 }
 
-function validateDecision(d: Decision, requiresDesignReview: boolean) {
+const decisionFields = ['kind', 'problem', 'action', 'cost', 'check']
+
+function validateDecision(d: Decision) {
   if (
-    d.assessment !== undefined &&
-    (!['local', 'structural', 'architecture', 'tradeoff'].includes(d.assessment.level) ||
-      ![d.assessment.simplification, d.assessment.alternative, d.assessment.progress].every((value) => text(value)))
-  )
-    throw new Error('Assess the level with a simplification, an alternative and the progress made')
-  if (d.assessment?.level === 'tradeoff' && !changesMandate(d))
-    throw new Error('A tradeoff assessment requires a change of mandate: scope, criteria or risk impact')
-  const assessment = d.designReview
-  if (
-    (requiresDesignReview && !assessment) ||
-    (assessment !== undefined &&
-      (!assessment ||
-        !['low', 'medium', 'high', 'unknown'].includes(assessment.likelihood) ||
-        !text(assessment.basis) ||
-        !text(assessment.failedApproach) ||
-        normalized(assessment.basis) === normalized(assessment.failedApproach)))
+    !d ||
+    typeof d !== 'object' ||
+    Object.keys(d).some((key) => !decisionFields.includes(key)) ||
+    !['technical', 'scope', 'criteria', 'risk'].includes(d.kind) ||
+    ![d.problem, d.action, d.cost, d.check].every((value) => text(value))
   )
     throw new Error(
-      'Assess the likelihood of an architectural flaw, its evidence or uncertainty, and the failed approach separately',
-    )
-  if (
-    ![d.invariant, d.assumption, d.plan].every((value) => text(value)) ||
-    new Set([d.invariant, d.assumption, d.plan].map((s) => s.trim())).size !== 3
-  )
-    throw new Error('Give the violated invariant, invalidated design assumption and concrete plan separately')
-  if (!['redesign', 'remove', 'split'].includes(d.choice)) throw new Error('Choose redesign, remove or split')
-  if (
-    !d.impact ||
-    !['technical', 'integration', 'scope', 'criteria', 'risk'].includes(d.impact.kind) ||
-    ![d.impact.criterion, d.impact.after, d.impact.why].every((value) => text(value)) ||
-    !text(d.impact.before, decisionLimits.before) ||
-    (d.unblocks !== undefined && !text(d.unblocks)) ||
-    'changesScope' in d
-  )
-    throw new Error('Provide a complete impact; describe the failure before in at most 120 characters')
-  const b = d.brief
-  if (
-    !b ||
-    !text(b.goal, decisionLimits.goal) ||
-    !text(b.risk, decisionLimits.risk) ||
-    !text(b.level, decisionLimits.level) ||
-    !text(b.recommendation, decisionLimits.recommendation) ||
-    !text(b.tradeoff, decisionLimits.tradeoff) ||
-    ![b.basis, b.evidence, b.check].every((value) => text(value)) ||
-    !['low', 'medium', 'high', 'unknown'].includes(b.severity) ||
-    !['low', 'medium', 'high', 'unknown'].includes(b.likelihood) ||
-    !['confirmed', 'suspected', 'unknown'].includes(b.cause)
-  )
-    throw new Error(
-      'Provide a concise brief: goal, risk, severity, recommendation, tradeoff, likelihood and cause; mark unknowns explicitly',
+      'Submit exactly kind (technical, scope, criteria or risk), problem, action, cost and check, each one short sentence',
     )
 }
 
@@ -747,7 +711,7 @@ function authority(r: Review, grant: SessionGrant | undefined): 'operator' | 'co
 // A delegate can send an unsupported risk claim back for a different, in-mandate
 // plan. This never grants authority to accept exposure or start editing.
 function reviewRiskOnly(r: Review, grant: SessionGrant | undefined) {
-  return !!grant?.target && !!r.decision && 'impact' in r.decision && r.decision.impact.kind === 'risk'
+  return !!grant?.target && !!r.decision && mandateKind(r.decision) === 'risk'
 }
 
 function analysisRequired(r: Review, grant: SessionGrant | undefined) {
@@ -1308,7 +1272,6 @@ export class ReviewLoop {
     if (exitGate(r)) return { actor: 'operator', reason: 'Past the tier limit and its extension; choose the exit' }
     // A revoked, obsolete or excluded opt-in neither falls back to legacy nor to a launch coordinator.
     if (!grant) return { actor: 'operator', reason: 'The opted-in session authority is no longer live' }
-    if (d.brief.cause !== 'confirmed') return { actor: 'operator', reason: 'The cause is not confirmed' }
     if (r.autonomy?.standalone || !grant.target)
       return { actor: 'operator', reason: 'No coordinator holds this stream' }
     return { actor: 'coordinator', reason: 'A technical extension awaits its coordinator' }
@@ -1333,36 +1296,17 @@ export class ReviewLoop {
       const r = this.current()
       if (!r || r.id !== action.review) throw new Error('Not the active review. Check review_loop status.')
       // A new mandate requires arbitration even on an otherwise routine first correction.
-      validateDecision(action.decision, !!r.matches?.length || r.blocks >= limit[r.tier])
+      validateDecision(action.decision)
       const change = changesMandate(action.decision)
-      if (r.coordinatorAction === 'analyze') validateAnalysisDecision(action.decision)
       const live = effectiveGrant(r, this.resolveMandate)
       if (r.autonomy && this.superseded(r)) throw new Error('A newer head of this PR exists; use its review')
-      if (!change && r.minimumLevel) {
-        const next = action.decision.assessment?.level
-        if (!next || next === 'local' || (r.minimumLevel === 'architecture' && next !== 'architecture'))
-          throw new Error(`Reassess the technical plan at its original level (${r.minimumLevel}) or higher`)
-      }
-      if (action.decision.impact.kind === 'integration' && (!r.integrationParent || r.matches?.length !== 0))
-        throw new Error('Integration impact requires an approved integration parent and no recurrence matches')
+      // A technical plan inherits the review's minimum level (planLevel); it cannot lower it.
       const currentPhase = phase(r)
-      // Before the tier limit a first in-mandate assessed plan may be recorded without
-      // replacing any authorization: the phase stays a correction.
-      const early =
-        currentPhase === 'correction' &&
-        !r.decision &&
-        !change &&
-        action.decision.assessment !== undefined &&
-        action.decision.impact.kind === 'technical'
-      if (
-        currentPhase !== 'diagnosis' &&
-        !early &&
-        !(currentPhase === 'correction' && (change || action.decision.impact.kind === 'integration'))
-      )
+      if (currentPhase !== 'diagnosis' && !(currentPhase === 'correction' && change))
         throw new Error('No design decision for this active review')
       if ((r.operator === 'keep' || r.coordinatorAction === 'revise' || r.withdrawn !== undefined) && change)
         throw new Error('Design a correction within the original mandate')
-      if (r.rejectedPlans?.includes(normalized(action.decision.plan)))
+      if (r.rejectedPlans?.includes(normalized(action.decision.action)))
         throw new Error('The rejected plan requires a different plan')
       const version = this.version
       const repeated = await repeatsFailedPlan(this.reviews, r, action.decision, compare)

@@ -95,6 +95,24 @@ describe('proposalHistory', () => {
     ])
   })
 
+  it('reads a five-field proposal: technical stays in budget, other kinds reach the operator', () => {
+    const five = (kind: 'technical' | 'scope', action: string): StoredDecision => ({
+      kind,
+      problem: 'The draft vanishes on reload',
+      action,
+      cost: 'Local until cleared',
+      check: 'Reload twice',
+    })
+    const inside = journal([...open, { kind: 'decision', review: 1, decision: five('technical', 'Keep the owner') }])
+    expect(proposalHistory(inside)).toEqual([])
+    const operator = journal([
+      ...open,
+      { kind: 'decision', review: 1, decision: five('scope', 'Store drafts off device') },
+    ])
+    expect(proposalHistory(operator)).toMatchObject([{ decisionId: 4, outcome: 'pending' }])
+    expect(pendingReviews(operator).map((p) => p.decisionId)).toEqual([4])
+  })
+
   it('reads a legacy proposal with changesScope', () => {
     const legacy: StoredDecision = { invariant: 'i', assumption: 'a', choice: 'split', plan: 'p', changesScope: true }
     const entries = journal([...open, { kind: 'decision', review: 1, decision: legacy }])

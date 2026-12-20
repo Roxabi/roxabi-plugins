@@ -23,7 +23,7 @@
     },
     {
       "name": "omp-review-loop",
-      "version": "0.19.0",
+      "version": "0.20.0",
       "description": "Delegate technical corrections by session, inspect autonomous decisions and minimize a pending decision to read the chat. No GitHub writes.",
       "source": "./plugins/omp-review-loop",
       "category": "development"
@@ -37,7 +37,7 @@
     },
     {
       "name": "omp-identity",
-      "version": "0.5.0",
+      "version": "0.5.1",
       "description": "Show repository and orchestrator identity in OMP. Distinguish human decisions from automatic confirmations in Tern.",
       "source": "./plugins/omp-identity",
       "category": "development"

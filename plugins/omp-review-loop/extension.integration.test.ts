@@ -67,9 +67,11 @@ it('holds owner and child edits until the pinned review is decided, including af
       // This fixture exercises manual, non-Tern coordination, regardless of the parent terminal.
       delete process.env.TERN_PANE
       delete process.env.OMP_REVIEW_BUDGET
+      delete process.env.OMP_REVIEW_COORDINATOR
       delete process.env.OMP_REVIEW_COORDINATOR_SESSION
       delete process.env.OMP_REVIEW_COORDINATOR_INSTANCE
       delete process.env.OMP_REVIEW_COORDINATOR_AUTONOMY
+      delete process.env.OMP_REVIEW_DISPATCH_AT
       delete process.env.OMP_REVIEW_DISPATCH_AUTONOMY
       installLegacyPiSpecifierShim()
       const {default:extension}=await loadLegacyPiModule(${JSON.stringify(join(plugin, 'index.ts'))})
@@ -130,7 +132,13 @@ it('holds owner and child edits until the pinned review is decided, including af
           assert.equal(argsSchema.properties.decision,undefined)
           assert.match(argsSchema.properties.sha.description,/40 or 64/)
         }
-        if(kind==='decision') assert.ok(argsSchema.properties.decision.properties.designReview)
+        if(kind==='decision') {
+          const fields=argsSchema.properties.decision.properties
+          assert.deepEqual(Object.keys(fields).sort(),['action','check','cost','kind','problem'])
+          assert.equal(fields.designReview,undefined)
+          assert.equal(fields.invariant,undefined)
+          assert.equal(fields.kind.enum.includes('integration'),false)
+        }
         if(kind==='coordinate') {
           assert.ok(argsSchema.required.includes('action'))
           assert.ok(argsSchema.required.includes('feedback'))
@@ -164,25 +172,27 @@ it('holds owner and child edits until the pinned review is decided, including af
       const b=await replacement.call({...start,pr:11,from:10,sha:sha2})
       const recurring=await replacement.call({...block,review:b.review,sha:sha2})
       assert.equal(recurring.phase,'diagnosis')
+      assert.match(recurring.next,/five short fields: kind, problem/)
+      assert.match(recurring.next,/action/)
+      assert.match(recurring.next,/cost/)
+      assert.match(recurring.next,/check/)
       assert.equal(recurring.matches[0].pr,10)
       replacement.close()
       const resume=session(next)
       for(const tool of ['edit','write','bash','eval','task','apply_patch']) assert.equal(resume.check(tool).block,true)
       assert.equal(resume.check('read'),undefined)
       assert.equal(resume.spawn('reviewer').block,true)
-      const impact={kind:'technical',criterion:'A reload preserves drafts',before:'Draft lost',after:'Draft retained',why:'Give the draft a stable owner'}
-      const brief={goal:'Resume an edit after refresh',risk:'Writers lose unsaved changes',severity:'medium',recommendation:'Retain the draft outside the panel',tradeoff:'A draft remains until cleared',likelihood:'unknown',basis:'No frequency data',cause:'confirmed',evidence:'Reopening the parent drops the draft in a reload test',level:'Draft lifetime',check:'Refresh twice with unsaved edits'}
-      const designReview={likelihood:'unknown',basis:'No evidence yet distinguishes a lifetime flaw from a local remount defect',failedApproach:'Keeping the draft inside the remounted panel'}
-      const decision={invariant:finding.invariant,assumption:'The panel outlives the refresh',choice:'redesign',plan:'Store drafts on the owner',impact,brief,designReview}
-      const change={...decision,plan:'Store drafts in a cross-device account',brief:{...brief,recommendation:'Store drafts for all editors'},impact:{...impact,kind:'scope',after:'Store drafts for all editors',why:'Cross-device recovery needs wider storage'}}
+      const decision={kind:'technical',problem:'A reload drops the draft when the parent remounts',action:'Store drafts on the owner',cost:'A draft remains on this device until cleared',check:'Refresh twice with unsaved edits'}
+      const change={kind:'scope',problem:'A second device cannot recover the dropped draft',action:'Store drafts in a cross-device account',cost:'Drafts leave this device',check:'Open the recovered draft on another device'}
       const choose={kind:'decision',review:b.review,decision}
-      await assert.rejects(resume.call({...choose,decision:{...decision,assumption:' '}}))
+      const legacyShape={invariant:finding.invariant,assumption:'The panel outlives the refresh',choice:'redesign',plan:'Store drafts on the owner',impact:{kind:'technical',criterion:'A reload preserves drafts',before:'Draft lost',after:'Draft retained',why:'Give the draft a stable owner'},brief:{goal:'Resume an edit after refresh',cause:'confirmed',basis:'b',evidence:'e',level:'l',check:'c',risk:'r',likelihood:'low'}}
+      await assert.rejects(resume.call({...choose,decision:legacyShape}))
+      await assert.rejects(resume.call({...choose,decision:{...decision,problem:' '}}))
+      await assert.rejects(resume.call({...choose,decision:{...decision,kind:'integration'}}))
+      await assert.rejects(resume.call({...choose,decision:{...decision,action:'x'.repeat(601)}}))
       assert.equal(resume.check('edit').block,true)
-      const assessment={level:'architecture',simplification:'Remove the panel copy',alternative:'Keep the parent alive across refresh',progress:'The reload trace isolates the loss to the remounted panel'}
-      await assert.rejects(resume.call({...choose,decision:{...decision,assessment:{...assessment,progress:' '}}}))
-      await assert.rejects(resume.call({...choose,decision:{...decision,assessment:{...assessment,level:'tradeoff'}}}),/tradeoff/)
-      assert.equal(resume.check('edit').block,true)
-      const resumed=await resume.call({...choose,decision:{...decision,assessment}})
+      assert.match(resume.check('edit').reason,/five short fields/)
+      const resumed=await resume.call(choose)
       assert.equal(resumed.phase,'correction')
       assert.equal('convergence' in resumed,false)
       assert.equal(resume.check('edit'),undefined)
@@ -192,10 +202,9 @@ it('holds owner and child edits until the pinned review is decided, including af
       const forms=[]
       resume.ctx.ui.formDialog=async html=>{forms.push(html)}
       await assert.rejects(resume.call({...choose,review:c.review,decision:{...decision,changesScope:true}}))
-      await assert.rejects(resume.call({...choose,review:c.review,decision:{...change,brief:{...brief,likelihood:'95%'}}}))
-      await assert.rejects(resume.call({...choose,review:c.review,decision:{...change,brief:undefined}}))
-      await assert.rejects(resume.call({...choose,review:c.review,decision:{...change,brief:{...brief,recommendation:'x'.repeat(141)}}}))
-      await assert.rejects(resume.call({...choose,review:c.review,decision:{...change,brief:{...brief,tradeoff:undefined}}}))
+      await assert.rejects(resume.call({...choose,review:c.review,decision:{...change,check:' '}}))
+      await assert.rejects(resume.call({...choose,review:c.review,decision:{...change,cost:undefined}}))
+      await assert.rejects(resume.call({...choose,review:c.review,decision:{...change,action:'x'.repeat(601)}}))
       resume.ctx.ui.getLinkClicksAvailable=()=>true
       const held=await resume.call({...choose,review:c.review,decision:change})
       assert.equal(held.phase,'operator')
@@ -208,7 +217,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       const binding=decisionUrl.split('/')[1]
       assert.match(binding,/^[a-f0-9]{32}$/)
       assert.ok(resume.notices.at(-1).message.includes(held.openCommand))
-      assert.ok(resume.notices.at(-1).message.includes(brief.goal))
+      assert.ok(resume.notices.at(-1).message.includes(change.action))
       resume.tick()
       assert.equal(resume.wakes.length,0)
       await assert.rejects(resume.call({kind:'operator',review:c.review,action:'confirm'}))
@@ -235,7 +244,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       await resume.hooks['omp-review-loop:open']({reference:held.reference,binding})
       await resume.command('open D001')
       assert.equal(forms.length,3)
-      assert.ok(forms.every(html=>html.includes('D001') && html.includes(change.plan)))
+      assert.ok(forms.every(html=>html.includes('D001') && html.includes(change.action)))
       const registry=process.env.OMP_REVIEW_LOOP_DIR+'/decisions.sqlite'
       const registryBytes=readFileSync(registry)
       try {
@@ -247,7 +256,7 @@ it('holds owner and child edits until the pinned review is decided, including af
         assert.match(notice,/Numérotation indisponible/)
         await resume.command('inbox')
         assert.equal(forms.length,4)
-        assert.ok(forms.at(-1).includes(change.plan))
+        assert.ok(forms.at(-1).includes(change.action))
         assert.equal(resume.check('edit').block,true)
       } finally {
         writeFileSync(registry,registryBytes)
@@ -262,7 +271,7 @@ it('holds owner and child edits until the pinned review is decided, including af
         assert.ok(existsSync(registry))
         await click(decisionUrl)
         assert.equal(forms.length,5)
-        assert.ok(forms.at(-1).includes(change.plan))
+        assert.ok(forms.at(-1).includes(change.action))
         resume.ctx.ui.select=async(_,options)=>options.find(x=>x.startsWith('D001'))
         await resume.command('history')
         assert.match(notice,/Historique incomplet/)
@@ -270,7 +279,7 @@ it('holds owner and child edits until the pinned review is decided, including af
         await resume.command('pending')
         assert.match(notice,/Liste incomplète.*1/)
         assert.equal(forms.length,7)
-        assert.ok(forms.at(-1).includes(change.plan))
+        assert.ok(forms.at(-1).includes(change.action))
         assert.equal((await resume.call({kind:'status'})).phase,'operator')
       } finally {
         unlinkSync(damaged)
@@ -285,8 +294,8 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal(restart.check('edit').block,true)
       restart.ctx.hasUI=true
       restart.ctx.ui.formDialog=async html=>{
-        assert.ok(html.includes(change.brief.recommendation) && html.includes(change.plan))
-        assert.ok(html.includes(brief.evidence) && html.includes(brief.check))
+        assert.ok(html.includes(change.action) && html.includes(change.cost) && html.includes(change.check))
+        assert.ok(html.includes('Changement de périmètre'))
         assert.ok(!html.includes('"bindings"'))
         return {data:{action:'confirm',feedback:'  Accord limité à ce dossier.  '}}
       }
@@ -315,7 +324,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       await assert.rejects(restart.call(reopen))
       restart.tick()
       assert.equal(restart.wakes.length,0)
-      const revise=plan=>({...choose,review:c.review,decision:{...change,plan,brief:{...brief,recommendation:plan}}})
+      const revise=action=>({...choose,review:c.review,decision:{...change,action}})
       const parallel=session(next)
       const pending=[]
       parallel.ctx.ui.formDialog=async html=>{
@@ -333,7 +342,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal(restart.check('edit').block,true)
       assert.equal(pending.length,1)
       assert.ok(pending[0].includes('user account'))
-      assert.ok(stale.decision.plan.includes('shared store'))
+      assert.ok(stale.decision.action.includes('shared store'))
       restart.ctx.ui.formDialog=async()=>({data:{action:'confirm',feedback:'Réponse pendant la sélection'}})
       parallel.ctx.ui.select=async(_,options)=>{
         const selected=options.find(x=>x.startsWith(stale.reference+' · '))
@@ -367,7 +376,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       const e=await fresh.call({...startSmall,sha:sha2})
       assert.equal((await fresh.call({...block,review:e.review,sha:sha2})).phase,'diagnosis')
       fresh.ctx.ui.formDialog=async html=>{ui.push(html);return {data:{action:'stop',feedback:'  Arrêt demandé.  '}}}
-      assert.equal((await fresh.call({...choose,review:e.review,decision:{...decision,plan:'Store drafts in a durable session ledger'}})).phase,'operator')
+      assert.equal((await fresh.call({...choose,review:e.review,decision:{...decision,action:'Store drafts in a durable session ledger'}})).phase,'operator')
       const stopped=await fresh.call({kind:'arbitrate',review:e.review})
       assert.equal(stopped.phase,'stopped')
       assert.equal(stopped.operator,'stop')
@@ -423,7 +432,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       await assert.rejects(dispatcher.command('inbox 16 extra'))
       dispatcher.ctx.ui.formDialog=async html=>{
         assert.ok(html.includes('PR #16') && html.includes('PR #17'))
-        assert.ok(html.includes(brief.goal) && html.includes(brief.tradeoff) && html.includes(brief.level))
+        assert.ok(html.includes(change.action) && html.includes(change.cost) && html.includes('Changement de périmètre'))
         return {data:{action1:'keep',feedback1:'  Réserver au mandat initial.  ',feedback0:'Ne pas enregistrer'}}
       }
       const batch=dispatcher.ctx.ui.formDialog
@@ -451,7 +460,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       // The duration stream already tried the owner-store plan on PR 13.
       await assert.rejects(restored.call({...choose,review:right.review}),/already failed/)
       assert.equal(restored.check('edit').block,true)
-      const sessionPlan={...decision,plan:'Keep the draft in the session history entry'}
+      const sessionPlan={...decision,action:'Keep the draft in the session history entry'}
       assert.equal((await restored.call({...choose,review:right.review,decision:sessionPlan})).phase,'correction')
       assert.deepEqual(list().map(item=>item.pr),[16])
       dispatcher.ctx.ui.formDialog=async()=>({data:{action0:'confirm'}})
@@ -475,7 +484,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       await delegated.call({...choose,review:initial.review})
       const excess=await delegated.call({...startBounded,sha:sha2})
       await delegated.call({...block,sha:sha2,review:excess.review})
-      const waiting=await delegated.call({...choose,review:excess.review,decision:{...decision,plan:'Store drafts in a durable session ledger'}})
+      const waiting=await delegated.call({...choose,review:excess.review,decision:{...decision,action:'Store drafts in a durable session ledger'}})
       assert.equal(waiting.phase,'operator')
       assert.equal(waiting.authority,'operator')
       assert.equal(waiting.autonomy,undefined)
@@ -494,7 +503,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       const second=await coordinatorOwner.call({...another,sha:sha2})
       await coordinatorOwner.call({...block,sha:sha2,review:second.review})
       const beforeCoordination=coordinatorOwner.notices.length
-      const extra=await coordinatorOwner.call({...choose,review:second.review,decision:{...decision,plan:'Store drafts in a durable session ledger'}})
+      const extra=await coordinatorOwner.call({...choose,review:second.review,decision:{...decision,action:'Store drafts in a durable session ledger'}})
       assert.ok(coordinatorOwner.notices.length>beforeCoordination)
       assert.equal(extra.authority,'operator')
       assert.equal(extra.next.includes('silently'),false)
@@ -522,7 +531,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       await restoredDispatcher.call({...choose,review:detachedFirst.review})
       const detachedNext=await restoredDispatcher.call({...detached,sha:sha2})
       await restoredDispatcher.call({...block,sha:sha2,review:detachedNext.review})
-      const heldDetached=await restoredDispatcher.call({...choose,review:detachedNext.review,decision:{...decision,plan:'Store drafts in a durable session ledger'}})
+      const heldDetached=await restoredDispatcher.call({...choose,review:detachedNext.review,decision:{...decision,action:'Store drafts in a durable session ledger'}})
       assert.equal(heldDetached.phase,'operator')
       assert.deepEqual((await restoredDispatcher.call({kind:'delegated'})).delegated,[])
       await assert.rejects(restoredDispatcher.call({...exact,review:detachedNext.review,decisionId:heldDetached.decisionId}),/No matching/)
@@ -558,7 +567,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal(blocked.cause,'integration')
       const pendingMerge=await dispatcher.call({...revised,review:afterMerge.review})
       dispatcher.ctx.ui.formDialog=async html=>{
-        assert.ok(html.includes('PR #19') && html.includes(change.plan))
+        assert.ok(html.includes('PR #19') && html.includes(change.action))
         dispatcher.ctx.ui.confirm=async()=>true
         await dispatcher.command('stop '+pendingMerge.review)
         return {data:{action0:'confirm',feedback0:'Ne doit pas être enregistré'}}
@@ -586,13 +595,19 @@ it('holds owner and child edits until the pinned review is decided, including af
       const strict=await solo.call({...start,pr:23,stream:'strict',budget:'strict'})
       assert.equal(offers,0)
       await solo.call({kind:'verdict',review:strict.review,sha,verdict:'approve',findings:[]})
-      const soloReview=await solo.call(bounded)
+      const seed=await solo.call({...bounded,pr:22})
+      assert.equal(offers,1)
+      await solo.call({...block,review:seed.review})
+      const soloReview=await solo.call({...bounded,sha:sha2,from:22,prerequisite:true})
       assert.equal(offers,1)
       assert.equal(soloReview.autonomy.standalone,true)
-      await solo.call({...block,review:soloReview.review})
-      const structural={...choose,review:soloReview.review,decision:{...decision,assessment:{...assessment,level:'structural'}}}
+      assert.equal(soloReview.autonomy.id,seed.autonomy.id)
+      const recurred=await solo.call({...block,review:soloReview.review,sha:sha2})
+      assert.equal(recurred.phase,'diagnosis')
+      assert.equal(recurred.matches[0].axis,'invariant')
+      const structural={...choose,review:soloReview.review,decision}
       await assert.rejects(solo.call({...structural,arbitration:{actor:'independent',reason:'self'}}))
-      // A standalone session has no technical decider: its structural plan waits for the operator.
+      // Recurrence makes the plan structural. A standalone session has no technical decider.
       const unanswered=await solo.call(structural)
       assert.equal(unanswered.phase,'operator')
       assert.equal(unanswered.authority,'operator')
@@ -604,10 +619,12 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal(offers,2) // only the explicit stop required another confirmation
       assert.equal(secondSolo.autonomy.id,soloReview.autonomy.id)
       await solo.call({kind:'verdict',review:secondSolo.review,sha,verdict:'approve',findings:[]})
+      const secondSeed=await solo.call({...bounded,pr:28,stream:'second',from:25,prerequisite:true})
+      await solo.call({...block,review:secondSeed.review})
       await solo.command('revoke session')
       const linked=await solo.call({...bounded,pr:27,stream:'second',from:25,prerequisite:true,sha:sha2})
       await solo.call({...block,review:linked.review,sha:sha2})
-      const excludedPlan=await solo.call({...structural,review:linked.review})
+      const excludedPlan=await solo.call({...choose,review:linked.review,decision})
       assert.equal(excludedPlan.phase,'operator')
       assert.equal(excludedPlan.authority,'operator')
       await solo.command('stop '+linked.review)
@@ -726,7 +743,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       const comment='Limiter la conservation à cette session.'
       relay.ctx.ui.formDialog=async html=>{
         assert.ok(html.includes('PR #30') && html.includes('value="revise"'))
-        assert.ok(html.includes(realpathSync(cwd)) && html.includes(change.plan))
+        assert.ok(html.includes(realpathSync(cwd)) && html.includes(change.action))
         return {data:{action0:'revise',feedback0:'  '+comment+'  '}}
       }
       assert.deepEqual(await relay.call(present),{state:'recorded',recorded:[{pr:30,decisionId:present.decisionId,action:'revise'}]})
@@ -803,7 +820,7 @@ it('holds owner and child edits until the pinned review is decided, including af
             one.ctx.ui.custom=async()=>votes.shift()
           } else {
             one.ctx.ui.formDialog=async html=>{
-              assert.ok(html.includes(realpathSync(cwd)) && html.includes(change.plan))
+              assert.ok(html.includes(realpathSync(cwd)) && html.includes(change.action))
               if(surface==='inbox') assert.ok(html.includes(realpathSync(independent)))
               else assert.ok(!html.includes(realpathSync(independent)))
               return {data:{[surface==='arbitrate'?'action':'action'+targetIndex]:'confirm',
@@ -1016,7 +1033,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       await mandateWorker.send('call',{args:{...choose,review:first.details.review}})
       const technicalSecond=await mandateWorker.send('call',{args:{...startSmall,pr:83,stream:'mandate-technical',budget:'bounded',sha:sha2}})
       const technicalBlock=await mandateWorker.send('call',{args:{...block,review:technicalSecond.details.review,sha:sha2}})
-      const technicalPlan={...decision,plan:'Keep drafts in the session journal'}
+      const technicalPlan={...decision,action:'Keep drafts in the session journal'}
       const technical=await mandateWorker.send('call',{args:{...choose,review:technicalSecond.details.review,decision:technicalPlan}})
       assert.equal(technical.notices,technicalBlock.notices)
       assert.equal(technical.details.phase,'operator')
@@ -1048,7 +1065,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal(revisedTechnical.details.coordinatorAction,'revise')
       assert.equal(revisedTechnical.details.coordinatorFeedback,feedback)
       assert.equal((await mandateWorker.send('check',{tool:'edit'})).block,true)
-      const replanned=await mandateWorker.send('call',{args:{...choose,review:technical.details.review,decision:{...decision,assessment,plan:'Retain the draft in the owning session entry'}}})
+      const replanned=await mandateWorker.send('call',{args:{...choose,review:technical.details.review,decision:{...decision,action:'Retain the draft in the owning session entry'}}})
       assert.equal(replanned.details.phase,'operator')
       assert.equal(replanned.details.authority,'operator')
       assert.equal(replanned.details.exitGate,true)
@@ -1059,7 +1076,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       await mandateWorker.send('call',{args:{...choose,review:deliveryStart.details.review}})
       const deliverySecond=await mandateWorker.send('call',{args:{...startSmall,pr:89,stream:'mandate-delivery',budget:'bounded',sha:sha2}})
       await mandateWorker.send('call',{args:{...block,review:deliverySecond.details.review,sha:sha2}})
-      const deliveryPlan={...decision,assessment,plan:'Keep the delivered draft in the session journal'}
+      const deliveryPlan={...decision,action:'Keep the delivered draft in the session journal'}
       const deliveryDecision=await mandateWorker.send('call',{args:{...choose,review:deliverySecond.details.review,decision:deliveryPlan}})
       assert.equal(deliveryDecision.details.authority,'coordinator')
       const deliveryConfirmed=await orchestrator.call({kind:'coordinate',action:'confirm',tree:realpathSync(cwd),sha:sha2,review:deliveryDecision.details.review,decisionId:deliveryDecision.details.decisionId,feedback:'The delivered plan stays within the mandate.'})
@@ -1072,12 +1089,13 @@ it('holds owner and child edits until the pinned review is decided, including af
       const recap=await mandateWorker.send('call',{args:{kind:'verdict',review:delivered.details.review,sha:merge,verdict:'approve',findings:[]}})
       assert.equal(recap.details.delivery.count,1)
       assert.equal(recap.details.delivery.decisions[0].actor,'coordinator')
-      assert.equal(recap.details.delivery.decisions[0].plan,deliveryPlan.plan)
+      assert.equal(recap.details.delivery.decisions[0].plan,deliveryPlan.action)
+      assert.equal(recap.details.delivery.decisions[0].cost,deliveryPlan.cost)
       let closedDossier
       orchestrator.ctx.ui.select=async(_,options)=>options.find(x=>x.startsWith(deliveryDecision.details.reference))
       orchestrator.ctx.ui.formDialog=async html=>{closedDossier=html}
       await orchestrator.command('autonomous')
-      assert.ok(closedDossier.includes(deliveryPlan.plan) && !closedDossier.includes('name="action"'))
+      assert.ok(closedDossier.includes(deliveryPlan.action) && !closedDossier.includes('name="action"'))
       const scopeStart=await mandateWorker.send('call',{args:{...startSmall,pr:84,stream:'mandate-scope',budget:'bounded'}})
       await mandateWorker.send('call',{args:{...block,review:scopeStart.details.review}})
       const scope=await mandateWorker.send('call',{args:{...choose,review:scopeStart.details.review,decision:change}})
@@ -1088,7 +1106,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       await orchestrator.command('stop '+scope.details.review)
       const riskStart=await mandateWorker.send('call',{args:{...startSmall,pr:85,stream:'mandate-risk',budget:'bounded'}})
       await mandateWorker.send('call',{args:{...block,review:riskStart.details.review}})
-      const riskChange={...decision,plan:'Add a safeguard for a hypothetical future caller',impact:{...impact,kind:'risk',after:'Accept a hypothetical future failure',why:'A future caller might behave differently'}}
+      const riskChange={...decision,kind:'risk',action:'Add a safeguard for a hypothetical future caller',cost:'Accept a hypothetical future failure'}
       const risk=await mandateWorker.send('call',{args:{...choose,review:riskStart.details.review,decision:riskChange}})
       assert.equal(risk.details.authority,'operator')
       assert.equal(risk.details.reviewRiskOnly,true)
@@ -1105,15 +1123,15 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal(riskStatus.details.phase,'diagnosis')
       assert.equal(riskStatus.details.coordinatorAction,'revise')
       assert.equal(riskStatus.details.coordinatorFeedback,riskFeedback)
-      const riskReplanned=await mandateWorker.send('call',{args:{...choose,review:risk.details.review,decision:{...decision,plan:'Retain the draft after the hypothetical risk'}}})
+      const riskReplanned=await mandateWorker.send('call',{args:{...choose,review:risk.details.review,decision:{...decision,action:'Retain the draft after the hypothetical risk'}}})
       assert.equal(riskReplanned.details.phase,'correction')
-      assert.equal(riskReplanned.details.decision.impact.kind,'technical')
+      assert.equal(riskReplanned.details.decision.kind,'technical')
       const excludeStart=await mandateWorker.send('call',{args:{...startSmall,pr:86,stream:'mandate-exclude',budget:'bounded'}})
       await mandateWorker.send('call',{args:{...block,review:excludeStart.details.review}})
       await mandateWorker.send('call',{args:{...choose,review:excludeStart.details.review}})
       const excludeNext=await mandateWorker.send('call',{args:{...startSmall,pr:86,stream:'mandate-exclude',budget:'bounded',sha:sha2}})
       await mandateWorker.send('call',{args:{...block,review:excludeNext.details.review,sha:sha2}})
-      const excluded=await mandateWorker.send('call',{args:{...choose,review:excludeNext.details.review,decision:{...decision,plan:'Keep the excluded draft in the session journal'}}})
+      const excluded=await mandateWorker.send('call',{args:{...choose,review:excludeNext.details.review,decision:{...decision,action:'Keep the excluded draft in the session journal'}}})
       assert.equal(excluded.details.authority,'coordinator')
       orchestrator.ctx.ui.confirm=async()=>{confirms++;return false}
       await orchestrator.command('revoke 86 '+realpathSync(cwd))

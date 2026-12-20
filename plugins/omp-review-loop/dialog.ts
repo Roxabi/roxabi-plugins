@@ -1,5 +1,14 @@
 import type { ExtensionContext } from '@oh-my-pi/pi-coding-agent'
-import { changesMandate, cutsBranch, type ExitChoice, type Finding, type StoredDecision, shippable } from './types.ts'
+import {
+  changesMandate,
+  cutsBranch,
+  type ExitChoice,
+  type Finding,
+  isCurrent,
+  mandateKind,
+  type StoredDecision,
+  shippable,
+} from './types.ts'
 
 export type Proposal = {
   pr: number
@@ -61,8 +70,10 @@ function reason({ decision, authority, delegationId, reactivationRequired, block
     return changesMandate(decision)
       ? 'À vous de décider · Risque supplémentaire · Délégation de révision à réactiver'
       : 'Délégation à réactiver · Vous pouvez toujours décider'
-  if (changesMandate(decision))
-    return `À vous de décider · ${'impact' in decision ? impacts[decision.impact.kind] : 'Changement de mandat'}`
+  if (changesMandate(decision)) {
+    const kind = mandateKind(decision)
+    return `À vous de décider · ${kind ? impacts[kind] : 'Changement de mandat'}`
+  }
   if (authority === 'coordinator' && delegationId !== undefined)
     return 'Arbitrage technique délégué à l’orchestrateur · Vous pouvez toujours décider'
   if (blocks > limit) {
@@ -93,7 +104,9 @@ function summary(p: Proposal): Row[] {
   const d = p.decision
   const where = p.tree && p.reference ? project(p.tree) : (p.tree ?? p.stream)
   const rows: Row[] = [`${identity(p)}${where ? ` · ${where}` : ''}`, reason(p)]
-  if ('brief' in d) {
+  if (isCurrent(d)) {
+    rows.push(['Recommandation :', d.action], ['Problème :', d.problem], ['Contrepartie :', d.cost])
+  } else if ('brief' in d) {
     const { recommendation, tradeoff, risk, severity, likelihood } = d.brief
     if (recommendation) rows.push(['Recommandation :', recommendation])
     rows.push(['Problème :', d.impact.before])
@@ -110,7 +123,7 @@ function summary(p: Proposal): Row[] {
   if (isExitGate(p)) {
     rows.push(`Bilan de sortie : plafond atteint (${blockCount(p)}) — livrer (Known limits), simplifier ou arrêter.`)
     if (!cutsBranch(p.decision))
-      rows.push('Ce plan ne coupe rien : pour simplifier, demandez une coupe (remove ou split).')
+      rows.push('Ce plan ne coupe rien : pour simplifier, demandez une coupe de périmètre (scope).')
     if (!shippable(p.findings ?? [])) rows.push('Livraison indisponible : un constat ouvert est Cat A ou non classé.')
   }
   rows.push('Cette décision ne valide ni ne fusionne la PR.')
@@ -120,7 +133,7 @@ function summary(p: Proposal): Row[] {
 export function dossier(p: Proposal, now: number, closed: Row[] = []) {
   const d = p.decision
   // Missing fields affect whether the evidence is expanded, not where the controls go.
-  const expanded = !('brief' in d && d.brief.recommendation && d.brief.tradeoff)
+  const expanded = !isCurrent(d) && !('brief' in d && d.brief.recommendation && d.brief.tradeoff)
   const rows: Row[] = closed.length
     ? [`${identity(p)} · Dossier clos`, blockCount(p), ...closed]
     : [`${identity(p)} · ${expanded ? 'Dossier complet' : 'Détails'}`, blockCount(p)]
@@ -128,7 +141,13 @@ export function dossier(p: Proposal, now: number, closed: Row[] = []) {
     if (value) rows.push([`${label} :`, value])
   }
   rows.push({ heading: 'Décision' })
-  if ('brief' in d) {
+  if (isCurrent(d)) {
+    add('Mandat', impacts[d.kind])
+    add('Problème', d.problem)
+    add('Action', d.action)
+    add('Contrepartie', d.cost)
+    add('Vérification', d.check)
+  } else if ('brief' in d) {
     add('Objectif', d.brief.goal)
     if (closed.length) {
       add('Problème', d.impact.before)
@@ -139,7 +158,7 @@ export function dossier(p: Proposal, now: number, closed: Row[] = []) {
     add('Mandat', impacts[d.impact.kind])
     add('Débloque', d.unblocks)
   }
-  add(choices[d.choice], d.plan)
+  if (!isCurrent(d)) add(choices[d.choice], d.plan)
   if ('assessment' in d && d.assessment) {
     add('Simplification', d.assessment.simplification)
     add('Alternative écartée', d.assessment.alternative)
@@ -150,32 +169,7 @@ export function dossier(p: Proposal, now: number, closed: Row[] = []) {
     add(p.previousReference ? `Plan précédent (${p.previousReference})` : 'Plan précédent', p.previousArbitration?.plan)
     rows.push('La répétition seule ne prouve pas un défaut de conception.')
   }
-  rows.push({ heading: 'Risques' })
-  if ('brief' in d) {
-    if (closed.length) {
-      add('Risque', d.brief.risk)
-      add('Gravité', grades[d.brief.severity ?? 'unknown'])
-      add('Probabilité', grades[d.brief.likelihood])
-    }
-    add('Éléments observés', d.brief.basis)
-    add('Justification et risque résiduel', d.impact.why)
-  } else {
-    rows.push('Risque non renseigné · Probabilité et cause inconnues')
-  }
-  rows.push({ heading: 'Diagnostic technique' })
-  if ('brief' in d) {
-    const b = d.brief
-    add('Cause', `${causes[b.cause]} · ${b.evidence}`)
-    if (d.designReview) {
-      add('Limite de l’approche précédente', d.designReview.failedApproach)
-      add('Chemins appelants', d.designReview.callers)
-      add('Indices de mauvaise conception', d.designReview.codeSmell)
-      add('Probabilité d’un défaut de conception', `${grades[d.designReview.likelihood]} · ${d.designReview.basis}`)
-    }
-    add('Niveau de correction', b.level)
-    add('Critère', d.impact.criterion)
-    add('Vérification', b.check)
-  } else {
+  const findings = () => {
     for (const finding of p.findings ?? []) {
       add('Opération', finding.surface)
       add('Catégorie', finding.category && `Cat ${finding.category}`)
@@ -183,8 +177,39 @@ export function dossier(p: Proposal, now: number, closed: Row[] = []) {
       add('Critère du blocage', finding.invariant)
     }
   }
-  add('Exigence', d.invariant)
-  add('Hypothèse en défaut', d.assumption)
+  if (isCurrent(d)) {
+    rows.push({ heading: 'Diagnostic technique' })
+    findings()
+  } else {
+    rows.push({ heading: 'Risques' })
+    if ('brief' in d) {
+      if (closed.length) {
+        add('Risque', d.brief.risk)
+        add('Gravité', grades[d.brief.severity ?? 'unknown'])
+        add('Probabilité', grades[d.brief.likelihood])
+      }
+      add('Éléments observés', d.brief.basis)
+      add('Justification et risque résiduel', d.impact.why)
+    } else {
+      rows.push('Risque non renseigné · Probabilité et cause inconnues')
+    }
+    rows.push({ heading: 'Diagnostic technique' })
+    if ('brief' in d) {
+      const b = d.brief
+      add('Cause', `${causes[b.cause]} · ${b.evidence}`)
+      if (d.designReview) {
+        add('Limite de l’approche précédente', d.designReview.failedApproach)
+        add('Chemins appelants', d.designReview.callers)
+        add('Indices de mauvaise conception', d.designReview.codeSmell)
+        add('Probabilité d’un défaut de conception', `${grades[d.designReview.likelihood]} · ${d.designReview.basis}`)
+      }
+      add('Niveau de correction', b.level)
+      add('Critère', d.impact.criterion)
+      add('Vérification', b.check)
+    } else findings()
+    add('Exigence', d.invariant)
+    add('Hypothèse en défaut', d.assumption)
+  }
   rows.push({ heading: 'Traçabilité' })
   add('Répertoire', p.tree)
   add('Niveau de revue', p.tier)
