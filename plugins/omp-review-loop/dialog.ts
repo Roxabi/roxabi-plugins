@@ -122,8 +122,7 @@ function summary(p: Proposal): Row[] {
     )
   if (isExitGate(p)) {
     rows.push(`Bilan de sortie : plafond atteint (${blockCount(p)}) — livrer (Known limits), simplifier ou arrêter.`)
-    if (!cutsBranch(p.decision))
-      rows.push('Ce plan ne coupe rien : pour simplifier, demandez une coupe de périmètre (scope).')
+    if (!cutsBranch(p.decision)) rows.push('Ce plan ne coupe rien : pour couper, arrêtez ou découpez la PR.')
     if (!shippable(p.findings ?? [])) rows.push('Livraison indisponible : un constat ouvert est Cat A ou non classé.')
   }
   rows.push('Cette décision ne valide ni ne fusionne la PR.')
@@ -240,7 +239,9 @@ function options(p: Proposal): Option[] {
       ...(cutsBranch(p.decision)
         ? [['confirm', 'Simplifier / couper selon ce plan', 'Simplifier / couper'] satisfies Option]
         : []),
-      ['revise', 'Demander une autre coupe avec un commentaire', 'Couper autrement…'],
+      cutsBranch(p.decision)
+        ? ['revise', 'Demander une autre coupe avec un commentaire', 'Couper autrement…']
+        : ['revise', 'Demander un autre plan avec un commentaire', 'Demander une révision…'],
       ['stop', 'Arrêter ou découper la PR (sans approuver)', 'Arrêter / découper'],
     ]
   const change = changesMandate(p.decision)

@@ -1014,20 +1014,19 @@ describe('review loop', () => {
     const loop = new ReviewLoop(journal, 'tree-a')
     const original = await begin(loop, candidate(1, 'a', 'S'))
     await block(loop, original, 'a', [first])
-    expect(await loop.run({ kind: 'decision', review: original, decision: design }, realCompare)).toMatchObject({
-      phase: 'correction',
-    })
+    const firstPlan = await loop.run({ kind: 'decision', review: original, decision: design }, realCompare)
+    expect(firstPlan).toMatchObject({ phase: 'correction' })
+    if (firstPlan.phase === 'idle') throw new Error('Expected a decision')
 
-    const replacement = await begin(loop, { ...candidate(2, 'b', 'S'), from: 1 })
+    // A five-field plan counts as applied only through its receipt.
+    const replacement = await begin(loop, { ...candidate(2, 'b', 'S'), from: 1, appliedDecision: firstPlan.decisionId })
     await block(loop, replacement, 'b', [first])
     const alternative = { ...design, action: 'Serialize charges through the purchase ledger' }
-    expect(await loop.run({ kind: 'decision', review: replacement, decision: alternative }, realCompare)).toMatchObject(
-      {
-        phase: 'correction',
-      },
-    )
+    const secondPlan = await loop.run({ kind: 'decision', review: replacement, decision: alternative }, realCompare)
+    expect(secondPlan).toMatchObject({ phase: 'correction' })
+    if (secondPlan.phase === 'idle') throw new Error('Expected a decision')
 
-    const third = await begin(loop, { ...candidate(3, 'c', 'S'), from: 2 })
+    const third = await begin(loop, { ...candidate(3, 'c', 'S'), from: 2, appliedDecision: secondPlan.decisionId })
     expect(await block(loop, third, 'c', [first])).toMatchObject({
       phase: 'diagnosis',
       matches: [{ review: replacement }],
@@ -2132,6 +2131,45 @@ describe('review loop', () => {
       phase: 'correction',
       operatorExit: 'ship',
     })
+  })
+
+  it('sends a cut proposed past the budget to the operator as a scope change, outside the exit gate', async () => {
+    const loop = new ReviewLoop(new MemoryJournal(), 'tree-a')
+    const firstReview = await begin(loop, candidate(1, 'a', 'S'))
+    await block(loop, firstReview, 'a', [first])
+    await loop.run({ kind: 'decision', review: firstReview, decision: design }, realCompare)
+    const review = await begin(loop, candidate(1, 'b', 'S'))
+    await block(loop, review, 'b', [{ ...first, category: 'B' }])
+    const cut = { ...design, kind: 'scope' as const, action: 'Drop the CSV export from this PR' }
+    const proposed = await loop.run({ kind: 'decision', review, decision: cut }, realCompare)
+    expect(proposed).toMatchObject({ phase: 'operator', authority: 'operator', exitGate: true })
+    if (proposed.phase !== 'operator') throw new Error('Expected proposal')
+    expect(() => loop.operator(review, 'confirm', proposed.decisionId, undefined, 'simplify')).toThrow(
+      'No exit gate is open',
+    )
+    expect(loop.operator(review, 'confirm', proposed.decisionId)).toMatchObject({ phase: 'correction' })
+  })
+
+  it.each([
+    ['without a receipt', false],
+    ['with appliedDecision', true],
+  ])('counts a five-field plan as attempted only %s', async (_, receipt) => {
+    const loop = new ReviewLoop(new MemoryJournal(), 'tree-a')
+    const firstReview = await begin(loop, candidate(1, 'a', 'M'))
+    await block(loop, firstReview, 'a', [first])
+    await block(loop, await begin(loop, candidate(1, 'b', 'M')), 'b', [second])
+    const diagnosed = loop.status()
+    if (diagnosed.phase === 'idle') throw new Error('Expected a review')
+    const applied = await loop.run({ kind: 'decision', review: diagnosed.review, decision: design }, realCompare)
+    if (applied.phase === 'idle' || applied.decisionId === undefined) throw new Error('Expected a decision')
+    const review = await begin(loop, {
+      ...candidate(1, 'c', 'M'),
+      ...(receipt && { appliedDecision: applied.decisionId }),
+    })
+    await block(loop, review, 'c', [second])
+    const resubmitted = loop.run({ kind: 'decision', review, decision: design }, realCompare)
+    if (receipt) await expect(resubmitted).rejects.toThrow('already failed for a matched finding')
+    else await expect(resubmitted).resolves.toMatchObject({ review })
   })
 
   it('allows simplify only for a replayed remove or split, and refuses a replayed redesign', async () => {

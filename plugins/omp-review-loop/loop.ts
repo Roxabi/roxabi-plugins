@@ -187,7 +187,10 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
     // source review again: a later exception can replace or withdraw its decision.
     const applied = receipt(reviews.values(), candidate)
     const prior = latest ?? predecessor
-    const legacy = prior?.decision && !('assessment' in prior.decision && prior.decision.assessment)
+    // Only decisions recorded before appliedDecision existed are inferred as applied; a five-field
+    // decision counts as attempted only through an explicit appliedDecision receipt.
+    const legacy =
+      prior?.decision && !isCurrent(prior.decision) && !('assessment' in prior.decision && prior.decision.assessment)
     const source = applied ?? (legacy && !candidate.prerequisite ? prior : undefined)
     const budget = latest?.budget ?? candidate.budget ?? 'strict'
     // Exclusion follows the PR and its descendants; it never revives the launch coordinator.

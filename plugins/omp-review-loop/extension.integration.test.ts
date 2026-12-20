@@ -371,9 +371,11 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal(kept.operatorFeedback,'Garder le mandat initial.')
       assert.equal(ui.length,1)
       assert.equal(fresh.check('write').block,true)
-      assert.equal((await fresh.call({...choose,review:d.review})).phase,'correction')
+      const tried=await fresh.call({...choose,review:d.review})
+      assert.equal(tried.phase,'correction')
       assert.equal(fresh.check('write'),undefined)
-      const e=await fresh.call({...startSmall,sha:sha2})
+      // A five-field plan counts as applied only through its receipt.
+      const e=await fresh.call({...startSmall,sha:sha2,appliedDecision:tried.decisionId})
       assert.equal((await fresh.call({...block,review:e.review,sha:sha2})).phase,'diagnosis')
       fresh.ctx.ui.formDialog=async html=>{ui.push(html);return {data:{action:'stop',feedback:'  Arrêt demandé.  '}}}
       assert.equal((await fresh.call({...choose,review:e.review,decision:{...decision,action:'Store drafts in a durable session ledger'}})).phase,'operator')

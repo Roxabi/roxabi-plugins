@@ -336,7 +336,7 @@ describe('review decision forms', () => {
     expect(question).toContain(decision.problem)
     expect(question).toContain('Contrepartie :')
     expect(question).toContain(decision.cost)
-    expect(question).toContain('Ce plan ne coupe rien : pour simplifier, demandez une coupe de périmètre (scope).')
+    expect(question).toContain('Ce plan ne coupe rien : pour couper, arrêtez ou découpez la PR.')
     expect(question).not.toContain(decision.check)
     expect(evidence).toContain(decision.check)
     for (const heading of ['Décision', 'Diagnostic technique', 'Traçabilité'])
@@ -573,7 +573,7 @@ describe('exit gate', () => {
   const under = { ...proposal, blocks: 2, limit: 2, exitGate: false }
   const gateLine =
     'Bilan de sortie : plafond atteint (5 blocages, seuil 2) — livrer (Known limits), simplifier ou arrêter.'
-  const scopeHint = 'Ce plan ne coupe rien : pour simplifier, demandez une coupe de périmètre (scope).'
+  const scopeHint = 'Ce plan ne coupe rien : pour couper, arrêtez ou découpez la PR.'
   const shipOption = [
     'ship',
     'Livrer : critères de l’issue atteints, constats Cat B en Known limits (revue finale requise)',
@@ -582,14 +582,15 @@ describe('exit gate', () => {
   const gateOptions = [
     ['pending', 'Laisser en attente'],
     shipOption,
-    ['revise', 'Demander une autre coupe avec un commentaire', 'Couper autrement…'],
+    ['revise', 'Demander un autre plan avec un commentaire', 'Demander une révision…'],
     ['stop', 'Arrêter ou découper la PR (sans approuver)', 'Arrêter / découper'],
   ]
   const cuttingOptions = [
     gateOptions[0],
     shipOption,
     ['confirm', 'Simplifier / couper selon ce plan', 'Simplifier / couper'],
-    ...gateOptions.slice(2),
+    ['revise', 'Demander une autre coupe avec un commentaire', 'Couper autrement…'],
+    gateOptions[3],
   ]
 
   it('hides simplify for a new decision and shows the scope hint', async () => {
