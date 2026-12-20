@@ -138,14 +138,18 @@ export function observeJournal(path: string): JournalObserver {
   }
 }
 
-function connect(path: string): Journal {
+function connect(path: string, initialize: boolean): Journal {
   const db = new Database(path, { readwrite: true, create: false })
   try {
     db.run('PRAGMA busy_timeout = 5000')
     db.run('PRAGMA synchronous = EXTRA')
-    db.run(
-      'CREATE TABLE IF NOT EXISTS entries (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, tree TEXT NOT NULL, payload TEXT NOT NULL)',
-    )
+    if (initialize) {
+      db.run(
+        'CREATE TABLE IF NOT EXISTS entries (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, tree TEXT NOT NULL, payload TEXT NOT NULL)',
+      )
+    } else if (!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='entries'").get()) {
+      throw new Error('Missing entries table')
+    }
     const last = db.query<{ id: number | null }, []>('SELECT MAX(id) AS id FROM entries')
     const insert = db.query<unknown, [number, string, string]>(
       'INSERT INTO entries (at, tree, payload) VALUES (?, ?, ?)',
@@ -206,7 +210,7 @@ export function openJournal(repo: string, directory?: string): Journal {
   try {
     const path = journalPath(repo, directory)
     prepareJournal(path)
-    return connect(path)
+    return connect(path, true)
   } catch {
     throw new Error('Unable to open journal')
   }
@@ -216,7 +220,7 @@ export function existingJournal(repo: string, directory?: string): Journal | und
   try {
     const path = journalPath(repo, directory)
     if (!existsSync(path)) return undefined
-    return connect(path)
+    return connect(path, false)
   } catch {
     throw new Error('Unable to open journal')
   }
