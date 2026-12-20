@@ -247,10 +247,10 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       r.coordinatorConfirmed = false
       r.coordinatorAction = undefined
       r.coordinatorFeedback = undefined
-      r.arbitration = replayArbitration(reviews, r, event)
+      r.arbitration = replayArbitration(r, event)
       // Revisions inherit technical obligations, not a rejected mandate exception.
       if ((r.autonomy || r.excluded) && !changesMandate(event.decision)) {
-        const level = planLevel(reviews, r, event.decision)
+        const level = planLevel(r, event.decision)
         if (level !== 'local') r.minimumLevel = level
       }
       if (phase(r) === 'operator' && !changesMandate(event.decision)) {
@@ -438,43 +438,38 @@ function sessionGrant(r: Review, grant: { id: number; autonomy?: number } | unde
 const declaredLevel = (d: StoredDecision) => ('impact' in d ? d.assessment?.level : undefined)
 
 // The plan's own invariant recurs when compare.ts matched it on the invariant axis to another
-// commit blocked after the stream's last approval or stop.
-function recurs(reviews: Map<number, Review>, r: Review, d: StoredDecision) {
+// blocked commit. Compare keeps one witness per finding, so the removed graph's per-cycle rule
+// cannot be rebuilt; any such match counts and replay errs to a hold.
+function recurs(r: Review, d: StoredDecision) {
   const target = normalized(d.invariant)
-  let cutoff = 0
-  for (const x of reviews.values())
-    if (x.stream === r.stream) cutoff = Math.max(cutoff, (x.verdict === 'approve' && x.verdictId) || 0, x.stopId ?? 0)
   return !!r.matches?.some(
-    (m) =>
-      m.axis === 'invariant' &&
-      normalized(r.findings?.[m.current]?.invariant ?? '') === target &&
-      (reviews.get(m.review)?.verdictId ?? 0) > cutoff,
+    (m) => m.axis === 'invariant' && normalized(r.findings?.[m.current]?.invariant ?? '') === target,
   )
 }
 
 // The level a plan carries: its declared assessment, raised to structural when its invariant
 // recurs, and never below an earlier plan on this review.
-function planLevel(reviews: Map<number, Review>, r: Review, d: StoredDecision) {
+function planLevel(r: Review, d: StoredDecision) {
   const declared = declaredLevel(d)
   if (declared === 'architecture') return 'architecture'
   if (r.minimumLevel) return r.minimumLevel
-  return declared === 'structural' || recurs(reviews, r, d) ? 'structural' : 'local'
+  return declared === 'structural' || recurs(r, d) ? 'structural' : 'local'
 }
 
 // An extension beyond the tier limit or a structural plan needs a decider. Everything else stays
 // a local correction.
-function needsDecider(reviews: Map<number, Review>, r: Review, d: StoredDecision) {
-  return r.blocks > limit[r.tier] || planLevel(reviews, r, d) !== 'local'
+function needsDecider(r: Review, d: StoredDecision) {
+  return r.blocks > limit[r.tier] || planLevel(r, d) !== 'local'
 }
 
 // Replay never trusts a recorded arbitration beyond what the journal itself proves. Anything it
 // cannot prove falls back to the operator; it never widens authority. Journals written before
 // 0.18.0 may carry the retired independent judge's `advice`: an `independent` actor still needs
 // its recorded agreement, and the advice itself is not kept.
-function replayArbitration(reviews: Map<number, Review>, r: Review, event: Extract<ReviewEvent, { kind: 'decision' }>) {
+function replayArbitration(r: Review, event: Extract<ReviewEvent, { kind: 'decision' }>) {
   const a = event.arbitration
   const d = event.decision
-  if (r.excluded && needsDecider(reviews, r, d))
+  if (r.excluded && needsDecider(r, d))
     return {
       actor: 'operator',
       reason: 'The predecessor did not delegate this technical correction',
@@ -482,7 +477,7 @@ function replayArbitration(reviews: Map<number, Review>, r: Review, event: Extra
   if (!r.autonomy) return undefined
   const closed: Arbitration = { actor: 'operator', reason: 'Unverifiable autonomous arbitration' }
   // An opted-in plan that needs a decider never proceeds without a recorded arbitration.
-  if (a === undefined) return 'impact' in d && needsDecider(reviews, r, d) ? closed : undefined
+  if (a === undefined) return 'impact' in d && needsDecider(r, d) ? closed : undefined
   if (!['independent', 'coordinator', 'operator', 'local'].includes(a.actor) || !text(a.reason)) return closed
   const clean: Arbitration = { actor: a.actor, reason: a.reason }
   if (a.actor === 'operator') return clean
@@ -1382,7 +1377,7 @@ export class ReviewLoop {
   // and the single extension; past it the operator chooses the exit.
   private arbitrate(r: Review, grant: BlockGrant | undefined, d: Decision): Arbitration {
     if (changesMandate(d)) return { actor: 'operator', reason: 'The proposal changes risk, criteria or scope' }
-    if (!needsDecider(this.reviews, r, d)) return { actor: 'local', reason: 'Local correction within the tier limit' }
+    if (!needsDecider(r, d)) return { actor: 'local', reason: 'Local correction within the tier limit' }
     if (exitGate(r)) return { actor: 'operator', reason: 'Past the tier limit and its extension; choose the exit' }
     // A revoked, obsolete or excluded opt-in neither falls back to legacy nor to a launch coordinator.
     if (!grant) return { actor: 'operator', reason: 'The opted-in session authority is no longer live' }

@@ -512,23 +512,36 @@ describe('authority edge cases', () => {
       ),
     ).toMatchObject({ phase: 'operator', authority: 'operator' })
   })
-  it('holds a recurring local plan of an excluded successor for the operator, live and on replay', async () => {
-    const real: Compare = (current, history) => compare(current, history, async () => [])
-    const t = setup({ standalone: false })
-    const review = await t.reviewing(1, 'a')
-    await confirmed(t, review)
-    t.loop.setDelegation(1, review, 100, undefined, 'blocks')
-    const opened = await t.open(2, 'b', { from: 1, prerequisite: true })
-    const other = (opened as { review: number }).review
-    expect(
-      await t.loop.run({ kind: 'verdict', review: other, sha: sha('b'), verdict: 'block', findings: [first] }, real),
-    ).toMatchObject({ matches: [{ axis: 'invariant' }] })
-    const held = { phase: 'operator', authority: 'operator', arbitration: { actor: 'operator' } }
-    expect(
-      await t.loop.run({ kind: 'decision', review: other, decision: { ...local, designReview: reviewed } }, real),
-    ).toMatchObject(held)
-    expect(new ReviewLoop(t.journal, 'tree').status()).toMatchObject(held)
-  })
+  it.each([false, true])(
+    'holds a recurring local plan of an excluded successor (predecessor approved: %s)',
+    async (approved) => {
+      const real: Compare = (current, history) => compare(current, history, async () => [])
+      const t = setup({ standalone: false })
+      const review = await t.reviewing(1, 'a')
+      const decisionId = await confirmed(t, review)
+      let latest = review
+      if (approved) {
+        // The only retained witness predates this approval; the hold must survive it.
+        const next = await t.loop.run(
+          { kind: 'begin', stream: 'checkout', pr: 1, sha: sha('c'), tier: 'L', appliedDecision: decisionId },
+          none,
+        )
+        latest = (next as { review: number }).review
+        await t.loop.run({ kind: 'verdict', review: latest, sha: sha('c'), verdict: 'approve', findings: [] }, none)
+      }
+      t.loop.setDelegation(1, latest, 100, undefined, 'blocks')
+      const opened = await t.open(2, 'b', { from: 1, prerequisite: true })
+      const other = (opened as { review: number }).review
+      expect(
+        await t.loop.run({ kind: 'verdict', review: other, sha: sha('b'), verdict: 'block', findings: [first] }, real),
+      ).toMatchObject({ matches: [{ axis: 'invariant' }] })
+      const held = { phase: 'operator', authority: 'operator', arbitration: { actor: 'operator' } }
+      expect(
+        await t.loop.run({ kind: 'decision', review: other, decision: { ...local, designReview: reviewed } }, real),
+      ).toMatchObject(held)
+      expect(new ReviewLoop(t.journal, 'tree').status()).toMatchObject(held)
+    },
+  )
   it('keeps a local plan on a new finding of an excluded successor local beside a recurring one', async () => {
     const real: Compare = (current, history) => compare(current, history, async () => [])
     const t = setup({ standalone: false })
