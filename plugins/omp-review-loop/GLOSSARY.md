@@ -12,13 +12,11 @@
 
 **Design decision**: The violated invariant, the assumption that breaks it and the chosen redesign, removal or split.
 
-**Convergence**: Evidence that a correction closes the broken invariant. A structural attempt fails when review of a different commit after the correction still finds that invariant broken. A shared surface alone does not establish this.
-
 **Mandate**: The agreed scope, acceptance criteria and accepted risk. Only the operator can change them.
 
 **Withdrawal**: The proposing session abandons an unanswered exception and returns to diagnosis under the same mandate and correction limits. It is not an operator decision.
 
-**Extension**: One additional correction and delta review based on a design decision within the mandate. The first review fixes whether the PR uses a numeric limit or evidence of convergence.
+**Extension**: One additional correction and delta review past the tier limit, based on a design decision within the mandate. Only a bounded budget has one; the first review fixes the budget.
 
 **Coordinator**: The dispatching session responsible for delegated technical decisions on supervised work. It cannot change the mandate.
 
@@ -26,9 +24,7 @@
 
 **Block delegation**: A technical delegation covering current and future blocks launched by one orchestrator, across clones. An explicit PR grant or revocation overrides it for that PR.
 
-**Session autonomy**: Explicit, revocable consent to continue technical corrections on new bounded workstreams while each affected obligation is converging. A restart requires confirmation. A new grant does not restore revoked work.
-
-**Independent advice**: A separate assessment of the findings and plan, without the proposing agent's conversation or an ability to edit. It cannot approve a PR. An unresolved assessment requires the operator.
+**Session autonomy**: Explicit, revocable consent for the orchestrator to decide structural plans and the single extension on new bounded workstreams. Past the extension the operator holds the exit gate. A restart requires confirmation. A new grant does not restore revoked work.
 
 **Reactivation**: The operator's confirmed restoration of recoverable technical delegations in the restored orchestrator session. It does not answer a pending decision.
 
@@ -36,7 +32,7 @@
 
 **Analysis request**: A coordinator's request for the owner to examine architecture and code smells before a technical decision. It leaves the proposal unanswered and edits paused.
 
-**Proposal**: A design decision submitted for arbitration, including one decided independently in standalone OMP. A local correction that required no arbitration is not a proposal.
+**Proposal**: A design decision submitted for arbitration. A local correction that required no arbitration is not a proposal. Histories from before 0.18.0 may also list proposals an independent judge confirmed in standalone OMP.
 
 **Decision reference**: The operator-visible number of a proposal, `D001`, `D002`, ... `D1000`, without hyphen. Numbers increase across all clones of the machine, are never reused or reassigned, and open nothing by themselves.
 

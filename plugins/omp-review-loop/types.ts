@@ -75,24 +75,13 @@ export type Decision = {
   unblocks?: string
 }
 export type ExitChoice = 'ship' | 'simplify' | 'stop'
-export type Advice = { verdict: 'agree' | 'escalate'; reason: string; model: string }
+// `independent` is read only from journals written before 0.18.0, when a tool-less judge could agree.
 export type Arbitration = {
   actor: 'independent' | 'coordinator' | 'operator' | 'local'
   reason: string
-  advice?: Advice
 }
-export type AdviceRequest = {
-  decision: Decision
-  findings: Finding[]
-  failures: number
-  previousPlan?: string
-  failedPlans?: string[]
-  expertRequired: boolean
-}
-export type Arbiter = {
-  assess: (request: AdviceRequest) => Promise<Advice>
-  guarded: (launch: Dispatcher, grant: BlockGrant, commit: () => void, standalone: boolean) => boolean
-}
+// The retired judge's advice, as recorded before 0.18.0. Replay reads it; nothing writes it.
+type LegacyAdvice = { verdict: 'agree' | 'escalate'; reason: string; model: string }
 export type StoredDecision =
   | (Omit<Decision, 'brief'> & {
       brief: Omit<Decision['brief'], 'severity' | 'recommendation' | 'tradeoff'> &
@@ -120,8 +109,14 @@ export function cutsBranch(d: StoredDecision): boolean {
 export type ReviewEvent =
   | ({ kind: 'begin' } & Candidate)
   | { kind: 'verdict'; review: number; verdict: 'approve' | 'block'; findings: Finding[] }
+  // `additionalWitnesses` exists only in journals written before 0.18.0; replay ignores it.
   | { kind: 'compared'; review: number; matches: Match[]; additionalWitnesses?: Match[] }
-  | { kind: 'decision'; review: number; decision: StoredDecision; arbitration?: Arbitration }
+  | {
+      kind: 'decision'
+      review: number
+      decision: StoredDecision
+      arbitration?: Arbitration & { advice?: LegacyAdvice }
+    }
   | { kind: 'withdraw'; review: number; decisionId: number }
   | {
       kind: 'operator'
