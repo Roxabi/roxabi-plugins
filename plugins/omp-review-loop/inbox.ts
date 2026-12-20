@@ -375,6 +375,9 @@ export async function respondToDecision(ctx: ExtensionContext, request: Response
   const feedback = boundedText(request.feedback, maxNote, 'Invalid operator feedback')
   const reason = boundedText(request.reason, responseReasonLimit, 'Invalid response reason')
   const item = pendingTarget(request.reference)
+  const recommendation = 'brief' in item.decision ? item.decision.brief.recommendation : undefined
+  if (!recommendation?.trim())
+    return { state: 'not_recorded' as const, openCommand: `/review-loop open ${request.reference}` }
   const opened = responseEpoch
   const sessionId = ctx.sessionManager.getSessionId()
   const brief: ResponseBrief = {
@@ -384,7 +387,7 @@ export async function respondToDecision(ctx: ExtensionContext, request: Response
     sha: item.sha,
     review: item.review,
     action: request.action,
-    plan: item.decision.plan,
+    recommendation,
     feedback,
     reason,
   }

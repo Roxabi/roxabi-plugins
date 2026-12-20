@@ -111,7 +111,7 @@ describe('one-shot confirmation', () => {
     sha: 'a'.repeat(40),
     review: 5,
     action: 'revise' as const,
-    plan: 'Replace the draft owner',
+    recommendation: 'Keep one owner for the draft.',
     feedback: 'Please reconsider the owner.  \n    Keep the draft.\n',
     reason: 'The current plan duplicates ownership',
   }
@@ -128,25 +128,10 @@ describe('one-shot confirmation', () => {
       { line: 2, text: '    Keep the draft.' },
       { line: 3, text: '' },
     ])
+    expect(rows).toContainEqual(['Recommandation :', brief.recommendation])
     expect(rows).toContainEqual(['Motif proposé, non enregistré :', brief.reason])
     expect(choices[0][0]).toBe('hold')
     expect(mode).toBe('read-only')
-  })
-
-  it('keeps instructions separate from preceding comments in the plan on both hosts', async () => {
-    const request = { ...brief, plan: '# Keep fallback disabled\r\nretry()' }
-    pick.mockResolvedValueOnce({ key: 'hold' })
-    const tui = { ...context(), mode: 'tui', ui: { custom: vi.fn() } } as unknown as ExtensionContext
-    await confirmResponse(tui, request)
-    const [, , rows] = pick.mock.lastCall ?? []
-    expect(rows).toContainEqual({ line: 1, text: '# Keep fallback disabled' })
-    expect(rows).toContainEqual({ line: 2, text: 'retry()' })
-    const formDialog = vi.fn(async (_html: string) => undefined)
-    const rpc = { ...context(), mode: 'rpc', ui: { formDialog } } as unknown as ExtensionContext
-    await confirmResponse(rpc, request)
-    expect(formDialog.mock.calls[0][0]).toContain(
-      '<pre><strong>Changement proposé :</strong>\n# Keep fallback disabled\nretry()</pre>',
-    )
   })
 
   it('does not accept an empty or timed-out relay form', async () => {

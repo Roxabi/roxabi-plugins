@@ -31,7 +31,7 @@ it('records only a specifically confirmed technical response and guards cancelle
       const decision = { invariant: 'One charge', assumption: 'Single submit', choice: 'redesign', plan: 'Lock purchase before charging',
         brief: { goal: 'Safe checkout', risk: 'Duplicate payment', severity: 'high', recommendation: 'Lock the purchase row', tradeoff: 'A lock is required', likelihood: 'unknown', basis: 'No rate', cause: 'confirmed', evidence: 'Two writes', level: 'Storage', check: 'Retry once' },
         impact: { kind: 'technical', criterion: 'One charge', before: 'Duplicate charge', after: 'One charge', why: 'Serialize writes' } }
-      function make(kind = 'technical') {
+      function make(kind = 'technical', proposal = {...decision, impact:{...decision.impact, kind}}) {
         const tree = join(process.env.TEST_ROOT, 'repo-' + ++n); mkdirSync(tree)
         execFileSync('git', ['init', '-q', tree])
         const repo = realpathSync(join(tree, '.git')); const j = openJournal(repo)
@@ -44,7 +44,7 @@ it('records only a specifically confirmed technical response and guards cancelle
         const review = begin('b'.repeat(40))
         add({kind:'verdict', review, verdict:'block', findings:[finding]})
         add({kind:'compared', review, matches:[]})
-        const proposed = add({kind:'decision', review, decision:{...decision, impact:{...decision.impact, kind}}})
+        const proposed = add({kind:'decision', review, decision:proposal})
         j.close()
         const path = journalPath(repo)
         const reference = decisionNumber(path, proposed.id, proposed.at)
@@ -69,7 +69,7 @@ it('records only a specifically confirmed technical response and guards cancelle
           lines = view.props().paint(40)
         }}}
         await confirmResponse(ctx, {reference:'D001', pr:1, tree:'demo', review:1, sha:'a'.repeat(40),
-          action:'revise', plan:'Keep the draft', feedback})
+          action:'revise', recommendation:'Keep the draft', feedback})
         return lines.slice(lines.findIndex(line => line.startsWith('1+')))
       }
       const comment = '    # Do not add a fallback call here:'
@@ -101,7 +101,8 @@ it('records only a specifically confirmed technical response and guards cancelle
         })
         const answer = await respondToDecision(ctx, {reference:h.reference, action, ...(note && {feedback:note}), reason:'Proposed rationale'})
         assert.equal(answer.state, 'recorded'); assert.equal(answer.phase, phase); assert.equal(answer.noted, !!note)
-        assert.ok(shown.includes(h.reference) && shown.includes('PR #42') && shown.includes('Lock purchase before charging'))
+        assert.ok(shown.includes(h.reference) && shown.includes('PR #42'))
+        assert.ok(shown.includes(decision.brief.recommendation) && !shown.includes(decision.plan))
         assert.ok(shown.includes('Proposed rationale'))
         if (note) assert.ok(shown.includes('<pre><strong>Note :</strong>\\n' + note.replaceAll('\\r\\n','\\n') + '</pre>'))
         const all = events(h); const last = all.at(-1).event
@@ -109,6 +110,14 @@ it('records only a specifically confirmed technical response and guards cancelle
         assert.equal(last.feedback, note); assert.ok(!JSON.stringify(last).includes('Proposed rationale'))
         assert.equal(proposalHistory(all).at(-1).outcome, outcome)
         assert.ok(!all.some(e => e.event.kind === 'verdict' && e.event.verdict === 'approve'))
+      }
+      const {brief, impact, ...legacy} = decision
+      for (const proposal of [{...legacy, changesScope:false}, {...decision, brief:{...brief, recommendation:undefined}}]) {
+        const old = make('technical', proposal)
+        const result = await respondToDecision(session(() => assert.fail('No recommendation to confirm')),
+          {reference:old.reference, action:'confirm'})
+        assert.deepEqual(result, {state:'not_recorded', openCommand:'/review-loop open '+old.reference})
+        assert.equal(events(old).at(-1).event.kind, 'decision')
       }
       const h = make(); const before = events(h).length
       for (const choice of [undefined, '', ' ', declineResponse]) {

@@ -381,26 +381,19 @@ export type ResponseBrief = {
   sha: string
   review: number
   action: keyof typeof responseActions
-  plan: string
+  recommendation: string
   feedback?: string
   reason?: string
 }
 
 function responseRows(brief: ResponseBrief) {
-  // Keep short prose inline. Quotes share the same line boundaries in both hosts.
-  const lines = (text: string) => text.split(/\r\n?|[\n\u2028\u2029]/u).map(plain)
-  const field = (text: string) => {
-    const parts = lines(text)
-    return parts.length === 1 ? parts[0] : parts
-  }
-  const rows: [string, string | string[]][] = [
+  const rows: Row[] = [
     ['Action :', responseActions[brief.action]],
     ['Cible :', `PR #${brief.pr} · ${plain(brief.tree)} · ${brief.sha.slice(0, 12)} · revue ${brief.review}`],
-    ['Changement proposé :', field(brief.plan)],
+    ['Recommandation :', plain(brief.recommendation)],
     ['Conséquence :', responseEffects[brief.action]],
   ]
-  if (brief.reason) rows.push(['Motif proposé, non enregistré :', field(brief.reason)])
-  if (brief.feedback) rows.push(['Note :', lines(brief.feedback)])
+  if (brief.reason) rows.push(['Motif proposé, non enregistré :', plain(brief.reason)])
   return rows
 }
 
@@ -413,13 +406,12 @@ export async function confirmResponse(
   if (signal?.aborted || !ctx.hasUI) return false
   const title = `Enregistrer ${brief.reference} ?`
   const rows = responseRows(brief)
+  const note = brief.feedback?.split(/\r?\n/)
   if (ctx.mode === 'tui') {
     if (!ctx.ui.custom) return false
-    const preview = rows.flatMap<Row | { line: number; text: string }>(([label, value]) =>
-      typeof value === 'string'
-        ? [[label, value]]
-        : [{ heading: `${label} ligne + retrait en colonnes` }, ...value.map((text, i) => ({ line: i + 1, text }))],
-    )
+    const preview = note
+      ? [...rows, { heading: 'Note · ligne + retrait en colonnes' }, ...note.map((text, i) => ({ line: i + 1, text }))]
+      : rows
     // Same boundary as ask(): the inbox monitor loads this module without the TUI runtime.
     const { chooseInTerminal } = await import('./terminal.ts')
     const selection = await chooseInTerminal(
@@ -437,13 +429,9 @@ export async function confirmResponse(
     return selection?.key === 'record' && !signal?.aborted
   }
   if (ctx.mode !== 'rpc' || !ctx.ui.formDialog) return false
-  const preview = rows.map(([label, value]) =>
-    typeof value === 'string'
-      ? `<strong>${label}</strong> ${escapeHtml(value)}<br>`
-      : `<pre><strong>${label}</strong>\n${value.map(escapeHtml).join('\n')}</pre>`,
-  )
+  const preview = note ? `<pre><strong>Note :</strong>\n${note.map(escapeHtml).join('\n')}</pre>` : ''
   const result = await ctx.ui.formDialog(
-    `<form><strong>${escapeHtml(title)}</strong><br>${preview.join('')}<fieldset>` +
+    `<form><p><strong>${escapeHtml(title)}</strong><br>${htmlRows(rows).join('<br>')}</p>${preview}<fieldset>` +
       `<label><input type="radio" name="answer" value="hold" checked> ${declineResponse}</label>` +
       `<label><input type="radio" name="answer" value="record"> ${acceptResponse}</label></fieldset></form>`,
     { signal },
