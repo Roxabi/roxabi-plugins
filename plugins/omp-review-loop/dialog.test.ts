@@ -2,9 +2,16 @@ import type { ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import { describe, expect, it, vi } from 'vitest'
 import { askInbox, askOperator, type Proposal, type Row } from './dialog.ts'
 import type { chooseInTerminal } from './terminal.ts'
-import type { Decision, StoredDecision } from './types.ts'
+import type { Decision, DetailedDecision, StoredDecision } from './types.ts'
 
 const decision: Decision = {
+  kind: 'technical',
+  problem: 'Le texte disparaît au rechargement',
+  action: 'Déplacer la propriété du brouillon hors du panneau',
+  cost: 'Le texte reste sur cet appareil jusqu’à sa suppression',
+  check: 'Recharger deux fois et retrouver le texte saisi',
+}
+const detailed: DetailedDecision = {
   invariant: 'Le brouillon survit au rechargement',
   assumption: 'Le panneau reste ouvert',
   choice: 'remove',
@@ -52,8 +59,15 @@ const proposal: Proposal = {
 const change: Proposal = {
   ...proposal,
   pr: 43,
-  decision: { ...decision, impact: { ...decision.impact, kind: 'scope' } },
+  exitGate: false,
+  decision: {
+    ...decision,
+    kind: 'scope',
+    action: 'Conserver le brouillon sur un autre appareil',
+    cost: 'Le texte quitte cet appareil',
+  },
 }
+const routine: Proposal = { ...proposal, exitGate: false, blocks: 1 }
 const legacy: StoredDecision = {
   invariant: 'Ancienne exigence',
   assumption: 'Ancienne hypothèse',
@@ -122,7 +136,7 @@ describe('terminal review decisions', () => {
         decisionId: 5,
         plan: 'Restaurer à la fermeture du panneau',
       },
-      decision: { ...decision, designReview },
+      decision: { ...detailed, designReview },
     })
     expect(pages[0].text).toContain('Délégation à réactiver')
     expect(pages[0].text).not.toContain('Orchestrateur d’origine habilité')
@@ -150,21 +164,23 @@ describe('terminal review decisions', () => {
       alternative: 'Copier le texte',
       progress: 'Perte reproduite',
     }
-    const item = {
-      ...change,
-      decision: { ...decision, impact: { ...decision.impact, kind: 'scope' as const }, assessment },
+    const stored = {
+      ...detailed,
+      impact: { ...detailed.impact, kind: 'scope' as const },
+      assessment,
     }
+    const item = { ...change, decision: stored }
     expect(await askOperator(ctx, item)).toEqual({ action: 'confirm' })
     for (const value of [
       'PR #43',
       'D007',
       'repo',
       'Changement de périmètre',
-      decision.brief.recommendation,
-      decision.impact.before,
-      decision.impact.after,
-      decision.brief.tradeoff,
-      decision.brief.risk,
+      stored.brief.recommendation,
+      stored.impact.before,
+      stored.impact.after,
+      stored.brief.tradeoff,
+      stored.brief.risk,
       'élevée',
       'moyenne',
       'ne valide ni ne fusionne',
@@ -175,12 +191,12 @@ describe('terminal review decisions', () => {
     for (const value of [
       proposal.tree,
       proposal.sha,
-      decision.plan,
-      decision.invariant,
-      decision.brief.goal,
-      decision.brief.evidence,
-      decision.brief.check,
-      decision.impact.why,
+      stored.plan,
+      stored.invariant,
+      stored.brief.goal,
+      stored.brief.evidence,
+      stored.brief.check,
+      stored.impact.why,
       assessment.alternative,
       assessment.simplification,
     ]) {
@@ -214,7 +230,8 @@ describe('terminal review decisions', () => {
   })
 
   it.each([
-    ['confirm', proposal, { action: 'confirm', exit: 'simplify', feedback: 'Texte utile' }],
+    ['ship', proposal, { action: 'confirm', exit: 'ship', feedback: 'Texte utile' }],
+    ['confirm', routine, { action: 'confirm', feedback: 'Texte utile' }],
     ['stop', proposal, { action: 'stop', exit: 'stop', feedback: 'Texte utile' }],
     ['keep', change, { action: 'keep', feedback: 'Texte utile' }],
     ['revise', proposal, { action: 'keep', revision: true, feedback: 'Texte utile' }],
@@ -223,33 +240,33 @@ describe('terminal review decisions', () => {
   })
 
   it('omits blank optional notes and rejects notes over 600 characters', async () => {
-    expect(await askOperator(terminal({ key: 'confirm', feedback: '  ' }).ctx, proposal)).toEqual({
+    expect(await askOperator(terminal({ key: 'ship', feedback: '  ' }).ctx, proposal)).toEqual({
       action: 'confirm',
-      exit: 'simplify',
+      exit: 'ship',
     })
     expect(await askOperator(terminal({ key: 'stop', feedback: 'x'.repeat(601) }).ctx, proposal)).toBeUndefined()
-    expect(await askOperator(terminal({ key: 'confirm', feedback: ` ${'x'.repeat(600)} ` }).ctx, proposal)).toEqual({
+    expect(await askOperator(terminal({ key: 'ship', feedback: ` ${'x'.repeat(600)} ` }).ctx, proposal)).toEqual({
       action: 'confirm',
-      exit: 'simplify',
+      exit: 'ship',
       feedback: 'x'.repeat(600),
     })
   })
 
   it('edits an ANSI note without voting, reopens the same dossier, preserves a cancelled edit and clears a blank', async () => {
-    const { ctx, pages } = terminal({ key: 'note' }, { key: 'note' }, { key: 'note' }, { key: 'confirm' })
+    const { ctx, pages } = terminal({ key: 'note' }, { key: 'note' }, { key: 'note' }, { key: 'ship' })
     const responses = [{ data: { feedback: '  première note  ' } }, undefined, { data: { feedback: '  ' } }]
     const forms: string[] = []
     ctx.ui.formDialog = async (html) => {
       forms.push(html)
       return responses.shift()
     }
-    expect(await askOperator(ctx, proposal)).toEqual({ action: 'confirm', exit: 'simplify' })
+    expect(await askOperator(ctx, proposal)).toEqual({ action: 'confirm', exit: 'ship' })
     expect(forms).toHaveLength(3)
     for (const html of forms) expect(html).toContain('name="feedback"')
     expect(pages).toHaveLength(4)
     for (const page of pages) {
       expect(page.title).toContain('D007')
-      expect(page.text).toContain(decision.brief.recommendation)
+      expect(page.text).toContain(decision.action)
     }
     expect(pages[1].draft?.trim()).toBe('première note')
     expect(pages[2].draft?.trim()).toBe('première note')
@@ -288,9 +305,9 @@ describe('terminal review decisions', () => {
 
   it('keeps earlier choices on escape but discards the batch on abort', async () => {
     const items = [proposal, change, { ...proposal, pr: 44 }]
-    const escaped = terminal({ key: 'confirm', feedback: 'premier' }, undefined)
+    const escaped = terminal({ key: 'ship', feedback: 'premier' }, undefined)
     expect(await askInbox(escaped.ctx, items)).toEqual([
-      { action: 'confirm', exit: 'simplify', feedback: 'premier' },
+      { action: 'confirm', exit: 'ship', feedback: 'premier' },
       undefined,
       undefined,
     ])
@@ -304,42 +321,65 @@ describe('terminal review decisions', () => {
 })
 
 describe('review decision forms', () => {
-  it('puts choices after the brief and before the escaped technical details even on flat form hosts', async () => {
-    const { ctx, forms } = dialogs({ data: { action: 'confirm' } })
+  it('shows the five fields and hides simplify once a new decision reaches the exit gate', async () => {
+    const { ctx, forms } = dialogs({ data: { action: 'ship' } })
     const item = { ...proposal, tree: '/work/<repo>' }
-    expect(await askOperator(ctx, item)).toEqual({ action: 'confirm', exit: 'simplify' })
+    expect(await askOperator(ctx, item)).toEqual({ action: 'confirm', exit: 'ship' })
     expect(forms).toHaveLength(1)
     const html = forms[0]
     expect(html.match(/<form>/g)).toHaveLength(1)
-    expect(html.indexOf(decision.brief.recommendation)).toBeLessThan(html.indexOf('name="action"'))
-    expect(html.indexOf('name="feedback"')).toBeLessThan(html.indexOf(decision.plan))
-    for (const heading of ['Décision', 'Risques', 'Diagnostic technique', 'Traçabilité'])
+    const question = html.slice(0, html.indexOf('name="action"'))
+    const evidence = html.slice(html.indexOf('name="feedback"'))
+    expect(question).toContain('Recommandation :')
+    expect(question).toContain(decision.action)
+    expect(question).toContain('Problème :')
+    expect(question).toContain(decision.problem)
+    expect(question).toContain('Contrepartie :')
+    expect(question).toContain(decision.cost)
+    expect(question).toContain('Ce plan ne coupe rien : pour couper, arrêtez ou découpez la PR.')
+    expect(question).not.toContain(decision.check)
+    expect(evidence).toContain(decision.check)
+    for (const heading of ['Décision', 'Diagnostic technique', 'Traçabilité'])
       expect(html).toContain(`<strong>${heading}</strong>`)
+    expect(html).not.toContain('<strong>Risques</strong>')
     for (const value of [
       'Détails',
+      'Correction technique',
+      'Mandat :',
+      'Action :',
+      'Vérification :',
       '/work/&lt;repo&gt;',
       'PR #42',
       'D007',
       proposal.sha,
-      decision.plan,
-      decision.assumption,
-      decision.invariant,
-      decision.brief.basis,
-      decision.brief.evidence,
-      decision.brief.check,
-      decision.brief.tradeoff,
-      decision.impact.criterion,
-      decision.impact.after,
-      decision.impact.why,
-      decision.unblocks,
+      'Rechargement',
+      'Brouillon conservé',
+      'Vue recréée',
       'editor',
       'ne valide ni ne fusionne',
     ])
       expect(html).toContain(value)
     expect(html).toContain('name="feedback"')
-    expect(html.match(/name="action" value="([^"]+)"/)?.[1]).toBe('pending')
+    expect(html).toContain('value="ship"')
+    expect(html).not.toContain('value="confirm"')
     expect(html).not.toContain('value="keep"')
     expect(html).not.toContain('value="details"')
+    expect(html).not.toContain('Dossier complet')
+  })
+
+  it.each([
+    ['criteria', 'Changement des critères'],
+    ['scope', 'Changement de périmètre'],
+    ['risk', 'Risque supplémentaire à accepter'],
+  ] as const)('labels a %s decision in the dossier', async (kind, label) => {
+    const { ctx, forms } = dialogs({ data: { action: 'pending' } })
+    const shown = { ...decision, kind }
+    expect(await askOperator(ctx, { ...change, decision: shown })).toBeUndefined()
+    expect(forms[0]).toContain(label)
+    expect(forms[0]).toContain(shown.problem)
+    expect(forms[0]).toContain(shown.action)
+    expect(forms[0]).toContain(shown.cost)
+    expect(forms[0]).toContain(shown.check)
   })
 
   it('shows both user risk and design-review likelihood with their evidence', async () => {
@@ -349,13 +389,13 @@ describe('review decision forms', () => {
       failedApproach: 'Retarder la sauvegarde échoue',
     }
     const { ctx, forms } = dialogs({ data: { action: 'pending' } })
-    expect(await askOperator(ctx, { ...proposal, decision: { ...decision, designReview } })).toBeUndefined()
+    expect(await askOperator(ctx, { ...proposal, decision: { ...detailed, designReview } })).toBeUndefined()
     for (const value of [
       'Gravité',
       'élevée',
       'Probabilité',
       'moyenne',
-      decision.brief.basis,
+      detailed.brief.basis,
       'Probabilité d’un défaut de conception',
       designReview.basis,
       designReview.failedApproach,
@@ -364,11 +404,11 @@ describe('review decision forms', () => {
   })
 
   it('presents older incomplete briefs without truncating or mutating recorded fields', async () => {
-    const { severity: _severity, recommendation: _recommendation, tradeoff: _tradeoff, ...brief } = decision.brief
+    const { severity: _severity, recommendation: _recommendation, tradeoff: _tradeoff, ...brief } = detailed.brief
     const item = {
       ...proposal,
       decision: {
-        ...decision,
+        ...detailed,
         brief: { ...brief, goal: `Retrouver ${'la dernière sauvegarde '.repeat(5)}son travail` },
         plan: 'Plan original '.repeat(80),
       },
@@ -436,7 +476,9 @@ describe('review decision forms', () => {
     expect(question).not.toContain('Recommandation')
     for (const value of [legacy.plan, legacy.invariant, '/work/repo']) expect(evidence).toContain(value)
     expect(second).toContain('/another/repo')
-    expect(second).toContain(decision.brief.evidence)
+    expect(second).toContain('Conserver le brouillon sur un autre appareil')
+    expect(second).toContain('Changement de périmètre')
+    expect(second).toContain(decision.check)
     for (const i of [0, 1]) {
       expect(forms[0].match(new RegExp(`name="action${i}" value="([^"]+)"`))?.[1]).toBe('pending')
       expect(forms[0]).toContain(`name="feedback${i}"`)
@@ -444,7 +486,8 @@ describe('review decision forms', () => {
   })
 
   it.each([
-    ['confirm', proposal, { action: 'confirm', exit: 'simplify', feedback: 'Texte utile' }],
+    ['ship', proposal, { action: 'confirm', exit: 'ship', feedback: 'Texte utile' }],
+    ['confirm', routine, { action: 'confirm', feedback: 'Texte utile' }],
     ['stop', proposal, { action: 'stop', exit: 'stop', feedback: 'Texte utile' }],
     ['keep', change, { action: 'keep', feedback: 'Texte utile' }],
     ['revise', proposal, { action: 'keep', revision: true, feedback: 'Texte utile' }],
@@ -467,7 +510,7 @@ describe('review decision forms', () => {
     const items = [proposal, change, { ...proposal, pr: 44 }, { ...change, pr: 45 }]
     const { ctx } = dialogs({
       data: {
-        action0: 'confirm',
+        action0: 'ship',
         feedback0: ` ${note} `,
         action1: 'keep',
         feedback1: 'x'.repeat(601),
@@ -478,7 +521,7 @@ describe('review decision forms', () => {
       },
     })
     expect(await askInbox(ctx, items)).toEqual([
-      { action: 'confirm', exit: 'simplify', feedback: note },
+      { action: 'confirm', exit: 'ship', feedback: note },
       undefined,
       { action: 'stop', exit: 'stop' },
       { action: 'keep', revision: true, feedback: 'Réviser' },
@@ -525,32 +568,44 @@ describe('review decision forms', () => {
 })
 
 describe('exit gate', () => {
-  const redesign: Proposal = { ...proposal, decision: { ...decision, choice: 'redesign' } }
+  const redesign: Proposal = { ...proposal, decision: { ...detailed, choice: 'redesign' } }
+  const cutting: Proposal = { ...proposal, decision: { ...detailed, choice: 'remove' } }
   const under = { ...proposal, blocks: 2, limit: 2, exitGate: false }
   const gateLine =
     'Bilan de sortie : plafond atteint (5 blocages, seuil 2) — livrer (Known limits), simplifier ou arrêter.'
+  const scopeHint = 'Ce plan ne coupe rien : pour couper, arrêtez ou découpez la PR.'
+  const shipOption = [
+    'ship',
+    'Livrer : critères de l’issue atteints, constats Cat B en Known limits (revue finale requise)',
+    'Livrer (Known limits)',
+  ] as const
   const gateOptions = [
     ['pending', 'Laisser en attente'],
-    [
-      'ship',
-      'Livrer : critères de l’issue atteints, constats Cat B en Known limits (revue finale requise)',
-      'Livrer (Known limits)',
-    ],
-    ['confirm', 'Simplifier / couper selon ce plan', 'Simplifier / couper'],
-    ['revise', 'Demander une autre coupe avec un commentaire', 'Couper autrement…'],
+    shipOption,
+    ['revise', 'Demander un autre plan avec un commentaire', 'Demander une révision…'],
     ['stop', 'Arrêter ou découper la PR (sans approuver)', 'Arrêter / découper'],
   ]
+  const cuttingOptions = [
+    gateOptions[0],
+    shipOption,
+    ['confirm', 'Simplifier / couper selon ce plan', 'Simplifier / couper'],
+    ...gateOptions.slice(2),
+  ]
 
-  it('offers ship, simplify and stop in the terminal once the ceiling is passed', async () => {
+  it('hides simplify for a new decision and shows the scope hint', async () => {
     const { ctx, pages } = terminal({ key: 'ship', feedback: '  reste connu  ' })
     expect(await askOperator(ctx, proposal)).toEqual({ action: 'confirm', exit: 'ship', feedback: 'reste connu' })
     expect(pages[0].text).toContain(gateLine)
+    expect(pages[0].text).toContain(scopeHint)
+    expect(pages[0].text).toContain(decision.action)
+    expect(pages[0].text).toContain(decision.problem)
+    expect(pages[0].text).toContain(decision.cost)
+    expect(pages[0].text).not.toContain(decision.check)
+    expect(pages[0].evidence).toContain('Correction technique')
+    expect(pages[0].evidence).toContain(decision.check)
+    expect(pages[0].actions).toEqual(['pending', 'ship', 'revise', 'stop'])
     expect(pick.mock.calls.at(-1)?.[3]).toEqual(gateOptions)
-
-    expect(await askOperator(terminal({ key: 'confirm' }).ctx, proposal)).toEqual({
-      action: 'confirm',
-      exit: 'simplify',
-    })
+    expect(await askOperator(terminal({ key: 'confirm' }).ctx, proposal)).toBeUndefined()
     expect(await askOperator(terminal({ key: 'stop', feedback: ' découper ' }).ctx, proposal)).toEqual({
       action: 'stop',
       exit: 'stop',
@@ -572,17 +627,15 @@ describe('exit gate', () => {
       feedback: 'reste connu',
     })
     expect(shipped.forms[0]).toContain(gateLine)
+    expect(shipped.forms[0]).toContain(scopeHint)
     for (const [key, label] of gateOptions) {
       expect(shipped.forms[0]).toContain(`value="${key}"`)
       expect(shipped.forms[0]).toContain(label)
     }
+    expect(shipped.forms[0]).not.toContain('value="confirm"')
     expect(shipped.forms[0]).not.toContain('value="keep"')
     expect(shipped.forms[0]).not.toContain('Autoriser une correction de plus')
-
-    expect(await askOperator(dialogs({ data: { action: 'confirm' } }).ctx, proposal)).toEqual({
-      action: 'confirm',
-      exit: 'simplify',
-    })
+    expect(await askOperator(dialogs({ data: { action: 'confirm' } }).ctx, proposal)).toBeUndefined()
     expect(await askOperator(dialogs({ data: { action: 'stop', feedback: 'découper' } }).ctx, proposal)).toEqual({
       action: 'stop',
       exit: 'stop',
@@ -597,6 +650,18 @@ describe('exit gate', () => {
     })
   })
 
+  it('still offers simplify when a stored remove or split plan cuts the branch', async () => {
+    const { ctx, pages } = terminal({ key: 'confirm' })
+    expect(await askOperator(ctx, cutting)).toEqual({ action: 'confirm', exit: 'simplify' })
+    expect(pages[0].text).not.toContain(scopeHint)
+    expect(pick.mock.calls.at(-1)?.[3]).toEqual(cuttingOptions)
+    const split = { ...cutting, decision: { ...legacy, changesScope: false } }
+    expect(await askOperator(dialogs({ data: { action: 'confirm' } }).ctx, split)).toEqual({
+      action: 'confirm',
+      exit: 'simplify',
+    })
+  })
+
   it.each([
     ['Cat A', 'A'],
     ['unclassified', undefined],
@@ -608,10 +673,11 @@ describe('exit gate', () => {
     const { ctx, pages } = terminal({ key: 'ship' })
     expect(await askOperator(ctx, blocked)).toBeUndefined()
     expect(pages[0].text).toContain('Livraison indisponible')
-    expect(pages[0].actions).toEqual(['pending', 'confirm', 'revise', 'stop'])
+    expect(pages[0].actions).toEqual(['pending', 'revise', 'stop'])
     const form = dialogs({ data: { action: 'ship' } })
     expect(await askOperator(form.ctx, blocked)).toBeUndefined()
     expect(form.forms[0]).not.toContain('value="ship"')
+    expect(form.forms[0]).not.toContain('value="confirm"')
   })
 
   it('withholds simplify when the plan cuts nothing', async () => {

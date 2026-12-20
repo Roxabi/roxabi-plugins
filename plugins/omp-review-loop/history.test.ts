@@ -173,6 +173,54 @@ describe('closed dossier authorship', () => {
     expect(labels[2]).toContain('Arbitre indépendant')
   })
 
+  it('titles a line from the action, the recorded goal, or the 0.2 plan', async () => {
+    const current = record(1, {
+      decision: {
+        kind: 'technical',
+        problem: 'The draft vanishes',
+        action: 'Keep the draft on the owner',
+        cost: 'Local until cleared',
+        check: 'Reload twice',
+      },
+    })
+    const detailed = record(2, {
+      decision: {
+        invariant: 'i',
+        assumption: 'a',
+        choice: 'redesign',
+        plan: 'Hidden plan',
+        brief: {
+          goal: 'Resume after reload',
+          cause: 'confirmed',
+          basis: 'b',
+          evidence: 'e',
+          level: 'l',
+          check: 'c',
+          risk: 'r',
+          likelihood: 'low',
+        },
+        impact: { kind: 'technical', criterion: 'c', before: 'b', after: 'a', why: 'w' },
+      },
+    })
+    const old = record(3, {
+      decision: { invariant: 'i', assumption: 'a', choice: 'split', plan: 'Split the owner', changesScope: false },
+    })
+    let labels: string[] = []
+    const select = vi.fn(async (_title: string, items: string[]) => {
+      labels = items
+      return undefined
+    })
+    await showHistory(context({ select }), [current, detailed, old], vi.fn())
+    const titled = labels.join('\n')
+    expect(titled).toContain('D001')
+    expect(titled).toContain('Keep the draft on the owner')
+    expect(titled).not.toContain('The draft vanishes')
+    expect(titled).toContain('D002')
+    expect(titled).toContain('Resume after reload')
+    expect(titled).not.toContain('Hidden plan')
+    expect(titled).toContain('Split the owner')
+  })
+
   it('uses the view message when the list is empty', async () => {
     const notify = vi.fn()
     await showHistory(context({ notify }), [], vi.fn(), undefined, { title: 'T', empty: 'Rien' })

@@ -172,12 +172,7 @@ if (process.env.TEST_ROLE==='instance') {
   }
   const live=[]
   const finding={invariant:'Keep drafts',surface:'editor',mechanism:'remount'}
-  const structural={
-    invariant:'Keep drafts',assumption:'The panel survives refresh',choice:'redesign',plan:'Store drafts in the session',
-    assessment:{level:'structural',simplification:'One session owner',alternative:'Keep the panel store',progress:'Removes a second writer'},
-    designReview:{likelihood:'unknown',basis:'No frequency data',failedApproach:'The panel owns the draft'},
-    brief:{goal:'Keep drafts',risk:'Draft loss',severity:'medium',recommendation:'Keep the draft',tradeoff:'Keep state',likelihood:'unknown',basis:'No frequency data',cause:'confirmed',evidence:'Refresh removes the draft',level:'Draft lifetime',check:'Refresh the editor'},
-    impact:{kind:'technical',criterion:'Draft survives',before:'Lost',after:'Retained',why:'Keep the session owner'}}
+  const technical={kind:'technical',problem:'A refresh can drop an open draft',action:'Persist drafts in the session store',cost:'One session owner',check:'Refresh the editor'}
   function events() {
     const file=process.env.OMP_REVIEW_LOOP_DIR+'/orchestrators.sqlite'
     if(!existsSync(file)) return []
@@ -223,14 +218,16 @@ if (process.env.TEST_ROLE==='instance') {
         env:()=>proc.request({op:'worker',id,req:{op:'env'}})}
     }}
   }
-  async function propose(worker,review,sha) {
+  async function propose(worker,review,sha,decision=technical) {
     await worker.call({kind:'verdict',review,sha,verdict:'block',findings:[finding]})
-    return worker.call({kind:'decision',review,decision:structural})
+    return worker.call({kind:'decision',review,decision})
   }
   async function block(worker,repo,pr,stream,sha=repo.sha) {
     const started=await worker.call({kind:'begin',pr,tier:'S',stream,sha,budget:'bounded'})
     assert.equal(started.budget,'bounded')
-    return {...await propose(worker,started.review,sha),tree:started.tree}
+    await propose(worker,started.review,sha)
+    const extension=await worker.call({kind:'begin',pr,tier:'S',stream,sha:repo.next,budget:'bounded'})
+    return {...await propose(worker,extension.review,repo.next,{...technical,action:'Serialize drafts through the session ledger'}),tree:extension.tree}
   }
   async function approve(worker,pr,stream,sha,extra={}) {
     const started=await worker.call({kind:'begin',pr,tier:'S',stream,sha,budget:'bounded',...extra})
@@ -398,7 +395,7 @@ run(
   assert.equal(strictStatus.autonomy,undefined,'a strict launch never joins the session epoch')
   assert.equal(strictStatus.budget,'strict')
   await O.command('revoke '+opened.pr+' '+opened.tree)
-  const proposal=await propose(covered,opened.review,repos[0].sha)
+  const proposal=await propose(covered,opened.review,repos[0].sha,{...technical,kind:'scope',action:'Accept a narrower draft'})
   assert.equal(proposal.arbitration.actor,'operator')
   assert.equal(proposal.authority,'operator')
   assert.equal((await O.call({kind:'delegated'})).delegated.some(item=>item.pr===10),false)

@@ -27,16 +27,16 @@ export type Candidate = {
   autonomy?: { id: number; standalone: boolean }
   integrationParent?: string
 }
-export const decisionLimits = {
-  goal: 80,
-  risk: 100,
-  level: 50,
-  recommendation: 140,
-  tradeoff: 110,
-  before: 120,
-} as const
-
+// A new decision: five plain fields. Only `technical` keeps the original mandate.
 export type Decision = {
+  kind: 'technical' | 'scope' | 'criteria' | 'risk'
+  problem: string
+  action: string
+  cost: string
+  check: string
+}
+// The 22-field form written before 0.20.0. Replay and history read it; nothing writes it.
+export type DetailedDecision = {
   invariant: string
   assumption: string
   choice: 'redesign' | 'remove' | 'split'
@@ -84,20 +84,43 @@ export type Arbitration = {
 }
 // The retired judge's advice, as recorded before 0.18.0. Replay reads it; nothing writes it.
 type LegacyAdvice = { verdict: 'agree' | 'escalate'; reason: string; model: string }
+// The 0.2 form with a single scope flag.
+export type ScopeDecision = {
+  invariant: string
+  assumption: string
+  choice: 'redesign' | 'remove' | 'split'
+  plan: string
+  changesScope: boolean
+}
 export type StoredDecision =
-  | (Omit<Decision, 'brief'> & {
-      brief: Omit<Decision['brief'], 'severity' | 'recommendation' | 'tradeoff'> &
-        Partial<Pick<Decision['brief'], 'severity' | 'recommendation' | 'tradeoff'>>
+  | Decision
+  | (Omit<DetailedDecision, 'brief'> & {
+      brief: Omit<DetailedDecision['brief'], 'severity' | 'recommendation' | 'tradeoff'> &
+        Partial<Pick<DetailedDecision['brief'], 'severity' | 'recommendation' | 'tradeoff'>>
     })
-  | {
-      invariant: string
-      assumption: string
-      choice: 'redesign' | 'remove' | 'split'
-      plan: string
-      changesScope: boolean
-    }
+  | ScopeDecision
+export type StoredDetailedDecision = Extract<StoredDecision, { impact: unknown }>
+
+export function isCurrent(d: StoredDecision): d is Decision {
+  return 'action' in d
+}
 export function changesMandate(d: StoredDecision): boolean {
+  if (isCurrent(d)) return d.kind !== 'technical'
   return 'impact' in d ? !['technical', 'integration'].includes(d.impact.kind) : d.changesScope
+}
+// The mandate kind a decision declares; the 0.2 form only says whether scope changes.
+export function mandateKind(d: StoredDecision): DetailedDecision['impact']['kind'] | undefined {
+  if (isCurrent(d)) return d.kind
+  return 'impact' in d ? d.impact.kind : undefined
+}
+// The chosen change, compared across heads to detect a repeated plan.
+export function planOf(d: StoredDecision): string {
+  return isCurrent(d) ? d.action : d.plan
+}
+// The card and history title: the action for a new decision, the recorded goal or plan before.
+export function decisionTitle(d: StoredDecision): string {
+  if (isCurrent(d)) return d.action
+  return 'brief' in d ? d.brief.goal : d.plan
 }
 // Ship needs every open finding classified Cat B; a Cat A or an unclassified finding stays blocking.
 export function shippable(findings: Finding[]): boolean {
@@ -105,8 +128,9 @@ export function shippable(findings: Finding[]): boolean {
 }
 
 // Past the budget, only a plan that removes or splits the churning branch may be applied as `simplify`.
+// A new decision declares no cut: a simplification is proposed as a `scope` change for the operator.
 export function cutsBranch(d: StoredDecision): boolean {
-  return d.choice !== 'redesign'
+  return !isCurrent(d) && d.choice !== 'redesign'
 }
 export type ReviewEvent =
   | ({ kind: 'begin' } & Candidate)

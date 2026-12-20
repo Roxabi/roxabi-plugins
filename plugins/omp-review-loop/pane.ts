@@ -58,11 +58,13 @@ type Item = {
 function goalOf(decision: unknown): string {
   if (!decision || typeof decision !== 'object') return ''
   const raw =
-    'brief' in decision && decision.brief && typeof decision.brief === 'object' && 'goal' in decision.brief
-      ? decision.brief.goal
-      : 'plan' in decision
-        ? decision.plan
-        : undefined
+    'action' in decision
+      ? decision.action
+      : 'brief' in decision && decision.brief && typeof decision.brief === 'object' && 'goal' in decision.brief
+        ? decision.brief.goal
+        : 'plan' in decision
+          ? decision.plan
+          : undefined
   return typeof raw === 'string' ? raw.slice(0, MAX_GOAL) : ''
 }
 

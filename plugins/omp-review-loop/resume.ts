@@ -106,7 +106,7 @@ export function continuations(pi: ExtensionAPI, get: (cwd: string) => ReviewLoop
         state.analyzedDecisionId === wait.decisionId
       if (!analyze && !rejected && (state.phase !== 'correction' || state.decisionId !== wait.decisionId)) return
       const instruction = analyze
-        ? 'architecture and code-smell analysis requested. Trace affected callers, identify where the invariant belongs and submit designReview.callers and designReview.codeSmell. No edits authorized'
+        ? 'architecture and code-smell analysis requested. Trace affected callers, identify where the invariant belongs and submit a fresh decision with that cause in problem and a regression across callers in check. No edits authorized'
         : rejected
           ? 'keep the original mandate and redesign'
           : 'correction authorized, not approved for merge'

@@ -465,9 +465,12 @@ export const MAX_DECISION_CARDS = 16
 const MAX_GOAL_CHARS = 80
 const MAX_GOAL_BYTES = 240
 
+// A 0.20 decision is titled by its action; an older one by its brief goal.
 function decisionGoal(decision: unknown): string {
-  const brief = decision && typeof decision === 'object' ? (decision as { brief?: unknown }).brief : undefined
-  return boundedGoal(brief && typeof brief === 'object' ? (brief as { goal?: unknown }).goal : undefined)
+  if (!decision || typeof decision !== 'object') return ''
+  if ('action' in decision) return boundedGoal(decision.action)
+  const brief = 'brief' in decision ? decision.brief : undefined
+  return boundedGoal(brief && typeof brief === 'object' && 'goal' in brief ? brief.goal : undefined)
 }
 
 function boundedGoal(raw: unknown): string {

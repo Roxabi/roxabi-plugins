@@ -37,6 +37,11 @@ const r3 = add({ kind: 'begin', stream: 't', pr: 8, tier: 'S' })
 add({ kind: 'verdict', review: r3, verdict: 'block' })
 add({ kind: 'compared', review: r3, matches: [] })
 const delegatedEntry = add({ kind: 'decision', review: r3, decision: { impact: { kind: 'technical' }, brief: { goal: 'Déléguée' } }, arbitration: { actor: 'coordinator', reason: 'Within the mandate' } })
+const r4 = add({ kind: 'begin', stream: 'u', pr: 9, tier: 'S' })
+add({ kind: 'verdict', review: r4, verdict: 'block' })
+add({ kind: 'compared', review: r4, matches: [] })
+const action = 'Move the draft ' + 'é'.repeat(90)
+const currentEntry = add({ kind: 'decision', review: r4, decision: { kind: 'technical', problem: 'Reload drops the draft', action, cost: 'Local until cleared', check: 'Reload twice' } })
 db.close()
 const decisions = new Database(join(dir, 'decisions.sqlite'))
 decisions.run('CREATE TABLE decisions (number INTEGER, journal TEXT, entry INTEGER, at INTEGER)')
@@ -44,6 +49,7 @@ const row = (n, entry, at) => decisions.query('INSERT INTO decisions VALUES (?, 
 row(12, operatorEntry, 1)
 row(11, operatorEntry, 2)
 row(14, delegatedEntry, 1)
+row(15, currentEntry, 1)
 row(13, 99, 1)
 decisions.close()
 const env = { OMP_REVIEW_LOOP_DIR: dir }
@@ -65,9 +71,9 @@ it('projects every pending proposal as an operator card and marks none delegated
     })
     expect(child.status, child.stderr).toBe(0)
     const result = JSON.parse(child.stdout)
-    expect(result.ids).toHaveLength(2)
-    expect(result.cards).toHaveLength(2)
-    const [card, held] = result.cards
+    expect(result.ids).toHaveLength(3)
+    expect(result.cards).toHaveLength(3)
+    const [card, held, current] = result.cards
     expect(card).toMatchObject({
       reference: 'D012',
       pr: 7,
@@ -85,6 +91,10 @@ it('projects every pending proposal as an operator card and marks none delegated
     })
     expect(card.goal.startsWith('Choisir la voie é')).toBe(true)
     expect(Buffer.byteLength(card.goal)).toBeLessThanOrEqual(240)
+    expect(current).toMatchObject({ reference: 'D015', pr: 9, delegated: false })
+    expect(current.goal).toHaveLength(80)
+    expect(current.goal.startsWith('Move the draft é')).toBe(true)
+    expect(current.goal).not.toContain('Reload drops')
     expect(JSON.stringify(result.cards)).not.toContain('secret')
     expect(JSON.stringify(result.cards)).not.toContain(root)
   } finally {

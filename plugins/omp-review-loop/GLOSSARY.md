@@ -20,7 +20,7 @@
 
 **Coordinator**: The dispatching session responsible for delegated technical decisions on supervised work. It cannot change the mandate.
 
-**Session mandate**: The operator's explicit, revocable consent, stored in `orchestrators.sqlite`, for one orchestrator session to decide structural plans and the single extension on new bounded workstreams within the original mandate. It is the only technical delegation. It never authorizes approval or merge. Past the extension the operator holds the exit gate. A new mandate does not restore revoked work.
+**Session mandate**: The operator's explicit, revocable consent, stored in `orchestrators.sqlite`, for one orchestrator session to decide recurring-invariant plans and the single extension on new bounded workstreams within the original mandate. It is the only technical delegation. It never authorizes approval or merge. Past the extension the operator holds the exit gate. A new mandate does not restore revoked work.
 
 **Launch instant**: The moment a supervised worker was dispatched, declared by the launcher in `OMP_REVIEW_DISPATCH_AT`. The worker joins only a session mandate its launching orchestrator already held at that instant; later consent never reaches it, and a worker without a declared instant joins none.
 
@@ -34,6 +34,8 @@
 
 **Proposal**: A design decision submitted for arbitration. A local correction that required no arbitration is not a proposal. Histories from before 0.18.0 may also list proposals an independent judge confirmed in standalone OMP.
 
+**Decision fields**: Since 0.20.0 a decision states `kind` (technical, scope, criteria or risk), `problem`, `action`, `cost` and `check`. Its title is the action. Older 22-field and 0.2 decisions are read as recorded.
+
 **Decision reference**: The operator-visible number of a proposal, `D001`, `D002`, ... `D1000`, without hyphen. Numbers increase across all clones of the machine, are never reused or reassigned, and open nothing by themselves.
 
 **Decision registry**: The shared index of references, outside every repository, mapping each reference to its journal and proposal. It holds no notes and never authorizes an answer. A reference whose journal entry no longer matches is stale and designates nothing.
@@ -46,4 +48,4 @@
 
 **Known limits**: Accepted non-blocking findings, recorded with a follow-up issue. They do not approve a merge.
 
-**Exit gate**: When blocks exceed the tier limit (after the single extension of a bounded budget) and the proposal stays inside the mandate, the operator chooses ship, simplify or stop instead of authorizing another local correction; it offers no plain confirmation. Ship requires met issue criteria and every open finding classified Cat B (an unclassified or Cat A finding keeps it unavailable): it classifies the remaining findings as Known limits, never counts as an applied plan and still requires a final approve verdict, which blocks on any open Cat A. Simplify is offered only for a `remove` or `split` plan and authorizes that cut. Stop ends or splits the PR without approval. A missing exit on an older reply keeps the historical label.
+**Exit gate**: When blocks exceed the tier limit (after the single extension of a bounded budget) and the proposal stays inside the mandate, the operator chooses ship, simplify or stop instead of authorizing another local correction; it offers no plain confirmation. Ship requires met issue criteria and every open finding classified Cat B (an unclassified or Cat A finding keeps it unavailable): it classifies the remaining findings as Known limits, never counts as an applied plan and still requires a final approve verdict, which blocks on any open Cat A. Simplify is offered only for a `remove` or `split` plan recorded before 0.20.0 and authorizes that cut; a new decision proposes a cut as a scope change. Stop ends or splits the PR without approval. A missing exit on an older reply keeps the historical label.

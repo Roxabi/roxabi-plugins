@@ -1,6 +1,7 @@
 import type { ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import type { DecisionRecord } from './decisions.ts'
 import { dossier, htmlRows, plain, project, type Row, terminalRows } from './dialog.ts'
+import { decisionTitle } from './types.ts'
 
 const outcomes: Record<DecisionRecord['outcome'], string> = {
   pending: 'En attente',
@@ -65,7 +66,7 @@ export function awaitsOperator(item: Pick<Listed, 'authority' | 'reactivationReq
 
 function line(record: Listed) {
   const d = record.decision
-  const goal = plain('brief' in d ? d.brief.goal : d.plan)
+  const goal = plain(decisionTitle(d))
   const short = goal.length > 60 ? `${goal.slice(0, 59)}…` : goal
   const status = record.reactivationRequired ? 'Délégation à réactiver' : outcomeLabel(record)
   const by = autonomous(record)
