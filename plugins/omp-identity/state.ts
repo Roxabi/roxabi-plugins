@@ -320,7 +320,6 @@ type LiteReview = {
   id: number
   tree: string
   pr: number
-  stream?: string
   decision?: unknown
   decisionId?: number
   decisionAt?: number
@@ -397,11 +396,13 @@ function scanPendingOperatorDecisions(
         const event = JSON.parse(row.payload)
         if (event.kind === 'begin') {
           const pr = Number(event.pr)
-          const stream = typeof event.stream === 'string' && event.stream ? event.stream : undefined
-          reviews.set(row.id, { id: row.id, tree: row.tree, pr, stream })
+          reviews.set(row.id, { id: row.id, tree: row.tree, pr })
+          // Only a new head of the same PR, or a successor recording that it applied this decision,
+          // closes it; a parallel prerequisite on the stream does not.
+          const applied = Number.isSafeInteger(event.appliedDecision) ? event.appliedDecision : undefined
           for (const prior of reviews.values()) {
             if (prior.decisionId === undefined || row.id <= prior.decisionId) continue
-            if (prior.pr === pr || (stream !== undefined && prior.stream === stream)) prior.superseded = true
+            if (prior.pr === pr || prior.decisionId === applied) prior.superseded = true
           }
           continue
         }

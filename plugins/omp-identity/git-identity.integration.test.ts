@@ -416,7 +416,7 @@ it('lists every unanswered latest proposal, including in-tier plans a coordinato
   expect(cards.some((card) => card.delegated)).toBe(false)
 })
 
-it('keeps a proposal pending across a delegation and drops it after a later head of the same stream', () => {
+it('closes a proposal only on a same-PR head or a successor that applied it, never on a prerequisite', () => {
   const root = mkdtempSync(join(tmpdir(), 'identity-delegation-'))
   roots.push(root)
   const journalDir = join(root, 'journals')
@@ -440,17 +440,29 @@ it('keeps a proposal pending across a delegation and drops it after a later head
     decision: { impact: { kind: 'technical' }, plan: 'still open', brief: { goal: 'Ouverte' } },
   })
   add('/wt/a', { kind: 'delegation', review: openReview, pr: 60, expectedDelegationId: 1 })
-  const old = add('/wt/b', { kind: 'begin', pr: 70, stream: 'shared', tier: 'S' })
-  add('/wt/b', {
+  const parent = add('/wt/b', { kind: 'begin', pr: 70, stream: 'shared', tier: 'S' })
+  const parentDecision = add('/wt/b', {
     kind: 'decision',
-    review: old,
-    decision: { impact: { kind: 'scope' }, plan: 'replaced by a later head' },
+    review: parent,
+    decision: { impact: { kind: 'scope' }, plan: 'awaits the operator' },
   })
-  add('/wt/b', { kind: 'begin', pr: 71, stream: 'shared', tier: 'S' })
+  // A parallel prerequisite on the same stream, from another worktree, answers nothing.
+  add('/wt/c', { kind: 'begin', pr: 71, stream: 'shared', tier: 'S', from: 70, prerequisite: true })
+  const headed = add('/wt/d', { kind: 'begin', pr: 80, stream: 'next', tier: 'S' })
+  add('/wt/d', { kind: 'decision', review: headed, decision: { impact: { kind: 'scope' }, plan: 'new head' } })
+  add('/wt/d', { kind: 'begin', pr: 80, stream: 'next', tier: 'S' })
+  const linked = add('/wt/e', { kind: 'begin', pr: 90, stream: 'linked', tier: 'S' })
+  const applied = add('/wt/e', {
+    kind: 'decision',
+    review: linked,
+    decision: { impact: { kind: 'technical' }, plan: 'applied by a successor' },
+  })
+  add('/wt/e', { kind: 'begin', pr: 91, stream: 'linked', tier: 'S', from: 90, appliedDecision: applied })
   db.close()
   const env = { OMP_REVIEW_LOOP_DIR: journalDir }
   expect(detectPendingOperatorDecisionIds([repoKey], undefined, env)).toEqual([
     `${hash.slice(0, 12)}:${openReview}:${openDecision}`,
+    `${hash.slice(0, 12)}:${parent}:${parentDecision}`,
   ])
 })
 
