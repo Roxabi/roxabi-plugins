@@ -145,7 +145,7 @@ it('tracks Git worktrees, branches, detached HEAD, and keeps approved PR visible
   expect(detectGitIdentity(tree)?.branch).toBe('fix/43')
 })
 
-it('counts every pending proposal for the operator, including ones a coordinator would hold', () => {
+it('lists every unanswered latest proposal, including in-tier plans a coordinator would hold', () => {
   const root = mkdtempSync(join(tmpdir(), 'identity-decisions-'))
   roots.push(root)
   const journalDir = join(root, 'journals')
@@ -197,7 +197,7 @@ it('counts every pending proposal for the operator, including ones a coordinator
   })
   add('/wt/pr10', { kind: 'verdict', review: 1, verdict: 'block', findings: [finding] })
   add('/wt/pr10', { kind: 'compared', review: 1, matches: [] })
-  add('/wt/pr10', {
+  const supersededDecision = add('/wt/pr10', {
     kind: 'decision',
     review: 1,
     decision: { impact: { kind: 'technical' }, plan: 'fix r1', invariant: 'stays' },
@@ -278,6 +278,94 @@ it('counts every pending proposal for the operator, including ones a coordinator
     decision: { impact: { kind: 'scope' }, plan: 'already answered' },
   })
   add('/wt/pr14', { kind: 'operator', review: closedReview, action: 'confirm' })
+
+  // Pre-0.18: below-tier structural plan on an excluded linked successor, recorded with no arbitration.
+  const excludedStructural = add('/wt/pr20', {
+    kind: 'begin',
+    pr: 20,
+    stream: 's20',
+    tier: 'L',
+    budget: 'bounded',
+    sha: 'g',
+    launch,
+    autonomy: { id: 1, standalone: false },
+  })
+  add('/wt/pr20', { kind: 'verdict', review: excludedStructural, verdict: 'block', findings: [finding] })
+  add('/wt/pr20', {
+    kind: 'delegation',
+    review: excludedStructural,
+    pr: 20,
+    expectedDelegationId: 1,
+    blockGrant: { id: 1, target: launch, autonomy: 1 },
+  })
+  const structuralSuccessor = add('/wt/pr20', {
+    kind: 'begin',
+    pr: 21,
+    from: 20,
+    stream: 's21',
+    tier: 'L',
+    budget: 'bounded',
+    sha: 'h',
+    prerequisite: true,
+  })
+  add('/wt/pr20', { kind: 'verdict', review: structuralSuccessor, verdict: 'block', findings: [finding] })
+  add('/wt/pr20', { kind: 'compared', review: structuralSuccessor, matches: [] })
+  const structuralDecision = add('/wt/pr20', {
+    kind: 'decision',
+    review: structuralSuccessor,
+    decision: {
+      impact: { kind: 'technical' },
+      plan: 'split the charge',
+      invariant: 'one charge',
+      assessment: { level: 'structural' },
+    },
+  })
+
+  // Pre-0.18: standalone bounded S stream, third blocked head, independent agreement. Not pending.
+  const solo = { pid: 7, session: 'solo', owner: 'owner-1' }
+  const firstHead = add('/wt/pr30', {
+    kind: 'begin',
+    pr: 30,
+    stream: 's30',
+    tier: 'S',
+    budget: 'bounded',
+    sha: '1',
+    launch: solo,
+    autonomy: { id: 9, standalone: true },
+  })
+  add('/wt/pr30', { kind: 'verdict', review: firstHead, verdict: 'block', findings: [finding] })
+  add('/wt/pr30', { kind: 'compared', review: firstHead, matches: [] })
+  const secondHead = add('/wt/pr30', { kind: 'begin', pr: 30, stream: 's30', tier: 'S', sha: '2' })
+  add('/wt/pr30', { kind: 'verdict', review: secondHead, verdict: 'block', findings: [finding] })
+  add('/wt/pr30', { kind: 'compared', review: secondHead, matches: [] })
+  const thirdHead = add('/wt/pr30', { kind: 'begin', pr: 30, stream: 's30', tier: 'S', sha: '3' })
+  add('/wt/pr30', { kind: 'verdict', review: thirdHead, verdict: 'block', findings: [finding] })
+  add('/wt/pr30', { kind: 'compared', review: thirdHead, matches: [] })
+  const independentDecision = add('/wt/pr30', {
+    kind: 'decision',
+    review: thirdHead,
+    decision: {
+      impact: { kind: 'technical' },
+      plan: 'agreed locally',
+      invariant: 'stays put',
+      assessment: { level: 'local' },
+    },
+    arbitration: {
+      actor: 'independent',
+      reason: 'Agreed',
+      advice: { verdict: 'agree', reason: 'Agreed', model: 'judge' },
+    },
+  })
+
+  // In-tier technical plan with no recorded actor: the owner may apply it, and identity-only still lists it.
+  const localReview = add('/wt/pr40', { kind: 'begin', pr: 40, stream: 's40', tier: 'L', sha: 'i' })
+  add('/wt/pr40', { kind: 'verdict', review: localReview, verdict: 'block', findings: [finding] })
+  add('/wt/pr40', { kind: 'compared', review: localReview, matches: [] })
+  const localDecision = add('/wt/pr40', {
+    kind: 'decision',
+    review: localReview,
+    decision: { impact: { kind: 'technical' }, plan: 'fix locally', invariant: 'holds' },
+  })
   db.close()
 
   const env = { OMP_REVIEW_LOOP_DIR: journalDir }
@@ -285,6 +373,10 @@ it('counts every pending proposal for the operator, including ones a coordinator
   const scopeId = idOf(scopeReview, scopeDecision)
   const recurringId = idOf(successor, recurring)
   const closedId = idOf(closedReview, closedDecision)
+  const structuralId = idOf(structuralSuccessor, structuralDecision)
+  const independentId = idOf(thirdHead, independentDecision)
+  const localId = idOf(localReview, localDecision)
+  const supersededId = idOf(1, supersededDecision)
   const covers = () => {
     const items = reviewLoopInbox(reviewLoopRegistry())
     const operator = items
@@ -300,8 +392,14 @@ it('counts every pending proposal for the operator, including ones a coordinator
 
   const first = covers()
   expect(first.coordinator).toContain(heldId)
-  expect(first.operator).toEqual(expect.arrayContaining([scopeId, recurringId]))
+  expect(first.operator).toEqual(expect.arrayContaining([scopeId, recurringId, structuralId]))
+  expect(first.projected).toContain(structuralId)
+  expect(first.projected).toContain(localId)
+  expect([...first.operator, ...first.coordinator]).not.toContain(localId)
+  expect(first.projected).not.toContain(independentId)
+  expect([...first.operator, ...first.coordinator]).not.toContain(independentId)
   expect(first.projected).not.toContain(closedId)
+  expect(first.projected).not.toContain(supersededId)
   expect(detectPendingOperatorDecisions([repoKey], '/wt/pr10', env)).toBe(1)
   expect(detectPendingOperatorDecisions([repoKey], '/wt/pr14', env)).toBe(0)
 
@@ -316,6 +414,44 @@ it('counts every pending proposal for the operator, including ones a coordinator
   const cards = detectPendingOperatorDecisionCards([repoKey], undefined, env).cards
   expect(cards.filter((card) => card.pr === 10 || card.pr === 13).every((card) => card.delegated === false)).toBe(true)
   expect(cards.some((card) => card.delegated)).toBe(false)
+})
+
+it('keeps a proposal pending across a delegation and drops it after a later head of the same stream', () => {
+  const root = mkdtempSync(join(tmpdir(), 'identity-delegation-'))
+  roots.push(root)
+  const journalDir = join(root, 'journals')
+  mkdirSync(journalDir)
+  const repoKey = join(root, 'repo-b', '.git')
+  const hash = createHash('sha256').update(repoKey).digest('hex')
+  const db = new DatabaseSync(join(journalDir, `${hash}.sqlite`))
+  db.exec(
+    'CREATE TABLE entries (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, tree TEXT NOT NULL, payload TEXT NOT NULL)',
+  )
+  const insert = db.prepare('INSERT INTO entries VALUES (?, ?, ?, ?)')
+  let ts = 1
+  const add = (tree: string, event: unknown) => {
+    const id = Number(insert.run(null, ts++, tree, JSON.stringify(event)).lastInsertRowid)
+    return id
+  }
+  const openReview = add('/wt/a', { kind: 'begin', pr: 60, stream: 'open', tier: 'S' })
+  const openDecision = add('/wt/a', {
+    kind: 'decision',
+    review: openReview,
+    decision: { impact: { kind: 'technical' }, plan: 'still open', brief: { goal: 'Ouverte' } },
+  })
+  add('/wt/a', { kind: 'delegation', review: openReview, pr: 60, expectedDelegationId: 1 })
+  const old = add('/wt/b', { kind: 'begin', pr: 70, stream: 'shared', tier: 'S' })
+  add('/wt/b', {
+    kind: 'decision',
+    review: old,
+    decision: { impact: { kind: 'scope' }, plan: 'replaced by a later head' },
+  })
+  add('/wt/b', { kind: 'begin', pr: 71, stream: 'shared', tier: 'S' })
+  db.close()
+  const env = { OMP_REVIEW_LOOP_DIR: journalDir }
+  expect(detectPendingOperatorDecisionIds([repoKey], undefined, env)).toEqual([
+    `${hash.slice(0, 12)}:${openReview}:${openDecision}`,
+  ])
 })
 
 it('refuses symlinks, preserves unchanged timestamps and prunes dead owners', () => {

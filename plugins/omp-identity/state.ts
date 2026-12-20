@@ -316,49 +316,34 @@ export function detectReviewLoopPr(
   }
 }
 
-function decisionChangesMandate(decision: unknown): boolean {
-  if (!decision || typeof decision !== 'object') return false
-  if ('impact' in decision && decision.impact && typeof decision.impact === 'object' && 'kind' in decision.impact) {
-    return !['technical', 'integration'].includes(String(decision.impact.kind))
-  }
-  return 'changesScope' in decision && Boolean(decision.changesScope)
-}
-
-const REVIEW_LIMITS: Record<string, number> = { S: 1, M: 2, L: 3 }
-
 type LiteReview = {
   id: number
   tree: string
   pr: number
-  tier: string
-  budget: 'strict' | 'bounded'
-  coordinator?: number
-  verdict?: 'approve' | 'block'
-  matches?: unknown[]
-  blocks: number
+  stream?: string
   decision?: unknown
   decisionId?: number
   decisionAt?: number
-  operator?: string
-  coordinatorConfirmed?: boolean
-  coordinatorAction?: string
-  rejected?: boolean
-  recordedActor?: string
+  answered?: boolean
+  superseded?: boolean
 }
 
-// Operator-phase decisions awaiting an answer, including ones a coordinator would hold.
-// Authority is not decided here: the live projection is the only rule owner.
+function arbitrationActor(event: { arbitration?: unknown }): string | undefined {
+  const arbitration = event.arbitration
+  return arbitration &&
+    typeof arbitration === 'object' &&
+    'actor' in arbitration &&
+    typeof arbitration.actor === 'string'
+    ? arbitration.actor
+    : undefined
+}
+
+// Identity-only: the latest proposal is pending until a recorded answer or a newer head.
+// An answer is an operator event, a coordinator event, or an independent arbitration on the
+// decision itself. A delegation is not an answer. Tier, block limit, level and mandate are
+// not consulted. Authority stays with the live projection.
 function awaitingAnswer(r: LiteReview): boolean {
-  if (r.operator === 'stop' || r.coordinatorAction === 'stop') return false
-  if (!r.verdict || r.verdict === 'approve' || !r.matches) return false
-  if (r.operator === 'confirm' || r.coordinatorConfirmed) return false
-  if (!r.decision || r.decisionId === undefined || r.decisionAt === undefined) return false
-  if (decisionChangesMandate(r.decision)) return true
-  const lim = REVIEW_LIMITS[r.tier] ?? 2
-  const extension = r.budget === 'bounded' && r.blocks === lim + 1 && !r.rejected && r.coordinator === undefined
-  if (r.blocks > lim && !extension) return true
-  if (r.recordedActor === 'independent') return false
-  return r.recordedActor === 'operator' || r.recordedActor === 'coordinator'
+  return r.decision != null && r.decisionId !== undefined && r.decisionAt !== undefined && !r.answered && !r.superseded
 }
 
 type PendingDecision = {
@@ -411,69 +396,35 @@ function scanPendingOperatorDecisions(
       for (const row of rows) {
         const event = JSON.parse(row.payload)
         if (event.kind === 'begin') {
-          let latest: LiteReview | undefined
+          const pr = Number(event.pr)
+          const stream = typeof event.stream === 'string' && event.stream ? event.stream : undefined
+          reviews.set(row.id, { id: row.id, tree: row.tree, pr, stream })
           for (const prior of reviews.values()) {
-            if (prior.pr === event.pr) latest = prior
+            if (prior.decisionId === undefined || row.id <= prior.decisionId) continue
+            if (prior.pr === pr || (stream !== undefined && prior.stream === stream)) prior.superseded = true
           }
-          const budget: 'strict' | 'bounded' = latest?.budget ?? (event.budget === 'bounded' ? 'bounded' : 'strict')
-          reviews.set(row.id, {
-            id: row.id,
-            tree: row.tree,
-            pr: Number(event.pr),
-            tier: String(event.tier || 'M'),
-            budget,
-            coordinator: latest ? latest.coordinator : positive(event.coordinator),
-            blocks: 0,
-          })
           continue
         }
         const r = reviews.get(event.review)
         if (!r || r.tree !== row.tree) continue
         switch (event.kind) {
-          case 'verdict':
-            r.verdict = event.verdict
-            if (event.verdict === 'block') {
-              r.blocks = [...reviews.values()].filter((x) => x.pr === r.pr && x.verdict === 'block').length
-            }
-            break
-          case 'compared':
-            r.matches = Array.isArray(event.matches) ? event.matches : []
-            break
           case 'decision':
             r.decision = event.decision
             r.decisionId = row.id
             r.decisionAt = row.at
-            r.operator = undefined
-            r.coordinatorConfirmed = false
-            r.coordinatorAction = undefined
-            r.recordedActor =
-              event.arbitration && typeof event.arbitration === 'object' && typeof event.arbitration.actor === 'string'
-                ? event.arbitration.actor
-                : undefined
+            r.answered = arbitrationActor(event) === 'independent'
+            r.superseded = false
             break
           case 'withdraw':
+            if (event.decisionId !== undefined && event.decisionId !== r.decisionId) break
             r.decision = undefined
             r.decisionId = undefined
-            r.recordedActor = undefined
+            r.decisionAt = undefined
+            r.answered = false
             break
           case 'operator':
-            r.operator = event.action
-            if (event.action === 'keep') {
-              r.rejected = true
-              r.decision = undefined
-              r.decisionId = undefined
-              r.recordedActor = undefined
-            }
-            break
           case 'coordinator':
-            r.coordinatorAction = event.action
-            if (event.action === 'revise' || event.action === 'analyze') {
-              if (event.action === 'revise') r.rejected = true
-              r.decision = undefined
-              r.decisionId = undefined
-              r.recordedActor = undefined
-            }
-            r.coordinatorConfirmed = event.action === 'confirm' || event.action === undefined
+            r.answered = true
             break
         }
       }
