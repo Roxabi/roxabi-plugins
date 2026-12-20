@@ -1,13 +1,15 @@
 import type { ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import {
+  type DecisionRecord,
   decisionBinding,
+  decisionHistoryReport,
   decisionNumber,
   existingDecisionNumber,
   existingDecisionNumbers,
   snapshots,
 } from './decisions.ts'
 import { askInbox } from './dialog.ts'
-import { readEntries } from './journal.ts'
+import { openReader, readEntries } from './journal.ts'
 import { delegationTargets, type PendingReview, type ProposalKey, pendingReviews } from './loop.ts'
 import { dispatcher, type Registry, registry, sameInstance, withRegistry } from './orchestrators.ts'
 import type { Dispatcher, Entry } from './types.ts'
@@ -116,6 +118,88 @@ export function mandates(who: Required<Dispatcher>, view: Registry, unreadable?:
   }
 }
 
+export type ResolvedOutcome = {
+  tree: string
+  pr: number
+  sha: string
+  review: number
+  decisionId: number
+  reference?: string
+  outcome: Exclude<DecisionRecord['outcome'], 'pending'>
+  exit?: DecisionRecord['exit']
+  responder?: DecisionRecord['responder']
+  answeredAt: number
+  feedback?: string
+  replacedBy?: { decisionId: number; reference?: string }
+}
+
+// History replay does not resolve block grants. A bounded launch still matches its recorded
+// coordinator, and an explicit PR grant matches coordinatorOwner. Mandates contribute (tree, pr)
+// so a resolved proposal stays with the orchestrator who holds the grant.
+function mandatedPairs(
+  who: Required<Dispatcher>,
+  view: Registry,
+  items: { tree: string; pr: number; coordinator?: number; coordinatorSession?: string }[],
+  held: { prs: { tree: string; pr: number }[] },
+  unreadable: string[],
+) {
+  const covered = new Set<string>()
+  for (const row of items)
+    if (row.coordinator === who.pid && row.coordinatorSession === who.session) covered.add(`${row.tree}\0${row.pr}`)
+  for (const pr of held.prs) covered.add(`${pr.tree}\0${pr.pr}`)
+  for (const item of targets(view, who.owner, unreadable)) {
+    const holder =
+      item.delegateOwner === who.owner || (item.delegate === who.pid && item.delegateSession === who.session)
+    if (holder && (item.delegationScope === 'pr' || item.delegationScope === 'blocks'))
+      covered.add(`${item.tree}\0${item.pr}`)
+  }
+  return covered
+}
+
+export function resolvedOutcomes(records: DecisionRecord[], limit = 20): ResolvedOutcome[] {
+  const byReview = new Map<string, DecisionRecord[]>()
+  for (const record of records) {
+    const key = `${record.path}\0${record.review}`
+    const group = byReview.get(key)
+    if (group) group.push(record)
+    else byReview.set(key, [record])
+  }
+  const successor = new Map<DecisionRecord, DecisionRecord>()
+  for (const group of byReview.values()) {
+    group.sort((a, b) => a.decisionId - b.decisionId)
+    for (const current of group) {
+      const next = group.find((item) => item.decisionId > current.decisionId)
+      if (next) successor.set(current, next)
+    }
+  }
+  const resolved: ResolvedOutcome[] = []
+  for (const record of records) {
+    if (record.outcome === 'pending' || record.answeredAt === undefined) continue
+    const next = successor.get(record)
+    resolved.push({
+      tree: record.tree,
+      pr: record.pr,
+      sha: record.sha,
+      review: record.review,
+      decisionId: record.decisionId,
+      ...(record.reference !== undefined && { reference: record.reference }),
+      outcome: record.outcome,
+      ...(record.exit !== undefined && { exit: record.exit }),
+      ...(record.responder !== undefined && { responder: record.responder }),
+      answeredAt: record.answeredAt,
+      ...(record.feedback !== undefined && { feedback: record.feedback }),
+      ...(next && {
+        replacedBy: {
+          decisionId: next.decisionId,
+          ...(next.reference !== undefined && { reference: next.reference }),
+        },
+      }),
+    })
+  }
+  resolved.sort((a, b) => b.answeredAt - a.answeredAt || b.decisionId - a.decisionId)
+  return resolved.slice(0, limit)
+}
+
 // Observing a held proposal, including one in a different clone, never grants a right to answer it.
 export function delegated(
   sessionId: string,
@@ -164,8 +248,23 @@ export function delegated(
     }
   }
   const grants: string[] = []
-  const { blocks, recoverable } = mandates(who, view, grants)
+  const held = mandates(who, view, grants)
   for (const path of grants) missed.add(path)
+  const history = decisionHistoryReport({ allocate: false })
+  for (const path of history.unreadable) if (!stillPublishing(path)) missed.add(path)
+  const grantMisses: string[] = []
+  const covered = mandatedPairs(who, view, report.items, held, grantMisses)
+  for (const path of grantMisses) missed.add(path)
+  const recentOutcomes = resolvedOutcomes(
+    history.records.filter(
+      (record) =>
+        (record.coordinator === who.pid && record.coordinatorSession === who.session) ||
+        record.coordinatorOwner === who.owner ||
+        covered.has(`${record.tree}\0${record.pr}`),
+    ),
+    10,
+  )
+  const { blocks, recoverable } = held
   const session = view.autonomy.get(who.owner)?.target
   const autonomy = session && !sameInstance(session, who)
   const prs = recoverable()
@@ -177,6 +276,7 @@ export function delegated(
         : undefined
   return {
     delegated: actionable,
+    recentOutcomes,
     arbitrationAlerts,
     unavailable,
     reactivation: {
@@ -237,6 +337,20 @@ export function coordinate(key: Coordination, sessionId: string, owns?: (proposa
 
 function incomplete(count: number) {
   return `Liste incomplète. Journaux absents ou illisibles : ${count}.`
+}
+
+// A file with no entries table is a clone still publishing its first begin. Snapshots ignore
+// that window; treating it as missing would make every fresh checkout look like a partial read.
+// Corruption and a vanished file throw, so they stay in the unreadable set.
+function stillPublishing(path: string) {
+  try {
+    const db = openReader(path, 'entries')
+    if (!db) return true
+    db.close()
+    return false
+  } catch {
+    return false
+  }
 }
 
 type Selection = ProposalKey & ({ path: string; at: number } | { binding: string })
@@ -316,14 +430,25 @@ export async function showInbox(ctx: ExtensionContext, pr?: number, target?: Sel
 
 // Read-only bridge for monitors. Only the interactive command records human decisions.
 if (import.meta.main) {
-  const { items, unreadable } = inboxReport()
-  if (unreadable.length) console.error(incomplete(unreadable.length))
-  console.log(
-    JSON.stringify(
-      items.map(({ path, coordinatorSession: _session, coordinatorOwner: _owner, ...item }) => ({
-        ...item,
-        binding: decisionBinding(path, item.decisionId, item.at),
-      })),
-    ),
-  )
+  if (process.argv.includes('--outcomes')) {
+    const history = decisionHistoryReport({ allocate: false })
+    if (history.unreadable.length) console.error(incomplete(history.unreadable.length))
+    console.log(
+      JSON.stringify({
+        outcomes: resolvedOutcomes(history.records, 50),
+        unreadable: history.unreadable.length,
+      }),
+    )
+  } else {
+    const { items, unreadable } = inboxReport()
+    if (unreadable.length) console.error(incomplete(unreadable.length))
+    console.log(
+      JSON.stringify(
+        items.map(({ path, coordinatorSession: _session, coordinatorOwner: _owner, ...item }) => ({
+          ...item,
+          binding: decisionBinding(path, item.decisionId, item.at),
+        })),
+      ),
+    )
+  }
 }

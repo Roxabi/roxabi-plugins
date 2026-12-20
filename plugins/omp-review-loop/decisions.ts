@@ -406,7 +406,8 @@ export function findDecision(reference: string): (DecisionRecord & { reference: 
 // alone: numbers are optional decoration (attempted backfill, else the numbers already stored)
 // and an unusable registry leaves records unnumbered. `unreadable` names the journals that could
 // not be read, including indexed journals that vanished, so the listing is never taken as complete.
-export function decisionHistoryReport(): DecisionHistory {
+// `allocate: false` keeps the read-only views (monitor bridge, delegated) from writing the registry.
+export function decisionHistoryReport({ allocate: backfill = true } = {}): DecisionHistory {
   const { projected, unreadable } = projectAll(journalPaths())
   const all = projected.flatMap(({ path, proposals }) => proposals.map((proposal) => ({ path, proposal })))
   const keys = all.map(({ path, proposal }) => ({ path, decisionId: proposal.decisionId, at: proposal.at }))
@@ -415,7 +416,7 @@ export function decisionHistoryReport(): DecisionHistory {
     () => readNumbers(keys, resolved),
     keys.map(() => undefined),
   )
-  if (numbers.some((reference) => !reference)) {
+  if (backfill && numbers.some((reference) => !reference)) {
     const allocated = optional(() => {
       allocate(projected)
       return readNumbers(keys, resolved)
