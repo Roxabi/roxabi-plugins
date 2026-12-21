@@ -1,14 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import { decisionBinding, decisionNumber } from './decisions.ts'
 import { assignedTo, targets } from './inbox.ts'
-import {
-  indexedRoutes,
-  type JournalObserver,
-  journalPaths,
-  observeJournal,
-  readEntries,
-  watchedEntries,
-} from './journal.ts'
+import { isDeferred, type JournalObserver, journalPaths, observeJournal } from './journal.ts'
 import { type PendingReview, type ProposalKey, pendingReviews } from './loop.ts'
 import {
   dispatcher,
@@ -190,7 +183,6 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
     if (!holds(initial, who) && !launchers.has(who.session)) return
     holder = who
     const readers = new Map<string, JournalObserver>()
-    const spanSeen = new Map<string, number>()
     const sessionId = ctx.sessionManager.getSessionId()
     let view = initial
     const check = () => {
@@ -198,11 +190,6 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
       view = registry(view)
       if (!holds(view, who) && !launchers.has(who.session)) return stop?.()
       const paths = new Set(journalPaths())
-      const spans = new Map(
-        indexedRoutes()
-          .filter((route) => route.members.length > 1)
-          .map((route) => [route.members[0].path, route.members.length]),
-      )
       // A removed journal releases its handle; the observer itself detects a replaced file.
       for (const [path, reader] of readers) {
         if (paths.has(path)) continue
@@ -210,17 +197,18 @@ export function delegations(pi: ExtensionAPI, owns: Owns) {
         readers.delete(path)
       }
       for (const path of paths) {
+        if (isDeferred(path)) {
+          readers.get(path)?.close()
+          readers.delete(path)
+          continue
+        }
         try {
           let reader = readers.get(path)
           if (!reader) {
             reader = observeJournal(path)
             readers.set(path, reader)
           }
-          const changed = reader.changes()
-          const span = spans.get(path) ?? 0
-          if (!changed && span === (spanSeen.get(path) ?? 0)) continue
-          spanSeen.set(path, span)
-          const entries = watchedEntries(path, changed ?? (span ? readEntries(path) : undefined))
+          const entries = reader.changes()
           if (!entries) continue
           for (const item of pendingReviews(entries, view.resolve)) {
             // assignedTo matches the exact pid and session of the launch or grant: a wake grants nothing.

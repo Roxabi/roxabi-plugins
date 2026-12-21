@@ -3,15 +3,12 @@ import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import {
-  entryOrigin,
-  indexedRoutes,
+  isDeferred,
   journalDirectory,
   journalPaths,
-  memberSpan,
   openReader,
   prepareJournal,
   readEntries,
-  readLogical,
   UnreadableJournal,
 } from './journal.ts'
 import { type Proposal, proposalHistory } from './loop.ts'
@@ -275,20 +272,6 @@ function readRows(): Row[] {
   })
 }
 
-export function indexedJournals(): Set<string> {
-  return optional(() => new Set(readMeta('seen:').keys()), new Set())
-}
-
-// A seen journal that is no longer a file on disk is unreadable. The inbox and the
-// registry share this rule; a file still publishing its schema is a different case.
-export function vanishedJournals(seen: Iterable<string>): string[] {
-  const missing: string[] = []
-  for (const journal of seen) {
-    if (/^[a-f0-9]{64}$/.test(journal)) missing.push(join(journalDirectory(), `${journal}.sqlite`))
-  }
-  return missing
-}
-
 function readMeta(prefix: string): Map<string, string> {
   return registry(() => {
     if (!existsSync(registryPath())) return new Map()
@@ -307,21 +290,9 @@ function readMeta(prefix: string): Map<string, string> {
 
 // Selection identity shared by relays, links, pane cards and dispatcher wakes.
 // Neither a worktree path nor the local row ID alone survives journal replacement.
-// A consolidated review id names its member and raw entry. D-numbers stay on that pair.
-function storedRef(path: string, decisionId: number) {
-  if (!Number.isSafeInteger(decisionId) || decisionId < memberSpan) return { path, decisionId }
-  for (const route of indexedRoutes()) {
-    if (!route.members.some((member) => member.path === path)) continue
-    const origin = entryOrigin(route.members, decisionId)
-    return { path: origin.path, decisionId: origin.id }
-  }
-  return { path, decisionId }
-}
-
 export function decisionBinding(path: string, entry: number, at: number) {
-  const stored = storedRef(path, entry)
   return createHash('sha256')
-    .update(`${resolve(stored.path)}:${stored.decisionId}:${at}`)
+    .update(`${resolve(path)}:${entry}:${at}`)
     .digest('hex')
     .slice(0, 32)
 }
@@ -348,6 +319,7 @@ export function* snapshots({
   }
   for (const path of journalPaths(irregular)) {
     const indexed = seen?.delete(basename(path, '.sqlite'))
+    if (isDeferred(path)) continue
     try {
       const entries = readEntries(path, owner, indexed)
       if (entries) yield { path, entries }
@@ -356,7 +328,10 @@ export function* snapshots({
       unreadable.push(path)
     }
   }
-  if (absent && seen) absent.push(...vanishedJournals(seen.keys()))
+  if (absent && seen)
+    for (const journal of seen.keys()) {
+      if (/^[a-f0-9]{64}$/.test(journal)) absent.push(join(journalDirectory(), `${journal}.sqlite`))
+    }
 }
 
 // A journal whose last entry differs from its reconciled mark may hold a committed decision that
@@ -425,7 +400,7 @@ export function findDecision(reference: string): (DecisionRecord & { reference: 
   for (const path of journalPaths()) {
     if (journalName(path) !== row.journal) continue
     const proposal = project(path)?.proposals.find((p) => p.decisionId === row.entry && p.at === row.at)
-    return proposal && { ...applyUnion(path, proposal), path, reference }
+    return proposal && { ...proposal, path, reference }
   }
 }
 
@@ -434,33 +409,9 @@ export function findDecision(reference: string): (DecisionRecord & { reference: 
 // and an unusable registry leaves records unnumbered. `unreadable` names the journals that could
 // not be read, including indexed journals that vanished, so the listing is never taken as complete.
 // `allocate: false` keeps the read-only views (monitor bridge, delegated) from writing the registry.
-// Numbering stays on the member file. Pending state follows the consolidated replay, so an answer
-// written to the primary is not still an open decision of the secondary file.
-function applyUnion(path: string, proposal: Proposal) {
-  const route = indexedRoutes().find(
-    (item) => item.members.length > 1 && item.members.some((member) => member.path === path),
-  )
-  if (!route) return proposal
-  const other = proposalHistory(readLogical(route)).find((item) => {
-    const origin = entryOrigin(route.members, item.decisionId)
-    return origin.path === path && origin.id === proposal.decisionId && item.at === proposal.at
-  })
-  if (!other) return proposal
-  return {
-    ...proposal,
-    outcome: other.outcome,
-    responder: other.responder,
-    feedback: other.feedback,
-    answeredAt: other.answeredAt,
-    exit: other.exit,
-  }
-}
-
 export function decisionHistoryReport({ allocate: backfill = true } = {}): DecisionHistory {
   const { projected, unreadable } = projectAll(journalPaths())
-  const all = projected.flatMap(({ path, proposals }) =>
-    proposals.map((proposal) => ({ path, proposal: applyUnion(path, proposal) })),
-  )
+  const all = projected.flatMap(({ path, proposals }) => proposals.map((proposal) => ({ path, proposal })))
   const keys = all.map(({ path, proposal }) => ({ path, decisionId: proposal.decisionId, at: proposal.at }))
   const resolved = keys.map(({ path, at }) => ({ journal: journalName(path), at }))
   let numbers = optional(
@@ -530,15 +481,15 @@ export function decisionHistory(): DecisionRecord[] {
 // without usable registry storage it returns undefined; its own journal failures still throw.
 // Pass `at` (PendingReview.at) to skip opening that journal on a hit.
 export function decisionNumber(path: string, decisionId: number, at?: number): string | undefined {
-  const item = { ...storedRef(path, decisionId), at }
+  const item = { path, decisionId, at }
   const resolved = resolveTimes([item])
   const [hit] = optional(() => readNumbers([item], resolved), [undefined])
   if (hit) return hit
-  if (!existsSync(item.path)) return undefined
+  if (!existsSync(path)) return undefined
   const ready = optional(initialized, undefined)
   if (ready === undefined) return undefined
-  const own = project(item.path)
-  const target = own?.proposals.find((p) => p.decisionId === item.decisionId && (at === undefined || p.at === at))
+  const own = project(path)
+  const target = own?.proposals.find((p) => p.decisionId === decisionId && (at === undefined || p.at === at))
   if (!own || !target) return undefined
   // Before the first backfill the siblings are numbered too, so the order stays chronological.
   const siblings = ready ? [] : projectAll([...journalPaths()].filter((other) => other !== path)).projected
@@ -550,10 +501,9 @@ export function decisionNumber(path: string, decisionId: number, at?: number): s
 
 // Read-only: never allocates and never creates the registry. A broken registry degrades per item.
 export function existingDecisionNumbers(items: Item[]): (string | undefined)[] {
-  const stored = items.map((item) => ({ ...item, ...storedRef(item.path, item.decisionId) }))
-  const resolved = resolveTimes(stored)
+  const resolved = resolveTimes(items)
   return optional(
-    () => readNumbers(stored, resolved),
+    () => readNumbers(items, resolved),
     items.map(() => undefined),
   )
 }

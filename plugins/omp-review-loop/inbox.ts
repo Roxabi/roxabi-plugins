@@ -1,4 +1,3 @@
-import { basename } from 'node:path'
 import type { ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import {
   type DecisionRecord,
@@ -7,11 +6,10 @@ import {
   decisionNumber,
   existingDecisionNumber,
   existingDecisionNumbers,
-  indexedJournals,
-  vanishedJournals,
+  snapshots,
 } from './decisions.ts'
 import { askInbox } from './dialog.ts'
-import { journalPaths, openReader, readEntries, reviewViews, toLoopId } from './journal.ts'
+import { openReader, readEntries } from './journal.ts'
 import { delegationTargets, type PendingReview, type ProposalKey, pendingReviews } from './loop.ts'
 import { dispatcher, type Registry, registry, sameInstance, withRegistry } from './orchestrators.ts'
 import type { Dispatcher, Entry } from './types.ts'
@@ -28,7 +26,7 @@ export function assignedTo(row: PendingReview & { reactivationRequired?: boolean
 }
 
 export function inbox(view = registry(), who?: Dispatcher) {
-  return pendingItems(reviewViews(undefined, indexedJournals()), view, who)
+  return pendingItems(snapshots(), view, who)
 }
 
 export function needsReactivation(proposal: PendingReview, view: Registry, who?: Dispatcher) {
@@ -47,18 +45,7 @@ export function needsReactivation(proposal: PendingReview, view: Registry, who?:
 // must still be verified before an answer can be recorded.
 export function inboxReport(view = registry(), who?: Dispatcher) {
   const unreadable: string[] = []
-  const seen = indexedJournals()
-  const items = pendingItems(
-    reviewViews((path) => {
-      seen.delete(basename(path, '.sqlite'))
-      unreadable.push(path)
-    }, seen),
-    view,
-    who,
-  )
-  for (const path of journalPaths()) seen.delete(basename(path, '.sqlite'))
-  unreadable.push(...vanishedJournals(seen))
-  return { items, unreadable }
+  return { items: pendingItems(snapshots({ unreadable, absent: unreadable }), view, who), unreadable }
 }
 
 function pendingItems(source: Iterable<{ path: string; entries: Entry[] }>, view: Registry, who?: Dispatcher) {
@@ -88,11 +75,7 @@ function pendingItems(source: Iterable<{ path: string; entries: Entry[] }>, view
 }
 
 export function* targets(view: Registry, delegatedOwner?: string, unreadable?: string[]) {
-  for (const { path, entries } of reviewViews(
-    unreadable ? (item) => unreadable.push(item) : undefined,
-    indexedJournals(),
-  )) {
-    if (delegatedOwner && !entries.some((entry) => JSON.stringify(entry.event).includes(delegatedOwner))) continue
+  for (const { path, entries } of snapshots({ owner: delegatedOwner, unreadable })) {
     for (const item of delegationTargets(entries, view.resolve)) yield { ...item, path }
   }
 }
@@ -296,14 +279,7 @@ export function coordinate(key: Coordination, sessionId: string, owns?: (proposa
           throw new Error('The active delegation or proposal has changed')
         if (process.env.TERN_PANE && current.analysisRequired && (action === 'confirm' || action === 'revise'))
           throw new Error('Analyze this technical arbitration and await the owner’s reply before deciding')
-        loop.coordinate(
-          toLoopId(item.path, review),
-          toLoopId(item.path, decisionId),
-          who.pid,
-          who.session,
-          action,
-          feedback,
-        )
+        loop.coordinate(review, decisionId, who.pid, who.session, action, feedback)
       },
       view,
       item.repository && item.checkout ? { repository: item.repository, checkout: item.checkout } : undefined,
@@ -402,13 +378,7 @@ export async function showInbox(ctx: ExtensionContext, pr?: number, target?: Sel
             current.decisionAt !== item.at
           )
             throw new Error('Proposition périmée')
-          loop.operator(
-            toLoopId(item.path, item.review),
-            answer.action,
-            toLoopId(item.path, item.decisionId),
-            answer.feedback,
-            answer.exit,
-          )
+          loop.operator(item.review, answer.action, item.decisionId, answer.feedback, answer.exit)
         },
         undefined,
         item.repository && item.checkout ? { repository: item.repository, checkout: item.checkout } : undefined,

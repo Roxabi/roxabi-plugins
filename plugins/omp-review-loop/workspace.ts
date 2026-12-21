@@ -3,7 +3,14 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, linkSync, lstatSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { type Clone, knownClone, resolveClone } from './clone.ts'
-import { journalPath, repositoryJournal, repositoryRoute, requiresMigration } from './journal.ts'
+import {
+  deferredPause,
+  journalPath,
+  repositoryJournal,
+  repositoryPath,
+  repositoryRoute,
+  requiresMigration,
+} from './journal.ts'
 import { ReviewLoop } from './loop.ts'
 import { type Registry, registry } from './orchestrators.ts'
 import type { Journal } from './types.ts'
@@ -41,7 +48,14 @@ export function locate(cwd: string) {
 }
 
 export type Location = { common: string; tree: string; gitDir: string }
-type Active = { journal: Journal; loop: ReviewLoop; path: string; clone: Clone; location: Location }
+type Active = {
+  journal: Journal
+  loop: ReviewLoop
+  path: string
+  clone: Clone
+  location: Location
+  checkout?: string
+}
 type Held = { repository: string; checkout: string }
 
 // Distinct from the clone marker: the main worktree's git dir is the common dir.
@@ -88,9 +102,7 @@ export function bindCheckout(location: Location, uuid: string) {
 function open(location: Location, clone: Clone, create: boolean, view?: Registry) {
   const { tree } = location
   const { repository, uuid } = clone
-  const route = repositoryRoute(repository)
-  const path = route.members[0].path
-  const partition = route.members[0].partition
+  const { path, partition } = repositoryRoute(repository)
   const checkout = checkoutKey(location, uuid)
   if (create && !checkout) throw new Error('Missing review checkout')
   function verify() {
@@ -106,7 +118,7 @@ function open(location: Location, clone: Clone, create: boolean, view?: Registry
       actual.repository !== repository ||
       !checkout ||
       live !== checkout ||
-      !repositoryRoute(repository).members.some((member) => member.path === path)
+      repositoryPath(repository) !== path
     )
       throw new Error('Review checkout changed; check status before continuing')
   }
@@ -118,18 +130,23 @@ function open(location: Location, clone: Clone, create: boolean, view?: Registry
     view ? view.resolve : (launch) => registry().resolve(launch),
     view ? view.reachable : (target) => registry().reachable(target),
     checkout,
+    deferredPause(partition),
   )
-  return { journal, loop, path, clone, location }
+  return { journal, loop, path, clone, location, checkout }
+}
+
+function markerCheckout(active: Active) {
+  const id = readCheckout(active.location.gitDir)
+  return id ? `${active.clone.uuid}:${id}` : undefined
 }
 
 function reopenHeld<T>(tree: string, path: string, held: Held, run: (loop: ReviewLoop) => T, view?: Registry): T {
   const route = repositoryRoute(held.repository)
-  const member = route.members.find((item) => item.path === path)
-  if (!member) throw new Error('Review checkout no longer matches the original journal')
-  const partition = route.members[0].partition
+  if (route.path !== path) throw new Error('Review checkout no longer matches the original journal')
+  const { partition } = route
   function verify() {
     const current = repositoryRoute(held.repository)
-    if (!current.members.some((item) => item.path === path) || current.members[0].partition !== partition)
+    if (current.path !== path || current.partition !== partition)
       throw new Error('Review checkout changed; check status before continuing')
   }
   const journal = repositoryJournal(path, { repository: partition, checkout: held.checkout, verify }, false)
@@ -140,6 +157,7 @@ function reopenHeld<T>(tree: string, path: string, held: Held, run: (loop: Revie
     view ? view.resolve : (launch) => registry().resolve(launch),
     view ? view.reachable : (target) => registry().reachable(target),
     held.checkout,
+    deferredPause(partition),
   )
   try {
     return run(loop)
@@ -162,7 +180,7 @@ export function inReviewedTree<T>(
     !!location &&
     !!clone &&
     location.tree === tree &&
-    repositoryRoute(clone.repository).members.some((member) => member.path === path) &&
+    repositoryPath(clone.repository) === path &&
     !!live &&
     (!held || (held.checkout === live && held.repository === clone.repository))
   if (sameCheckout && location && clone) {
@@ -199,7 +217,12 @@ export function reviewWorkspace() {
     get(cwd: string, create = false) {
       if (active && cwd === directory && !create) {
         const known = knownClone(active.location.common)
-        if (known?.uuid === active.clone.uuid && known.repository === active.clone.repository) return active.loop
+        if (
+          known?.uuid === active.clone.uuid &&
+          known.repository === active.clone.repository &&
+          markerCheckout(active) === active.checkout
+        )
+          return active.loop
       }
       const location = locate(cwd)
       if (!location) {
@@ -223,7 +246,8 @@ export function reviewWorkspace() {
         directory === cwd &&
         active.location.gitDir === location.gitDir &&
         active.clone.uuid === clone.uuid &&
-        active.clone.repository === clone.repository
+        active.clone.repository === clone.repository &&
+        markerCheckout(active) === active.checkout
       )
         return active.loop
       close()

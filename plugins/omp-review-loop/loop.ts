@@ -125,6 +125,18 @@ function held(r: Review) {
   return ['reviewing', 'comparing', 'diagnosis', 'operator'].includes(phase(r))
 }
 
+export function pausePreview(entries: Entry[]) {
+  const reviews = new Map<number, Review>()
+  for (const entry of entries) apply(reviews, entry)
+  const heldReviews = []
+  const budgets = []
+  for (const review of reviews.values()) {
+    if (review.budget) budgets.push({ review: review.id, pr: review.pr, stream: review.stream, budget: review.budget })
+    if (held(review)) heldReviews.push({ review: review.id, pr: review.pr, stream: review.stream })
+  }
+  return { held: heldReviews, budgets }
+}
+
 // Only a direct witness against the frozen source proves failure on this changed head.
 function markFailures(review: Review, matches: Match[]) {
   if (!review.attempt) return
@@ -1102,37 +1114,6 @@ function validateMatches(
   }
 }
 
-// Consolidation compares this projection, not a second copy of the replay rules.
-export type DerivedReview = {
-  id: number
-  pr: number
-  budget?: 'strict' | 'bounded'
-  autonomy?: { id: number; standalone: boolean }
-  phase: Phase
-  held: boolean
-  decisionId?: number
-  decision?: StoredDecision
-  verdict?: 'approve' | 'block'
-  delegation?: { id: number; target?: Dispatcher }
-}
-
-export function deriveReviews(entries: Entry[]): DerivedReview[] {
-  const reviews = new Map<number, Review>()
-  for (const entry of entries) apply(reviews, entry)
-  return [...reviews.values()].map((review) => ({
-    id: review.id,
-    pr: review.pr,
-    budget: review.budget,
-    autonomy: review.autonomy,
-    phase: phase(review),
-    held: held(review),
-    decisionId: review.decisionId,
-    decision: review.decision,
-    verdict: review.verdict,
-    delegation: review.binding.delegation,
-  }))
-}
-
 export function validatePartition(entries: Entry[], assignedElsewhere: readonly number[] = []) {
   if (new Set(entries.map((entry) => entry.repository ?? '')).size > 1)
     throw new Error('Migration preview must be a single repository partition')
@@ -1173,7 +1154,19 @@ export class ReviewLoop {
     private readonly resolveMandate?: ResolveMandate,
     private readonly reachable?: (target: Dispatcher) => boolean,
     private readonly checkout?: string,
+    private readonly paused?: { prs: ReadonlySet<number>; streams: ReadonlySet<string> },
   ) {}
+
+  private refuseDeferred(action: Extract<Action, { kind: 'begin' }>) {
+    const paused = this.paused
+    if (!paused) return
+    if (paused.prs.has(action.pr))
+      throw new Error(`PR ${action.pr} is deferred; consolidate that journal before reusing it`)
+    if (paused.streams.has(action.stream))
+      throw new Error(`Workstream ${action.stream} is deferred; consolidate that journal before reusing it`)
+    if (action.from !== undefined && paused.prs.has(action.from))
+      throw new Error(`Predecessor PR ${action.from} is deferred; consolidate that journal before reusing it`)
+  }
 
   private owns(r: Review) {
     if (this.checkout !== undefined) return r.checkout === this.checkout
@@ -1512,6 +1505,7 @@ export class ReviewLoop {
   async run(action: Action, compare: Compare) {
     if (action.kind === 'status') return this.status()
     if (action.kind === 'begin') {
+      this.refuseDeferred(action)
       if (this.gate()) throw new Error('Finish the pending review before opening another')
       const all = [...this.reviews.values()]
       // Decide on the snapshot guarded by append, not the one used to offer consent.
