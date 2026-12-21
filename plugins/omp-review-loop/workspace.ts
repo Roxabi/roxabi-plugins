@@ -1,6 +1,8 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { realpathSync } from 'node:fs'
-import { existingJournal, journalPath, openJournal } from './journal.ts'
+import { relative } from 'node:path'
+import { type Clone, knownClone, resolveClone } from './clone.ts'
+import { journalPath, repositoryJournal, repositoryPath, repositoryRoute, requiresMigration } from './journal.ts'
 import { ReviewLoop } from './loop.ts'
 import { type Registry, registry } from './orchestrators.ts'
 import type { Journal } from './types.ts'
@@ -8,94 +10,135 @@ import type { Journal } from './types.ts'
 // A stale checkout is local to one recovery candidate. Its failure is fatal
 // for operations targeting that checkout, not for discovering the others.
 function probe(cwd: string) {
-  const git = spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir', '--show-toplevel'], {
-    cwd,
-    encoding: 'utf8',
-    env: { ...process.env, LC_ALL: 'C' },
-  })
+  const git = spawnSync(
+    'git',
+    ['rev-parse', '--path-format=absolute', '--git-common-dir', '--show-toplevel', '--absolute-git-dir'],
+    {
+      cwd,
+      encoding: 'utf8',
+      env: { ...process.env, LC_ALL: 'C' },
+    },
+  )
   if (git.error) return git.error
   if (git.status !== 0) {
     if (git.stderr.includes('not a git repository')) return undefined
     return new Error('Cannot resolve the review checkout')
   }
-  const [common, root] = git.stdout.trimEnd().split('\n')
+  const [common, root, gitDir] = git.stdout.trimEnd().split('\n')
   try {
-    return { repo: realpathSync(common), tree: realpathSync(root) }
+    return { common: realpathSync(common), tree: realpathSync(root), gitDir: realpathSync(gitDir) }
   } catch (error) {
     if (error instanceof Error && 'code' in error) return error
     throw error
   }
 }
 
-// Bind a recovery offer and its later write to the same checkout and clone.
-export function reviewedRepo(tree: string, path: string) {
-  const location = probe(tree)
-  if (location instanceof Error) return location
-  if (location?.tree === tree && journalPath(location.repo) === path) return location.repo
+export function locate(cwd: string) {
+  const result = probe(cwd)
+  if (result instanceof Error) throw result
+  return result
+}
+
+export type Location = { common: string; tree: string; gitDir: string }
+type Active = { journal: Journal; loop: ReviewLoop; path: string; clone: Clone; location: Location }
+
+export function checkoutKey({ common, gitDir }: Location, uuid: string) {
+  return `${uuid}:${relative(common, gitDir)}`
+}
+
+function open(location: Location, clone: Clone, create: boolean, view?: Registry) {
+  const { tree } = location
+  const { repository, uuid } = clone
+  const { path, partition } = repositoryRoute(repository)
+  const checkout = checkoutKey(location, uuid)
+  function verify() {
+    // A dialog can outlive a checkout. Recheck before the append, not just
+    // when the proposal was selected.
+    const current = locate(tree)
+    const actual = current && resolveClone(current.common, false)
+    if (
+      !current ||
+      current.tree !== tree ||
+      !actual ||
+      actual.repository !== repository ||
+      checkoutKey(current, actual.uuid) !== checkout ||
+      repositoryPath(repository) !== path
+    )
+      throw new Error('Review checkout changed; check status before continuing')
+  }
+  const journal = repositoryJournal(path, { repository: partition, checkout, verify }, create)
+  if (!journal) return
+  const loop = new ReviewLoop(
+    journal,
+    tree,
+    view ? view.resolve : (launch) => registry().resolve(launch),
+    view ? view.reachable : (target) => registry().reachable(target),
+    checkout,
+  )
+  return { journal, loop, path, clone, location }
 }
 
 export function inReviewedTree<T>(tree: string, path: string, run: (loop: ReviewLoop) => T, view?: Registry): T {
-  const repo = reviewedRepo(tree, path)
-  if (repo instanceof Error) throw repo
-  if (!repo) throw new Error('Review checkout no longer matches the original journal')
-  const journal = existingJournal(repo)
-  if (!journal) throw new Error('Missing review journal')
+  const location = locate(tree)
+  const clone = location && resolveClone(location.common, false)
+  if (!location || location.tree !== tree || !clone || repositoryPath(clone.repository) !== path)
+    throw new Error('Review checkout no longer matches the original journal')
+  const active = open(location, clone, false, view)
+  if (!active) throw new Error('Missing review journal')
   try {
-    return run(new ReviewLoop(journal, tree, view?.resolve, view?.reachable))
+    return run(active.loop)
   } finally {
-    journal.close()
+    active.journal.close()
   }
 }
 
 export function reviewWorkspace() {
+  let active: Active | undefined
   let directory: string | undefined
-  let checkout: { repo: string; tree: string } | undefined
-  let journal: Journal | undefined
-  let loop: ReviewLoop | undefined
   function close() {
-    journal?.close()
+    active?.journal.close()
+    active = undefined
     directory = undefined
-    journal = undefined
-    loop = undefined
-    checkout = undefined
-  }
-  function local(cwd: string) {
-    if (cwd !== directory) {
-      close()
-      const result = probe(cwd)
-      if (result instanceof Error) throw result
-      checkout = result
-      directory = cwd
-    }
-    return checkout
   }
   return {
     close,
     isGit(cwd: string) {
-      return !!local(cwd)
+      return !!locate(cwd)
     },
     journalPath(cwd: string) {
-      const location = local(cwd)
-      if (!location) throw new Error('No review journal outside a Git checkout')
-      return journalPath(location.repo)
+      if (!active || directory !== cwd) throw new Error('No review journal in this checkout')
+      return active.path
     },
     get(cwd: string, create = false) {
-      const location = local(cwd)
+      if (active && cwd === directory && !create) {
+        const known = knownClone(active.location.common)
+        if (known?.uuid === active.clone.uuid && known.repository === active.clone.repository) return active.loop
+      }
+      const location = locate(cwd)
       if (!location) {
+        close()
         if (create) throw new Error('Open the reviewed Git checkout before starting a review')
-        return undefined
+        return
       }
-      if (!loop) {
-        journal = create ? openJournal(location.repo) : existingJournal(location.repo)
-        if (journal)
-          loop = new ReviewLoop(
-            journal,
-            location.tree,
-            (launch) => registry().resolve(launch),
-            (target) => registry().reachable(target),
-          )
+      if (requiresMigration(journalPath(location.common)))
+        throw new Error('Existing review history needs explicit assignment; run migrate.ts before continuing')
+      const clone = resolveClone(location.common, create)
+      if (!clone) {
+        close()
+        return
       }
-      return loop
+      if (
+        active &&
+        directory === cwd &&
+        active.location.gitDir === location.gitDir &&
+        active.clone.uuid === clone.uuid &&
+        active.clone.repository === clone.repository
+      )
+        return active.loop
+      close()
+      active = open(location, clone, create)
+      directory = cwd
+      return active?.loop
     },
     requireCommit(cwd: string, sha: string) {
       const commit = execFileSync('git', ['--no-replace-objects', 'rev-list', '--parents', '-1', sha, '--'], {

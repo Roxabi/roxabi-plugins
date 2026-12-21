@@ -2,6 +2,10 @@
 
 ## Language
 
+**Review repository**: The scope of PR numbers, workstreams, evidence, holds and review budgets. Local clones of one GitHub repository share it. A local-only repository has its own scope.
+
+**Review checkout**: The worktree that owns an active review. Sharing a repository does not make another checkout its owner.
+
 **Workstream**: One continuing objective, including its split or replacement PRs. A shared product name is not an objective.
 
 **Review**: The consolidated verdict of all required reviewers on one PR and one exact candidate commit. A finding is a blocking observation under the criteria in force for that review.

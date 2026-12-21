@@ -172,7 +172,16 @@ export type ReviewEvent =
     }
   | { kind: 'guard'; review: number; tool: string }
 
-export type Entry = { id: number; at: number; tree: string; event: ReviewEvent }
+// `checkout` is a stable clone UUID and worktree token (`uuid:relative-git-dir`), not a path.
+// `repository` is set on every entry of a mixed physical journal; a scoped journal omits it.
+export type Entry = {
+  id: number
+  at: number
+  tree: string
+  event: ReviewEvent
+  checkout?: string
+  repository?: string
+}
 export type Journal = {
   lastId(): number
   read(): Entry[]

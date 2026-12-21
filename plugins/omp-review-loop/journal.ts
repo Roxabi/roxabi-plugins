@@ -12,7 +12,8 @@ export class StaleJournal extends Error {
   }
 }
 
-type Row = { id: number; at: number; tree: string; payload: string }
+type Row = { id: number; at: number; tree: string; payload: string; repository?: string; checkout?: string }
+type Scope = { repository: string; checkout: string; verify: () => void }
 
 export function journalDirectory() {
   return process.env.OMP_REVIEW_LOOP_DIR || join(homedir(), '.local', 'state', 'omp-review-loop')
@@ -23,7 +24,59 @@ export function journalPath(repo: string, directory = journalDirectory()): strin
   return join(directory, `${name}.sqlite`)
 }
 
+// Only an explicit adoption can route a repository to an older physical file.
+// Its filename is part of every existing decision number and clickable binding.
+export function routeFile() {
+  return join(journalDirectory(), 'repositories.sqlite')
+}
+
+export function repositoryPath(repository: string) {
+  return repositoryRoute(repository).path
+}
+
+export function repositoryRoute(repository: string) {
+  const file = routeFile()
+  if (existsSync(file)) {
+    const db = openReader(file, 'routes')
+    if (!db) throw new Error('Review repository index is unavailable')
+    try {
+      const row = db
+        .query<{ journal: string; partition: string }, [string]>(
+          'SELECT journal, partition FROM routes WHERE repository = ?',
+        )
+        .get(repository)
+      if (row) {
+        const path = join(journalDirectory(), `${row.journal}.sqlite`)
+        if (!/^[a-f0-9]{64}$/.test(row.journal) || !existsSync(path)) throw new Error('Missing adopted review journal')
+        return { path, partition: row.partition }
+      }
+    } finally {
+      db.close()
+    }
+  }
+  return { path: journalPath(repository), partition: repository }
+}
+
+export function hasIdentity(db: Database) {
+  return !!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='review_identity'").get()
+}
+
+export function createIdentity(db: Database) {
+  db.run('CREATE TABLE review_identity (entry INTEGER PRIMARY KEY, repository TEXT NOT NULL, checkout TEXT NOT NULL)')
+  db.run('CREATE INDEX by_repository ON review_identity(repository, entry)')
+}
+
+export function identityInsert(db: Database) {
+  return db.query<unknown, [number, string, string]>('INSERT INTO review_identity VALUES (?, ?, ?)')
+}
+
 const selectEntries = 'SELECT id, at, tree, payload FROM entries ORDER BY id'
+const identified =
+  'SELECT id, at, tree, payload, repository, checkout FROM entries LEFT JOIN review_identity ON entry = id'
+
+function selectAll(db: Database) {
+  return hasIdentity(db) ? `${identified} ORDER BY id` : selectEntries
+}
 
 // A relay still running 0.20.0 invalidates an open proposal only on `keep`.
 // Store that rejection plus an explicit marker; old keeps with notes stay keeps.
@@ -35,12 +88,13 @@ function encode(event: ReviewEvent) {
   )
 }
 
-function decode({ id, at, tree, payload }: Row): Entry {
+function decode({ id, at, tree, payload, repository, checkout }: Row): Entry {
+  if (repository === null || checkout === null) throw new Error('Unassigned review entry; check the migration')
   let event = JSON.parse(payload) as ReviewEvent & { revisionRequested?: true }
   if (event.kind === 'operator' && event.action === 'keep' && event.revisionRequested === true) {
     event = { kind: 'operator', review: event.review, action: 'revise', feedback: event.feedback }
   }
-  return { id, at, tree, event }
+  return repository ? { id, at, tree, event, repository, checkout } : { id, at, tree, event }
 }
 
 // Inbox readers must not bootstrap a checkout, migrate a store or keep a lock during a dialog.
@@ -57,7 +111,7 @@ export function* journalPaths(onIrregular?: (path: string) => void) {
 
 // prepareJournal makes a private file visible before the writer commits its schema.
 // Readers skip that window without creating tables or masking database errors.
-export function openReader(path: string, table: 'entries' | 'events' | 'decisions' | 'meta') {
+export function openReader(path: string, table: 'entries' | 'events' | 'decisions' | 'meta' | 'routes') {
   const db = new Database(path, { readonly: true })
   let ready = false
   try {
@@ -81,7 +135,7 @@ export function readEntries(path: string, delegatedOwner?: string, indexed = fal
       if (!indexed || db.query('SELECT 1 FROM entries LIMIT 1').get()) return
       throw new Error('Indexed review journal has been emptied')
     }
-    const rows = db.query<Row, []>(selectEntries).all()
+    const rows = db.query<Row, []>(selectAll(db)).all()
     if (indexed && !rows.length) throw new Error('Indexed review journal has been emptied')
     return rows.map(decode)
   } finally {
@@ -117,7 +171,7 @@ function openCursor(path: string) {
       file,
       db,
       last: db.query<{ id: number; at: number }, []>('SELECT id, at FROM entries ORDER BY id DESC LIMIT 1'),
-      rows: db.query<Row, []>(selectEntries),
+      rows: db.query<Row, []>(selectAll(db)),
     }
   } catch (error) {
     db.close()
@@ -152,7 +206,7 @@ export function observeJournal(path: string): JournalObserver {
   }
 }
 
-function connect(path: string, initialize: boolean): Journal {
+function connect(path: string, initialize: boolean, scope?: Scope): Journal {
   const db = new Database(path, { readwrite: true, create: false })
   try {
     db.run('PRAGMA busy_timeout = 5000')
@@ -164,34 +218,61 @@ function connect(path: string, initialize: boolean): Journal {
     } else if (!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='entries'").get()) {
       throw new Error('Missing entries table')
     }
-    const last = db.query<{ id: number | null }, []>('SELECT MAX(id) AS id FROM entries')
+    if (initialize && scope && !hasIdentity(db)) {
+      db.transaction(() => {
+        if (hasIdentity(db)) return
+        if (db.query('SELECT 1 FROM entries LIMIT 1').get()) throw new Error('Legacy journal requires migration')
+        createIdentity(db)
+      }).immediate()
+    }
+    const scoped = hasIdentity(db)
+    if (scope && !scoped) throw new Error('Missing review identity')
+    const bind = scope && identityInsert(db)
+    // Each partition advances independently, even when two repositories used
+    // the same old path. IDs remain the physical, monotonically increasing IDs.
+    const last = db.query<{ id: number | null; unassigned?: number }, string[]>(
+      scope
+        ? `SELECT MAX(entry) AS id,
+            (SELECT MAX(id) FROM entries) IS NOT (SELECT MAX(entry) FROM review_identity) AS unassigned
+           FROM review_identity WHERE repository = ?`
+        : 'SELECT MAX(id) AS id FROM entries',
+    )
+    const args = scope ? [scope.repository] : []
+    function lastId() {
+      const row = last.get(...args)
+      if (row?.unassigned) throw new Error('Unassigned review entry')
+      return row?.id ?? 0
+    }
     const insert = db.query<unknown, [number, string, string]>(
       'INSERT INTO entries (at, tree, payload) VALUES (?, ?, ?)',
     )
-    const rows = db.query<Row, []>(selectEntries)
+    const rows = db.query<Row, string[]>(scope ? `${identified} WHERE repository = ? ORDER BY id` : selectAll(db))
     const append = db.transaction((expectedLastId: number, tree: string, event: ReviewEvent): Entry => {
-      if ((last.get()?.id ?? 0) !== expectedLastId) throw new StaleJournal()
+      if (!scope && hasIdentity(db)) throw new Error('Repository identity required')
+      if (lastId() !== expectedLastId) throw new StaleJournal()
       const at = Date.now()
       const payload = encode(event)
-      const result = insert.run(at, tree, payload)
-      return decode({ id: Number(result.lastInsertRowid), at, tree, payload })
+      const id = Number(insert.run(at, tree, payload).lastInsertRowid)
+      if (scope) bind?.run(id, scope.repository, scope.checkout)
+      return decode({ id, at, tree, payload, repository: scope?.repository, checkout: scope?.checkout })
     })
     return {
       lastId() {
         try {
-          return last.get()?.id ?? 0
+          return lastId()
         } catch {
           throw new Error('Unable to read journal')
         }
       },
       read() {
         try {
-          return rows.all().map(decode)
+          return rows.all(...args).map(decode)
         } catch {
           throw new Error('Unable to read journal')
         }
       },
       append(expectedLastId, tree, event) {
+        scope?.verify()
         try {
           return append.immediate(expectedLastId, tree, event)
         } catch (error) {
@@ -218,6 +299,36 @@ export function prepareJournal(path: string) {
   const fd = openSync(path, 'a', 0o600)
   closeSync(fd)
   chmodSync(path, 0o600)
+}
+
+export function requiresMigration(path: string, repository?: string) {
+  if (!existsSync(path)) return false
+  const db = openReader(path, 'entries')
+  if (!db) throw new Error('Missing review journal schema')
+  try {
+    if (!hasIdentity(db)) return !!db.query('SELECT 1 FROM entries LIMIT 1').get()
+    if (repository && db.query('SELECT 1 FROM review_identity WHERE repository = ? LIMIT 1').get(repository))
+      throw new Error('Review history exists without its route; restore the repository index')
+    return false
+  } finally {
+    db.close()
+  }
+}
+
+export function repositoryJournal(path: string, scope: Scope, create: boolean) {
+  if (existsSync(path)) return connect(path, false, scope)
+  if (!create) return
+  // A fresh clone has no path evidence about an earlier clone. Never mint
+  // a replacement budget while its history could still be unassigned.
+  const github = scope.repository.startsWith('github:')
+  if (github || existsSync(routeFile())) {
+    for (const other of journalPaths()) {
+      if (other !== path && requiresMigration(other, scope.repository) && github)
+        throw new Error('Unassigned review history; run migrate.ts before starting a new repository')
+    }
+  }
+  prepareJournal(path)
+  return connect(path, true, scope)
 }
 
 export function openJournal(repo: string, directory?: string): Journal {

@@ -19,7 +19,7 @@ Run `/omp-identity` for the current identity. Set `OMP_IDENTITY=0` to disable th
 | `OMP_IDENTITY_DIR` | Override the pane cache directory. |
 | `OMP_ORCHESTRATORS_REGISTRY` | Override the read-only orchestrator registry. |
 | `XDG_RUNTIME_DIR`, `XDG_STATE_HOME`, `HOME` | Cache fallback: `$XDG_RUNTIME_DIR/omp-panes`, then `$XDG_STATE_HOME/omp-identity/panes`, then `$HOME/.local/state/omp-identity/panes`. Without any, the cache is disabled; the OMP status remains available. |
-| `OMP_REVIEW_LOOP_DIR` | Override the read-only review journal directory. |
+| `OMP_REVIEW_LOOP_DIR` | Override the read-only review journal directory. Use the same private state directory as `omp-review-loop` for repository-scoped PRs and decisions, including explicitly migrated journals. |
 | `OMP_REVIEW_COORDINATOR`, `OMP_REVIEW_COORDINATOR_SESSION`, `OMP_REVIEW_COORDINATOR_INSTANCE` | Parent process, session and dispatch instance for a bound pane. |
 | `OMP_DISPATCH_ORCH_PANE`, `OMP_DISPATCH_SUBJECT`, `OMP_DISPATCH_RUN` | Dispatch metadata. |
 | `OMP_REVIEW_BUDGET` | Binding budget (`strict` or `bounded`). |

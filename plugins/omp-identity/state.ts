@@ -272,26 +272,75 @@ export function isNestedPaneProcess(pane: string, env: Env = process.env, pid = 
   return ownerPane === pane && ownerPid !== pid && processAlive(ownerPid, ownerStart)
 }
 
+// Standalone reader of the review-loop storage contract. Never resolve a
+// remote, create a clone ID or adopt a journal from the status line.
+function reviewSource(common: string, dir: string) {
+  const marker = join(common, 'omp-review-loop.uuid')
+  const uuid = existsSync(marker) ? readFileSync(marker, 'utf8').trim() : undefined
+  let repository: string | undefined
+  let hash: string | undefined
+  if (uuid !== undefined) {
+    if (!/^[a-f0-9-]{36}$/.test(uuid)) return
+    const file = join(dir, 'clones', `${uuid}.json`)
+    if (!existsSync(file)) return
+    const binding = JSON.parse(readFileSync(file, 'utf8'))
+    if (binding.repository !== `local:${uuid}` && !/^github:[1-9]\d*$/.test(binding.repository)) return
+    repository = binding.repository
+    const routes = join(dir, 'repositories.sqlite')
+    if (existsSync(routes)) {
+      const index = new Database(routes, { readonly: true })
+      try {
+        const route = index
+          .query<{ journal: string; partition: string }, [string]>(
+            'SELECT journal, partition FROM routes WHERE repository = ?',
+          )
+          .get(binding.repository)
+        if (route) {
+          if (!/^[a-f0-9]{64}$/.test(route.journal)) return
+          hash = route.journal
+          repository = route.partition
+        }
+      } finally {
+        index.close()
+      }
+    }
+  }
+  hash ??= createHash('sha256')
+    .update(repository ?? common)
+    .digest('hex')
+  const path = join(dir, `${hash}.sqlite`)
+  if (!existsSync(path)) return
+  const db = new Database(path, { readonly: true })
+  try {
+    db.run('PRAGMA busy_timeout = 500')
+    const scoped = !!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='review_identity'").get()
+    if (scoped === !!repository) return { db, hash, repository, uuid }
+  } catch (error) {
+    db.close()
+    throw error
+  }
+  db.close()
+}
+
 export function detectReviewLoopPr(
   repoKey: string,
   tree: string,
   headSha?: string,
   env: Env = process.env,
 ): number | undefined {
-  const path = join(
-    env.OMP_REVIEW_LOOP_DIR || join(homedir(), '.local', 'state', 'omp-review-loop'),
-    `${createHash('sha256').update(repoKey).digest('hex')}.sqlite`,
-  )
-  if (!existsSync(path)) return undefined
+  const dir = env.OMP_REVIEW_LOOP_DIR || join(homedir(), '.local', 'state', 'omp-review-loop')
   let db: Database | undefined
   try {
-    db = new Database(path, { readonly: true })
-    db.run('PRAGMA busy_timeout = 500')
+    const source = reviewSource(repoKey, dir)
+    if (!source) return
+    db = source.db
     const rows = db
-      .query<{ id: number; payload: string }, [string]>(
-        'SELECT id, payload FROM entries WHERE tree = ? ORDER BY id DESC',
+      .query<{ id: number; payload: string }, string[]>(
+        source.repository
+          ? 'SELECT id, payload FROM entries JOIN review_identity ON entry=id WHERE tree = ? AND repository = ? AND checkout LIKE ? ORDER BY id DESC'
+          : 'SELECT id, payload FROM entries WHERE tree = ? ORDER BY id DESC',
       )
-      .all(tree)
+      .all(...(source.repository ? [tree, source.repository, `${source.uuid}:%`] : [tree]))
     const stopped = new Set<number>()
     const approvedSha = new Map<number, string | undefined>()
     for (const row of rows) {
@@ -377,19 +426,19 @@ function scanPendingOperatorDecisions(
   if (!existsSync(dir)) return ids
 
   for (const repoKey of uniqueRepos) {
-    const hash = createHash('sha256').update(repoKey).digest('hex')
-    const path = join(dir, `${hash}.sqlite`)
-    if (!existsSync(path)) continue
     let db: Database | undefined
     try {
-      db = new Database(path, { readonly: true })
-      db.run('PRAGMA busy_timeout = 500')
-      if (!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='entries'").get()) continue
+      const source = reviewSource(repoKey, dir)
+      if (!source) continue
+      const { hash, repository } = source
+      db = source.db
       const rows = db
-        .query<{ id: number; at: number; tree: string; payload: string }, []>(
-          'SELECT id, at, tree, payload FROM entries ORDER BY id',
+        .query<{ id: number; at: number; tree: string; payload: string }, string[]>(
+          repository
+            ? 'SELECT id, at, tree, payload FROM entries JOIN review_identity ON entry=id WHERE repository = ? ORDER BY id'
+            : 'SELECT id, at, tree, payload FROM entries ORDER BY id',
         )
-        .all()
+        .all(...(repository ? [repository] : []))
       const reviews = new Map<number, LiteReview>()
 
       for (const row of rows) {

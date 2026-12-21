@@ -40,6 +40,8 @@ type Confirmation = {
 type Review = Candidate & {
   id: number
   tree: string
+  checkout?: string
+  repository?: string
   verdict?: 'approve' | 'block'
   verdictId?: number
   findings: Finding[]
@@ -171,7 +173,33 @@ function rejectPlan(r: Review) {
   r.arbitration = undefined
 }
 
-function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
+// `uuid:relative-git-dir`. The uuid is the clone; the suffix is one worktree.
+function sameClone(a: string | undefined, b: string | undefined) {
+  if (a === undefined || b === undefined) return a === b
+  const left = a.indexOf(':')
+  const right = b.indexOf(':')
+  return (left <= 0 ? a : a.slice(0, left)) === (right <= 0 ? b : b.slice(0, right))
+}
+
+// Tagged reviews bind by checkout token. Untagged history still binds by path.
+function samePlace(review: { tree: string; checkout?: string }, entry: { tree: string; checkout?: string }) {
+  if (review.checkout !== undefined || entry.checkout !== undefined)
+    return review.checkout !== undefined && review.checkout === entry.checkout
+  return review.tree === entry.tree
+}
+
+// A different clone keeps an exclusion, not the other session's grant.
+function isolatedBinding(latest: Review): Review['binding'] {
+  const grant = latest.binding.delegation
+  const exclusion = grant && !grant.target ? grant : undefined
+  return {
+    ...(latest.binding.arbitrations && { arbitrations: [...latest.binding.arbitrations] }),
+    ...(exclusion && { delegation: exclusion }),
+  }
+}
+
+function apply(reviews: Map<number, Review>, entry: Entry) {
+  const { id, at, tree, event, checkout } = entry
   if (event.kind === 'begin') {
     const { kind: _, ...candidate } = event
     let latest: Review | undefined
@@ -202,13 +230,16 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       prior?.decision && !isCurrent(prior.decision) && !('assessment' in prior.decision && prior.decision.assessment)
     const source = applied ?? (legacy && !candidate.prerequisite ? prior : undefined)
     const budget = latest?.budget ?? candidate.budget ?? 'strict'
+    // A different clone shares the frozen budget and exclusions, not the other session's grant.
+    const foreign = !!latest && !sameClone(latest.checkout, checkout)
     // Exclusion follows the PR and its descendants; it never revives the launch coordinator.
-    const launch = latest
-      ? latest.launch
-      : (candidate.launch ??
-        (candidate.budget === 'bounded' && candidate.coordinator !== undefined && candidate.coordinatorSession
-          ? { pid: candidate.coordinator, session: candidate.coordinatorSession }
-          : undefined))
+    const launch =
+      latest && !foreign
+        ? latest.launch
+        : (candidate.launch ??
+          (candidate.budget === 'bounded' && candidate.coordinator !== undefined && candidate.coordinatorSession
+            ? { pid: candidate.coordinator, session: candidate.coordinatorSession }
+            : undefined))
     const autonomy = frozenAutonomy(reviews, candidate, budget, launch, latest, predecessor)
     // Exclusion (or a descendant that did not keep its predecessor's opt-in) stays with the
     // operator; it never gains the legacy coordinator or the legacy extension.
@@ -217,13 +248,15 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       ...candidate,
       autonomy,
       budget,
-      coordinator: latest ? latest.coordinator : candidate.coordinator,
-      coordinatorSession: latest ? latest.coordinatorSession : candidate.coordinatorSession,
+      coordinator: latest && !foreign ? latest.coordinator : candidate.coordinator,
+      coordinatorSession: latest && !foreign ? latest.coordinatorSession : candidate.coordinatorSession,
       launch,
       excluded: excluded || undefined,
-      binding: latest?.binding ?? {},
+      binding: latest && foreign ? isolatedBinding(latest) : (latest?.binding ?? {}),
       id,
       tree,
+      checkout,
+      repository: entry.repository,
       findings: [],
       guarded: false,
       blocks: 0,
@@ -235,7 +268,7 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
     return
   }
   const r = reviews.get(event.review)
-  if (!r || r.tree !== tree) throw new Error('Review journal contains an unbound transition')
+  if (!r || !samePlace(r, entry)) throw new Error('Review journal contains an unbound transition')
   switch (event.kind) {
     case 'verdict':
       r.verdict = event.verdict
@@ -771,6 +804,8 @@ export type PendingReview = {
   analysisRequired: boolean
   previousArbitration?: { review: number; decisionId: number; plan: string }
   exitGate: boolean
+  repository?: string
+  checkout?: string
 }
 
 export type ProposalKey = Pick<PendingReview, 'tree' | 'review' | 'sha' | 'decisionId'>
@@ -811,10 +846,25 @@ function toPending(r: Review, resolveMandate?: ResolveMandate, settled = false):
     analysisRequired: analysisRequired(r, grant),
     previousArbitration: r.binding.arbitrations?.findLast((item) => item.decisionId !== r.arbitrationId),
     exitGate: exitGate(r),
+    ...(r.repository !== undefined && { repository: r.repository }),
+    ...(r.checkout !== undefined && { checkout: r.checkout }),
   }
 }
 
-export function pendingReviews(
+// A scoped journal has no repository. A mixed physical journal names one on every entry.
+function byRepository(entries: Entry[]): Entry[][] {
+  if (!entries.some((entry) => entry.repository !== undefined)) return [entries]
+  const groups = new Map<string, Entry[]>()
+  for (const entry of entries) {
+    const key = entry.repository ?? ''
+    const group = groups.get(key)
+    if (group) group.push(entry)
+    else groups.set(key, [entry])
+  }
+  return [...groups.values()]
+}
+
+function pendingIn(
   entries: Entry[],
   resolveMandate?: ResolveMandate,
   onConfirmation?: (item: Confirmation, tree: string, review: number) => void,
@@ -827,6 +877,33 @@ export function pendingReviews(
     if (item) pending.push(item)
     if (onConfirmation && r.confirmations) for (const settled of r.confirmations) onConfirmation(settled, r.tree, r.id)
   }
+  return pending
+}
+
+export function pendingReviews(
+  entries: Entry[],
+  resolveMandate?: ResolveMandate,
+  onConfirmation?: (item: Confirmation, tree: string, review: number) => void,
+): PendingReview[] {
+  const parts = byRepository(entries)
+  if (parts.length === 1) return pendingIn(parts[0], resolveMandate, onConfirmation)
+  const pending: PendingReview[] = []
+  const callbacks: { id: number; item: Confirmation; tree: string; review: number }[] = []
+  for (const part of parts) {
+    pending.push(
+      ...pendingIn(
+        part,
+        resolveMandate,
+        onConfirmation &&
+          ((item, tree, review) => {
+            callbacks.push({ id: item.id, item, tree, review })
+          }),
+      ),
+    )
+  }
+  callbacks.sort((a, b) => a.id - b.id)
+  for (const row of callbacks) onConfirmation?.(row.item, row.tree, row.review)
+  pending.sort((a, b) => a.review - b.review)
   return pending
 }
 
@@ -852,14 +929,14 @@ const coordinatorOutcome = { confirm: 'confirmed', revise: 'revised', stop: 'sto
 
 // One replay yields every proposal that reached the operator phase, in journal order. Only a
 // reply to the proposal still current on its review answers it; later replies never reopen it.
-export function proposalHistory(entries: Entry[]): Proposal[] {
+function proposalHistoryIn(entries: Entry[]): Proposal[] {
   const reviews = new Map<number, Review>()
   const open = new Map<number, Proposal>()
   const history: Proposal[] = []
   for (const entry of entries) {
     const { event, at } = entry
     const before = event.kind === 'begin' ? undefined : reviews.get(event.review)
-    const target = before && before.tree === entry.tree ? open.get(before.id) : undefined
+    const target = before && samePlace(before, entry) ? open.get(before.id) : undefined
     const answers = target !== undefined && before?.decisionId === target.decisionId
     apply(reviews, entry)
     if (event.kind === 'begin') continue
@@ -916,25 +993,47 @@ export function proposalHistory(entries: Entry[]): Proposal[] {
   return history
 }
 
-export function delegationTargets(entries: Entry[], resolveMandate?: ResolveMandate) {
+export function proposalHistory(entries: Entry[]): Proposal[] {
+  const parts = byRepository(entries)
+  if (parts.length === 1) return proposalHistoryIn(parts[0])
+  return parts.flatMap(proposalHistoryIn).sort((a, b) => a.decisionId - b.decisionId)
+}
+
+function delegationIn(entries: Entry[], resolveMandate?: ResolveMandate) {
   const reviews = new Map<number, Review>()
   for (const entry of entries) apply(reviews, entry)
   const latest = new Map<number, Review>()
-  for (const review of reviews.values()) latest.set(review.pr, review)
+  const first = new Map<number, number>()
+  for (const review of reviews.values()) {
+    if (!first.has(review.pr)) first.set(review.pr, review.id)
+    latest.set(review.pr, review)
+  }
   return [...latest.values()].map((r) => {
     const grant = effectiveGrant(r, resolveMandate)
     return {
-      pr: r.pr,
-      tree: r.tree,
-      sha: r.sha,
-      review: r.id,
-      delegationId: grant?.id,
-      delegate: grant?.target?.pid,
-      delegateSession: grant?.target?.session,
-      delegateOwner: grant?.target?.owner,
-      launch: r.launch,
+      firstId: first.get(r.pr) ?? r.id,
+      row: {
+        pr: r.pr,
+        tree: r.tree,
+        sha: r.sha,
+        review: r.id,
+        delegationId: grant?.id,
+        delegate: grant?.target?.pid,
+        delegateSession: grant?.target?.session,
+        delegateOwner: grant?.target?.owner,
+        launch: r.launch,
+        ...(r.repository !== undefined && { repository: r.repository }),
+        ...(r.checkout !== undefined && { checkout: r.checkout }),
+      },
     }
   })
+}
+
+export function delegationTargets(entries: Entry[], resolveMandate?: ResolveMandate) {
+  const parts = byRepository(entries)
+  const rows = parts.flatMap((part) => delegationIn(part, resolveMandate))
+  if (parts.length === 1) return rows.map((item) => item.row)
+  return rows.sort((a, b) => a.firstId - b.firstId).map((item) => item.row)
 }
 
 function stats(all: Review[]) {
@@ -953,6 +1052,74 @@ function stats(all: Review[]) {
   }
 }
 
+// Structural checks for one migration preview. Live budget and coordinator-change rules are not reapplied.
+function validateBeginLink(event: Extract<ReviewEvent, { kind: 'begin' }>, reviews: Map<number, Review>) {
+  if (event.from !== undefined) {
+    if (event.from === event.pr) throw new Error(`Predecessor PR ${event.from} is not in this partition`)
+    const predecessors = [...reviews.values()].filter((item) => item.pr === event.from)
+    if (!predecessors.length) throw new Error(`Predecessor PR ${event.from} is not in this partition`)
+    if (!predecessors.some((item) => item.stream === event.stream))
+      throw new Error(`Predecessor PR ${event.from} is not in workstream ${event.stream}`)
+  }
+  if (event.appliedDecision !== undefined && !receipt(reviews.values(), event))
+    throw new Error('Applied decision is not an authorized correction on this PR or its predecessor')
+  const previous = [...reviews.values()].filter((item) => item.pr === event.pr)
+  if (
+    event.integrationParent !== undefined &&
+    (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(event.integrationParent) ||
+      !previous.some((item) => item.sha === event.integrationParent && item.verdict === 'approve'))
+  )
+    throw new Error('Integration parent must be an approved SHA on this PR')
+}
+
+function validateMatches(review: Review, matches: Match[], reviews: Map<number, Review>) {
+  for (const match of matches) {
+    const prior = reviews.get(match.review)
+    if (
+      !prior ||
+      prior.stream !== review.stream ||
+      prior.verdict !== 'block' ||
+      prior.verdictId === undefined ||
+      review.verdictId === undefined ||
+      prior.verdictId >= review.verdictId ||
+      prior.sha === review.sha ||
+      match.current < 0 ||
+      match.current >= review.findings.length ||
+      match.previous < 0 ||
+      match.previous >= prior.findings.length
+    )
+      throw new Error(`Match on review ${review.id} does not reference a prior blocker in this partition`)
+  }
+}
+
+export function validatePartition(entries: Entry[]) {
+  if (new Set(entries.map((entry) => entry.repository ?? '')).size > 1)
+    throw new Error('Migration preview must be a single repository partition')
+  const reviews = new Map<number, Review>()
+  const decisions = new Set<number>()
+  for (const entry of entries) {
+    const cited =
+      entry.event.kind === 'begin'
+        ? entry.event.appliedDecision
+        : entry.event.kind === 'withdraw' || entry.event.kind === 'coordinator'
+          ? entry.event.decisionId
+          : undefined
+    if (cited !== undefined && !decisions.has(cited)) throw new Error(`Decision ${cited} is not in this partition`)
+    if (entry.event.kind === 'begin') validateBeginLink(entry.event, reviews)
+    apply(reviews, entry)
+    if (entry.event.kind === 'decision') decisions.add(entry.id)
+    if (entry.event.kind === 'compared') {
+      const review = reviews.get(entry.event.review)
+      if (!review) throw new Error('Review journal contains an unbound transition')
+      validateMatches(review, entry.event.matches, reviews)
+    }
+  }
+  for (const review of reviews.values()) {
+    if (review.checkout === 'unbound' && held(review))
+      throw new Error(`Held review ${review.id} needs an explicit original checkout`)
+  }
+}
+
 export class ReviewLoop {
   private reviews = new Map<number, Review>()
   private version = 0
@@ -963,7 +1130,13 @@ export class ReviewLoop {
     private readonly tree: string,
     private readonly resolveMandate?: ResolveMandate,
     private readonly reachable?: (target: Dispatcher) => boolean,
+    private readonly checkout?: string,
   ) {}
+
+  private owns(r: Review) {
+    if (this.checkout !== undefined) return r.checkout === this.checkout
+    return r.checkout === undefined && r.tree === this.tree
+  }
 
   private current() {
     if (this.journal.lastId() !== this.version) {
@@ -972,13 +1145,14 @@ export class ReviewLoop {
       for (const entry of entries) apply(this.reviews, entry)
       this.version = entries.at(-1)?.id ?? 0
       this.latest = undefined
-      for (const r of this.reviews.values()) if (r.tree === this.tree) this.latest = r
+      for (const r of this.reviews.values()) if (this.owns(r)) this.latest = r
     }
     return this.latest
   }
 
   private record(event: ReviewEvent) {
-    const entry = this.journal.append(this.version, this.tree, event)
+    const bound = event.kind === 'begin' ? undefined : this.reviews.get(event.review)
+    const entry = this.journal.append(this.version, bound?.tree ?? this.tree, event)
     apply(this.reviews, entry)
     if (event.kind === 'begin') this.latest = this.reviews.get(entry.id)
     this.version = entry.id
@@ -1028,7 +1202,7 @@ export class ReviewLoop {
     const decision = returned ? r.rejected?.decision : r.decision
     const decisionId = returned ? r.rejected?.id : r.decisionId
     if (!decision || !('changesScope' in decision) || decisionId === undefined) return
-    return { tree: r.tree, sha: r.sha, review: r.id, decisionId, decision }
+    return { tree: this.tree, sha: r.sha, review: r.id, decisionId, decision }
   }
 
   status() {
@@ -1081,7 +1255,7 @@ export class ReviewLoop {
     return {
       ...base,
       phase: phase(r),
-      tree: r.tree,
+      tree: this.tree,
       review: r.id,
       pr: r.pr,
       stream: r.stream,
@@ -1139,7 +1313,7 @@ export class ReviewLoop {
   withdraw(key: ProposalKey, owns: (decision: StoredDecision) => boolean) {
     const r = this.pending(key.review)
     if (
-      r.tree !== key.tree ||
+      (key.tree !== r.tree && !(this.owns(r) && key.tree === this.tree)) ||
       r.sha !== key.sha ||
       r.decisionId !== key.decisionId ||
       phase(r) !== 'operator' ||
@@ -1197,7 +1371,7 @@ export class ReviewLoop {
     this.current()
     const r = [...this.reviews.values()].findLast((item) => item.pr === pr)
     const grant = r && effectiveGrant(r, this.resolveMandate)
-    if (!r || r.id !== review || r.tree !== this.tree || !grant?.target || grant.id !== expectedDelegationId)
+    if (!r || r.id !== review || !this.owns(r) || !grant?.target || grant.id !== expectedDelegationId)
       throw new Error('Delegation target changed; check the latest PR review')
     this.record({
       kind: 'delegation',

@@ -63,7 +63,10 @@ it('holds owner and child edits until the pinned review is decided, including af
       import * as zod from '@oh-my-pi/omptype/zod'
       import {resolveApproval} from '@oh-my-pi/pi-coding-agent/tools/approval'
       import { installLegacyPiSpecifierShim, loadLegacyPiModule } from '@oh-my-pi/pi-coding-agent/extensibility/plugins/legacy-pi-compat'
-      import {journalPath,openJournal} from ${JSON.stringify(join(plugin, 'journal.ts'))}
+      import {knownClone} from ${JSON.stringify(join(plugin, 'clone.ts'))}
+      import {journalPath,openJournal,readEntries,repositoryPath} from ${JSON.stringify(join(plugin, 'journal.ts'))}
+      import {inventory,migrate} from ${JSON.stringify(join(plugin, 'migrate.ts'))}
+      import {reviewWorkspace} from ${JSON.stringify(join(plugin, 'workspace.ts'))}
       // This fixture exercises manual, non-Tern coordination, regardless of the parent terminal.
       delete process.env.TERN_PANE
       delete process.env.OMP_REVIEW_BUDGET
@@ -723,7 +726,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       retiring.ctx.ui.confirm=async()=>true
       await retiring.command('stop '+former.review)
       retiring.close()
-      unlinkSync(journalPath(realpathSync(independent+'/.git')))
+      unlinkSync(repositoryPath(knownClone(realpathSync(independent+'/.git')).repository))
       const selected=list().find(item=>item.pr===30)
       assert.match(selected.binding,/^[0-9a-f]{32}$/)
       assert.equal(selected.binding,queued.binding)
@@ -1245,6 +1248,11 @@ it('holds owner and child edits until the pinned review is decided, including af
       const legacyProposal=append({kind:'decision',review:legacyStart.id,decision:legacy})
       const seeded=journal.read()
       journal.close()
+      function adoptLegacy(){
+        const plan={journal:inventory()[0].journal,groups:[{repository:'local',reviews:[legacyStart.id],checkouts:[canonicalTree]}]}
+        migrate(plan,migrate(plan).digest)
+      }
+      adoptLegacy()
       const legacyKey={kind:'withdraw',tree:canonicalTree,review:legacyStart.id,sha,decisionId:legacyProposal.id}
       const legacyDirectory=process.env.OMP_REVIEW_LOOP_DIR
       process.env.OMP_REVIEW_LOOP_DIR=${JSON.stringify(join(dir, 'colliding-inbox'))}
@@ -1299,10 +1307,8 @@ it('holds owner and child edits until the pinned review is decided, including af
       legacyAuthor.tick()
       assert.equal(legacyAuthor.wakes.length,0)
       legacyAuthor.close()
-      const persisted=openJournal(realpathSync(cwd+'/.git'))
-      const events=persisted.read()
-      persisted.close()
-      assert.deepEqual(events.slice(0,seeded.length),seeded)
+      const events=readEntries(journalPath(realpathSync(cwd+'/.git')))
+      assert.deepEqual(events.slice(0,seeded.length).map(({id,at,tree,event})=>({id,at,tree,event})),seeded)
       assert.deepEqual(events.at(-1).event,{kind:'withdraw',review:legacyStart.id,decisionId:legacyProposal.id})
       assert.equal(events.length,seeded.length+1)
 
@@ -1311,6 +1317,8 @@ it('holds owner and child edits until the pinned review is decided, including af
         process.env.OMP_REVIEW_LOOP_DIR=${JSON.stringify(dir)}+'/legacy-'+answer
         const db=openJournal(realpathSync(cwd+'/.git'))
         for(const row of seeded)db.append(db.lastId(),row.tree,row.event)
+        db.close()
+        adoptLegacy()
         // Same pending receipt, but a completed 0.2 arbitration was already returned
         // in this branch. Refreshing the session must not trigger another agent turn.
         const delivered=structuredClone(legacyResult)
@@ -1326,8 +1334,9 @@ it('holds owner and child edits until the pinned review is decided, including af
         const waiting=answer==='confirm'?restore():undefined
         waiting?.tick()
         if(waiting)assert.equal(waiting.wakes.length,0)
-        db.append(db.lastId(),canonicalTree,{kind:'operator',action:answer,review:legacyStart.id,...(answer==='revise'&&{feedback:'Propose a smaller scope'})})
-        db.close()
+        const reviewer=reviewWorkspace()
+        reviewer.get(canonicalTree).operator(legacyStart.id,answer,legacyProposal.id,answer==='revise'?'Propose a smaller scope':undefined)
+        reviewer.close()
         const seen=session(canonicalTree,'main',structuredClone([paddedCall,legacyResult,delivered]),legacyId)
         seen.tick()
         assert.equal(seen.wakes.length,0)

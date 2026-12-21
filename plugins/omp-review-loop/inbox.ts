@@ -95,24 +95,26 @@ export type ResolvedOutcome = {
   replacedBy?: { decisionId: number; reference?: string }
 }
 
-// History replay does not resolve the session mandate. A launch still matches its recorded
-// coordinator; the mandate contributes (tree, pr) so a resolved proposal stays with the
-// orchestrator who holds the grant.
+// Reusing a path and PR must not transfer the old repository's outcomes
+// to the new repository's dispatcher, even inside a mixed journal.
+function mandateKey(row: { path: string; repository?: string; checkout?: string; tree: string; pr: number }) {
+  return `${row.path}\0${row.repository ?? ''}\0${row.checkout ?? row.tree}\0${row.pr}`
+}
 function mandatedPairs(
   who: Required<Dispatcher>,
   view: Registry,
-  items: { tree: string; pr: number; coordinator?: number; coordinatorSession?: string }[],
+  items: (PendingReview & { path: string })[],
   unreadable: string[],
 ) {
   const covered = new Set<string>()
   for (const row of items)
-    if (row.coordinator === who.pid && row.coordinatorSession === who.session) covered.add(`${row.tree}\0${row.pr}`)
+    if (row.coordinator === who.pid && row.coordinatorSession === who.session) covered.add(mandateKey(row))
   for (const item of targets(view, who.owner, unreadable))
     if (
       item.delegationId !== undefined &&
       (item.delegateOwner === who.owner || (item.delegate === who.pid && item.delegateSession === who.session))
     )
-      covered.add(`${item.tree}\0${item.pr}`)
+      covered.add(mandateKey(item))
   return covered
 }
 
@@ -202,7 +204,14 @@ export function delegated(
         reactivationRequired: true,
       })
     } else if (assignedTo(row, who) && !owns?.(row)) {
-      const { path: _, coordinatorSession: _session, coordinatorOwner: _owner, ...item } = row
+      const {
+        path: _,
+        repository: _repository,
+        checkout: _checkout,
+        coordinatorSession: _session,
+        coordinatorOwner: _owner,
+        ...item
+      } = row
       actionable.push(item)
       delivered?.({ path: row.path, decisionId: row.decisionId, at: row.at })
     }
@@ -217,7 +226,7 @@ export function delegated(
       (record) =>
         (record.coordinator === who.pid && record.coordinatorSession === who.session) ||
         record.coordinatorOwner === who.owner ||
-        covered.has(`${record.tree}\0${record.pr}`),
+        covered.has(mandateKey(record)),
     ),
     10,
   )
@@ -249,8 +258,9 @@ type Coordination = ProposalKey & { action: 'confirm' | 'revise' | 'stop' | 'ana
 
 export function coordinate(key: Coordination, sessionId: string, owns?: (proposal: PendingReview) => boolean) {
   const who = dispatcher(sessionId)
-  const item = inboxReport(registry(), who).items.find((row) => matchesProposal(row, key) && assignedTo(row, who))
-  if (!item || owns?.(item)) throw new Error('No matching technical decision delegated to this session')
+  const matches = inboxReport(registry(), who).items.filter((row) => matchesProposal(row, key) && assignedTo(row, who))
+  const [item] = matches
+  if (matches.length !== 1 || owns?.(item)) throw new Error('No matching technical decision delegated to this session')
   const { tree, sha, review, decisionId, action, feedback } = key
   withRegistry((view) => {
     if (view.offline.has(who.session)) throw new Error('Inactive orchestrator session')

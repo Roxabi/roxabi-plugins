@@ -75,7 +75,7 @@ For a technical proposal, the coordinator holding the session mandate can send `
 
 If the analysis reveals a change to scope, criteria or accepted risk, the owner submits that change with the same evidence for the operator. The coordinator cannot accept it.
 
-Status, `delegated` and the inbox expose `arbitrationCount`, `arbitrationChain` and, when available, `previousArbitration` (`review`, `decisionId`, `plan`). A chain begins at the second technical hold on the same clone and PR since the last favorable verdict or stop, including new heads and revisions, regardless of who answered the first hold. Re-reads, scope or criteria holds and analysis replies do not add to the count. A chain is not proof of a design flaw. In Tern, actionable requests with `analysisRequired: true` require `analyze` before `confirm` or `revise`. Outside Tern, analysis is optional when available. Recheck `delegated` on the next signal: a technical reply has a new ID and requires a decision, not another automatic analysis. Stopping and human arbitration remain available.
+Status, `delegated` and the inbox expose `arbitrationCount`, `arbitrationChain` and, when available, `previousArbitration` (`review`, `decisionId`, `plan`). A chain begins at the second technical hold on the same repository and PR since the last favorable verdict or stop, including new heads and revisions, regardless of who answered the first hold. Re-reads, scope or criteria holds and analysis replies do not add to the count. A chain is not proof of a design flaw. In Tern, actionable requests with `analysisRequired: true` require `analyze` before `confirm` or `revise`. Outside Tern, analysis is optional when available. Recheck `delegated` on the next signal: a technical reply has a new ID and requires a decision, not another automatic analysis. Stopping and human arbitration remain available.
 
 A structural fix needed to meet the original criterion counts as technical. Changing scope, criteria or accepted risk still requires the operator. Delegation never skips diagnosis, a fresh verdict or a required regression check. It cannot approve or merge a PR.
 
@@ -97,7 +97,7 @@ The PR's blocking count against its tier limit, the bounded extension and the ex
 
 Every new linked PR of an opted-in stream must specify either `appliedDecision` or `prerequisite: true` (no correction carried over). This applies even when the predecessor is still in review. An ambiguous request starts no review.
 
-Use one stable workstream across worktrees of the same clone. Pass the predecessor PR as `from` when replacing or splitting. A new PR has a fresh tier budget but inherits the workstream’s evidence. Only refusals consume the PR budget: S one, M two, L three. Approval never resets it. A merge whose first parent was approved on this PR and whose findings do not recur is classified as an integration, not a recurrence. This does not reset the budget either.
+Use one stable workstream across clones and worktrees of the same repository. Pass the predecessor PR as `from` when replacing or splitting. A new PR has a fresh tier budget but inherits the workstream’s evidence. Only refusals consume the PR budget: S one, M two, L three. Approval never resets it. A merge whose first parent was approved on this PR and whose findings do not recur is classified as an integration, not a recurrence. This does not reset the budget either.
 
 On recurrence or at the tier limit, avoid stacking client state machines on the same invariant: prefer simplifying away the race surface, splitting, or removing it. Blocking floor: Cat A always blocks (data loss or corruption, silent disk mutation, security/ACL/isolation, unintended write, crash, broken normal flow). Cat B blocks on round 1 only (a direct violation of an explicit issue criterion on a normal path). Cat C never blocks and goes to `Known limits` with a follow-up issue and an approve verdict (fail-closed error ergonomics, extreme widths, short races with no bad write or corruption, out-of-criteria or intermediate-patch edge cases). From round 2, delta lock checks only that prior blockers are closed and that no Cat A regression appeared.
 
@@ -113,10 +113,47 @@ Matching uses one specific operation, invariant or causal mechanism. Exact norma
 
 ## Local data contract
 
-The operator owns the journals; the plugin maintains them. `~/.local/state/omp-review-loop/` (override: `OMP_REVIEW_LOOP_DIR`, a dedicated operator-owned private directory) holds one append-only SQLite journal per canonical Git common directory and a shared local append-only `orchestrators.sqlite` alongside them. The per-clone journals record worktree path, time, PR, workstream, predecessor, tier, commit, compact blocking facts, comparisons, first denied tool per review, decisions, withdrawals and operator actions. New explicit grants and dispatches, including strict launches, record a hashed stable orchestrator session identity and launch fingerprint; raw session IDs are not stored. Never submit code, raw reports, credentials or personal data. These are not a shared issue or delivery ledger: review history remains per clone and the local store does not follow another machine.
+The operator owns the journals; the plugin maintains them. `~/.local/state/omp-review-loop/` (override: `OMP_REVIEW_LOOP_DIR`, a dedicated operator-owned private directory) holds append-only SQLite journals and a shared local `orchestrators.sqlite`. All clones of the same GitHub repository in that directory share PR numbers, workstreams, evidence, budgets and pending holds. Only the owning checkout can continue a pending review. A new clone does not inherit the original session's authority. Nothing synchronizes between machines.
+
+The first review of a GitHub clone needs `gh` access to its repository. The numeric GitHub ID survives renames. A UUID in the common Git directory follows a move, is shared by linked worktrees and lets a known clone continue offline. A repository without a remote uses its local UUID. A conflicting identity or unknown GitHub clone offline cannot start a separate history. Keep clone markers and the complete private state directory when restoring. Never copy a marker into a new clone.
+
+Journals record worktree path, time, PR, workstream, predecessor, tier, commit, compact blocking facts, comparisons, first denied tool per review, decisions, withdrawals and operator actions. New explicit grants and dispatches, including strict launches, record a hashed stable orchestrator session identity and launch fingerprint; raw session IDs are not stored. Never submit code, raw reports, credentials or personal data.
 
 `omp-review-loop` maintains the operator's shared `decisions.sqlite` in the same private directory. It records the mapping from a stable number to a journal, entry and timestamp; dossiers, comments and permissions stay in their original journals. Keep this file with the journals when backing up or restoring local state. Removing it loses the numbering. The Tern widget requests presentation only; closing a dossier never grants permission.
 
 A typed number is local to the current directory and backup. After restoring or moving state, check `/review-loop history` before relying on an old number. Clickable links and widget requests also identify the original proposal; a mismatched link is rejected. If numbering is unavailable, `/review-loop history` still lists readable dossiers, including closed responses and comments. Entries without an assigned number appear as “Sans numéro”. `/review-loop inbox` lists pending decisions only.
 
 Data stays until the operator removes it. To retire a journal, close all associated sessions, then archive or remove its database with operator approval. Losing the database loses both history and outstanding holds. An absent indexed journal is reported as unavailable: the index cannot distinguish an archive from accidental loss. It does not block decisions or grant recovery in active clones. Counters describe recorded reviews and interventions, not estimated avoided corrections or coverage of unrecorded reviews.
+
+### Assign existing journals
+
+Before upgrading active sessions, close all writers and back up the entire state directory. Do not mix old and new writers. Older journals still appear in history. A review in an unassigned checkout, or opening a new GitHub history while a previous clone may be unassigned, requires explicit migration. Run from this plugin's directory with the operator's usual state directory.
+
+```sh
+bun migrate.ts
+bun migrate.ts /private/plan.json
+```
+
+The first command lists unassigned journals with the review ID, tree, PR, stream, commit and links. Keep this inventory private. Verify each review against its original repository and commit. Neither PR numbers, remote names nor a time cutoff establish ownership. Write one plan per journal; `journal` is the exact hash from the inventory. Example:
+
+```json
+{
+  "journal": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "groups": [
+    { "repository": "github:1001", "reviews": [1, 8] },
+    { "repository": "github:2002", "reviews": [4, 12], "checkouts": ["/work/widget"] }
+  ]
+}
+```
+
+Assign each **review ID** exactly once. List only original worktree roots verified to own those reviews, including every pending hold. For a local-only clone use `"repository": "local"` and its original checkout(s). Leave unavailable historical checkouts out; their evidence stays readable without giving another checkout control. Conflicting links, unknown reviews or an existing separate journal for the same repository require reconciliation; no automatic merge.
+
+The second command previews the partition and prints a digest. After explicit operator approval of this exact preview, apply once:
+
+```sh
+bun migrate.ts /private/plan.json --confirm DIGEST
+```
+
+The transaction adds assignments and repository routes (`repositories.sqlite`). It does not move or renumber entries. A changed journal requires a new preview. Restart with the new plugin, verify `/review-loop history` and `/review-loop status` in the owning checkout, then resume with the original predecessor, decision receipt and budget.
+
+When a local-only repository gains a GitHub origin, preview `bun migrate.ts --adopt /work/widget`. Verify the numeric ID and listed reviews, then repeat with `--confirm DIGEST` after approval. This links the existing local history to GitHub without resetting constraints. It refuses to overwrite a separate GitHub history.

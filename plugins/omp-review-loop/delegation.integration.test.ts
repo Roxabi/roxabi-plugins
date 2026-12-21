@@ -30,6 +30,7 @@ import {createInterface} from 'node:readline'
 import {existsSync, readFileSync, realpathSync} from 'node:fs'
 import {Database} from 'bun:sqlite'
 import {journalPath, prepareJournal} from ${JSON.stringify(join(plugin, 'journal.ts'))}
+import {inventory, migrate} from ${JSON.stringify(join(plugin, 'migrate.ts'))}
 const plugin=${JSON.stringify(plugin)}
 const repos=${JSON.stringify(repos)}
 const runner=${JSON.stringify(join(plugin, '..', 'scenario.ts'))}
@@ -258,6 +259,8 @@ if (process.env.TEST_ROLE==='instance') {
     add({kind:'coordinator',review:1,decisionId:4,coordinator:4242,session:'legacy-session',action:'confirm',feedback:'Recorded before session grants'})
     add({kind:'delegation',review:1,pr:7,target:launch})
     journal.close()
+    const plan={journal:inventory()[0].journal,groups:[{repository:'local',reviews:[1],checkouts:[tree]}]}
+    migrate(plan,migrate(plan).digest)
   }
   let failure
   try {

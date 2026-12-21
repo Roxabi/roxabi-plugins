@@ -1,9 +1,10 @@
 import { existsSync } from 'node:fs'
 import { basename } from 'node:path'
 import type { ExtensionAPI } from '@oh-my-pi/pi-coding-agent'
+import { knownClone } from './clone.ts'
 import { decisionBinding, existingDecisionNumbers } from './decisions.ts'
 import { needsReactivation } from './inbox.ts'
-import { journalPath, readEntries } from './journal.ts'
+import { journalPath, readEntries, repositoryRoute } from './journal.ts'
 import { pendingReviews } from './loop.ts'
 import { dispatcher, type Registry, registry } from './orchestrators.ts'
 
@@ -76,10 +77,13 @@ export function projectPaneDecisions(scope: PaneScope, view: Registry): PaneProj
   const closed: Item[] = []
   const seen = new Set<string>()
   for (const { repo, project } of scope.repos) {
-    const path = journalPath(repo)
-    if (seen.has(path) || !existsSync(path)) continue
-    seen.add(path)
-    const entries = readEntries(path)
+    const clone = knownClone(repo)
+    const route = clone && repositoryRoute(clone.repository)
+    const path = route?.path ?? journalPath(repo)
+    const key = route?.partition ?? path
+    if (seen.has(key) || !existsSync(path)) continue
+    seen.add(key)
+    const entries = readEntries(path)?.filter((entry) => entry.repository === route?.partition)
     if (!entries) continue
     const live = pendingReviews(entries, view.resolve, (row, tree, review) => {
       if (scope.tree && tree !== scope.tree) return
