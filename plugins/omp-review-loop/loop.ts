@@ -173,7 +173,7 @@ function rejectPlan(r: Review) {
   r.arbitration = undefined
 }
 
-// `uuid:relative-git-dir`. The uuid is the clone; the suffix is one worktree.
+// `uuid:checkout`. The uuid is the clone; the suffix is one worktree's token.
 function sameClone(a: string | undefined, b: string | undefined) {
   if (a === undefined || b === undefined) return a === b
   const left = a.indexOf(':')
@@ -1072,11 +1072,21 @@ function validateBeginLink(event: Extract<ReviewEvent, { kind: 'begin' }>, revie
     throw new Error('Integration parent must be an approved SHA on this PR')
 }
 
-function validateMatches(review: Review, matches: Match[], reviews: Map<number, Review>) {
+function validateMatches(
+  review: Review,
+  matches: Match[],
+  reviews: Map<number, Review>,
+  elsewhere: ReadonlySet<number>,
+) {
   for (const match of matches) {
     const prior = reviews.get(match.review)
+    // A comparison recorded against another repository in this plan stays evidence.
+    // It does not pull that review into this partition.
+    if (!prior) {
+      if (elsewhere.has(match.review)) continue
+      throw new Error(`Match on review ${review.id} does not reference a prior blocker in this partition`)
+    }
     if (
-      !prior ||
       prior.stream !== review.stream ||
       prior.verdict !== 'block' ||
       prior.verdictId === undefined ||
@@ -1092,11 +1102,12 @@ function validateMatches(review: Review, matches: Match[], reviews: Map<number, 
   }
 }
 
-export function validatePartition(entries: Entry[]) {
+export function validatePartition(entries: Entry[], assignedElsewhere: readonly number[] = []) {
   if (new Set(entries.map((entry) => entry.repository ?? '')).size > 1)
     throw new Error('Migration preview must be a single repository partition')
   const reviews = new Map<number, Review>()
   const decisions = new Set<number>()
+  const elsewhere = new Set(assignedElsewhere)
   for (const entry of entries) {
     const cited =
       entry.event.kind === 'begin'
@@ -1111,7 +1122,7 @@ export function validatePartition(entries: Entry[]) {
     if (entry.event.kind === 'compared') {
       const review = reviews.get(entry.event.review)
       if (!review) throw new Error('Review journal contains an unbound transition')
-      validateMatches(review, entry.event.matches, reviews)
+      validateMatches(review, entry.event.matches, reviews, elsewhere)
     }
   }
   for (const review of reviews.values()) {
@@ -1312,6 +1323,7 @@ export class ReviewLoop {
 
   withdraw(key: ProposalKey, owns: (decision: StoredDecision) => boolean) {
     const r = this.pending(key.review)
+    // The recorded tree stays on the review. A moved checkout's status names its current tree.
     if (
       (key.tree !== r.tree && !(this.owns(r) && key.tree === this.tree)) ||
       r.sha !== key.sha ||

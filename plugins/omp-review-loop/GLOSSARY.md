@@ -4,7 +4,7 @@
 
 **Review repository**: The scope of PR numbers, workstreams, evidence, holds and review budgets. Local clones of one GitHub repository share it. A local-only repository has its own scope.
 
-**Review checkout**: The worktree that owns an active review. Sharing a repository does not make another checkout its owner.
+**Review checkout**: The worktree that owns an active review, identified by a UUID in its Git admin directory. Sharing a repository, a path or a worktree name does not transfer ownership. The token survives a move and dies with the admin directory.
 
 **Workstream**: One continuing objective, including its split or replacement PRs. A shared product name is not an objective.
 

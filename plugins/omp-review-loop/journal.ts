@@ -34,24 +34,47 @@ export function repositoryPath(repository: string) {
   return repositoryRoute(repository).path
 }
 
+// prepareJournal publishes the index before CREATE TABLE. A crash there leaves a
+// zero-byte file or an empty schema, which is not a route. Any other schema that
+// lacks routes stays unavailable so a damaged index is not read as unassigned.
+function openRoutes(file: string) {
+  if (statSync(file).size === 0) return
+  const db = new Database(file, { readonly: true })
+  let keep = false
+  try {
+    db.run('PRAGMA busy_timeout = 5000')
+    const names = db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table'").all()
+    if (!names.length) return
+    if (names.some((table) => table.name === 'routes')) {
+      keep = true
+      return db
+    }
+    throw new Error('Review repository index is unavailable')
+  } finally {
+    if (!keep) db.close()
+  }
+}
+
 export function repositoryRoute(repository: string) {
   const file = routeFile()
   if (existsSync(file)) {
-    const db = openReader(file, 'routes')
-    if (!db) throw new Error('Review repository index is unavailable')
-    try {
-      const row = db
-        .query<{ journal: string; partition: string }, [string]>(
-          'SELECT journal, partition FROM routes WHERE repository = ?',
-        )
-        .get(repository)
-      if (row) {
-        const path = join(journalDirectory(), `${row.journal}.sqlite`)
-        if (!/^[a-f0-9]{64}$/.test(row.journal) || !existsSync(path)) throw new Error('Missing adopted review journal')
-        return { path, partition: row.partition }
+    const db = openRoutes(file)
+    if (db) {
+      try {
+        const row = db
+          .query<{ journal: string; partition: string }, [string]>(
+            'SELECT journal, partition FROM routes WHERE repository = ?',
+          )
+          .get(repository)
+        if (row) {
+          const path = join(journalDirectory(), `${row.journal}.sqlite`)
+          if (!/^[a-f0-9]{64}$/.test(row.journal) || !existsSync(path))
+            throw new Error('Missing adopted review journal')
+          return { path, partition: row.partition }
+        }
+      } finally {
+        db.close()
       }
-    } finally {
-      db.close()
     }
   }
   return { path: journalPath(repository), partition: repository }

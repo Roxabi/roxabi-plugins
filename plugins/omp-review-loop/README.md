@@ -117,6 +117,10 @@ The operator owns the journals; the plugin maintains them. `~/.local/state/omp-r
 
 The first review of a GitHub clone needs `gh` access to its repository. The numeric GitHub ID survives renames. A UUID in the common Git directory follows a move, is shared by linked worktrees and lets a known clone continue offline. A repository without a remote uses its local UUID. A conflicting identity or unknown GitHub clone offline cannot start a separate history. Keep clone markers and the complete private state directory when restoring. Never copy a marker into a new clone.
 
+A review begins in one checkout. That checkout keeps its own UUID in its Git admin directory (`omp-review-loop.checkout`), separate from the clone UUID. The token, not the worktree path or `worktrees/<name>`, owns the review. It follows `git worktree move` and a directory rename, and is deleted with the admin directory on `git worktree remove`. Adding another worktree with the same name does not inherit the review: status there shows none, and a verdict on the old review is refused. A checkout that has never started a review has no token and owns none. Status, the pane and identity reads never create the token.
+
+Pending decisions stay on the journal. After a move, inbox answers, coordinator replies and revocations still reach the hold, and status in the moved checkout still shows it. If another repository now occupies the old path, it sees nothing and is never written through. Session authority stays with the original session; a move does not transfer it.
+
 Journals record worktree path, time, PR, workstream, predecessor, tier, commit, compact blocking facts, comparisons, first denied tool per review, decisions, withdrawals and operator actions. New explicit grants and dispatches, including strict launches, record a hashed stable orchestrator session identity and launch fingerprint; raw session IDs are not stored. Never submit code, raw reports, credentials or personal data.
 
 `omp-review-loop` maintains the operator's shared `decisions.sqlite` in the same private directory. It records the mapping from a stable number to a journal, entry and timestamp; dossiers, comments and permissions stay in their original journals. Keep this file with the journals when backing up or restoring local state. Removing it loses the numbering. The Tern widget requests presentation only; closing a dossier never grants permission.
@@ -147,6 +151,10 @@ The first command lists unassigned journals with the review ID, tree, PR, stream
 ```
 
 Assign each **review ID** exactly once. List only original worktree roots verified to own those reviews, including every pending hold. For a local-only clone use `"repository": "local"` and its original checkout(s). Leave unavailable historical checkouts out; their evidence stays readable without giving another checkout control. Conflicting links, unknown reviews or an existing separate journal for the same repository require reconciliation; no automatic merge.
+
+If the clone directory moved before migration, do not pass the new path alone. Map the recorded tree to the current canonical root: `{ "tree": "/work/widget-renamed", "original": "/work/widget" }`. The preview lists that mapping. Changing it, or the rest of the plan, invalidates the digest. The tool does not search for a moved clone. A comparison that cites a blocker assigned to another repository in the same plan is kept as recorded; it does not move that review or its hold.
+
+An empty `repositories.sqlite` (no tables) is not a route: preview again after a crash that created the file before its schema. An index that has some other schema and no `routes` table is refused; do not delete it to force a retry.
 
 The second command previews the partition and prints a digest. After explicit operator approval of this exact preview, apply once:
 

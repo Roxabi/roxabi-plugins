@@ -17,12 +17,14 @@ import {
 } from './journal.ts'
 import { validatePartition } from './loop.ts'
 import type { Entry } from './types.ts'
-import { checkoutKey, type Location, locate } from './workspace.ts'
+import { bindCheckout, type Location, locate } from './workspace.ts'
 
 // The operator assigns reviews, not PR numbers, paths, or time intervals. A
 // transition follows its begin even when the two histories are interleaved.
-type Group = { repository: string; reviews: number[]; checkouts?: string[] }
+type CheckoutPlan = string | { tree: string; original: string }
+type Group = { repository: string; reviews: number[]; checkouts?: CheckoutPlan[] }
 type Plan = { journal: string; groups: Group[] }
+type Inspected = Location & { dev: number; ino: number; uuid?: string; original: string }
 
 function summary(entries: Entry[]) {
   return entries.flatMap(({ id, tree, event }) =>
@@ -55,6 +57,20 @@ function hash(value: unknown) {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex')
 }
 
+function checkoutPlan(item: CheckoutPlan): { tree: string; original: string } {
+  if (typeof item === 'string') return { tree: item, original: item }
+  if (
+    !item ||
+    typeof item !== 'object' ||
+    Array.isArray(item) ||
+    typeof item.tree !== 'string' ||
+    typeof item.original !== 'string' ||
+    Object.keys(item).length !== 2
+  )
+    throw new Error('Name the current canonical worktree and the recorded original tree')
+  return { tree: item.tree, original: item.original }
+}
+
 function inspect(group: Group) {
   const { repository, reviews, checkouts = [] } = group
   if (
@@ -69,14 +85,17 @@ function inspect(group: Group) {
       ))
   )
     throw new Error('Each group needs a repository (github:ID or local) and review IDs')
-  const locations = checkouts.map((tree) => {
+  const plans = checkouts.map(checkoutPlan)
+  if (new Set(plans.map((item) => item.original)).size !== plans.length)
+    throw new Error('Map each original checkout once')
+  const locations = plans.map(({ tree, original }) => {
     const location = locate(tree)
     if (!location || location.tree !== tree) throw new Error('Choose an existing canonical worktree root')
     const clone = inspectClone(location.common)
     if (repository === 'local' ? clone.repository?.startsWith('github:') : clone.repository !== repository)
       throw new Error('Checkout does not match the proposed repository')
     const { dev, ino } = statSync(location.gitDir)
-    return { ...location, dev, ino, uuid: clone.uuid }
+    return { ...location, dev, ino, uuid: clone.uuid, original }
   })
   if (repository === 'local' && new Set(locations.map((location) => location.common)).size !== 1)
     throw new Error('A local group needs the worktrees of one clone')
@@ -85,7 +104,7 @@ function inspect(group: Group) {
   return locations
 }
 
-function partition(entries: Entry[], groups: Group[], locations: Location[][]) {
+function partition(entries: Entry[], groups: Group[], locations: Inspected[][]) {
   const owners = new Map<number, number>()
   for (const [index, group] of groups.entries()) {
     for (const id of group.reviews) {
@@ -100,14 +119,17 @@ function partition(entries: Entry[], groups: Group[], locations: Location[][]) {
     const index = owners.get(review)
     if (index === undefined) throw new Error(`Missing assignment for review ${review}`)
     if (entry.event.kind === 'begin') count++
-    const bound = locations[index].some((location) => location.tree === entry.tree)
+    const bound = locations[index].some((location) => location.original === entry.tree)
     parts[index].push({ ...entry, checkout: bound ? entry.tree : 'unbound' })
   }
   if (count !== owners.size) throw new Error('Unknown review ID')
   for (const [index, part] of parts.entries()) {
-    if (locations[index].some((location) => !part.some((entry) => entry.tree === location.tree)))
+    if (locations[index].some((location) => !part.some((entry) => entry.tree === location.original)))
       throw new Error('Checkout is not an original tree of the assigned reviews')
-    validatePartition(part)
+    validatePartition(
+      part,
+      groups.flatMap((group, groupIndex) => (groupIndex === index ? [] : group.reviews)),
+    )
   }
   return parts
 }
@@ -170,10 +192,12 @@ export function migrate(plan: Plan, confirm?: string) {
   if (new Set(keys).size !== keys.length) throw new Error('Combine assignments for one repository in one group')
   const parts = partition(entries, groups, locations)
   const snapshot = hash(entries)
-  const digest = hash({ path, snapshot, groups, locations })
+  const mappings = locations.map((group) => group.map(({ tree, original }) => ({ tree, original })))
+  const digest = hash({ path, snapshot, groups, locations, mappings })
   const preview = parts.map((part, i) => ({
     repository: groups[i].repository,
     checkouts: groups[i].checkouts,
+    mappings: mappings[i],
     entries: part.length,
     reviews: summary(part),
   }))
@@ -198,7 +222,7 @@ export function migrate(plan: Plan, confirm?: string) {
         )
           throw new Error('Checkout identity changed; preview again')
         repository = clone.repository
-        checkouts.set(location.tree, checkoutKey(location, clone.uuid))
+        checkouts.set(location.original, bindCheckout(location, clone.uuid))
       }
       if (existsSync(repositoryPath(repository))) throw new Error('Repository already has a journal')
       db.run('INSERT INTO routing.routes VALUES (?, ?, ?)', [repository, journal, repository])

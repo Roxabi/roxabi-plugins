@@ -312,3 +312,179 @@ console.log(JSON.stringify(resolveClone(process.argv[1], true)))
     fixture.cleanup()
   }
 })
+
+it('does not inherit a removed worktree and keeps a moved checkout reachable', () => {
+  const plugin = fileURLToPath(new URL('.', import.meta.url))
+  const fixture = prepare()
+  const script = `
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { existsSync, realpathSync } from 'node:fs'
+import { basename, join } from 'node:path'
+import { coordinate, inbox, showInbox } from ${JSON.stringify(join(plugin, 'inbox.ts'))}
+import { dispatcher, registry, withRegistry } from ${JSON.stringify(join(plugin, 'orchestrators.ts'))}
+import { inReviewedTree, reviewWorkspace } from ${JSON.stringify(join(plugin, 'workspace.ts'))}
+import { detectReviewLoopPr } from ${JSON.stringify(join(plugin, '../omp-identity/state.ts'))}
+
+const root = process.env.TEST_ROOT
+const state = process.env.OMP_REVIEW_LOOP_DIR
+const gitEnv = { ...process.env }
+delete gitEnv.GIT_DIR
+delete gitEnv.GIT_WORK_TREE
+const finding = { invariant: 'One charge per purchase', surface: 'checkout submission', mechanism: 'duplicate insert' }
+const scope = {
+  kind: 'scope',
+  problem: 'A retry can charge the same purchase twice',
+  action: 'Persist a unique purchase key before charging',
+  cost: 'Requires a storage constraint and does not resolve past duplicates',
+  check: 'Retry the same purchase and verify one charge',
+}
+const technical = {
+  kind: 'technical',
+  problem: 'A retry can charge the same purchase twice',
+  action: 'Persist a unique purchase key before charging',
+  cost: 'Requires a storage constraint and does not resolve past duplicates',
+  check: 'Retry the same purchase and verify one charge',
+}
+function git(cwd, args) {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', env: gitEnv }).trim()
+}
+function init(name) {
+  const cwd = join(root, name)
+  execFileSync('git', ['init', '-q', '-b', 'main', cwd], { env: gitEnv })
+  execFileSync('git', ['config', 'user.email', 'test@example.invalid'], { cwd, env: gitEnv })
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd, env: gitEnv })
+  execFileSync('git', ['commit', '--allow-empty', '-m', 'init'], { cwd, env: gitEnv })
+  return cwd
+}
+function marker(cwd) {
+  return join(git(cwd, ['rev-parse', '--absolute-git-dir']), 'omp-review-loop.checkout')
+}
+const compare = async () => []
+
+const repo = init('repo')
+const linked = join(root, 'first', 'linked')
+git(repo, ['worktree', 'add', '--detach', linked, 'HEAD'])
+const sha = git(linked, ['rev-parse', 'HEAD'])
+assert.equal(basename(git(linked, ['rev-parse', '--absolute-git-dir'])), 'linked')
+const opened = reviewWorkspace()
+const loop = opened.get(linked, true)
+const review = (await loop.run({ kind: 'begin', stream: 'reuse', pr: 7, sha, tier: 'S' }, compare)).review
+await loop.run({ kind: 'verdict', review, sha, verdict: 'block', findings: [finding] }, compare)
+const proposed = await loop.run({ kind: 'decision', review, decision: scope }, compare)
+assert.equal(proposed.phase, 'operator')
+assert.equal(existsSync(marker(linked)), true)
+opened.close()
+
+git(repo, ['worktree', 'remove', '--force', linked])
+const recreated = join(root, 'second', 'linked')
+git(repo, ['worktree', 'add', '--detach', recreated, 'HEAD'])
+assert.equal(basename(git(recreated, ['rev-parse', '--absolute-git-dir'])), 'linked')
+const reused = reviewWorkspace()
+const fresh = reused.get(recreated)
+assert.ok(fresh)
+assert.equal(fresh.status().phase, 'idle')
+assert.equal(existsSync(marker(recreated)), false)
+await assert.rejects(fresh.run({ kind: 'verdict', review, sha, verdict: 'approve', findings: [] }, compare))
+assert.equal(existsSync(marker(recreated)), false)
+reused.close()
+
+const kept = join(root, 'keep', 'linked')
+git(repo, ['worktree', 'add', '--detach', kept, 'HEAD'])
+const owner = reviewWorkspace()
+const owned = owner.get(kept, true)
+const keptReview = (await owned.run({ kind: 'begin', stream: 'keep', pr: 8, sha, tier: 'S' }, compare)).review
+await owned.run({ kind: 'verdict', review: keptReview, sha, verdict: 'block', findings: [finding] }, compare)
+await owned.run({ kind: 'decision', review: keptReview, decision: scope }, compare)
+owner.close()
+const movedKeep = join(root, 'kept-renamed')
+git(repo, ['worktree', 'move', kept, movedKeep])
+assert.notEqual(basename(git(movedKeep, ['rev-parse', '--absolute-git-dir'])), 'linked')
+const still = reviewWorkspace()
+assert.equal(still.get(movedKeep).status().review, keptReview)
+still.close()
+
+const box = init('box')
+const pending = join(root, 'pending', 'slot')
+git(box, ['worktree', 'add', '--detach', pending, 'HEAD'])
+const head = git(pending, ['rev-parse', 'HEAD'])
+const pendingWs = reviewWorkspace()
+const pendingLoop = pendingWs.get(pending, true)
+const pendingReview = (await pendingLoop.run({ kind: 'begin', stream: 'box', pr: 9, sha: head, tier: 'S' }, compare)).review
+await pendingLoop.run({ kind: 'verdict', review: pendingReview, sha: head, verdict: 'block', findings: [finding] }, compare)
+await pendingLoop.run({ kind: 'decision', review: pendingReview, decision: scope }, compare)
+const journal = pendingWs.journalPath(pending)
+pendingWs.close()
+const relocated = join(root, 'relocated')
+git(box, ['worktree', 'move', pending, relocated])
+const relocatedWs = reviewWorkspace()
+assert.equal(relocatedWs.get(relocated).status().phase, 'operator')
+relocatedWs.close()
+const common = realpathSync(git(relocated, ['rev-parse', '--git-common-dir']))
+assert.equal(detectReviewLoopPr(common, relocated, head, { OMP_REVIEW_LOOP_DIR: state }), 9)
+
+execFileSync('git', ['init', '-q', '-b', 'main', pending], { env: gitEnv })
+const foreignCommon = realpathSync(join(pending, '.git'))
+assert.equal(detectReviewLoopPr(foreignCommon, pending, head, { OMP_REVIEW_LOOP_DIR: state }), undefined)
+const foreignWs = reviewWorkspace()
+assert.equal(foreignWs.get(pending, true).status().phase, 'idle')
+foreignWs.close()
+assert.throws(() => inReviewedTree(pending, journal, (next) => next.operator(pendingReview, 'stop', undefined)))
+const answered = await showInbox({
+  hasUI: true,
+  mode: 'rpc',
+  ui: { notify() {}, formDialog: async () => ({ data: { action0: 'stop' } }) },
+}, 9)
+assert.equal(answered.state, 'recorded')
+assert.equal(answered.recorded[0].action, 'stop')
+assert.equal(reviewWorkspace().get(pending).status().phase, 'idle')
+assert.equal(detectReviewLoopPr(common, relocated, head, { OMP_REVIEW_LOOP_DIR: state }), undefined)
+
+const sessionId = 'coord-session'
+const who = dispatcher(sessionId)
+withRegistry((_, record) => record('autonomy', who))
+const mandateId = registry().mandates.get(who.owner).id
+const coord = join(root, 'coord', 'slot')
+git(box, ['worktree', 'add', '--detach', coord, 'HEAD'])
+const coordWs = reviewWorkspace()
+const coordLoop = coordWs.get(coord, true)
+const first = await coordLoop.run({
+  kind: 'begin', stream: 'delegated', pr: 10, sha: head, tier: 'S', budget: 'bounded',
+  launch: who, autonomy: { id: mandateId, standalone: false },
+  coordinator: who.pid, coordinatorSession: who.session,
+}, compare)
+await coordLoop.run({ kind: 'verdict', review: first.review, sha: head, verdict: 'block', findings: [finding] }, compare)
+const local = await coordLoop.run({ kind: 'decision', review: first.review, decision: technical }, compare)
+assert.equal(local.phase, 'correction')
+git(coord, ['commit', '--allow-empty', '-m', 'next'])
+const nextSha = git(coord, ['rev-parse', 'HEAD'])
+const second = await coordLoop.run({
+  kind: 'begin', stream: 'delegated', pr: 10, sha: nextSha, tier: 'S', budget: 'bounded',
+  appliedDecision: local.decisionId, launch: who, autonomy: { id: mandateId, standalone: false },
+  coordinator: who.pid, coordinatorSession: who.session,
+}, compare)
+await coordLoop.run({ kind: 'verdict', review: second.review, sha: nextSha, verdict: 'block', findings: [finding] }, compare)
+const delegated = await coordLoop.run({
+  kind: 'decision', review: second.review, decision: { ...technical, action: 'Charge once through a stored key' },
+}, compare)
+assert.equal(delegated.authority, 'coordinator')
+coordWs.close()
+const coordMoved = join(root, 'coord-moved')
+git(box, ['worktree', 'move', coord, coordMoved])
+const item = inbox().find((row) => row.pr === 10)
+assert.ok(item)
+const coordinated = coordinate({
+  tree: item.tree, sha: item.sha, review: item.review, decisionId: item.decisionId,
+  action: 'confirm', feedback: 'The extension is the right correction.',
+}, sessionId)
+assert.equal(coordinated.action, 'confirm')
+assert.equal(reviewWorkspace().get(coordMoved).status().phase, 'correction')
+assert.equal(reviewWorkspace().get(pending).status().pr, undefined)
+`
+  try {
+    const child = spawnSync('bun', ['-e', script], { env: fixture.env, encoding: 'utf8', timeout: 60_000 })
+    expect(child.status, `${child.stderr || ''}${child.stdout || ''}${child.error?.message || ''}`).toBe(0)
+  } finally {
+    fixture.cleanup()
+  }
+}, 90_000)

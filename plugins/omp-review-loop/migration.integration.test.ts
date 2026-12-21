@@ -14,11 +14,11 @@ function scenario(body: string) {
         `
       import assert from 'node:assert/strict'
       import { execFileSync } from 'node:child_process'
-      import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
+      import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
       import { join } from 'node:path'
       import { Database } from 'bun:sqlite'
       import { decisionHistoryReport, decisionNumber, findDecision } from './decisions.ts'
-      import { journalPath, openJournal, readEntries, repositoryPath, routeFile } from './journal.ts'
+      import { journalPath, openJournal, readEntries, repositoryPath, repositoryRoute, routeFile } from './journal.ts'
       import { adoptLocal, inventory, migrate } from './migrate.ts'
       import { inReviewedTree, reviewWorkspace } from './workspace.ts'
       import { detectPendingOperatorDecisionIds, detectReviewLoopPr } from '../omp-identity/state.ts'
@@ -230,5 +230,136 @@ it('scopes the standalone PR and pending-decision readers after a same-path repo
     assert.equal((await replacement.run(start(8,'b'))).phase,'reviewing')
     assert.equal(detectReviewLoopPr(common,tree),8)
     assert.equal(detectPendingOperatorDecisionIds([join(root,'previous','.git')]).length,1)
+  `)
+})
+
+it('retries migration when the repository index was published without a schema', () => {
+  for (const kind of ['file', 'schema']) {
+    scenario(`
+      const review = append(start(4,'a'))
+      append(approval(review))
+      legacy.close()
+      const plan = {journal:inventory()[0].journal,groups:[{repository:'github:2002',reviews:[review]}]}
+      mkdirSync(join(root,'state'),{recursive:true})
+      const file = routeFile()
+      if (${JSON.stringify(kind)} === 'file') {
+        const foreign = new Database(file)
+        foreign.run('CREATE TABLE meta (k TEXT)')
+        foreign.close()
+        assert.throws(() => repositoryRoute('github:2002'), /Review repository index is unavailable/)
+        rmSync(file)
+        writeFileSync(file, '')
+      } else {
+        const db = new Database(file)
+        db.run('PRAGMA user_version = 1')
+        db.close()
+        const probe = new Database(file,{readonly:true})
+        assert.equal(probe.query("SELECT name FROM sqlite_master WHERE type='table'").all().length, 0)
+        probe.close()
+      }
+      assert.equal(repositoryRoute('github:2002').partition, 'github:2002')
+      const planted = readFileSync(file)
+      const preview = migrate(plan)
+      assert.equal(preview.applied, false)
+      assert.deepEqual(readFileSync(file), planted)
+      assert.equal(migrate(plan, preview.digest).applied, true)
+      const loop = before.get(tree, true)
+      assert.equal(loop.hasPR(4), true)
+      assert.equal(loop.approved(4, 'a'.repeat(40)), true)
+      assert.equal(loop.gate(), undefined)
+    `)
+  }
+})
+
+it('binds a held review when its clone moved before migration', () => {
+  scenario(`
+    const review = append(start(4,'a'))
+    const side = init('side')
+    const extra = legacy.append(legacy.lastId(), side, start(8,'b')).id
+    legacy.append(extra, side, approval(extra, 'b'.repeat(40)))
+    legacy.close()
+    const moved = join(root, 'moved')
+    renameSync(tree, moved)
+    const journal = inventory()[0].journal
+    const group = {repository:'github:2002', reviews:[review, extra]}
+    assert.throws(() => migrate({journal, groups:[{...group, checkouts:[moved]}]}), /original tree/)
+    assert.throws(() => migrate({journal, groups:[group]}), /explicit original checkout/)
+    const plan = {journal, groups:[{...group, checkouts:[{tree:moved, original:tree}, side]}]}
+    assert.throws(() => migrate({journal, groups:[{...group, checkouts:[{tree:moved, original:tree}, {tree:moved, original:tree}]}]}), /once/)
+    const preview = migrate(plan)
+    assert.equal(preview.applied, false)
+    assert.deepEqual(preview.preview[0].mappings, [{tree:moved, original:tree}, {tree:side, original:side}])
+    const swapped = {journal, groups:[{...group, checkouts:[{tree:side, original:tree}, {tree:moved, original:side}]}]}
+    const other = migrate(swapped)
+    assert.notEqual(other.digest, preview.digest)
+    assert.throws(() => migrate(swapped, preview.digest), /stale/)
+    assert.equal(migrate(plan, preview.digest).applied, true)
+    const loop = before.get(moved, true)
+    assert.equal(loop.status().review, review)
+    assert.equal(loop.gate().review, review)
+    await loop.run(approval(review, 'a'.repeat(40)))
+    assert.equal(loop.approved(4, 'a'.repeat(40)), true)
+    assert.equal(peer.get(side, true).approved(8, 'b'.repeat(40)), true)
+    assert.equal(peer.get(side).gate(), undefined)
+  `)
+})
+
+it('keeps a cross-repository comparison without merging the cited review', () => {
+  scenario(`
+    const finding = {surface:'save', invariant:'no loss', mechanism:'stale value', category:'A'}
+    const blocked = append(start(3,'a'))
+    append({kind:'verdict', review:blocked, sha:'a'.repeat(40), verdict:'block', findings:[finding]})
+    append({kind:'compared', review:blocked, matches:[]})
+    const decision = {kind:'scope', problem:'Draft lost', action:'Change save', cost:'One more write', check:'Refresh'}
+    append({kind:'decision', review:blocked, decision})
+    append({kind:'operator', review:blocked, action:'confirm'})
+    const later = append(start(9,'b'))
+    append({kind:'verdict', review:later, sha:'b'.repeat(40), verdict:'block', findings:[finding]})
+    append({kind:'compared', review:later, matches:[{current:0, review:blocked, previous:0, axis:'invariant', reason:'same invariant'}]})
+    append({kind:'decision', review:later, decision})
+    append({kind:'operator', review:later, action:'confirm'})
+    legacy.close()
+    const journal = inventory()[0].journal
+    const plan = {journal, groups:[
+      {repository:'github:1001', reviews:[blocked]},
+      {repository:'github:2002', reviews:[later], checkouts:[tree]},
+    ]}
+    const db = new Database(path)
+    const row = db.query('SELECT id, payload FROM entries WHERE instr(payload, ?)').get('same invariant')
+    const event = JSON.parse(row.payload)
+    event.matches[0].review = 99999
+    db.run('UPDATE entries SET payload = ? WHERE id = ?', [JSON.stringify(event), row.id])
+    assert.throws(() => migrate(plan), /prior blocker/)
+    event.matches[0].review = blocked
+    db.run('UPDATE entries SET payload = ? WHERE id = ?', [JSON.stringify(event), row.id])
+    db.close()
+    const preview = migrate(plan)
+    assert.equal(preview.applied, false)
+    assert.equal(migrate(plan, preview.digest).applied, true)
+    const owned = readEntries(path).filter((entry) => entry.repository === 'github:1001')
+    const loop = before.get(tree, true)
+    const status = loop.status()
+    assert.equal(status.review, later)
+    assert.equal(status.matches[0].review, blocked)
+    assert.equal(status.matches[0].axis, 'invariant')
+    assert.equal(status.matches[0].pr, undefined)
+    const opened = await loop.run(start(10,'c'))
+    assert.equal(opened.phase, 'reviewing')
+    let seen = []
+    await loop.run({kind:'verdict', review:opened.review, sha:opened.sha, verdict:'block', findings:[finding]}, async (_current, history) => {
+      seen = history.map((item) => item.review)
+      return []
+    })
+    assert.equal(seen.includes(blocked), false)
+    assert.equal(seen.includes(later), true)
+    assert.deepEqual(readEntries(path).filter((entry) => entry.repository === 'github:1001'), owned)
+    process.env.TEST_REPO = '1001'
+    const archived = reviewWorkspace()
+    const former = archived.get(init('archive'), true)
+    assert.equal(former.hasPR(3), true)
+    assert.equal(former.hasPR(9), false)
+    assert.equal(former.hasPR(10), false)
+    assert.equal(former.approved(10, 'c'.repeat(40)), false)
+    archived.close()
   `)
 })

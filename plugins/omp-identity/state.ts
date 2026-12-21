@@ -274,6 +274,36 @@ export function isNestedPaneProcess(pane: string, env: Env = process.env, pid = 
 
 // Standalone reader of the review-loop storage contract. Never resolve a
 // remote, create a clone ID or adopt a journal from the status line.
+// Checkout marker filename matches omp-review-loop/workspace.ts. Read-only.
+const checkoutMarker = 'omp-review-loop.checkout'
+const checkoutUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+
+function gitAdmin(tree: string) {
+  try {
+    const dot = join(tree, '.git')
+    const stat = lstatSync(dot)
+    if (stat.isSymbolicLink()) return
+    if (stat.isDirectory()) return realpathSync(dot)
+    if (!stat.isFile()) return
+    const gitdir = /^gitdir: (.+)$/.exec(readFileSync(dot, 'utf8').trim())?.[1]
+    if (!gitdir) return
+    return realpathSync(resolve(tree, gitdir))
+  } catch {
+    return
+  }
+}
+
+function checkoutToken(tree: string, clone: string) {
+  const gitDir = gitAdmin(tree)
+  if (!gitDir) return
+  const path = join(gitDir, checkoutMarker)
+  const file = lstatSync(path, { throwIfNoEntry: false })
+  if (!file || file.isSymbolicLink() || !file.isFile() || file.size > 1024) return
+  const id = readFileSync(path, 'utf8').trim()
+  if (!checkoutUuid.test(id)) return
+  return `${clone}:${id}`
+}
+
 function reviewSource(common: string, dir: string) {
   const marker = join(common, 'omp-review-loop.uuid')
   const uuid = existsSync(marker) ? readFileSync(marker, 'utf8').trim() : undefined
@@ -334,13 +364,15 @@ export function detectReviewLoopPr(
     const source = reviewSource(repoKey, dir)
     if (!source) return
     db = source.db
+    const token = source.repository && source.uuid ? checkoutToken(tree, source.uuid) : undefined
+    if (source.repository && !token) return
     const rows = db
       .query<{ id: number; payload: string }, string[]>(
         source.repository
-          ? 'SELECT id, payload FROM entries JOIN review_identity ON entry=id WHERE tree = ? AND repository = ? AND checkout LIKE ? ORDER BY id DESC'
+          ? 'SELECT id, payload FROM entries JOIN review_identity ON entry=id WHERE repository = ? AND checkout = ? ORDER BY id DESC'
           : 'SELECT id, payload FROM entries WHERE tree = ? ORDER BY id DESC',
       )
-      .all(...(source.repository ? [tree, source.repository, `${source.uuid}:%`] : [tree]))
+      .all(...(source.repository && token ? [source.repository, token] : [tree]))
     const stopped = new Set<number>()
     const approvedSha = new Map<number, string | undefined>()
     for (const row of rows) {
@@ -368,6 +400,7 @@ export function detectReviewLoopPr(
 type LiteReview = {
   id: number
   tree: string
+  checkout?: string
   pr: number
   decision?: unknown
   decisionId?: number
@@ -433,19 +466,25 @@ function scanPendingOperatorDecisions(
       const { hash, repository } = source
       db = source.db
       const rows = db
-        .query<{ id: number; at: number; tree: string; payload: string }, string[]>(
+        .query<{ id: number; at: number; tree: string; payload: string; checkout: string | null }, string[]>(
           repository
-            ? 'SELECT id, at, tree, payload FROM entries JOIN review_identity ON entry=id WHERE repository = ? ORDER BY id'
-            : 'SELECT id, at, tree, payload FROM entries ORDER BY id',
+            ? 'SELECT id, at, tree, payload, checkout FROM entries JOIN review_identity ON entry=id WHERE repository = ? ORDER BY id'
+            : 'SELECT id, at, tree, payload, NULL AS checkout FROM entries ORDER BY id',
         )
         .all(...(repository ? [repository] : []))
+      const token = treeFilter && source.uuid ? checkoutToken(treeFilter, source.uuid) : undefined
       const reviews = new Map<number, LiteReview>()
 
       for (const row of rows) {
         const event = JSON.parse(row.payload)
         if (event.kind === 'begin') {
           const pr = Number(event.pr)
-          reviews.set(row.id, { id: row.id, tree: row.tree, pr })
+          reviews.set(row.id, {
+            id: row.id,
+            tree: row.tree,
+            pr,
+            ...(row.checkout ? { checkout: row.checkout } : {}),
+          })
           // Only a new head of the same PR, or a successor recording that it applied this decision,
           // closes it; a parallel prerequisite on the stream does not.
           const applied = Number.isSafeInteger(event.appliedDecision) ? event.appliedDecision : undefined
@@ -456,7 +495,7 @@ function scanPendingOperatorDecisions(
           continue
         }
         const r = reviews.get(event.review)
-        if (!r || r.tree !== row.tree) continue
+        if (!r || (r.checkout || row.checkout ? r.checkout !== row.checkout : r.tree !== row.tree)) continue
         switch (event.kind) {
           case 'decision':
             r.decision = event.decision
@@ -480,7 +519,9 @@ function scanPendingOperatorDecisions(
       }
 
       for (const r of reviews.values()) {
-        if (treeFilter && r.tree !== treeFilter) continue
+        if (token) {
+          if (r.checkout !== token) continue
+        } else if (treeFilter && (r.tree !== treeFilter || r.checkout)) continue
         if (!awaitingAnswer(r) || r.decisionId === undefined || r.decisionAt === undefined) continue
         ids.set(`${hash.slice(0, 12)}:${r.id}:${r.decisionId}`, {
           journal: hash,

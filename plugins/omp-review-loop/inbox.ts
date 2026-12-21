@@ -282,6 +282,7 @@ export function coordinate(key: Coordination, sessionId: string, owns?: (proposa
         loop.coordinate(review, decisionId, who.pid, who.session, action, feedback)
       },
       view,
+      item.repository && item.checkout ? { repository: item.repository, checkout: item.checkout } : undefined,
     )
   })
   const next = {
@@ -364,18 +365,24 @@ export async function showInbox(ctx: ExtensionContext, pr?: number, target?: Sel
     if (!answer) continue
     const label = `${item.reference ? `${item.reference} · ` : ''}${item.tree} · #${item.pr} · ${item.sha.slice(0, 8)}`
     try {
-      inReviewedTree(item.tree, item.path, (loop) => {
-        const current = loop.status()
-        if (
-          current.phase !== 'operator' ||
-          current.review !== item.review ||
-          current.pr !== item.pr ||
-          current.sha !== item.sha ||
-          current.decisionAt !== item.at
-        )
-          throw new Error('Proposition périmée')
-        loop.operator(item.review, answer.action, item.decisionId, answer.feedback, answer.exit)
-      })
+      inReviewedTree(
+        item.tree,
+        item.path,
+        (loop) => {
+          const current = loop.status()
+          if (
+            current.phase !== 'operator' ||
+            current.review !== item.review ||
+            current.pr !== item.pr ||
+            current.sha !== item.sha ||
+            current.decisionAt !== item.at
+          )
+            throw new Error('Proposition périmée')
+          loop.operator(item.review, answer.action, item.decisionId, answer.feedback, answer.exit)
+        },
+        undefined,
+        item.repository && item.checkout ? { repository: item.repository, checkout: item.checkout } : undefined,
+      )
     } catch (error) {
       ctx.ui.notify(`${label} : réponse non enregistrée. ${error instanceof Error ? error.message : error}`, 'error')
       continue

@@ -86,14 +86,21 @@ function targetFor(view: Registry, pr: number, tree?: string) {
 function prepare(request: Request, who: Identity) {
   const view = registry()
   if (request.kind === 'revoke') {
-    const { pr, tree, path, sha, review, delegationId, delegate } = targetFor(view, request.pr, request.tree)
+    const held = targetFor(view, request.pr, request.tree)
+    const { pr, tree, path, sha, review, delegationId, delegate } = held
     if (delegationId === undefined || delegate === undefined)
       throw new Error('Aucun mandat de session ne couvre cette PR.')
     return {
       title: `Exclure la PR #${pr} du mandat de session ?`,
       description: `${tree} · ${sha.slice(0, 8)}\nCette PR et les PR liées après elle reviennent à l’opérateur, y compris après une reprise. Les décisions déjà enregistrées restent valables.`,
       apply(current: Registry) {
-        inReviewedTree(tree, path, (loop) => loop.exclude(pr, review, delegationId), current)
+        inReviewedTree(
+          tree,
+          path,
+          (loop) => loop.exclude(pr, review, delegationId),
+          current,
+          held.repository && held.checkout ? { repository: held.repository, checkout: held.checkout } : undefined,
+        )
         return { state: 'revoked' as const, pr, tree }
       },
     }

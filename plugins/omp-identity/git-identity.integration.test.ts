@@ -491,3 +491,75 @@ it('refuses symlinks, preserves unchanged timestamps and prunes dead owners', ()
   expect(() => readFileSync(join(dir, '124-2147483647-1.json'))).toThrow()
   expect(readFileSync(join(dir, link), 'utf8')).toContain('"pane":"123"')
 })
+
+it('finds a moved checkout by its token and not by a reused path', () => {
+  const root = mkdtempSync(join(tmpdir(), 'identity-checkout-'))
+  roots.push(root)
+  const repo = join(root, 'repo')
+  mkdirSync(repo)
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+  git(repo, 'init', '-b', 'main')
+  git(repo, 'config', 'user.email', 'test@example.invalid')
+  git(repo, 'config', 'user.name', 'Test')
+  git(repo, 'commit', '--allow-empty', '-m', 'init')
+  const tree = join(root, 'linked')
+  git(repo, 'worktree', 'add', '--detach', tree, 'HEAD')
+  const identity = detectGitIdentity(tree)
+  if (!identity) throw new Error('missing git identity')
+  const uuid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+  const checkoutId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+  const repository = `local:${uuid}`
+  const token = `${uuid}:${checkoutId}`
+  const journal = join(root, 'journals')
+  mkdirSync(join(journal, 'clones'), { recursive: true })
+  writeFileSync(join(identity.repoKey, 'omp-review-loop.uuid'), `${uuid}\n`)
+  writeFileSync(join(journal, 'clones', `${uuid}.json`), JSON.stringify({ repository }))
+  const gitDir = git(tree, 'rev-parse', '--absolute-git-dir')
+  writeFileSync(join(gitDir, 'omp-review-loop.checkout'), `${checkoutId}\n`)
+  const hash = createHash('sha256').update(repository).digest('hex')
+  const db = new DatabaseSync(join(journal, `${hash}.sqlite`))
+  db.exec(
+    'CREATE TABLE entries (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, tree TEXT NOT NULL, payload TEXT NOT NULL)',
+  )
+  db.exec('CREATE TABLE review_identity (entry INTEGER PRIMARY KEY, repository TEXT NOT NULL, checkout TEXT NOT NULL)')
+  const insert = db.prepare('INSERT INTO entries (at, tree, payload) VALUES (?, ?, ?)')
+  const bind = db.prepare('INSERT INTO review_identity (entry, repository, checkout) VALUES (?, ?, ?)')
+  const begin = Number(
+    insert.run(1, '/old/linked', JSON.stringify({ kind: 'begin', pr: 88, sha: identity.headSha })).lastInsertRowid,
+  )
+  bind.run(begin, repository, token)
+  const decision = Number(
+    insert.run(
+      2,
+      '/old/linked',
+      JSON.stringify({ kind: 'decision', review: begin, decision: { kind: 'scope', action: 'Move' } }),
+    ).lastInsertRowid,
+  )
+  bind.run(decision, repository, token)
+  db.close()
+  const env = { OMP_REVIEW_LOOP_DIR: journal }
+  expect(detectReviewLoopPr(identity.repoKey, identity.tree, identity.headSha, env)).toBe(88)
+  expect(detectPendingOperatorDecisions([identity.repoKey], identity.tree, env)).toBe(1)
+
+  const moved = join(root, 'renamed')
+  git(repo, 'worktree', 'move', tree, moved)
+  const there = detectGitIdentity(moved)
+  if (!there) throw new Error('missing moved identity')
+  expect(detectReviewLoopPr(there.repoKey, there.tree, there.headSha, env)).toBe(88)
+  expect(detectPendingOperatorDecisions([there.repoKey], there.tree, env)).toBe(1)
+
+  const collided = new DatabaseSync(join(journal, `${hash}.sqlite`))
+  const add = collided.prepare('INSERT INTO entries (at, tree, payload) VALUES (?, ?, ?)')
+  const tag = collided.prepare('INSERT INTO review_identity (entry, repository, checkout) VALUES (?, ?, ?)')
+  const stale = Number(
+    add.run(3, tree, JSON.stringify({ kind: 'begin', pr: 89, sha: identity.headSha })).lastInsertRowid,
+  )
+  tag.run(stale, repository, `${uuid}:cccccccc-cccc-4ccc-8ccc-cccccccccccc`)
+  collided.close()
+  git(repo, 'worktree', 'add', '--detach', tree, 'HEAD')
+  const recreated = detectGitIdentity(tree)
+  if (!recreated) throw new Error('missing recreated identity')
+  expect(detectReviewLoopPr(recreated.repoKey, recreated.tree, recreated.headSha, env)).toBeUndefined()
+  expect(detectPendingOperatorDecisions([recreated.repoKey], recreated.tree, env)).toBe(0)
+})
