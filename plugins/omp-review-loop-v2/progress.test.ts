@@ -36,16 +36,16 @@ describe('one chain', () => {
     expect(progress.get('r4')).toEqual({ verdict: 'refused', n: 1, due: ['diagnosis'] })
   })
 
-  it('keeps requiring the opinion while it is unanswered', () => {
+  it('keeps the count and the opinion due while it is unanswered', () => {
     expect(deriveProgress([...cycle, ...refused('r4', 'r3')]).get('r4')).toEqual({
       verdict: 'refused',
       n: 4,
-      due: ['opinion'],
+      due: ['diagnosis', 'opinion'],
     })
   })
 
   it('restarts on an early opinion, including one answered while the correction is under review', () => {
-    const early = [...cycle.slice(0, 7), done('r2', 'opinion')]
+    const early = [...cycle.slice(0, 8), done('r2', 'opinion')]
     expect(deriveProgress([...early, ...refused('r3', 'r2')]).get('r3')).toMatchObject({ n: 1, due: ['diagnosis'] })
 
     const during: Fact[] = [...cycle.slice(0, 8), review('r3', 'r2'), done('r2', 'opinion')]
@@ -103,6 +103,15 @@ describe('several corrections', () => {
       due: ['diagnosis', 'opinion'],
     })
   })
+
+  it('keeps an inherited step back due after an early opinion on the join', () => {
+    const facts = [...refused('a'), ...refused('a1', 'a'), ...refused('b'), ...refused('join', 'a1', 'b')]
+    expect(deriveProgress([...facts, done('join', 'opinion')]).get('join')).toEqual({
+      verdict: 'refused',
+      n: 0,
+      due: ['diagnosis', 'assessment'],
+    })
+  })
 })
 
 describe('a replacement PR after five refusals', () => {
@@ -115,6 +124,13 @@ describe('a replacement PR after five refusals', () => {
       ...refused('replacement', 'r4'),
     ]
     expect(deriveProgress(facts).get('replacement')).toEqual({ verdict: 'refused', n: 2, due: ['assessment'] })
+  })
+
+  it('requires a new one when only the opinion is missing from the history', () => {
+    const facts = [...cycle, ...refused('r4', 'r3'), ...refused('replacement', 'r4')]
+    expect(deriveProgress(facts).get('replacement')?.due).toEqual(['diagnosis', 'assessment', 'opinion'])
+    const diagnosed = [...cycle, ...refused('r4', 'r3'), done('r4', 'diagnosis'), ...refused('replacement', 'r4')]
+    expect(deriveProgress(diagnosed).get('replacement')?.due).toEqual(['assessment', 'opinion'])
   })
 
   it('still requires it when the history holds no step back', () => {

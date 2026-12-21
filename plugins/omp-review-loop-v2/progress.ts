@@ -65,12 +65,12 @@ export function deriveProgress(facts: readonly Fact[]): Map<string, Progress> {
     } else {
       const refusal = progress.get(review)
       if (refusal?.verdict !== 'refused') throw new Error(`Review ${review} is not a recorded refusal`)
-      progress.set(
-        review,
-        fact.stepBack === 'opinion'
-          ? { verdict: 'refused', n: 0, due: [] }
-          : { ...refusal, due: refusal.due.filter((step) => step !== fact.stepBack) },
-      )
+      // An opinion restarts the count but, like any step back, completes only itself.
+      progress.set(review, {
+        verdict: 'refused',
+        n: fact.stepBack === 'opinion' ? 0 : refusal.n,
+        due: refusal.due.filter((step) => step !== fact.stepBack),
+      })
     }
   }
 
@@ -82,7 +82,7 @@ function refuse(inherited: Standing, answers: readonly string[]): Progress {
   // A refusal that answers nothing starts a chain: no correction has failed yet.
   if (answers.length === 0) return { verdict: 'refused', n: 0, due: [] }
   const n = inherited.n + 1
-  // Past the third failure the opinion stays the one required: only its answer restarts the count.
-  const required = STEP_BACKS[Math.min(n, STEP_BACKS.length) - 1]
+  // Every third failure closes a cycle, even in a history without opinions; an unanswered one stays due.
+  const required = STEP_BACKS[(n - 1) % STEP_BACKS.length]
   return { verdict: 'refused', n, due: STEP_BACKS.filter((step) => step === required || inherited.due.includes(step)) }
 }
