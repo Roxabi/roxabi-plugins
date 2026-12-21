@@ -6,7 +6,11 @@
 
 **Failed correction**: A correction whose next review also refuses, even for a different defect.
 
-**Step back**: A required pause before the next review of a correction. After one failed correction, the author writes a diagnosis. After two, the orchestrator writes a strategic assessment, or the author when there is no orchestrator. After three, an independent opinion is required. Anyone involved can ask for one earlier.
+**Step back**: A required pause before the next review of a correction. After one failed correction, the author writes a diagnosis. After two, the orchestrator writes a strategic assessment, or the author when there is no orchestrator. After three, an independent opinion is required. Anyone involved can ask for any of the three earlier.
+
+**Journal**: The append-only record of the review events of one clone. Everything else is derived from it.
+
+**Label**: The file in the common Git directory of a clone that names its journal. Worktrees share it; another clone has its own.
 
 **Workstream**: The shared memory of related PRs: their history and open obligations. It is not a counter, and it never carries approvals or rights from one PR to another.
 
