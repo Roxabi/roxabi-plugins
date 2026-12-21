@@ -24,6 +24,7 @@
     "plugins/omp-dev-gates/**/*.ts",
     "plugins/omp-identity/**/*.ts",
     "plugins/omp-review-loop/**/*.ts",
+    "plugins/omp-review-loop-v2/**/*.ts",
     "tools/ci-test-shards.ts",
     "tools/vitest-ci-report.ts",
     "tools/__tests__/ci-test-shards.test.ts",
