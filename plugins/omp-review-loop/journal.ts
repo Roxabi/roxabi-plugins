@@ -25,8 +25,22 @@ export function journalPath(repo: string, directory = journalDirectory()): strin
 
 const selectEntries = 'SELECT id, at, tree, payload FROM entries ORDER BY id'
 
+// A relay still running 0.20.0 invalidates an open proposal only on `keep`.
+// Store that rejection plus an explicit marker; old keeps with notes stay keeps.
+function encode(event: ReviewEvent) {
+  return JSON.stringify(
+    event.kind === 'operator' && event.action === 'revise'
+      ? { ...event, action: 'keep', revisionRequested: true }
+      : event,
+  )
+}
+
 function decode({ id, at, tree, payload }: Row): Entry {
-  return { id, at, tree, event: JSON.parse(payload) as ReviewEvent }
+  let event = JSON.parse(payload) as ReviewEvent & { revisionRequested?: true }
+  if (event.kind === 'operator' && event.action === 'keep' && event.revisionRequested === true) {
+    event = { kind: 'operator', review: event.review, action: 'revise', feedback: event.feedback }
+  }
+  return { id, at, tree, event }
 }
 
 // Inbox readers must not bootstrap a checkout, migrate a store or keep a lock during a dialog.
@@ -158,9 +172,9 @@ function connect(path: string, initialize: boolean): Journal {
     const append = db.transaction((expectedLastId: number, tree: string, event: ReviewEvent): Entry => {
       if ((last.get()?.id ?? 0) !== expectedLastId) throw new StaleJournal()
       const at = Date.now()
-      const payload = JSON.stringify(event)
+      const payload = encode(event)
       const result = insert.run(at, tree, payload)
-      return { id: Number(result.lastInsertRowid), at, tree, event: JSON.parse(payload) as ReviewEvent }
+      return decode({ id: Number(result.lastInsertRowid), at, tree, payload })
     })
     return {
       lastId() {
