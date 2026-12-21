@@ -72,6 +72,41 @@ it('persists ordered entries privately and isolates repositories and worktrees',
   }
 })
 
+it('invalidates an open proposal for legacy relays without confusing a revision with a keep on replay', () => {
+  const root = mkdtempSync(join(tmpdir(), 'review-journal-'))
+  try {
+    run(
+      `
+      import assert from 'node:assert/strict'
+      import { Database } from 'bun:sqlite'
+      import { journalPath, openJournal, readEntries } from ${JSON.stringify(journal)}
+      const dir = process.env.TEST_ROOT
+      const repo = 'checkout'
+      const path = journalPath(repo, dir)
+      const writer = openJournal(repo, dir)
+      const relay = new Database(path, { readonly: true })
+      const keep = { kind: 'operator', review: 1, action: 'keep', feedback: 'Try a different design' }
+      const revise = { ...keep, review: 2, action: 'revise' }
+      const first = writer.append(0, repo, keep)
+      const second = writer.append(first.id, repo, revise)
+      // A 0.20.0 relay reads the raw event and rejects the proposal only for this action.
+      const legacy = JSON.parse(relay.query('SELECT payload FROM entries WHERE id = ?').get(second.id).payload)
+      assert.equal(legacy.kind, 'operator')
+      assert.equal(legacy.review, revise.review)
+      assert.equal(legacy.action, 'keep')
+      assert.deepEqual(second.event, revise)
+      assert.deepEqual(writer.read().map(row => row.event), [keep, revise])
+      assert.deepEqual(readEntries(path).map(row => row.event), [keep, revise])
+      relay.close()
+      writer.close()
+    `,
+      root,
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 it('leaves absent journals untouched and honors the default directory override', () => {
   const root = mkdtempSync(join(tmpdir(), 'review-journal-'))
   try {

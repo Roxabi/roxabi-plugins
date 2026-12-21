@@ -91,8 +91,7 @@ function phase(r: Review): Phase {
     !r.decision &&
     (r.matches.length ||
       r.blocks >= limit[r.tier] ||
-      r.operator === 'keep' ||
-      r.coordinatorAction === 'revise' ||
+      r.rejected !== undefined ||
       r.coordinatorAction === 'analyze' ||
       r.withdrawn !== undefined)
   )
@@ -148,6 +147,16 @@ function receipt(reviews: Iterable<Review>, c: Candidate) {
       authorizesPlan(x)
     )
       return x
+}
+
+// A revision rejects one plan, not a change of mandate. Historical keep votes
+// remain binding even with feedback; a risk-only return rejects the exception.
+function originalMandateOnly(r: Review) {
+  return (
+    r.operator === 'keep' ||
+    r.withdrawn !== undefined ||
+    (r.coordinatorAction === 'revise' && r.rejected !== undefined && mandateKind(r.rejected.decision) === 'risk')
+  )
 }
 
 function rejectPlan(r: Review) {
@@ -289,7 +298,7 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       r.operator = event.action
       r.operatorFeedback = event.feedback
       r.operatorExit = event.exit
-      if (event.action === 'keep') rejectPlan(r)
+      if (event.action === 'keep' || event.action === 'revise') rejectPlan(r)
       if (event.action === 'stop') {
         r.stopId = id
         r.binding.arbitrations = []
@@ -838,7 +847,7 @@ export type Proposal = PendingReview & {
   exit?: ExitChoice
 }
 
-const operatorOutcome = { confirm: 'confirmed', keep: 'kept', stop: 'stopped' } as const
+const operatorOutcome = { confirm: 'confirmed', keep: 'kept', revise: 'revised', stop: 'stopped' } as const
 const coordinatorOutcome = { confirm: 'confirmed', revise: 'revised', stop: 'stopped', analyze: 'analyzed' } as const
 
 // One replay yields every proposal that reached the operator phase, in journal order. Only a
@@ -1015,8 +1024,9 @@ export class ReviewLoop {
   legacyProposal() {
     const r = this.current()
     if (!r || r.operator === 'stop') return
-    const decision = r.operator === 'keep' ? r.rejected?.decision : r.decision
-    const decisionId = r.operator === 'keep' ? r.rejected?.id : r.decisionId
+    const returned = r.operator === 'keep' || r.operator === 'revise'
+    const decision = returned ? r.rejected?.decision : r.decision
+    const decisionId = returned ? r.rejected?.id : r.decisionId
     if (!decision || !('changesScope' in decision) || decisionId === undefined) return
     return { tree: r.tree, sha: r.sha, review: r.id, decisionId, decision }
   }
@@ -1111,6 +1121,7 @@ export class ReviewLoop {
       arbitration: r.arbitration,
       withdrawn: r.withdrawn,
       rejectedDecisionId: r.rejected?.id,
+      originalMandateOnly: originalMandateOnly(r) || undefined,
       analyzedDecisionId: r.analyzed?.id,
       analyzedDecision: r.analyzed?.decision,
       arbitrationCount: r.binding.arbitrations?.length ?? 0,
@@ -1168,8 +1179,9 @@ export class ReviewLoop {
           'Ship needs every open finding classified Cat B; a Cat A or unclassified finding stays blocking',
         )
     }
-    if (action === 'keep' && (!r.decision || (!changesMandate(r.decision) && feedback === undefined)))
+    if (action === 'keep' && (!r.decision || !changesMandate(r.decision)))
       throw new Error('No change of mandate is proposed')
+    if (action === 'revise' && feedback === undefined) throw new Error('A revision requires operator feedback')
     this.record({
       kind: 'operator',
       review,
@@ -1307,8 +1319,7 @@ export class ReviewLoop {
       const currentPhase = phase(r)
       if (currentPhase !== 'diagnosis' && !(currentPhase === 'correction' && change))
         throw new Error('No design decision for this active review')
-      if ((r.operator === 'keep' || r.coordinatorAction === 'revise' || r.withdrawn !== undefined) && change)
-        throw new Error('Design a correction within the original mandate')
+      if (change && originalMandateOnly(r)) throw new Error('Design a correction within the original mandate')
       if (r.rejectedPlans?.includes(normalized(action.decision.action)))
         throw new Error('The rejected plan requires a different plan')
       const version = this.version

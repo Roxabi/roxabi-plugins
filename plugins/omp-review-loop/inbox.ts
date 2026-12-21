@@ -276,7 +276,7 @@ export function coordinate(key: Coordination, sessionId: string, owns?: (proposa
   })
   const next = {
     confirm: 'The review owner resumes the correction. No approval or merge is implied.',
-    revise: 'The review owner must redesign within the original mandate. No correction is authorized.',
+    revise: 'The review owner must submit a different proposal. No edits are authorized.',
     analyze:
       'The owner must trace callers and code smells before resubmitting for arbitration. No correction is authorized.',
     stop: 'The review is stopped without approval.',
@@ -370,9 +370,8 @@ export async function showInbox(ctx: ExtensionContext, pr?: number, target?: Sel
       ctx.ui.notify(`${label} : réponse non enregistrée. ${error instanceof Error ? error.message : error}`, 'error')
       continue
     }
-    const action = answer.revision ? 'revise' : answer.action
-    recorded.push({ pr: item.pr, decisionId: item.decisionId, action })
-    ctx.ui.notify(`${label} : ${action} enregistré${answer.feedback ? ' avec note' : ''}.`, 'info')
+    recorded.push({ pr: item.pr, decisionId: item.decisionId, action: answer.action })
+    ctx.ui.notify(`${label} : ${answer.action} enregistré${answer.feedback ? ' avec note' : ''}.`, 'info')
   }
   return { state: recorded.length ? 'recorded' : 'not_recorded', recorded } as const
 }
