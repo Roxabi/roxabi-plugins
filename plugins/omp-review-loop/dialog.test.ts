@@ -234,7 +234,7 @@ describe('terminal review decisions', () => {
     ['confirm', routine, { action: 'confirm', feedback: 'Texte utile' }],
     ['stop', proposal, { action: 'stop', exit: 'stop', feedback: 'Texte utile' }],
     ['keep', change, { action: 'keep', feedback: 'Texte utile' }],
-    ['revise', proposal, { action: 'keep', revision: true, feedback: 'Texte utile' }],
+    ['revise', proposal, { action: 'revise', feedback: 'Texte utile' }],
   ] as const)('returns a trimmed note for %s without changing its authority', async (key, item, expected) => {
     expect(await askOperator(terminal({ key, feedback: '  Texte utile  ' }).ctx, item)).toEqual(expected)
   })
@@ -292,8 +292,7 @@ describe('terminal review decisions', () => {
       return { data: { feedback: '  Préserver la version locale. ' } }
     }
     expect(await askOperator(ctx, proposal)).toEqual({
-      action: 'keep',
-      revision: true,
+      action: 'revise',
       feedback: 'Préserver la version locale.',
     })
     for (const response of [undefined, { data: { feedback: '  ' } }, { data: { feedback: 'x'.repeat(601) } }]) {
@@ -490,12 +489,21 @@ describe('review decision forms', () => {
     ['confirm', routine, { action: 'confirm', feedback: 'Texte utile' }],
     ['stop', proposal, { action: 'stop', exit: 'stop', feedback: 'Texte utile' }],
     ['keep', change, { action: 'keep', feedback: 'Texte utile' }],
-    ['revise', proposal, { action: 'keep', revision: true, feedback: 'Texte utile' }],
+    ['revise', proposal, { action: 'revise', feedback: 'Texte utile' }],
   ] as const)('accepts inline feedback for %s in the same form', async (action, item, expected) => {
     const { ctx, forms } = dialogs({ data: { action, feedback: '  Texte utile  ' } })
     expect(await askOperator(ctx, item)).toEqual(expected)
     expect(forms).toHaveLength(1)
     expect(forms[0]).toContain('name="feedback"')
+  })
+
+  it.each([
+    ['keep', { action: 'keep', feedback: 'Texte utile' }],
+    ['revise', { action: 'revise', feedback: 'Texte utile' }],
+  ] as const)('returns %s unchanged on the same mandate proposal', async (key, expected) => {
+    expect(await askOperator(terminal({ key, feedback: '  Texte utile  ' }).ctx, change)).toEqual(expected)
+    const form = dialogs({ data: { action: key, feedback: '  Texte utile  ' } })
+    expect(await askOperator(form.ctx, change)).toEqual(expected)
   })
 
   it.each([undefined, '', '  ', 'x'.repeat(601), ['texte']])(
@@ -524,7 +532,7 @@ describe('review decision forms', () => {
       { action: 'confirm', exit: 'ship', feedback: note },
       undefined,
       { action: 'stop', exit: 'stop' },
-      { action: 'keep', revision: true, feedback: 'Réviser' },
+      { action: 'revise', feedback: 'Réviser' },
     ])
   })
 
@@ -613,8 +621,7 @@ describe('exit gate', () => {
     })
     const revised = terminal({ key: 'revise', feedback: '  autre coupe  ' })
     expect(await askOperator(revised.ctx, proposal)).toEqual({
-      action: 'keep',
-      revision: true,
+      action: 'revise',
       feedback: 'autre coupe',
     })
   })
@@ -644,8 +651,7 @@ describe('exit gate', () => {
     expect(
       await askOperator(dialogs({ data: { action: 'revise', feedback: '  autre coupe  ' } }).ctx, proposal),
     ).toEqual({
-      action: 'keep',
-      revision: true,
+      action: 'revise',
       feedback: 'autre coupe',
     })
   })

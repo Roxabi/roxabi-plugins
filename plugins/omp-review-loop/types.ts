@@ -147,7 +147,7 @@ export type ReviewEvent =
   | {
       kind: 'operator'
       review: number
-      action: 'confirm' | 'keep' | 'stop'
+      action: 'confirm' | 'keep' | 'revise' | 'stop'
       feedback?: string
       exit?: ExitChoice
     }

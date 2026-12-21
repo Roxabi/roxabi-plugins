@@ -298,6 +298,17 @@ describe('block delegation projection', () => {
     expect(riskLoop.coordinate(risk.review, risk.decisionId, 42, 's', 'revise', 'Keep the mandate').phase).toBe(
       'diagnosis',
     )
+    await expect(
+      riskLoop.run(
+        {
+          kind: 'decision',
+          review: risk.review,
+          decision: { ...design, kind: 'criteria', action: 'Drop the CSV export from this PR' },
+        },
+        realCompare,
+      ),
+    ).rejects.toThrow('original mandate')
+    expect(riskLoop.status()).toMatchObject({ phase: 'diagnosis' })
     for (const kind of ['scope', 'criteria'] as const) {
       const loop = granted(new MemoryJournal())
       const item = await extensionHold(loop, {
@@ -532,6 +543,30 @@ describe('technical analysis and arbitration chains', () => {
     expect(answer(loop, review, 'confirm').phase).toBe('correction')
   })
 
+  it('holds a criteria cut for the operator after a live coordinator revises a technical plan', async () => {
+    const loop = granted(new MemoryJournal())
+    const { review, decisionId } = await extensionHold(loop)
+    expect(loop.coordinate(review, decisionId, 42, 's', 'revise', 'Cut the export').phase).toBe('diagnosis')
+    await expect(
+      loop.run(
+        {
+          kind: 'decision',
+          review,
+          decision: { ...ledger, action: '  SERIALIZE   charges through the purchase ledger  ' },
+        },
+        realCompare,
+      ),
+    ).rejects.toThrow('different plan')
+    const cut = { ...design, kind: 'criteria' as const, action: 'Drop the CSV export from this PR' }
+    const held = await loop.run({ kind: 'decision', review, decision: cut }, realCompare)
+    expect(held).toMatchObject({ phase: 'operator', authority: 'operator', decision: cut })
+    if (held.phase !== 'operator' || held.decisionId === undefined) throw new Error('Expected criteria hold')
+    const replacementId = held.decisionId
+    for (const action of ['confirm', 'revise', 'stop', 'analyze'] as const)
+      expect(() => loop.coordinate(review, replacementId, 42, 's', action, 'Proceed')).toThrow()
+    expect(loop.approved(1, sha('b'))).toBe(false)
+  })
+
   it('lets a live grant revise only a later risk claim, then keeps the technical hold with the operator', async () => {
     const journal = new MemoryJournal()
     const loop = granted(journal)
@@ -711,6 +746,19 @@ describe('explicit review delegation', () => {
     expect(() => loop.coordinate(review, decisionId, 42, 's', 'confirm', 'Proceed')).toThrow()
   })
 
+  it('lets a revision surface a new risk but never lets the coordinator accept it', async () => {
+    const loop = granted(new MemoryJournal())
+    const { review, decisionId } = await extensionHold(loop)
+    loop.coordinate(review, decisionId, 42, 's', 'revise', 'Use a single owner')
+    const risk = { ...design, kind: 'risk' as const, action: 'Send purchases to an external payment processor' }
+    const held = await loop.run({ kind: 'decision', review, decision: risk }, realCompare)
+    expect(held).toMatchObject({ phase: 'operator', authority: 'operator', reviewRiskOnly: true, decision: risk })
+    if (held.phase !== 'operator' || held.decisionId === undefined) throw new Error('Expected risk hold')
+    const replacementId = held.decisionId
+    expect(() => loop.coordinate(review, replacementId, 42, 's', 'confirm', 'Proceed')).toThrow()
+    expect(loop.gate()).toMatchObject({ phase: 'operator', decisionId: replacementId })
+  })
+
   it('revises without extending the mandate and leaves the replacement with the operator', async () => {
     const journal = new MemoryJournal()
     const loop = granted(journal)
@@ -722,9 +770,6 @@ describe('explicit review delegation', () => {
       coordinatorFeedback: 'Use a single owner',
       operatorFeedback: undefined,
     })
-    await expect(
-      loop.run({ kind: 'decision', review, decision: { ...design, kind: 'risk' as const } }, realCompare),
-    ).rejects.toThrow('original mandate')
     await expect(
       loop.run(
         {
@@ -1270,75 +1315,93 @@ describe('review loop', () => {
     expect(resumed.status()).toMatchObject({ priorDecision: alternative })
   })
 
-  it('returns a technical proposal with feedback without granting a delegated extension', async () => {
+  it('returns an exit-gated technical plan through operator revise and holds the replacement', async () => {
     const journal = new MemoryJournal()
-    const loop = new ReviewLoop(journal, 'tree-a')
-    const firstReview = await begin(loop, {
-      ...candidate(1, 'a', 'S'),
-      budget: 'bounded',
-      coordinator: 42,
-      coordinatorSession: 'coordinator-session',
-    })
-    await block(loop, firstReview, 'a', [first])
-    await loop.run({ kind: 'decision', review: firstReview, decision: design }, realCompare)
-    const review = await begin(loop, candidate(1, 'b', 'S'))
-    await block(loop, review, 'b', [first])
+    const loop = granted(journal)
+    const extension = await extensionHold(loop)
+    expect(loop.coordinate(extension.review, extension.decisionId, 42, 's', 'confirm', 'Proceed').phase).toBe(
+      'correction',
+    )
+    const review = await begin(loop, candidate(1, 'c', 'S'))
+    await block(loop, review, 'c', [first])
     const pending = await loop.run(
       { kind: 'decision', review, decision: { ...design, action: 'Lock the purchase row before charging' } },
       realCompare,
     )
+    expect(pending).toMatchObject({ phase: 'operator', authority: 'operator', exitGate: true })
     if (pending.phase !== 'operator' || pending.decisionId === undefined) throw new Error('Expected proposal')
-    expect(pending.authority).toBe('operator')
-    expect(() => loop.operator(review, 'keep', pending.decisionId)).toThrow()
+    const decisionId = pending.decisionId
+    expect(() => loop.operator(review, 'revise', decisionId)).toThrow()
+    expect(() => loop.operator(review, 'keep', decisionId, 'Try another design')).toThrow('mandate')
     const before = journal.read()
     for (const invalid of ['', '  ', 'x'.repeat(601), null, 42]) {
-      expect(() => loop.operator(review, 'keep', pending.decisionId, invalid as string)).toThrow()
+      expect(() => loop.operator(review, 'revise', decisionId, invalid as string)).toThrow()
     }
     expect(journal.read()).toEqual(before)
-    expect(loop.operator(review, 'keep', pending.decisionId, '  Try another design  ')).toMatchObject({
+    expect(loop.operator(review, 'revise', decisionId, '  Try another design  ')).toMatchObject({
       phase: 'diagnosis',
-      operator: 'keep',
+      operator: 'revise',
       operatorFeedback: 'Try another design',
-      rejectedDecisionId: pending.decisionId,
+      rejectedDecisionId: decisionId,
       decision: undefined,
+      exitGate: true,
       stats: { operatorConfirmed: 0 },
     })
-    expect(loop.approved(1, sha('b'))).toBe(false)
-    const originalId = pending.decisionId
-    expect(() => loop.coordinate(review, originalId, 42, undefined, 'confirm')).toThrow()
-    const restored = new ReviewLoop(journal, 'tree-a')
+    expect(loop.approved(1, sha('c'))).toBe(false)
+    expect(proposalHistory(journal.read())).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          decisionId,
+          outcome: 'revised',
+          responder: 'operator',
+          feedback: 'Try another design',
+        }),
+      ]),
+    )
+    expect(proposalHistory(journal.read()).find((item) => item.decisionId === decisionId)?.outcome).not.toBe('kept')
+    const restored = new ReviewLoop(journal, 'tree-a', () => sessionGrant)
     expect(restored.status()).toMatchObject({
       phase: 'diagnosis',
+      operator: 'revise',
       operatorFeedback: 'Try another design',
-      rejectedDecisionId: pending.decisionId,
+      rejectedDecisionId: decisionId,
     })
     await expect(
-      restored.run({ kind: 'decision', review, decision: { ...design, kind: 'scope' as const } }, realCompare),
-    ).rejects.toThrow('original mandate')
-    const replacement = await restored.run(
-      { kind: 'decision', review, decision: { ...design, action: 'Serialize charges through the purchase ledger' } },
-      realCompare,
-    )
-    expect(replacement).toMatchObject({
+      restored.run(
+        {
+          kind: 'decision',
+          review,
+          decision: { ...design, action: '  LOCK   the purchase row before charging  ' },
+        },
+        realCompare,
+      ),
+    ).rejects.toThrow('different plan')
+    const scope = { ...design, kind: 'scope' as const, action: 'Drop the CSV export from this PR' }
+    const held = await restored.run({ kind: 'decision', review, decision: scope }, realCompare)
+    expect(held).toMatchObject({
       phase: 'operator',
       authority: 'operator',
+      decision: scope,
       operatorFeedback: undefined,
-      blocks: 2,
-      limit: 1,
     })
-    if (replacement.phase !== 'operator' || replacement.decisionId === undefined)
-      throw new Error('Expected replacement')
-    const replacementId = replacement.decisionId
-    expect(() => restored.coordinate(review, replacementId, 42, undefined, 'confirm')).toThrow()
-    expect(() => restored.operator(review, 'confirm', pending.decisionId, 'stale')).toThrow('proposal')
+    if (held.phase !== 'operator' || held.decisionId === undefined) throw new Error('Expected scope hold')
+    const replacementId = held.decisionId
+    expect(replacementId).not.toBe(decisionId)
+    expect(() => restored.operator(review, 'confirm', decisionId, 'stale')).toThrow('proposal')
+    expect(() => restored.coordinate(review, replacementId, 42, 's', 'confirm', 'Proceed')).toThrow()
+    expect(() => restored.coordinate(review, decisionId, 42, 's', 'confirm', 'Proceed')).toThrow()
     expect(journal.read()).toContainEqual(
-      expect.objectContaining({ event: { kind: 'operator', review, action: 'keep', feedback: 'Try another design' } }),
+      expect.objectContaining({
+        event: { kind: 'operator', review, action: 'revise', feedback: 'Try another design' },
+      }),
     )
-    expect(new ReviewLoop(journal, 'tree-a').status()).toMatchObject({
+    expect(new ReviewLoop(journal, 'tree-a', () => sessionGrant).status()).toMatchObject({
       phase: 'operator',
-      operatorFeedback: undefined,
       authority: 'operator',
+      decision: scope,
+      operatorFeedback: undefined,
     })
+    expect(restored.approved(1, sha('c'))).toBe(false)
   })
 
   it('replays a mandate return with or without feedback and clears it on a new proposal', async () => {
@@ -1353,6 +1416,7 @@ describe('review loop', () => {
       const expected = feedback?.trim()
       expect(loop.operator(review, 'keep', pending.decisionId, feedback)).toMatchObject({
         phase: 'diagnosis',
+        operator: 'keep',
         operatorFeedback: expected,
         rejectedDecisionId: pending.decisionId,
       })
@@ -1362,8 +1426,27 @@ describe('review loop', () => {
           ? { kind: 'operator', review, action: 'keep' }
           : { kind: 'operator', review, action: 'keep', feedback: expected },
       )
+      expect(proposalHistory(journal.read())).toMatchObject([
+        expected === undefined
+          ? { outcome: 'kept', responder: 'operator' }
+          : { outcome: 'kept', responder: 'operator', feedback: expected },
+      ])
       const restored = new ReviewLoop(journal, 'tree-a')
-      expect(restored.status()).toMatchObject({ phase: 'diagnosis', operatorFeedback: expected })
+      expect(restored.status()).toMatchObject({
+        phase: 'diagnosis',
+        operator: 'keep',
+        operatorFeedback: expected,
+      })
+      await expect(
+        restored.run(
+          {
+            kind: 'decision',
+            review,
+            decision: { ...design, kind: 'criteria', action: 'Drop the CSV export from this PR' },
+          },
+          realCompare,
+        ),
+      ).rejects.toThrow('original mandate')
       await expect(restored.run({ kind: 'decision', review, decision: design }, realCompare)).rejects.toThrow(
         'different plan',
       )
@@ -1374,6 +1457,40 @@ describe('review loop', () => {
       })
       expect(new ReviewLoop(journal, 'tree-a').status()).toMatchObject({ operatorFeedback: undefined })
     }
+  })
+
+  it('replays a journaled technical keep as a strict mandate return', async () => {
+    const journal = new MemoryJournal()
+    const loop = new ReviewLoop(journal, 'tree-a')
+    const { review, decisionId } = await exhausted(loop)
+    journal.append(journal.lastId(), 'tree-a', {
+      kind: 'operator',
+      review,
+      action: 'keep',
+      feedback: 'Try another design',
+    })
+    const restored = new ReviewLoop(journal, 'tree-a')
+    expect(restored.status()).toMatchObject({
+      phase: 'diagnosis',
+      operator: 'keep',
+      operatorFeedback: 'Try another design',
+      rejectedDecisionId: decisionId,
+    })
+    expect(proposalHistory(journal.read())).toMatchObject([
+      { outcome: 'kept', responder: 'operator', feedback: 'Try another design' },
+    ])
+    await expect(
+      restored.run(
+        { kind: 'decision', review, decision: { ...design, kind: 'scope', action: 'Drop the CSV export' } },
+        realCompare,
+      ),
+    ).rejects.toThrow('original mandate')
+    const technical = { ...design, action: 'Enforce uniqueness in the purchase ledger' }
+    expect(await restored.run({ kind: 'decision', review, decision: technical }, realCompare)).toMatchObject({
+      phase: 'operator',
+      authority: 'operator',
+      decision: technical,
+    })
   })
 
   it.each(['confirm', 'stop'] as const)(

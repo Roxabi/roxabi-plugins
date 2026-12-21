@@ -496,7 +496,7 @@ describe('authority edge cases', () => {
     })
     expect(pendingReviews(t.journal.read())).toMatchObject([{ review: other, authority: 'operator' }])
     const id = pendingReviews(t.journal.read())[0].decisionId
-    t.loop.operator(other, 'keep', id, 'Revise the design')
+    t.loop.operator(other, 'revise', id, 'Revise the design')
     expect(
       await t.loop.run(
         { kind: 'decision', review: other, decision: { ...technical, action: 'Move the charge to checkout' } },
@@ -568,10 +568,10 @@ describe('authority edge cases', () => {
     })
     expect(new ReviewLoop(t.journal, 'tree').status()).toMatchObject({ phase: 'operator' })
   })
-  it.each(['analyze', 'keep'] as const)(
-    'keeps a structural revision at its inherited level after %s',
+  it.each(['analyze', 'revise'] as const)(
+    'retains a structural revision at its inherited level after %s',
     async (action) => {
-      const t = setup({ standalone: action === 'keep' })
+      const t = setup({ standalone: action === 'revise' })
       const review = await matched(t)
       const s = await t.loop.run({ kind: 'decision', review, decision: technical }, real)
       if (s.phase !== 'operator' || !s.decisionId) throw new Error('Expected a pending proposal')
@@ -584,7 +584,7 @@ describe('authority edge cases', () => {
         ),
       ).toMatchObject({ phase: 'operator' })
       expect(pendingReviews(t.journal.read(), () => ({ id: 100, target, autonomy: 5 }))).toMatchObject([
-        { authority: action === 'keep' ? 'operator' : 'coordinator' },
+        { authority: action === 'revise' ? 'operator' : 'coordinator' },
       ])
     },
   )

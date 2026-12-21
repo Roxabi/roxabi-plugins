@@ -369,6 +369,8 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal(kept.phase,'diagnosis')
       assert.equal(kept.operator,'keep')
       assert.equal(kept.operatorFeedback,'Garder le mandat initial.')
+      assert.equal(kept.originalMandateOnly,true)
+      await assert.rejects(fresh.call({...revised,decision:{...change,action:'Limit cross-device recovery to one day'}}),/original mandate/)
       assert.equal(ui.length,1)
       assert.equal(fresh.check('write').block,true)
       const tried=await fresh.call({...choose,review:d.review})
@@ -754,12 +756,22 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.ok(!requesting.wakes[0].message.content.includes(comment))
       const feedbackState=await requesting.call({kind:'status'})
       assert.equal(feedbackState.phase,'diagnosis')
+      assert.equal(feedbackState.operator,'revise')
+      assert.equal(feedbackState.originalMandateOnly,undefined)
+      assert.match(requesting.wakes[0].message.content,/different plan/)
       assert.equal(feedbackState.operatorFeedback,comment)
       assert.equal(feedbackState.rejectedDecisionId,present.decisionId)
       assert.equal(requesting.check('edit').block,true)
       await assert.rejects(relay.call(present),/no longer pending/)
       assert.equal(relay.wakes.length,0)
-      assert.equal((await requesting.call({...choose,review:queued.review,decision:sessionPlan})).phase,'correction')
+      const newScope=await requesting.call({...choose,review:queued.review,decision:{...change,action:'Limit recovery to the current session'}})
+      assert.equal(newScope.state,'awaiting_operator')
+      assert.notEqual(newScope.decisionId,present.decisionId)
+      assert.equal(requesting.check('edit').block,true)
+      await assert.rejects(relay.call(present),/no longer pending/)
+      relay.ctx.ui.formDialog=async()=>({data:{action0:'confirm'}})
+      await relay.command('open '+newScope.reference)
+      assert.equal((await requesting.call({kind:'status'})).phase,'correction')
       const anotherQueued=await queue(requesting,34)
       const anotherPresent={...present,pr:34,review:anotherQueued.review,decisionId:anotherQueued.decisionId,binding:anotherQueued.binding}
       relay.ctx.ui.formDialog=async()=>({data:{action0:'pending',feedback0:'Ne pas conserver'}})
@@ -1065,6 +1077,8 @@ it('holds owner and child edits until the pinned review is decided, including af
       const revisedTechnical=await mandateWorker.send('call',{args:{kind:'status'}})
       assert.equal(revisedTechnical.details.phase,'diagnosis')
       assert.equal(revisedTechnical.details.coordinatorAction,'revise')
+      assert.equal(revisedTechnical.details.originalMandateOnly,undefined)
+      assert.match(ticked.wakes[0].content,/different plan/)
       assert.equal(revisedTechnical.details.coordinatorFeedback,feedback)
       assert.equal((await mandateWorker.send('check',{tool:'edit'})).block,true)
       const replanned=await mandateWorker.send('call',{args:{...choose,review:technical.details.review,decision:{...decision,action:'Retain the draft in the owning session entry'}}})
@@ -1124,6 +1138,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       const riskStatus=await mandateWorker.send('call',{args:{kind:'status'}})
       assert.equal(riskStatus.details.phase,'diagnosis')
       assert.equal(riskStatus.details.coordinatorAction,'revise')
+      assert.equal(riskStatus.details.originalMandateOnly,true)
       assert.equal(riskStatus.details.coordinatorFeedback,riskFeedback)
       const riskReplanned=await mandateWorker.send('call',{args:{...choose,review:risk.details.review,decision:{...decision,action:'Retain the draft after the hypothetical risk'}}})
       assert.equal(riskReplanned.details.phase,'correction')
@@ -1292,7 +1307,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal(events.length,seeded.length+1)
 
       // A 0.2 author may still be offline when the inbox answers the restored proposal.
-      for(const answer of ['confirm','keep']) {
+      for(const answer of ['confirm','keep','revise']) {
         process.env.OMP_REVIEW_LOOP_DIR=${JSON.stringify(dir)}+'/legacy-'+answer
         const db=openJournal(realpathSync(cwd+'/.git'))
         for(const row of seeded)db.append(db.lastId(),row.tree,row.event)
@@ -1300,9 +1315,9 @@ it('holds owner and child edits until the pinned review is decided, including af
         // in this branch. Refreshing the session must not trigger another agent turn.
         const delivered=structuredClone(legacyResult)
         delivered.message.toolCallId='legacy-answer'
-        delivered.message.details.phase=answer==='keep'?'diagnosis':'correction'
+        delivered.message.details.phase=answer==='confirm'?'correction':'diagnosis'
         delivered.message.details.operator=answer
-        if(answer==='keep'){
+        if(answer!=='confirm'){
           delete delivered.message.details.decision
           delete delivered.message.details.decisionId
         }
@@ -1311,7 +1326,7 @@ it('holds owner and child edits until the pinned review is decided, including af
         const waiting=answer==='confirm'?restore():undefined
         waiting?.tick()
         if(waiting)assert.equal(waiting.wakes.length,0)
-        db.append(db.lastId(),canonicalTree,{kind:'operator',action:answer,review:legacyStart.id})
+        db.append(db.lastId(),canonicalTree,{kind:'operator',action:answer,review:legacyStart.id,...(answer==='revise'&&{feedback:'Propose a smaller scope'})})
         db.close()
         const seen=session(canonicalTree,'main',structuredClone([paddedCall,legacyResult,delivered]),legacyId)
         seen.tick()
@@ -1321,7 +1336,7 @@ it('holds owner and child edits until the pinned review is decided, including af
         recipient.tick()
         recipient.tick()
         assert.equal(recipient.wakes.length,1)
-        assert.match(recipient.wakes[0].message.content,answer==='keep'?/original mandate/:/correction authorized/)
+        assert.match(recipient.wakes[0].message.content,answer==='keep'?/original mandate/:answer==='revise'?/different plan/:/correction authorized/)
         recipient.close()
         const consumed=restore()
         consumed.tick()

@@ -6,6 +6,7 @@ import {
   type Finding,
   isCurrent,
   mandateKind,
+  type ReviewEvent,
   type StoredDecision,
   shippable,
 } from './types.ts'
@@ -35,8 +36,8 @@ export type Proposal = {
   previousReference?: string
 }
 
-type Action = 'confirm' | 'keep' | 'stop'
-type Reply = { action: Action; feedback?: string; revision?: true; exit?: ExitChoice }
+type Action = Extract<ReviewEvent, { kind: 'operator' }>['action']
+type Reply = { action: Action; feedback?: string; exit?: ExitChoice }
 const isExitGate = (p: Proposal) => p.exitGate === true && !changesMandate(p.decision)
 type UI = ExtensionContext['ui']
 const maxNote = 600
@@ -221,7 +222,7 @@ export function dossier(p: Proposal, now: number, closed: Row[] = []) {
   return { expanded, details: rows }
 }
 
-type Option = [key: Action | 'pending' | 'revise' | 'ship', label: string, compact?: string]
+type Option = [key: Action | 'pending' | 'ship', label: string, compact?: string]
 
 function options(p: Proposal): Option[] {
   if (isExitGate(p))
@@ -271,7 +272,6 @@ function answer(ui: UI, p: Proposal, key: unknown, note: unknown): Reply | undef
     ui.notify(`${identity(p)} : ${reason}. Demande laissée en attente.`, 'warning')
     return
   }
-  if (key === 'revise') return { action: 'keep', feedback, revision: true }
   if (key === 'ship') return { action: 'confirm', exit: 'ship', ...(feedback && { feedback }) }
   if (key === 'confirm')
     return { action: 'confirm', ...(isExitGate(p) && { exit: 'simplify' }), ...(feedback && { feedback }) }

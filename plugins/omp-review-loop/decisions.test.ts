@@ -48,6 +48,7 @@ describe('proposalHistory', () => {
   it.each([
     ['confirm', 'confirmed'],
     ['keep', 'kept'],
+    ['revise', 'revised'],
     ['stop', 'stopped'],
   ] as const)('answers with an operator %s and keeps its feedback', (action, outcome) => {
     const entries = journal([
