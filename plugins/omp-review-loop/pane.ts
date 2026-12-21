@@ -4,7 +4,7 @@ import type { ExtensionAPI } from '@oh-my-pi/pi-coding-agent'
 import { knownClone } from './clone.ts'
 import { decisionBinding, existingDecisionNumbers } from './decisions.ts'
 import { needsReactivation } from './inbox.ts'
-import { journalPath, readEntries, repositoryRoute } from './journal.ts'
+import { entryOrigin, journalPath, readEntries, readLogical, repositoryRoute } from './journal.ts'
 import { pendingReviews } from './loop.ts'
 import { dispatcher, type Registry, registry } from './orchestrators.ts'
 
@@ -79,20 +79,26 @@ export function projectPaneDecisions(scope: PaneScope, view: Registry): PaneProj
   for (const { repo, project } of scope.repos) {
     const clone = knownClone(repo)
     const route = clone && repositoryRoute(clone.repository)
-    const path = route?.path ?? journalPath(repo)
-    const key = route?.partition ?? path
+    const path = route?.members[0].path ?? journalPath(repo)
+    const key = route?.indexed ? route.repository : path
     if (seen.has(key) || !existsSync(path)) continue
     seen.add(key)
-    const entries = readEntries(path)?.filter((entry) => entry.repository === route?.partition)
+    const entries = route?.indexed
+      ? readLogical(route)
+      : readEntries(path)?.filter((entry) => entry.repository === route?.members[0].partition)
     if (!entries) continue
+    const members = route?.indexed ? route.members : undefined
+    const origin = (id: number) => (members ? entryOrigin(members, id) : { path, id })
     const live = pendingReviews(entries, view.resolve, (row, tree, review) => {
       if (scope.tree && tree !== scope.tree) return
+      const decision = origin(row.decisionId)
+      const started = origin(review)
       closed.push({
-        path,
+        path: decision.path,
         project,
         pr: row.pr,
-        decisionId: row.decisionId,
-        review,
+        decisionId: decision.id,
+        review: started.id,
         at: row.at,
         goal: goalOf(row.decision),
         delegated: true,
@@ -102,12 +108,14 @@ export function projectPaneDecisions(scope: PaneScope, view: Registry): PaneProj
     })
     for (const row of live) {
       if (scope.tree && row.tree !== scope.tree) continue
+      const decision = origin(row.decisionId)
+      const started = origin(row.review)
       const item: Item = {
-        path,
+        path: decision.path,
         project,
         pr: row.pr,
-        decisionId: row.decisionId,
-        review: row.review,
+        decisionId: decision.id,
+        review: started.id,
         at: row.at,
         goal: goalOf(row.decision),
         delegated: row.authority === 'coordinator' && !needsReactivation(row, view, who),

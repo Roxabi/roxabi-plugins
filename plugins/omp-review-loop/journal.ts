@@ -2,8 +2,24 @@ import { Database } from 'bun:sqlite'
 import { createHash } from 'node:crypto'
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import type { Entry, Journal, ReviewEvent } from './types.ts'
+
+// Secondary member k (k >= 1) is k * memberSpan + rawId in memory. Primary ids stay raw.
+export const memberSpan = 2 ** 40
+
+export type RouteMember = {
+  journal: string
+  path: string
+  partition: string
+  cut?: number
+}
+
+export type RepositoryRoute = {
+  repository: string
+  members: RouteMember[]
+  indexed: boolean
+}
 
 export class StaleJournal extends Error {
   constructor() {
@@ -26,12 +42,12 @@ export function journalPath(repo: string, directory = journalDirectory()): strin
 
 // Only an explicit adoption can route a repository to an older physical file.
 // Its filename is part of every existing decision number and clickable binding.
-export function routeFile() {
-  return join(journalDirectory(), 'repositories.sqlite')
+export function routeFile(dir = journalDirectory()) {
+  return join(dir, 'repositories.sqlite')
 }
 
-export function repositoryPath(repository: string) {
-  return repositoryRoute(repository).path
+export function repositoryPath(repository: string, dir = journalDirectory()) {
+  return repositoryRoute(repository, dir).members[0].path
 }
 
 // prepareJournal publishes the index before CREATE TABLE. A crash there leaves a
@@ -55,29 +71,98 @@ function openRoutes(file: string) {
   }
 }
 
-export function repositoryRoute(repository: string) {
-  const file = routeFile()
+type RouteRow = { ordinal: number; journal: string; partition: string; cut: number | null }
+
+function routeRows(db: Database, repository: string): RouteRow[] {
+  const columns = new Set(
+    db
+      .query<{ name: string }, []>('PRAGMA table_info(routes)')
+      .all()
+      .map((column) => column.name),
+  )
+  if (!columns.has('journal') || !columns.has('partition')) throw new Error('Review repository index is unavailable')
+  if (!columns.has('ordinal')) {
+    return db
+      .query<{ journal: string; partition: string }, [string]>(
+        'SELECT journal, partition FROM routes WHERE repository = ?',
+      )
+      .all(repository)
+      .map((row) => ({ ...row, ordinal: 0, cut: null }))
+  }
+  return db
+    .query<RouteRow, [string]>(
+      'SELECT ordinal, journal, partition, cut FROM routes WHERE repository = ? ORDER BY ordinal',
+    )
+    .all(repository)
+}
+
+function memberFrom(row: RouteRow, index: number, dir: string): RouteMember {
+  if (row.ordinal !== index || !/^[a-f0-9]{64}$/.test(row.journal))
+    throw new Error('Review repository index is unavailable')
+  const path = join(dir, `${row.journal}.sqlite`)
+  if (!existsSync(path)) throw new Error('Missing adopted review journal')
+  if (index === 0) {
+    if (row.cut !== null) throw new Error('Review repository index is unavailable')
+    return { journal: row.journal, path, partition: row.partition }
+  }
+  if (row.cut === null || !Number.isSafeInteger(row.cut) || row.cut < 0)
+    throw new Error('Review repository index is unavailable')
+  return { journal: row.journal, path, partition: row.partition, cut: row.cut }
+}
+
+function syntheticRoute(repository: string, dir: string): RepositoryRoute {
+  const path = journalPath(repository, dir)
+  return {
+    repository,
+    indexed: false,
+    members: [{ journal: basename(path, '.sqlite'), path, partition: repository }],
+  }
+}
+
+function routesIn(db: Database, dir: string): RepositoryRoute[] {
+  const columns = new Set(
+    db
+      .query<{ name: string }, []>('PRAGMA table_info(routes)')
+      .all()
+      .map((column) => column.name),
+  )
+  const names = columns.has('ordinal')
+    ? db.query<{ repository: string }, []>('SELECT DISTINCT repository FROM routes ORDER BY repository').all()
+    : db.query<{ repository: string }, []>('SELECT repository FROM routes ORDER BY repository').all()
+  return names.map(({ repository }) => ({
+    repository,
+    indexed: true,
+    members: routeRows(db, repository).map((row, index) => memberFrom(row, index, dir)),
+  }))
+}
+
+export function indexedRoutes(dir = journalDirectory()): RepositoryRoute[] {
+  const file = routeFile(dir)
+  if (!existsSync(file)) return []
+  const db = openRoutes(file)
+  if (!db) return []
+  try {
+    return routesIn(db, dir)
+  } finally {
+    db.close()
+  }
+}
+
+export function repositoryRoute(repository: string, dir = journalDirectory()): RepositoryRoute {
+  const file = routeFile(dir)
   if (existsSync(file)) {
     const db = openRoutes(file)
     if (db) {
       try {
-        const row = db
-          .query<{ journal: string; partition: string }, [string]>(
-            'SELECT journal, partition FROM routes WHERE repository = ?',
-          )
-          .get(repository)
-        if (row) {
-          const path = join(journalDirectory(), `${row.journal}.sqlite`)
-          if (!/^[a-f0-9]{64}$/.test(row.journal) || !existsSync(path))
-            throw new Error('Missing adopted review journal')
-          return { path, partition: row.partition }
-        }
+        const rows = routeRows(db, repository)
+        if (rows.length)
+          return { repository, indexed: true, members: rows.map((row, index) => memberFrom(row, index, dir)) }
       } finally {
         db.close()
       }
     }
   }
-  return { path: journalPath(repository), partition: repository }
+  return syntheticRoute(repository, dir)
 }
 
 export function hasIdentity(db: Database) {
@@ -338,15 +423,262 @@ export function requiresMigration(path: string, repository?: string) {
   }
 }
 
+function assertRaw(id: number) {
+  if (!Number.isSafeInteger(id) || id < 0 || id >= memberSpan) throw new Error('Review id is too large to consolidate')
+}
+
+export function entryOrigin(members: readonly RouteMember[], id: number) {
+  if (!Number.isSafeInteger(id) || id < 0) throw new Error('Invalid review id')
+  if (members.length < 2 || id < memberSpan) return { path: members[0].path, id }
+  const ordinal = Math.floor(id / memberSpan)
+  const raw = id - ordinal * memberSpan
+  const member = members[ordinal]
+  if (!member || raw >= memberSpan) throw new Error('Invalid consolidated review id')
+  return { path: member.path, id: raw }
+}
+
+export function toLoopId(path: string, id: number) {
+  if (!Number.isSafeInteger(id) || id < 0) throw new Error('Invalid review id')
+  if (id >= memberSpan) return id
+  const route = indexedRoutes().find(
+    (item) => item.members.length > 1 && item.members.some((member) => member.path === path),
+  )
+  if (!route || route.members[0].path === path) return id
+  return loopId(route.members, path, id)
+}
+
+export function loopId(members: readonly RouteMember[], path: string, raw: number) {
+  const ordinal = members.findIndex((member) => member.path === path)
+  if (ordinal < 0) throw new Error('Journal is not a member of this repository')
+  if (!Number.isSafeInteger(raw) || raw < 0 || (ordinal > 0 && raw >= memberSpan)) throw new Error('Invalid review id')
+  return ordinal === 0 ? raw : ordinal * memberSpan + raw
+}
+
+function partitionEntries(member: RouteMember) {
+  return (readEntries(member.path) ?? []).filter((entry) => entry.repository === member.partition)
+}
+
+function liftSecondary(ordinal: number, entries: Entry[]): Entry[] {
+  const delegated = new Map<number, Set<number>>()
+  for (const entry of entries) {
+    assertRaw(entry.id)
+    if (entry.event.kind !== 'delegation') continue
+    const ids = delegated.get(entry.event.review) ?? new Set<number>()
+    ids.add(entry.id)
+    delegated.set(entry.event.review, ids)
+  }
+  const lift = (id: number) => {
+    assertRaw(id)
+    return ordinal * memberSpan + id
+  }
+  const delegationId = (review: number, id: number | undefined) =>
+    id !== undefined && delegated.get(review)?.has(id) ? lift(id) : id
+  return entries.map((entry) => {
+    const event = entry.event
+    if (event.kind === 'begin') {
+      return {
+        ...entry,
+        id: lift(entry.id),
+        event: event.appliedDecision === undefined ? event : { ...event, appliedDecision: lift(event.appliedDecision) },
+      }
+    }
+    const review = lift(event.review)
+    if (event.kind === 'compared') {
+      return {
+        ...entry,
+        id: lift(entry.id),
+        event: { ...event, review, matches: event.matches.map((match) => ({ ...match, review: lift(match.review) })) },
+      }
+    }
+    if (event.kind === 'withdraw') {
+      return { ...entry, id: lift(entry.id), event: { ...event, review, decisionId: lift(event.decisionId) } }
+    }
+    if (event.kind === 'coordinator') {
+      return {
+        ...entry,
+        id: lift(entry.id),
+        event: {
+          ...event,
+          review,
+          decisionId: lift(event.decisionId),
+          ...(event.delegationId !== undefined && { delegationId: delegationId(event.review, event.delegationId) }),
+        },
+      }
+    }
+    if (event.kind === 'delegation') {
+      return {
+        ...entry,
+        id: lift(entry.id),
+        event: {
+          ...event,
+          review,
+          ...(event.expectedDelegationId !== undefined && {
+            expectedDelegationId: delegationId(event.review, event.expectedDelegationId),
+          }),
+        },
+      }
+    }
+    return { ...entry, id: lift(entry.id), event: { ...event, review } }
+  })
+}
+
+// Logical order: primary entries up to each secondary's cut, that secondary, then later primary entries.
+export function readLogical(route: RepositoryRoute, pending?: { path: string; entries: Entry[] }): Entry[] {
+  const entriesOf = (member: RouteMember) =>
+    pending?.path === member.path ? pending.entries : partitionEntries(member)
+  const [primary, ...rest] = route.members
+  const head = entriesOf(primary)
+  for (const entry of head) assertRaw(entry.id)
+  if (!rest.length) return head
+  const secondaries = rest
+    .map((member, index) => ({
+      cut: member.cut ?? 0,
+      ordinal: index + 1,
+      entries: liftSecondary(index + 1, entriesOf(member)),
+    }))
+    .sort((left, right) => left.cut - right.cut || left.ordinal - right.ordinal)
+  const entries: Entry[] = []
+  let cursor = 0
+  for (const secondary of secondaries) {
+    while (cursor < head.length && head[cursor].id <= secondary.cut) entries.push(head[cursor++])
+    entries.push(...secondary.entries)
+  }
+  while (cursor < head.length) entries.push(head[cursor++])
+  return entries
+}
+
+export type ReviewView = { path: string; entries: Entry[]; route?: RepositoryRoute }
+
+// One pass per consolidated repository, from its primary. A secondary file is not a separate history.
+// A secondary file is frozen. New assignments land in the primary, so watchers read the route once from there.
+export function watchedEntries(path: string, raw: Entry[] | undefined): Entry[] | undefined {
+  const routes = indexedRoutes().filter((route) => route.members.some((member) => member.path === path))
+  const primary = routes.find((route) => route.members.length > 1 && route.members[0].path === path)
+  if (primary) return readLogical(primary)
+  if (!raw) return
+  const covered = new Set(
+    routes.flatMap((route) =>
+      route.members.length > 1 ? route.members.map((member) => `${member.path}\0${member.partition}`) : [],
+    ),
+  )
+  const rest = raw.filter((entry) => !covered.has(`${path}\0${entry.repository ?? ''}`))
+  if (raw.length && !rest.length) return
+  return rest
+}
+
+export function* reviewViews(
+  onIrregular?: (path: string) => void,
+  indexed?: ReadonlySet<string>,
+): Generator<ReviewView> {
+  const covered = new Set<string>()
+  const irregular =
+    onIrregular ??
+    ((path: string) => {
+      throw new Error(`Review journal is not a regular file: ${path}`)
+    })
+  for (const route of indexedRoutes()) {
+    if (route.members.length < 2) continue
+    yield { path: route.members[0].path, entries: readLogical(route), route }
+    for (const member of route.members) covered.add(`${member.path}\0${member.partition}`)
+  }
+  for (const path of journalPaths(irregular)) {
+    let entries: Entry[] | undefined
+    try {
+      entries = readEntries(path, undefined, indexed?.has(basename(path, '.sqlite')) ?? false)
+    } catch (error) {
+      if (!onIrregular) throw error
+      onIrregular(path)
+      continue
+    }
+    if (!entries) continue
+    const rest = entries.filter((entry) => !covered.has(`${path}\0${entry.repository ?? ''}`))
+    if (entries.length && !rest.length) continue
+    yield { path, entries: rest }
+  }
+}
+
+function consolidatedRoute(path: string, partition: string) {
+  return indexedRoutes().find(
+    (route) =>
+      route.members.length > 1 &&
+      route.members[0].partition === partition &&
+      route.members.some((member) => member.path === path),
+  )
+}
+
+// New entries go to the primary file. Secondary files stay frozen; their ids are translated only in memory.
+function openAdapter(route: RepositoryRoute, scope: Scope): Journal {
+  const primary = route.members[0]
+  const db = new Database(primary.path, { readwrite: true, create: false })
+  try {
+    db.run('PRAGMA busy_timeout = 5000')
+    db.run('PRAGMA synchronous = EXTRA')
+    if (!hasIdentity(db)) throw new Error('Missing review identity')
+    const bind = identityInsert(db)
+    const insert = db.query<unknown, [number, string, string]>(
+      'INSERT INTO entries (at, tree, payload) VALUES (?, ?, ?)',
+    )
+    const append = db.transaction((expectedLastId: number, tree: string, event: ReviewEvent): Entry => {
+      const last = readLogical(route).at(-1)?.id ?? 0
+      if (last !== expectedLastId) throw new StaleJournal()
+      const at = Date.now()
+      const payload = encode(event)
+      const id = Number(insert.run(at, tree, payload).lastInsertRowid)
+      bind.run(id, scope.repository, scope.checkout)
+      return decode({ id, at, tree, payload, repository: scope.repository, checkout: scope.checkout })
+    })
+    return {
+      lastId() {
+        try {
+          return readLogical(route).at(-1)?.id ?? 0
+        } catch {
+          throw new Error('Unable to read journal')
+        }
+      },
+      read() {
+        try {
+          return readLogical(route)
+        } catch {
+          throw new Error('Unable to read journal')
+        }
+      },
+      append(expectedLastId, tree, event) {
+        scope.verify()
+        try {
+          return append.immediate(expectedLastId, tree, event)
+        } catch (error) {
+          if (error instanceof StaleJournal) throw error
+          throw new Error('Unable to append journal')
+        }
+      },
+      close() {
+        try {
+          db.close()
+        } catch {
+          throw new Error('Unable to close journal')
+        }
+      },
+    }
+  } catch (error) {
+    db.close()
+    if (error instanceof Error && error.message === 'Missing review identity') throw new Error('Unable to open journal')
+    throw new Error('Unable to open journal')
+  }
+}
+
 export function repositoryJournal(path: string, scope: Scope, create: boolean) {
+  const route = consolidatedRoute(path, scope.repository)
+  if (route) return openAdapter(route, scope)
   if (existsSync(path)) return connect(path, false, scope)
   if (!create) return
   // A fresh clone has no path evidence about an earlier clone. Never mint
   // a replacement budget while its history could still be unassigned.
+  // A file already listed on a route is assigned, even when it is not this path.
   const github = scope.repository.startsWith('github:')
+  const routed = new Set(indexedRoutes().flatMap((item) => item.members.map((member) => member.path)))
   if (github || existsSync(routeFile())) {
     for (const other of journalPaths()) {
-      if (other !== path && requiresMigration(other, scope.repository) && github)
+      if (other !== path && !routed.has(other) && requiresMigration(other, scope.repository) && github)
         throw new Error('Unassigned review history; run migrate.ts before starting a new repository')
     }
   }

@@ -257,7 +257,7 @@ it('retries migration when the repository index was published without a schema',
         assert.equal(probe.query("SELECT name FROM sqlite_master WHERE type='table'").all().length, 0)
         probe.close()
       }
-      assert.equal(repositoryRoute('github:2002').partition, 'github:2002')
+      assert.equal(repositoryRoute('github:2002').members[0].partition, 'github:2002')
       const planted = readFileSync(file)
       const preview = migrate(plan)
       assert.equal(preview.applied, false)
@@ -361,5 +361,183 @@ it('keeps a cross-repository comparison without merging the cited review', () =>
     assert.equal(former.hasPR(10), false)
     assert.equal(former.approved(10, 'c'.repeat(40)), false)
     archived.close()
+  `)
+})
+
+it('consolidates a second clone without rewriting either journal', () => {
+  scenario(`
+    const finding = {surface:'save', invariant:'hold', mechanism:'pending', category:'A'}
+    const decision = {kind:'scope', problem:'Held', action:'Keep strict', cost:'None', check:'Budget'}
+    const reviewA = append(start(3,'a'))
+    append(approval(reviewA, 'a'.repeat(40)))
+    legacy.close()
+    const bCommon = join(other,'.git')
+    const bPath = journalPath(bCommon)
+    const bJournal = openJournal(bCommon)
+    const bAppend = (event) => bJournal.append(bJournal.lastId(), other, event).id
+    const reviewB = bAppend(start(7,'b'))
+    bAppend({kind:'verdict', review:reviewB, verdict:'block', findings:[finding]})
+    bAppend({kind:'compared', review:reviewB, matches:[]})
+    const receipt = bAppend({kind:'decision', review:reviewB, decision})
+    bJournal.close()
+    const rows = (file) => readEntries(file).map(({id,at,tree,event})=>({id,at,tree,event}))
+    const aBefore = rows(path)
+    const bBefore = rows(bPath)
+    const name = (file) => file.slice(file.lastIndexOf('/') + 1, -7)
+    const planA = {journal:name(path), groups:[{repository:'github:2002', reviews:[reviewA], checkouts:[tree]}]}
+    migrate(planA, migrate(planA).digest)
+    const fresh = init('fresh')
+    process.env.TEST_REPO = '3003'
+    const blocked = reviewWorkspace()
+    assert.throws(() => blocked.get(fresh, true), /Unassigned review history/)
+    blocked.close()
+    process.env.TEST_REPO = '2002'
+    const planB = {journal:name(bPath), groups:[{repository:'github:2002', reviews:[reviewB], checkouts:[other]}]}
+    const preview = migrate(planB)
+    assert.equal(preview.applied, false)
+    assert.deepEqual(preview.preview[0].shared.prs, [7])
+    assert.equal(preview.preview[0].shared.held[0].pr, 7)
+    assert.equal(preview.preview[0].shared.budgets[0].budget, 'strict')
+    assert.equal(migrate(planB, preview.digest).applied, true)
+    assert.deepEqual(rows(bPath), bBefore)
+    assert.deepEqual(rows(path), aBefore)
+    const loop = before.get(tree, true)
+    assert.equal(loop.hasPR(7), true)
+    await assert.rejects(loop.run(start(7,'c')), /pending review in another worktree/)
+    before.close()
+    const owner = peer.get(other, true)
+    const foreign = 2 ** 40 + reviewB
+    owner.operator(foreign, 'confirm', 2 ** 40 + receipt)
+    peer.close()
+    const resumed = before.get(tree, true)
+    const held = resumed.status()
+    assert.equal(held.phase, 'approved')
+    await assert.rejects(resumed.run(start(7,'d',{budget:'bounded'})), /budget/)
+    const head = await resumed.run(start(7,'d'))
+    assert.equal(head.budget, 'strict')
+    await resumed.run({kind:'verdict', review:head.review, sha:head.sha, verdict:'approve', findings:[]})
+    const linked = await resumed.run(start(8,'e',{from:7}))
+    assert.equal(linked.from, 7)
+    assert.equal(linked.phase, 'reviewing')
+    const ref = decisionNumber(bPath, receipt)
+    const opened = findDecision(ref)
+    assert.equal(opened.path, bPath)
+    assert.equal(opened.decisionId, receipt)
+    assert.deepEqual(opened.decision, decision)
+    assert.deepEqual(rows(bPath), bBefore)
+    assert.deepEqual(rows(path).slice(0, aBefore.length), aBefore)
+    assert.ok(rows(path).length > aBefore.length)
+    process.env.TEST_REPO = '3003'
+    const again = reviewWorkspace()
+    const begun = await again.get(fresh, true).run(start(1,'f'))
+    assert.equal(begun.phase, 'reviewing')
+    again.close()
+  `)
+})
+
+it('refuses a shared PR, a replay that would change autonomy, and a stale consolidation', () => {
+  scenario(`
+    const reviewA = append(start(7,'a'))
+    append(approval(reviewA, 'a'.repeat(40)))
+    const launch = {pid:3, session:'a', owner:'owner'}
+    const autonomy = {id:4, standalone:true}
+    const opted = append(start(4,'d',{budget:'bounded', launch, autonomy}))
+    legacy.close()
+    const bCommon = join(other,'.git')
+    const bPath = journalPath(bCommon)
+    const bJournal = openJournal(bCommon)
+    const reviewB = bJournal.append(bJournal.lastId(), other, start(7,'b')).id
+    bJournal.close()
+    const name = (file) => file.slice(file.lastIndexOf('/') + 1, -7)
+    const planA = {journal:name(path), groups:[{repository:'github:2002', reviews:[reviewA, opted], checkouts:[tree]}]}
+    migrate(planA, migrate(planA).digest)
+    const planB = {journal:name(bPath), groups:[{repository:'github:2002', reviews:[reviewB], checkouts:[other]}]}
+    assert.throws(() => migrate(planB), /appears in both/)
+    const cTree = init('third')
+    const cPath = journalPath(join(cTree,'.git'))
+    const cJournal = openJournal(join(cTree,'.git'))
+    const otherLaunch = {pid:9, session:'b', owner:'other'}
+    cJournal.append(cJournal.lastId(), cTree, start(9,'c',{budget:'bounded', launch:otherLaunch, autonomy:{id:8, standalone:true}}))
+    cJournal.close()
+    const planC = {journal:name(cPath), groups:[{repository:'github:2002', reviews:[1], checkouts:[cTree]}]}
+    assert.throws(() => migrate(planC), /would change review/)
+    const dTree = init('fourth')
+    const dPath = journalPath(join(dTree,'.git'))
+    const dJournal = openJournal(join(dTree,'.git'))
+    const reviewD = dJournal.append(dJournal.lastId(), dTree, start(11,'e')).id
+    dJournal.close()
+    const planD = {journal:name(dPath), groups:[{repository:'github:2002', reviews:[reviewD], checkouts:[dTree]}]}
+    const preview = migrate(planD)
+    const extra = openJournal(join(dTree,'.git'))
+    extra.append(extra.lastId(), dTree, approval(reviewD, 'e'.repeat(40)))
+    extra.close()
+    assert.throws(() => migrate(planD, preview.digest), /stale/)
+    const again = migrate(planD)
+    const primary = new Database(path)
+    const added = primary.query('INSERT INTO entries (at, tree, payload) VALUES (1, ?, ?) RETURNING id').get(tree, JSON.stringify({kind:'guard', review:reviewA, tool:'write'}))
+    primary.run('INSERT INTO review_identity VALUES (?, ?, ?)', [added.id, 'github:2002', 'stale'])
+    primary.close()
+    assert.throws(() => migrate(planD, again.digest), /stale/)
+  `)
+})
+
+it('keeps the second adapter usable after the first one closes', () => {
+  scenario(`
+    const reviewA = append(start(3,'a'))
+    append(approval(reviewA, 'a'.repeat(40)))
+    legacy.close()
+    const bCommon = join(other,'.git')
+    const bJournal = openJournal(bCommon)
+    const reviewB = bJournal.append(bJournal.lastId(), other, start(5,'b')).id
+    bJournal.close()
+    const name = (file) => file.slice(file.lastIndexOf('/') + 1, -7)
+    const planA = {journal:name(path), groups:[{repository:'github:2002', reviews:[reviewA], checkouts:[tree]}]}
+    migrate(planA, migrate(planA).digest)
+    const planB = {journal:name(journalPath(bCommon)), groups:[{repository:'github:2002', reviews:[reviewB], checkouts:[other]}]}
+    migrate(planB, migrate(planB).digest)
+    const left = before.get(tree, true)
+    const right = peer.get(other, true)
+    assert.equal(left.hasPR(5), true)
+    assert.equal(right.hasPR(3), true)
+    before.close()
+    const owned = right.status()
+    assert.equal(owned.pr, 5)
+    const approved = await right.run({kind:'verdict', review:owned.review, sha:owned.sha, verdict:'approve', findings:[]})
+    assert.equal(approved.phase, 'approved')
+    peer.close()
+  `)
+})
+
+it('translates a secondary delegation id through the consolidated journal', () => {
+  scenario(`
+    const reviewA = append(start(3,'a'))
+    append(approval(reviewA, 'a'.repeat(40)))
+    legacy.close()
+    const name = (file) => file.slice(file.lastIndexOf('/') + 1, -7)
+    const planA = {journal:name(path), groups:[{repository:'github:2002', reviews:[reviewA], checkouts:[tree]}]}
+    migrate(planA, migrate(planA).digest)
+    const bPath = journalPath(join(other,'.git'))
+    const bJournal = openJournal(join(other,'.git'))
+    const launch = {pid:7, session:'launch', owner:'owner'}
+    const head = (digit) => ({kind:'begin', pr:7, sha:digit.repeat(40), tier:'S', stream:'editor', budget:'strict', launch})
+    const blocked = bJournal.append(bJournal.lastId(), other, head('a')).id
+    bJournal.append(bJournal.lastId(), other, {kind:'verdict', review:blocked, sha:'a'.repeat(40), verdict:'block', findings:[{surface:'s', invariant:'i', mechanism:'m', category:'A'}]})
+    bJournal.append(bJournal.lastId(), other, {kind:'compared', review:blocked, matches:[]})
+    const review = bJournal.append(bJournal.lastId(), other, head('b')).id
+    bJournal.append(bJournal.lastId(), other, {kind:'verdict', review, sha:'b'.repeat(40), verdict:'block', findings:[{surface:'s', invariant:'i', mechanism:'m', category:'A'}]})
+    bJournal.append(bJournal.lastId(), other, {kind:'compared', review, matches:[]})
+    const decision = {kind:'technical', problem:'Twice', action:'Store the key', cost:'A constraint', check:'Retry once'}
+    const receipt = bJournal.append(bJournal.lastId(), other, {kind:'decision', review, decision}).id
+    const blockGrant = {id:100, target:{pid:8, session:'resumed', owner:'owner'}}
+    const delegation = bJournal.append(bJournal.lastId(), other, {kind:'delegation', review, pr:7, expectedDelegationId:100, target:{pid:42, session:'held', owner:'owner'}, blockGrant}).id
+    bJournal.append(bJournal.lastId(), other, {kind:'coordinator', review, decisionId:receipt, coordinator:42, delegationId:delegation, session:'held', action:'confirm', feedback:'Proceed'})
+    bJournal.close()
+    const planB = {journal:name(bPath), groups:[{repository:'github:2002', reviews:[blocked, review], checkouts:[other]}]}
+    const preview = migrate(planB)
+    assert.equal(migrate(planB, preview.digest).applied, true)
+    const status = before.get(other, true).status()
+    assert.equal(status.pr, 7)
+    assert.equal(status.phase, 'correction')
+    assert.equal(status.coordinatorConfirmed, true)
   `)
 })

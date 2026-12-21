@@ -18,6 +18,7 @@ import {
 import { homedir } from 'node:os'
 import { basename, dirname, join, parse, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { entryOrigin, type RepositoryRoute, readLogical, repositoryRoute } from '../omp-review-loop/journal.ts'
 
 export type Claim = {
   repo?: string
@@ -309,6 +310,7 @@ function reviewSource(common: string, dir: string) {
   const uuid = existsSync(marker) ? readFileSync(marker, 'utf8').trim() : undefined
   let repository: string | undefined
   let hash: string | undefined
+  let route: RepositoryRoute | undefined
   if (uuid !== undefined) {
     if (!/^[a-f0-9-]{36}$/.test(uuid)) return
     const file = join(dir, 'clones', `${uuid}.json`)
@@ -316,22 +318,13 @@ function reviewSource(common: string, dir: string) {
     const binding = JSON.parse(readFileSync(file, 'utf8'))
     if (binding.repository !== `local:${uuid}` && !/^github:[1-9]\d*$/.test(binding.repository)) return
     repository = binding.repository
-    const routes = join(dir, 'repositories.sqlite')
-    if (existsSync(routes)) {
-      const index = new Database(routes, { readonly: true })
-      try {
-        const route = index
-          .query<{ journal: string; partition: string }, [string]>(
-            'SELECT journal, partition FROM routes WHERE repository = ?',
-          )
-          .get(binding.repository)
-        if (route) {
-          if (!/^[a-f0-9]{64}$/.test(route.journal)) return
-          hash = route.journal
-          repository = route.partition
-        }
-      } finally {
-        index.close()
+    if (existsSync(join(dir, 'repositories.sqlite'))) {
+      const indexed = repositoryRoute(binding.repository, dir)
+      if (indexed.indexed) {
+        if (!/^[a-f0-9]{64}$/.test(indexed.members[0].journal)) return
+        hash = indexed.members[0].journal
+        repository = indexed.members[0].partition
+        route = indexed
       }
     }
   }
@@ -340,11 +333,12 @@ function reviewSource(common: string, dir: string) {
     .digest('hex')
   const path = join(dir, `${hash}.sqlite`)
   if (!existsSync(path)) return
+  if (route && route.members.length > 1) return { hash, repository, uuid, route, path }
   const db = new Database(path, { readonly: true })
   try {
     db.run('PRAGMA busy_timeout = 500')
     const scoped = !!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='review_identity'").get()
-    if (scoped === !!repository) return { db, hash, repository, uuid }
+    if (scoped === !!repository) return { db, hash, repository, uuid, path }
   } catch (error) {
     db.close()
     throw error
@@ -366,13 +360,18 @@ export function detectReviewLoopPr(
     db = source.db
     const token = source.repository && source.uuid ? checkoutToken(tree, source.uuid) : undefined
     if (source.repository && !token) return
-    const rows = db
-      .query<{ id: number; payload: string }, string[]>(
-        source.repository
-          ? 'SELECT id, payload FROM entries JOIN review_identity ON entry=id WHERE repository = ? AND checkout = ? ORDER BY id DESC'
-          : 'SELECT id, payload FROM entries WHERE tree = ? ORDER BY id DESC',
-      )
-      .all(...(source.repository && token ? [source.repository, token] : [tree]))
+    const rows = source.route
+      ? readLogical(source.route)
+          .filter((entry) => entry.checkout === token)
+          .reverse()
+          .map((entry) => ({ id: entry.id, payload: JSON.stringify(entry.event) }))
+      : source.db
+          .query<{ id: number; payload: string }, string[]>(
+            source.repository
+              ? 'SELECT id, payload FROM entries JOIN review_identity ON entry=id WHERE repository = ? AND checkout = ? ORDER BY id DESC'
+              : 'SELECT id, payload FROM entries WHERE tree = ? ORDER BY id DESC',
+          )
+          .all(...(source.repository && token ? [source.repository, token] : [tree]))
     const stopped = new Set<number>()
     const approvedSha = new Map<number, string | undefined>()
     for (const row of rows) {
@@ -463,15 +462,23 @@ function scanPendingOperatorDecisions(
     try {
       const source = reviewSource(repoKey, dir)
       if (!source) continue
-      const { hash, repository } = source
+      const { repository } = source
       db = source.db
-      const rows = db
-        .query<{ id: number; at: number; tree: string; payload: string; checkout: string | null }, string[]>(
-          repository
-            ? 'SELECT id, at, tree, payload, checkout FROM entries JOIN review_identity ON entry=id WHERE repository = ? ORDER BY id'
-            : 'SELECT id, at, tree, payload, NULL AS checkout FROM entries ORDER BY id',
-        )
-        .all(...(repository ? [repository] : []))
+      const rows = source.route
+        ? readLogical(source.route).map((entry) => ({
+            id: entry.id,
+            at: entry.at,
+            tree: entry.tree,
+            payload: JSON.stringify(entry.event),
+            checkout: entry.checkout ?? null,
+          }))
+        : source.db
+            .query<{ id: number; at: number; tree: string; payload: string; checkout: string | null }, string[]>(
+              repository
+                ? 'SELECT id, at, tree, payload, checkout FROM entries JOIN review_identity ON entry=id WHERE repository = ? ORDER BY id'
+                : 'SELECT id, at, tree, payload, NULL AS checkout FROM entries ORDER BY id',
+            )
+            .all(...(repository ? [repository] : []))
       const token = treeFilter && source.uuid ? checkoutToken(treeFilter, source.uuid) : undefined
       const reviews = new Map<number, LiteReview>()
 
@@ -523,9 +530,14 @@ function scanPendingOperatorDecisions(
           if (r.checkout !== token) continue
         } else if (treeFilter && (r.tree !== treeFilter || r.checkout)) continue
         if (!awaitingAnswer(r) || r.decisionId === undefined || r.decisionAt === undefined) continue
-        ids.set(`${hash.slice(0, 12)}:${r.id}:${r.decisionId}`, {
-          journal: hash,
-          entry: r.decisionId,
+        const members = source.route?.members
+        const decision =
+          members && members.length > 1 ? entryOrigin(members, r.decisionId) : { path: source.path, id: r.decisionId }
+        const review = members && members.length > 1 ? entryOrigin(members, r.id) : { id: r.id }
+        const journal = basename(decision.path, '.sqlite')
+        ids.set(`${journal.slice(0, 12)}:${review.id}:${decision.id}`, {
+          journal,
+          entry: decision.id,
           at: r.decisionAt,
           pr: r.pr,
           goal: decisionGoal(r.decision),

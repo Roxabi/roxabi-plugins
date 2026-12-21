@@ -1102,6 +1102,37 @@ function validateMatches(
   }
 }
 
+// Consolidation compares this projection, not a second copy of the replay rules.
+export type DerivedReview = {
+  id: number
+  pr: number
+  budget?: 'strict' | 'bounded'
+  autonomy?: { id: number; standalone: boolean }
+  phase: Phase
+  held: boolean
+  decisionId?: number
+  decision?: StoredDecision
+  verdict?: 'approve' | 'block'
+  delegation?: { id: number; target?: Dispatcher }
+}
+
+export function deriveReviews(entries: Entry[]): DerivedReview[] {
+  const reviews = new Map<number, Review>()
+  for (const entry of entries) apply(reviews, entry)
+  return [...reviews.values()].map((review) => ({
+    id: review.id,
+    pr: review.pr,
+    budget: review.budget,
+    autonomy: review.autonomy,
+    phase: phase(review),
+    held: held(review),
+    decisionId: review.decisionId,
+    decision: review.decision,
+    verdict: review.verdict,
+    delegation: review.binding.delegation,
+  }))
+}
+
 export function validatePartition(entries: Entry[], assignedElsewhere: readonly number[] = []) {
   if (new Set(entries.map((entry) => entry.repository ?? '')).size > 1)
     throw new Error('Migration preview must be a single repository partition')

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, linkSync, lstatSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { type Clone, knownClone, resolveClone } from './clone.ts'
-import { journalPath, repositoryJournal, repositoryPath, repositoryRoute, requiresMigration } from './journal.ts'
+import { journalPath, repositoryJournal, repositoryRoute, requiresMigration } from './journal.ts'
 import { ReviewLoop } from './loop.ts'
 import { type Registry, registry } from './orchestrators.ts'
 import type { Journal } from './types.ts'
@@ -88,7 +88,9 @@ export function bindCheckout(location: Location, uuid: string) {
 function open(location: Location, clone: Clone, create: boolean, view?: Registry) {
   const { tree } = location
   const { repository, uuid } = clone
-  const { path, partition } = repositoryRoute(repository)
+  const route = repositoryRoute(repository)
+  const path = route.members[0].path
+  const partition = route.members[0].partition
   const checkout = checkoutKey(location, uuid)
   if (create && !checkout) throw new Error('Missing review checkout')
   function verify() {
@@ -104,7 +106,7 @@ function open(location: Location, clone: Clone, create: boolean, view?: Registry
       actual.repository !== repository ||
       !checkout ||
       live !== checkout ||
-      repositoryPath(repository) !== path
+      !repositoryRoute(repository).members.some((member) => member.path === path)
     )
       throw new Error('Review checkout changed; check status before continuing')
   }
@@ -122,11 +124,12 @@ function open(location: Location, clone: Clone, create: boolean, view?: Registry
 
 function reopenHeld<T>(tree: string, path: string, held: Held, run: (loop: ReviewLoop) => T, view?: Registry): T {
   const route = repositoryRoute(held.repository)
-  if (route.path !== path) throw new Error('Review checkout no longer matches the original journal')
-  const { partition } = route
+  const member = route.members.find((item) => item.path === path)
+  if (!member) throw new Error('Review checkout no longer matches the original journal')
+  const partition = route.members[0].partition
   function verify() {
     const current = repositoryRoute(held.repository)
-    if (current.path !== path || current.partition !== partition)
+    if (!current.members.some((item) => item.path === path) || current.members[0].partition !== partition)
       throw new Error('Review checkout changed; check status before continuing')
   }
   const journal = repositoryJournal(path, { repository: partition, checkout: held.checkout, verify }, false)
@@ -159,7 +162,7 @@ export function inReviewedTree<T>(
     !!location &&
     !!clone &&
     location.tree === tree &&
-    repositoryPath(clone.repository) === path &&
+    repositoryRoute(clone.repository).members.some((member) => member.path === path) &&
     !!live &&
     (!held || (held.checkout === live && held.repository === clone.repository))
   if (sameCheckout && location && clone) {
