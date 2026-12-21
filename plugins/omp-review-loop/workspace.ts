@@ -4,8 +4,8 @@ import { existsSync, linkSync, lstatSync, readFileSync, realpathSync, unlinkSync
 import { join } from 'node:path'
 import { type Clone, knownClone, resolveClone } from './clone.ts'
 import {
-  deferredPause,
   journalPath,
+  refuseDeferredBegin,
   repositoryJournal,
   repositoryPath,
   repositoryRoute,
@@ -130,7 +130,7 @@ function open(location: Location, clone: Clone, create: boolean, view?: Registry
     view ? view.resolve : (launch) => registry().resolve(launch),
     view ? view.reachable : (target) => registry().reachable(target),
     checkout,
-    deferredPause(partition),
+    (action) => refuseDeferredBegin(partition, action),
   )
   return { journal, loop, path, clone, location, checkout }
 }
@@ -157,7 +157,7 @@ function reopenHeld<T>(tree: string, path: string, held: Held, run: (loop: Revie
     view ? view.resolve : (launch) => registry().resolve(launch),
     view ? view.reachable : (target) => registry().reachable(target),
     held.checkout,
-    deferredPause(partition),
+    (action) => refuseDeferredBegin(partition, action),
   )
   try {
     return run(loop)

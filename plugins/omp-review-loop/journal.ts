@@ -73,28 +73,71 @@ export function isDeferred(path: string) {
   }
 }
 
-export function deferredPause(repository: string) {
+class PausedBegin extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'PausedBegin'
+  }
+}
+
+// The route row owns the pause. A lookup by the plan's GitHub id misses an
+// adopted partition, so the caller passes the partition and the route row
+// must still carry it.
+function deferredJournals(db: Database, partition: string, attached: boolean) {
+  const names = db
+    .query<{ name: string }, []>(
+      attached
+        ? "SELECT name FROM routing.sqlite_master WHERE type = 'table'"
+        : "SELECT name FROM sqlite_master WHERE type = 'table'",
+    )
+    .all()
+  if (!names.some((table) => table.name === 'deferred') || !names.some((table) => table.name === 'routes')) return
+  return db
+    .query<{ journal: string }, [string]>(
+      attached
+        ? `SELECT deferred.journal AS journal FROM routing.deferred
+           JOIN routing.routes ON routes.partition = deferred.partition
+           WHERE routes.partition = ?`
+        : `SELECT deferred.journal AS journal FROM deferred
+           JOIN routes ON routes.partition = deferred.partition
+           WHERE routes.partition = ?`,
+    )
+    .all(partition)
+}
+
+function refusePaused(event: Extract<ReviewEvent, { kind: 'begin' }>, rows?: { journal: string }[]) {
+  if (!rows) return
   const prs = new Set<number>()
   const streams = new Set<string>()
-  const db = routeDatabase()
-  if (!db) return { prs, streams }
-  try {
-    if (!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='deferred'").get()) return { prs, streams }
-    const rows = db
-      .query<{ journal: string }, [string]>('SELECT journal FROM deferred WHERE repository = ?')
-      .all(repository)
-    for (const row of rows) {
-      if (!/^[a-f0-9]{64}$/.test(row.journal)) continue
-      for (const entry of readEntries(join(journalDirectory(), `${row.journal}.sqlite`)) ?? []) {
-        if (entry.event.kind !== 'begin') continue
-        prs.add(entry.event.pr)
-        streams.add(entry.event.stream)
-      }
+  for (const row of rows) {
+    if (!/^[a-f0-9]{64}$/.test(row.journal)) continue
+    for (const entry of readEntries(join(journalDirectory(), `${row.journal}.sqlite`)) ?? []) {
+      if (entry.event.kind !== 'begin') continue
+      prs.add(entry.event.pr)
+      streams.add(entry.event.stream)
     }
+  }
+  if (prs.has(event.pr)) throw new PausedBegin(`PR ${event.pr} is deferred; consolidate that journal before reusing it`)
+  if (streams.has(event.stream))
+    throw new PausedBegin(`Workstream ${event.stream} is deferred; consolidate that journal before reusing it`)
+  if (event.from !== undefined && prs.has(event.from))
+    throw new PausedBegin(`Predecessor PR ${event.from} is deferred; consolidate that journal before reusing it`)
+}
+
+function pausedBegin(db: Database, partition: string, event: Extract<ReviewEvent, { kind: 'begin' }>) {
+  refusePaused(event, deferredJournals(db, partition, true))
+}
+
+// A begin re-reads this before candidate checks. The append transaction reads
+// it again; that check is the one that refuses a deferral confirmed in between.
+export function refuseDeferredBegin(partition: string, event: Extract<ReviewEvent, { kind: 'begin' }>) {
+  const db = routeDatabase()
+  if (!db) return
+  try {
+    refusePaused(event, deferredJournals(db, partition, false))
   } finally {
     db.close()
   }
-  return { prs, streams }
 }
 
 // prepareJournal publishes the index before CREATE TABLE. A crash there leaves a
@@ -314,7 +357,16 @@ function connect(path: string, initialize: boolean, scope?: Scope): Journal {
       'INSERT INTO entries (at, tree, payload) VALUES (?, ?, ?)',
     )
     const rows = db.query<Row, string[]>(scope ? `${identified} WHERE repository = ? ORDER BY id` : selectAll(db))
+    let routing = false
+    function attachRouting() {
+      if (routing) return
+      const file = routeFile()
+      if (!existsSync(file)) return
+      db.run('ATTACH DATABASE ? AS routing', [file])
+      routing = true
+    }
     const append = db.transaction((expectedLastId: number, tree: string, event: ReviewEvent): Entry => {
+      if (scope && event.kind === 'begin' && routing) pausedBegin(db, scope.repository, event)
       if (!scope && hasIdentity(db)) throw new Error('Repository identity required')
       if (lastId() !== expectedLastId) throw new StaleJournal()
       const at = Date.now()
@@ -341,10 +393,11 @@ function connect(path: string, initialize: boolean, scope?: Scope): Journal {
       append(expectedLastId, tree, event) {
         if (isDeferred(path)) throw new Error('Deferred review history is read-only until consolidation')
         scope?.verify()
+        if (scope && event.kind === 'begin') attachRouting()
         try {
           return append.immediate(expectedLastId, tree, event)
         } catch (error) {
-          if (error instanceof StaleJournal) throw error
+          if (error instanceof StaleJournal || error instanceof PausedBegin) throw error
           throw new Error('Unable to append journal')
         }
       },

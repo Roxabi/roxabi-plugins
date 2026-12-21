@@ -1154,19 +1154,8 @@ export class ReviewLoop {
     private readonly resolveMandate?: ResolveMandate,
     private readonly reachable?: (target: Dispatcher) => boolean,
     private readonly checkout?: string,
-    private readonly paused?: { prs: ReadonlySet<number>; streams: ReadonlySet<string> },
+    private readonly refusePaused?: (action: Extract<Action, { kind: 'begin' }>) => void,
   ) {}
-
-  private refuseDeferred(action: Extract<Action, { kind: 'begin' }>) {
-    const paused = this.paused
-    if (!paused) return
-    if (paused.prs.has(action.pr))
-      throw new Error(`PR ${action.pr} is deferred; consolidate that journal before reusing it`)
-    if (paused.streams.has(action.stream))
-      throw new Error(`Workstream ${action.stream} is deferred; consolidate that journal before reusing it`)
-    if (action.from !== undefined && paused.prs.has(action.from))
-      throw new Error(`Predecessor PR ${action.from} is deferred; consolidate that journal before reusing it`)
-  }
 
   private owns(r: Review) {
     if (this.checkout !== undefined) return r.checkout === this.checkout
@@ -1505,7 +1494,7 @@ export class ReviewLoop {
   async run(action: Action, compare: Compare) {
     if (action.kind === 'status') return this.status()
     if (action.kind === 'begin') {
-      this.refuseDeferred(action)
+      this.refusePaused?.(action)
       if (this.gate()) throw new Error('Finish the pending review before opening another')
       const all = [...this.reviews.values()]
       // Decide on the snapshot guarded by append, not the one used to offer consent.

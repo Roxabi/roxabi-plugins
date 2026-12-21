@@ -4,7 +4,7 @@
 
 **Review repository**: The scope of PR numbers, workstreams, evidence, holds and review budgets. Local clones of one GitHub repository share it. A local-only repository has its own scope.
 
-**Deferred journal**: A legacy journal explicitly attached to a repository that already has a route. The file is unchanged. Its PR numbers, workstreams and predecessors stay paused in every clone until consolidation. It is not unassigned history.
+**Deferred journal**: A legacy journal explicitly attached to a repository that already has a route. The route partition owns the pause, and every append reads it again. The file is unchanged. Its PR numbers, workstreams and predecessors stay paused in every clone until consolidation. It is not unassigned history.
 
 **Review checkout**: The worktree that owns an active review, identified by a UUID in its Git admin directory. Sharing a repository, a path or a worktree name does not transfer ownership. The token survives a move and dies with the admin directory.
 

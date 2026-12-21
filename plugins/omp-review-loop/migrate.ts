@@ -76,20 +76,16 @@ function checkoutPlan(item: CheckoutPlan): { tree: string; original: string } {
   return { tree: item.tree, original: item.original }
 }
 
-function inspect(group: Group) {
-  const { repository, reviews, checkouts = [] } = group
-  if (
-    !Array.isArray(reviews) ||
-    !reviews.length ||
-    !Array.isArray(checkouts) ||
-    (repository !== 'local' &&
-      !(
-        typeof repository === 'string' &&
-        /^github:[1-9]\d*$/.test(repository) &&
-        Number.isSafeInteger(Number(repository.slice(7)))
-      ))
+function repositoryId(repository: string) {
+  return (
+    repository === 'local' ||
+    (typeof repository === 'string' &&
+      /^github:[1-9]\d*$/.test(repository) &&
+      Number.isSafeInteger(Number(repository.slice(7))))
   )
-    throw new Error('Each group needs a repository (github:ID or local) and review IDs')
+}
+
+function checkoutLocations(repository: string, checkouts: CheckoutPlan[]) {
   const plans = checkouts.map(checkoutPlan)
   if (new Set(plans.map((item) => item.original)).size !== plans.length)
     throw new Error('Map each original checkout once')
@@ -104,6 +100,14 @@ function inspect(group: Group) {
   })
   if (repository === 'local' && new Set(locations.map((location) => location.common)).size !== 1)
     throw new Error('A local group needs the worktrees of one clone')
+  return locations
+}
+
+function inspect(group: Group) {
+  const { repository, reviews, checkouts = [] } = group
+  if (!Array.isArray(reviews) || !reviews.length || !Array.isArray(checkouts) || !repositoryId(repository))
+    throw new Error('Each group needs a repository (github:ID or local) and review IDs')
+  const locations = checkoutLocations(repository, checkouts)
   if (repository !== 'local' && existsSync(repositoryPath(repository)))
     throw new Error('Repository already has a journal; cannot combine separate histories automatically')
   return locations
@@ -239,31 +243,19 @@ export function migrate(plan: Plan, confirm?: string) {
 
 type DeferPlan = { journal: string; repository: string; reviews: number[]; checkouts?: CheckoutPlan[] }
 
-function proveDefer(repository: string, checkouts: CheckoutPlan[]) {
-  if (
-    repository !== 'local' &&
-    !(
-      typeof repository === 'string' &&
-      /^github:[1-9]\d*$/.test(repository) &&
-      Number.isSafeInteger(Number(repository.slice(7)))
-    )
-  )
-    throw new Error('Each group needs a repository (github:ID or local) and review IDs')
+function proveDefer(repository: string, checkouts: CheckoutPlan[], entries: Entry[]) {
+  if (!repositoryId(repository)) throw new Error('Each group needs a repository (github:ID or local) and review IDs')
   if (!Array.isArray(checkouts) || !checkouts.length)
     throw new Error('Name the original checkout before deferring its journal')
-  const plans = checkouts.map(checkoutPlan)
-  if (new Set(plans.map((item) => item.original)).size !== plans.length)
-    throw new Error('Map each original checkout once')
-  for (const { tree } of plans) {
-    const location = locate(tree)
-    if (!location || location.tree !== tree) throw new Error('Choose an existing canonical worktree root')
-    const clone = inspectClone(location.common)
-    if (
-      !clone.repository ||
-      (repository === 'local' ? clone.repository.startsWith('github:') : clone.repository !== repository)
+  const locations = checkoutLocations(repository, checkouts)
+  const trees = new Set(entries.map((entry) => entry.tree))
+  if ([...trees].some((tree) => !locations.some((location) => location.original === tree)))
+    throw new Error(
+      'A mixed journal cannot be deferred; every recorded tree must be proven by a checkout of the routed repository',
     )
-      throw new Error('Checkout does not match the proposed repository')
-  }
+  if (locations.some((location) => !trees.has(location.original)))
+    throw new Error('Checkout is not an original tree of the assigned reviews')
+  return locations.map(({ tree, original }) => ({ tree, original }))
 }
 
 export function defer(plan: DeferPlan, confirm?: string) {
@@ -282,12 +274,20 @@ export function defer(plan: DeferPlan, confirm?: string) {
     cited.some((id) => !reviews.includes(id))
   )
     throw new Error('A mixed journal cannot be deferred; every review must belong to the already-routed repository')
-  proveDefer(repository, checkouts)
+  const mappings = proveDefer(repository, checkouts, entries)
   const route = adoptedRoute(repository)
   if (!route) throw new Error('Defer only a journal whose repository already has a route')
   const snapshot = hash(entries)
   const primary = hash(readEntries(route.path) ?? [])
-  const digest = hash({ path, snapshot, primary, repository, journal: route.journal, partition: route.partition })
+  const digest = hash({
+    path,
+    snapshot,
+    primary,
+    repository,
+    journal: route.journal,
+    partition: route.partition,
+    mappings,
+  })
   const paused = pausePreview(entries)
   const preview = {
     repository,
@@ -314,8 +314,10 @@ export function defer(plan: DeferPlan, confirm?: string) {
         .get(repository)
       if (!current || current.journal !== route.journal || current.partition !== route.partition)
         throw new Error('Migration preview is stale; preview again')
-      db.run('CREATE TABLE IF NOT EXISTS deferred (journal TEXT PRIMARY KEY, repository TEXT NOT NULL)')
-      db.run('INSERT INTO deferred VALUES (?, ?)', [journal, repository])
+      if (hash(proveDefer(repository, checkouts, readEntries(path) ?? [])) !== hash(mappings))
+        throw new Error('Migration preview is stale; preview again')
+      db.run('CREATE TABLE IF NOT EXISTS deferred (journal TEXT PRIMARY KEY, partition TEXT NOT NULL)')
+      db.run('INSERT INTO deferred VALUES (?, ?)', [journal, current.partition])
     }).immediate()
   } finally {
     db.close()

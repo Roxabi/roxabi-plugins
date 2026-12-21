@@ -516,3 +516,77 @@ it('keeps a cross-repository comparison without merging the cited review', () =>
     archived.close()
   `)
 })
+
+it('pauses an adopted route by its partition from either clone', () => {
+  scenario(`
+    legacy.close()
+    execFileSync('git',['remote','remove','origin'],{cwd:tree})
+    const local = before.get(tree, true)
+    const held = await local.run(start(3,'a',{stream:'notes'}))
+    await local.run(approval(held.review, 'a'.repeat(40)))
+    execFileSync('git',['remote','add','origin','git@github.com:example/widget.git'],{cwd:tree})
+    adoptLocal(tree, adoptLocal(tree).digest)
+    assert.equal(repositoryRoute('github:2002').partition.startsWith('local:'), true)
+    const bCommon = join(other,'.git')
+    const bJournal = openJournal(bCommon)
+    const reviewB = bJournal.append(bJournal.lastId(), other, start(7,'b',{stream:'editor'})).id
+    bJournal.close()
+    const bPath = journalPath(bCommon)
+    const planB = {journal:bPath.slice(bPath.lastIndexOf('/') + 1, -7), repository:'github:2002', reviews:[reviewB], checkouts:[other]}
+    assert.equal(defer(planB, defer(planB).digest).applied, true)
+    const loopA = before.get(tree, true)
+    await assert.rejects(loopA.run(start(7,'c',{stream:'notes'})), /deferred/)
+    await assert.rejects(loopA.run(start(11,'c',{stream:'editor'})), /deferred/)
+    const loopB = peer.get(other, true)
+    await assert.rejects(loopB.run(start(7,'d',{stream:'notes'})), /deferred/)
+    await assert.rejects(loopB.run(start(11,'d',{stream:'editor'})), /deferred/)
+  `)
+})
+
+it('refuses a begin prepared before the deferral was confirmed', () => {
+  scenario(`
+    const reviewA = append(start(3,'a',{stream:'notes'}))
+    append(approval(reviewA))
+    legacy.close()
+    const planA = {journal:inventory()[0].journal,groups:[{repository:'github:2002',reviews:[reviewA],checkouts:[tree]}]}
+    migrate(planA, migrate(planA).digest)
+    const loop = before.get(tree, true)
+    const bCommon = join(other,'.git')
+    const bJournal = openJournal(bCommon)
+    const reviewB = bJournal.append(bJournal.lastId(), other, start(7,'b')).id
+    bJournal.close()
+    const bPath = journalPath(bCommon)
+    const planB = {journal:bPath.slice(bPath.lastIndexOf('/') + 1, -7), repository:'github:2002', reviews:[reviewB], checkouts:[other]}
+    const primary = repositoryPath('github:2002')
+    const bytes = readFileSync(primary)
+    assert.equal(defer(planB, defer(planB).digest).applied, true)
+    await assert.rejects(loop.run(start(7,'c',{stream:'notes'})), /deferred/)
+    assert.deepEqual(readFileSync(primary), bytes)
+  `)
+})
+
+it('refuses a deferral that does not prove every recorded tree', () => {
+  scenario(`
+    const reviewA = append(start(3,'a'))
+    append(approval(reviewA))
+    legacy.close()
+    const planA = {journal:inventory()[0].journal,groups:[{repository:'github:2002',reviews:[reviewA],checkouts:[tree]}]}
+    migrate(planA, migrate(planA).digest)
+    const bCommon = join(other,'.git')
+    const mixed = openJournal(bCommon)
+    const onA = mixed.append(mixed.lastId(), tree, start(4,'b')).id
+    const onB = mixed.append(mixed.lastId(), other, start(5,'c',{stream:'notes'})).id
+    mixed.close()
+    const mixedName = journalPath(bCommon).slice(journalPath(bCommon).lastIndexOf('/') + 1, -7)
+    assert.throws(() => defer({journal:mixedName, repository:'github:2002', reviews:[onA, onB], checkouts:[tree]}), /recorded tree/)
+    const third = init('third')
+    const thirdCommon = join(third,'.git')
+    const uncovered = openJournal(thirdCommon)
+    const review = uncovered.append(uncovered.lastId(), third, start(7,'d')).id
+    uncovered.close()
+    const name = journalPath(thirdCommon).slice(journalPath(thirdCommon).lastIndexOf('/') + 1, -7)
+    assert.throws(() => defer({journal:name, repository:'github:2002', reviews:[review], checkouts:[tree]}), /recorded tree/)
+    const covered = {journal:name, repository:'github:2002', reviews:[review], checkouts:[third]}
+    assert.equal(defer(covered, defer(covered).digest).applied, true)
+  `)
+})
