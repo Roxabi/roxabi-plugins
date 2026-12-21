@@ -12,14 +12,14 @@ Without `OMP_REVIEW_LOOP=0`, it registers nothing and prints the reason once.
 
 ## State
 
-Its private directory is `~/.local/state/omp-review-loop-v2`, or `OMP_REVIEW_LOOP_V2_DIR` when set. Loading the plugin creates no file and leaves the files of the current plugin alone.
+Its private directory is `~/.local/state/omp-review-loop-v2`, or `OMP_REVIEW_LOOP_V2_DIR` when set, which must be an absolute path. Loading the plugin creates no file and leaves the files of the current plugin alone.
 
 Each clone has one journal, `<identifier>.sqlite`, in that directory. The first review creates it, then writes its identifier in the label `omp-review-loop-v2` of the common Git directory. No command uses the journal yet.
 
 - All worktrees of a clone share its journal. Moving the repository or a worktree changes nothing.
 - A new clone starts without history. Copying a Git directory shares the journal.
 - An invalid label, or a label whose journal is missing, blocks the reviews of that clone only. The error names the file. Restore it to keep the history. Deleting the label starts a new, empty journal.
-- An interrupted first review can leave an unused file in either directory. No clone reads it.
+- An interrupted or failed first review can leave an unused file in either directory. No clone reads it.
 
 ## Vocabulary
 

@@ -168,6 +168,81 @@ it('keeps both events and one journal when another first review finishes in betw
   expect(readdirSync(join(repo, '.git')).filter((name) => name.startsWith('omp-review-loop-v2'))).toHaveLength(1)
 })
 
+it('uses the repository that holds the directory, whatever Git variables the session inherited', () => {
+  const other = init('other')
+  review(repo, 'mine')
+  for (const name of ['GIT_DIR', 'GIT_COMMON_DIR']) {
+    const child = bun(
+      `${append(other, name)}; console.log(readJournal(${JSON.stringify(other)}).at(-1).event.name)`,
+      `process.env.${name} = ${JSON.stringify(join(repo, '.git'))}`,
+    )
+    expect(child.status, child.stderr).toBe(0)
+    expect(child.stdout).toBe(`${name}\n`)
+  }
+  expect(names(other)).toEqual(['GIT_DIR', 'GIT_COMMON_DIR'])
+  expect(names(repo)).toEqual(['mine'])
+})
+
+it.each([false, true])(
+  'records nothing in a repository that takes the path during a first review (already reviewed: %s)',
+  (reviewed) => {
+    const moved = join(root, 'moved')
+    const newcomer = init('newcomer')
+    if (reviewed) review(newcomer, 'its own')
+    const swap = `fs.renameSync(${JSON.stringify(repo)}, ${JSON.stringify(moved)}); fs.renameSync(${JSON.stringify(newcomer)}, ${JSON.stringify(repo)}); real(...args)`
+    const child = bun(append(repo, 'for the moved one'), replace('mkdirSync', swap))
+    expect(child.status).not.toBe(0)
+    expect(child.stderr).toContain('ENOENT')
+    expect(names(repo)).toEqual(reviewed ? ['its own'] : null)
+    expect(names(moved)).toBeNull()
+  },
+)
+
+it('keeps the journal when the link is created but reported as failed', () => {
+  const child = bun(append(repo, 'one'), replace('linkSync', `real(...args); throw new Error('server lost')`))
+  expect(child.status, child.stderr).toBe(0)
+  expect(names(repo)).toEqual(['one'])
+})
+
+it('synchronizes the parents of a new state directory before the label appears', () => {
+  const setup = `
+    import { mock } from 'bun:test'
+    import * as fs from 'node:fs'
+    const { openSync, fsyncSync, linkSync } = fs
+    const paths = new Map()
+    process.env.OMP_REVIEW_LOOP_V2_DIR = ${JSON.stringify(`${join(root, 'a', 'b', 'state')}/`)}
+    mock.module('node:fs', () => ({
+      ...fs,
+      openSync: (path, ...args) => { const fd = openSync(path, ...args); paths.set(fd, path); return fd },
+      fsyncSync: (fd) => { fsyncSync(fd); console.log(paths.get(fd)) },
+      linkSync: (...args) => { linkSync(...args); console.log('label') },
+    }))
+  `
+  const child = bun(append(repo, 'one'), setup)
+  expect(child.status, child.stderr).toBe(0)
+  expect(child.stdout.trimEnd().split('\n')).toEqual([
+    join(root, 'a', 'b'),
+    join(root, 'a'),
+    root,
+    'label',
+    join(repo, '.git'),
+  ])
+})
+
+it('reads the label again when it changes in place during a session', () => {
+  const other = init('other')
+  review(other, 'other')
+  const output = run(`
+    import { copyFileSync } from 'node:fs'
+    ${append(repo, 'mine')}
+    readJournal(${JSON.stringify(repo)})
+    copyFileSync(${JSON.stringify(join(other, label))}, ${JSON.stringify(join(repo, label))})
+    ${append(repo, 'after the change')}
+    console.log(JSON.stringify(readJournal(${JSON.stringify(repo)}).map(({ event }) => event.name)))
+  `)
+  expect(JSON.parse(output)).toEqual(['other', 'after the change'])
+})
+
 it('produces one label and one journal for simultaneous first reviews', async () => {
   // Every process is loaded and waiting before any of them starts.
   const wait = `console.log('ready'); await Bun.stdin.text()`
