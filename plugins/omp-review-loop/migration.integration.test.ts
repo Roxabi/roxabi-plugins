@@ -18,7 +18,7 @@ function scenario(body: string) {
       import { join } from 'node:path'
       import { Database } from 'bun:sqlite'
       import { decisionHistoryReport, decisionNumber, findDecision } from './decisions.ts'
-      import { journalPath, openJournal, readEntries, repositoryPath, repositoryRoute, routeFile } from './journal.ts'
+      import { journalPath, openJournal, readEntries, repositoryJournal, repositoryPath, repositoryRoute, routeFile } from './journal.ts'
       import { inbox } from './inbox.ts'
       import { adoptLocal, defer, inventory, migrate } from './migrate.ts'
       import { inReviewedTree, reviewWorkspace } from './workspace.ts'
@@ -183,7 +183,7 @@ it('defers a second clone without rewriting it and pauses its PRs', () => {
     blocked.close()
     process.env.TEST_REPO = '2002'
     assert.throws(() => defer({...planB, reviews:[reviewB, reviewB + 1]}), /mixed/)
-    assert.throws(() => defer({...planB, repository:'github:1001'}), /match/)
+    assert.throws(() => defer({...planB, repository:'github:1001'}), /another repository/)
     const preview = defer(planB)
     assert.equal(preview.applied, false)
     assert.deepEqual(preview.preview.paused.prs, [7])
@@ -350,7 +350,7 @@ it('requires explicit adoption when a local-only repository acquires a GitHub or
     assert.throws(()=>before.get(tree,true))
     const preview = adoptLocal(tree)
     assert.equal(preview.preview.repository,'github:2002')
-    assert.equal(existsSync(routeFile()),false)
+    assert.equal(repositoryRoute('github:2002').path, journalPath('github:2002'))
     adoptLocal(tree,preview.digest)
     assert.equal(repositoryPath('github:2002'),pathBefore)
     assert.equal(detectReviewLoopPr(common,tree),6)
@@ -565,8 +565,10 @@ it('refuses a begin prepared before the deferral was confirmed', () => {
   `)
 })
 
-it('refuses a deferral that does not prove every recorded tree', () => {
+it('refuses a deferral whose recorded checkout moved or belongs to another repository', () => {
   scenario(`
+    writeFileSync(join(root,'gh'), ['#!/bin/sh','case "$4" in','repos/example/widget) printf "2002\\\\n";;','repos/example/other) printf "1001\\\\n";;','*) exit 1;;','esac',''].join('\\n'), {mode:0o700})
+    execFileSync('git',['remote','set-url','origin','https://github.com/example/other.git'],{cwd:other})
     const reviewA = append(start(3,'a'))
     append(approval(reviewA))
     legacy.close()
@@ -578,15 +580,62 @@ it('refuses a deferral that does not prove every recorded tree', () => {
     const onB = mixed.append(mixed.lastId(), other, start(5,'c',{stream:'notes'})).id
     mixed.close()
     const mixedName = journalPath(bCommon).slice(journalPath(bCommon).lastIndexOf('/') + 1, -7)
-    assert.throws(() => defer({journal:mixedName, repository:'github:2002', reviews:[onA, onB], checkouts:[tree]}), /recorded tree/)
+    assert.throws(() => defer({journal:mixedName, repository:'github:2002', reviews:[onA, onB], checkouts:[{tree, original:other}]}), /another repository/)
     const third = init('third')
     const thirdCommon = join(third,'.git')
     const uncovered = openJournal(thirdCommon)
     const review = uncovered.append(uncovered.lastId(), third, start(7,'d')).id
     uncovered.close()
+    renameSync(third, join(root,'third-moved'))
     const name = journalPath(thirdCommon).slice(journalPath(thirdCommon).lastIndexOf('/') + 1, -7)
-    assert.throws(() => defer({journal:name, repository:'github:2002', reviews:[review], checkouts:[tree]}), /recorded tree/)
-    const covered = {journal:name, repository:'github:2002', reviews:[review], checkouts:[third]}
-    assert.equal(defer(covered, defer(covered).digest).applied, true)
+    assert.throws(() => defer({journal:name, repository:'github:2002', reviews:[review]}), /#1175/)
+  `)
+})
+
+it('refuses a begin whose route index appears before the append transaction', () => {
+  scenario(`
+    legacy.close()
+    execFileSync('git',['remote','remove','origin'],{cwd:tree})
+    const local = before.get(tree,true)
+    const held = await local.run(start(3,'a',{stream:'notes'}))
+    await local.run(approval(held.review,'a'.repeat(40)))
+    const primary = before.journalPath(tree)
+    execFileSync('git',['remote','add','origin','git@github.com:example/widget.git'],{cwd:tree})
+    rmSync(routeFile())
+    const bCommon = join(other,'.git')
+    const bJournal = openJournal(bCommon)
+    const reviewB = bJournal.append(bJournal.lastId(), other, start(7,'b',{stream:'editor'})).id
+    bJournal.close()
+    const bPath = journalPath(bCommon)
+    const name = bPath.slice(bPath.lastIndexOf('/') + 1, -7)
+    const bytes = readFileSync(primary)
+    const identity = new Database(primary, {readonly:true})
+    const partition = identity.query('SELECT repository FROM review_identity LIMIT 1').get().repository
+    identity.close()
+    const journal = repositoryJournal(primary, {
+      repository: partition,
+      checkout: 'unbound',
+      verify() {
+        execFileSync(process.execPath, ['-e',
+          'import { adoptLocal, defer } from "./migrate.ts";' +
+          'const tree = ' + JSON.stringify(tree) + ';' +
+          'adoptLocal(tree, adoptLocal(tree).digest);' +
+          'const plan = {journal:' + JSON.stringify(name) + ',repository:"github:2002",reviews:[' + reviewB + ']};' +
+          'defer(plan, defer(plan).digest);'
+        ])
+      },
+    }, false)
+    assert.throws(() => journal.append(journal.lastId(), tree, start(7,'c',{stream:'notes'})), /deferred/)
+    assert.deepEqual(readFileSync(primary), bytes)
+    const holder = new Database(primary)
+    holder.run('ATTACH DATABASE ? AS routing', [routeFile()])
+    const blocked = new Database(routeFile())
+    blocked.run('PRAGMA busy_timeout = 50')
+    assert.throws(() => holder.transaction(() => {
+      blocked.run('INSERT INTO deferred (journal, partition) VALUES (?, ?)', ['lock-witness', 'github:2002'])
+    }).immediate(), /locked/)
+    holder.close()
+    blocked.close()
+    journal.close()
   `)
 })

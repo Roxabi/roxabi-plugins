@@ -358,15 +358,19 @@ function connect(path: string, initialize: boolean, scope?: Scope): Journal {
     )
     const rows = db.query<Row, string[]>(scope ? `${identified} WHERE repository = ? ORDER BY id` : selectAll(db))
     let routing = false
-    function attachRouting() {
+    function ensureRouting() {
       if (routing) return
-      const file = routeFile()
-      if (!existsSync(file)) return
-      db.run('ATTACH DATABASE ? AS routing', [file])
+      prepareJournal(routeFile())
+      db.run('ATTACH DATABASE ? AS routing', [routeFile()])
       routing = true
     }
     const append = db.transaction((expectedLastId: number, tree: string, event: ReviewEvent): Entry => {
-      if (scope && event.kind === 'begin' && routing) pausedBegin(db, scope.repository, event)
+      if (scope && routing) {
+        db.run(
+          'CREATE TABLE IF NOT EXISTS routing.routes (repository TEXT PRIMARY KEY, journal TEXT NOT NULL, partition TEXT NOT NULL)',
+        )
+        if (event.kind === 'begin') pausedBegin(db, scope.repository, event)
+      }
       if (!scope && hasIdentity(db)) throw new Error('Repository identity required')
       if (lastId() !== expectedLastId) throw new StaleJournal()
       const at = Date.now()
@@ -392,8 +396,8 @@ function connect(path: string, initialize: boolean, scope?: Scope): Journal {
       },
       append(expectedLastId, tree, event) {
         if (isDeferred(path)) throw new Error('Deferred review history is read-only until consolidation')
+        if (scope) ensureRouting()
         scope?.verify()
-        if (scope && event.kind === 'begin') attachRouting()
         try {
           return append.immediate(expectedLastId, tree, event)
         } catch (error) {

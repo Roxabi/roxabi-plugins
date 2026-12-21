@@ -241,25 +241,24 @@ export function migrate(plan: Plan, confirm?: string) {
   return { digest, preview, applied: true }
 }
 
-type DeferPlan = { journal: string; repository: string; reviews: number[]; checkouts?: CheckoutPlan[] }
+type DeferPlan = { journal: string; repository: string; reviews: number[] }
 
-function proveDefer(repository: string, checkouts: CheckoutPlan[], entries: Entry[]) {
+function proveDefer(repository: string, entries: Entry[]) {
   if (!repositoryId(repository)) throw new Error('Each group needs a repository (github:ID or local) and review IDs')
-  if (!Array.isArray(checkouts) || !checkouts.length)
-    throw new Error('Name the original checkout before deferring its journal')
-  const locations = checkoutLocations(repository, checkouts)
-  const trees = new Set(entries.map((entry) => entry.tree))
-  if ([...trees].some((tree) => !locations.some((location) => location.original === tree)))
-    throw new Error(
-      'A mixed journal cannot be deferred; every recorded tree must be proven by a checkout of the routed repository',
-    )
-  if (locations.some((location) => !trees.has(location.original)))
-    throw new Error('Checkout is not an original tree of the assigned reviews')
-  return locations.map(({ tree, original }) => ({ tree, original }))
+  const trees = [...new Set(entries.map((entry) => entry.tree))].sort()
+  for (const tree of trees) {
+    const location = existsSync(tree) ? locate(tree) : undefined
+    if (!location || location.tree !== tree)
+      throw new Error('Recorded checkout is not at its original path; a moved clone stays blocked until #1175')
+    const clone = inspectClone(location.common)
+    const same = repository === 'local' ? !!clone.repository?.startsWith('local:') : clone.repository === repository
+    if (!same) throw new Error('A mixed journal cannot be deferred; a recorded checkout belongs to another repository')
+  }
+  return trees
 }
 
 export function defer(plan: DeferPlan, confirm?: string) {
-  const { journal, repository, reviews, checkouts = [] } = plan
+  const { journal, repository, reviews } = plan
   const path = [...journalPaths()].find((item) => basename(item, '.sqlite') === journal)
   if (!path || !requiresMigration(path)) throw new Error('Unknown or already assigned journal')
   const entries = readEntries(path)
@@ -274,7 +273,7 @@ export function defer(plan: DeferPlan, confirm?: string) {
     cited.some((id) => !reviews.includes(id))
   )
     throw new Error('A mixed journal cannot be deferred; every review must belong to the already-routed repository')
-  const mappings = proveDefer(repository, checkouts, entries)
+  const trees = proveDefer(repository, entries)
   const route = adoptedRoute(repository)
   if (!route) throw new Error('Defer only a journal whose repository already has a route')
   const snapshot = hash(entries)
@@ -286,7 +285,7 @@ export function defer(plan: DeferPlan, confirm?: string) {
     repository,
     journal: route.journal,
     partition: route.partition,
-    mappings,
+    trees,
   })
   const paused = pausePreview(entries)
   const preview = {
@@ -314,7 +313,7 @@ export function defer(plan: DeferPlan, confirm?: string) {
         .get(repository)
       if (!current || current.journal !== route.journal || current.partition !== route.partition)
         throw new Error('Migration preview is stale; preview again')
-      if (hash(proveDefer(repository, checkouts, readEntries(path) ?? [])) !== hash(mappings))
+      if (hash(proveDefer(repository, readEntries(path) ?? [])) !== hash(trees))
         throw new Error('Migration preview is stale; preview again')
       db.run('CREATE TABLE IF NOT EXISTS deferred (journal TEXT PRIMARY KEY, partition TEXT NOT NULL)')
       db.run('INSERT INTO deferred VALUES (?, ?)', [journal, current.partition])
