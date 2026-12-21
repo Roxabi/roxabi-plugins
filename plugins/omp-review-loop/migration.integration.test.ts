@@ -151,6 +151,70 @@ it('separates interleaved reviews without changing the receipt, D-number, old PR
   `)
 })
 
+it('keeps equal PR numbers, predecessors and receipts isolated in a shared journal', () => {
+  scenario(`
+    const decision = {kind:'technical',problem:'Twice',action:'Store the key',cost:'A constraint',check:'Retry once'}
+    const finding = {surface:'s',invariant:'i',mechanism:'m',category:'A'}
+    function lineage(pr, childPr, digit, childDigit, stream) {
+      const parent = append(start(pr,digit,{stream}))
+      append({kind:'verdict',review:parent,sha:digit.repeat(40),verdict:'block',findings:[finding]})
+      append({kind:'compared',review:parent,matches:[]})
+      const receipt = append({kind:'decision',review:parent,decision})
+      append({kind:'operator',review:parent,action:'confirm'})
+      const child = append(start(childPr,childDigit,{stream,from:pr,appliedDecision:receipt}))
+      append(approval(child,childDigit.repeat(40)))
+      return {parent, child, receipt}
+    }
+    const left = lineage(7,8,'a','b','alpha')
+    const right = lineage(7,9,'c','d','beta')
+    legacy.close()
+    const plan = {journal:inventory()[0].journal,groups:[
+      {repository:'github:1001',reviews:[left.parent,left.child]},
+      {repository:'github:2002',reviews:[right.parent,right.child],checkouts:[tree]},
+    ]}
+    assert.equal(migrate(plan, migrate(plan).digest).applied, true)
+    const owned = before.get(tree, true)
+    assert.equal(owned.hasPR(7), true)
+    assert.equal(owned.hasPR(8), false)
+    assert.equal(owned.approved(7,'a'.repeat(40)), false)
+    await assert.rejects(owned.run(start(11,'f',{stream:'beta',from:7,appliedDecision:left.receipt})), /authorized correction/)
+    const continued = await owned.run(start(10,'e',{stream:'beta',from:7,appliedDecision:right.receipt}))
+    assert.equal(continued.phase, 'reviewing')
+    assert.equal(continued.from, 7)
+    assert.deepEqual(continued.priorDecision, decision)
+    process.env.TEST_REPO = '1001'
+    const otherWs = reviewWorkspace()
+    const former = otherWs.get(init('archive'), true)
+    assert.equal(former.hasPR(7), true)
+    assert.equal(former.hasPR(9), false)
+    assert.equal(former.approved(7,'c'.repeat(40)), false)
+    await assert.rejects(former.run(start(13,'d',{stream:'alpha',from:7,appliedDecision:right.receipt})), /authorized correction/)
+    const otherNext = await former.run(start(12,'b',{stream:'alpha',from:7,appliedDecision:left.receipt}))
+    assert.equal(otherNext.phase, 'reviewing')
+    assert.equal(otherNext.from, 7)
+    assert.deepEqual(otherNext.priorDecision, decision)
+    otherWs.close()
+  `)
+})
+
+it('reopens a cached status when another session creates the checkout marker', () => {
+  scenario(`
+    const review = append(start(3,'a'))
+    append(approval(review,'a'.repeat(40)))
+    legacy.close()
+    const plan = {journal:inventory()[0].journal,groups:[{repository:'github:2002',reviews:[review],checkouts:[tree]}]}
+    migrate(plan, migrate(plan).digest)
+    rmSync(join(common,'omp-review-loop.checkout'))
+    assert.equal(before.get(tree).status().phase, 'idle')
+    const held = await peer.get(tree, true).run(start(7,'b'))
+    assert.equal(held.phase, 'reviewing')
+    const seen = before.get(tree).status()
+    assert.equal(seen.pr, 7)
+    assert.equal(seen.phase, 'reviewing')
+    assert.equal(before.get(tree).gate('write').pr, 7)
+  `)
+})
+
 it('refuses incomplete, conflicting or stale assignments and preserves a pending hold in its checkout', () => {
   scenario(`
     const review = append(start(4,'a'))

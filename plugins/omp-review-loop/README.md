@@ -150,7 +150,7 @@ The first command lists unassigned journals with the review ID, tree, PR, stream
 }
 ```
 
-Assign each **review ID** exactly once. List only original worktree roots verified to own those reviews, including every pending hold. For a local-only clone use `"repository": "local"` and its original checkout(s). Leave unavailable historical checkouts out; their evidence stays readable without giving another checkout control. Conflicting links, unknown reviews or an existing separate journal for the same repository require reconciliation; no automatic merge.
+Assign each **review ID** exactly once. List only original worktree roots verified to own those reviews, including every pending hold. For a local-only clone use `"repository": "local"` and its original checkout(s). Leave unavailable historical checkouts out; their evidence stays readable without giving another checkout control. Conflicting links, unknown reviews or an existing separate journal for the same repository require reconciliation; no automatic merge. A second pre-upgrade clone of an already migrated repository is refused and keeps blocking new GitHub histories until #1175.
 
 If the clone directory moved before migration, do not pass the new path alone. Map the recorded tree to the current canonical root: `{ "tree": "/work/widget-renamed", "original": "/work/widget" }`. The preview lists that mapping. Changing it, or the rest of the plan, invalidates the digest. The tool does not search for a moved clone. A comparison that cites a blocker assigned to another repository in the same plan is kept as recorded; it does not move that review or its hold.
 

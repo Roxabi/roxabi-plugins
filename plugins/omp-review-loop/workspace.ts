@@ -41,7 +41,7 @@ export function locate(cwd: string) {
 }
 
 export type Location = { common: string; tree: string; gitDir: string }
-type Active = { journal: Journal; loop: ReviewLoop; path: string; clone: Clone; location: Location }
+type Active = { journal: Journal; loop: ReviewLoop; path: string; clone: Clone; location: Location; checkout?: string }
 type Held = { repository: string; checkout: string }
 
 // Distinct from the clone marker: the main worktree's git dir is the common dir.
@@ -117,7 +117,12 @@ function open(location: Location, clone: Clone, create: boolean, view?: Registry
     view ? view.reachable : (target) => registry().reachable(target),
     checkout,
   )
-  return { journal, loop, path, clone, location }
+  return { journal, loop, path, clone, location, checkout }
+}
+
+function markerCheckout(active: Active) {
+  const id = readCheckout(active.location.gitDir)
+  return id ? `${active.clone.uuid}:${id}` : undefined
 }
 
 function reopenHeld<T>(tree: string, path: string, held: Held, run: (loop: ReviewLoop) => T, view?: Registry): T {
@@ -196,7 +201,12 @@ export function reviewWorkspace() {
     get(cwd: string, create = false) {
       if (active && cwd === directory && !create) {
         const known = knownClone(active.location.common)
-        if (known?.uuid === active.clone.uuid && known.repository === active.clone.repository) return active.loop
+        if (
+          known?.uuid === active.clone.uuid &&
+          known.repository === active.clone.repository &&
+          markerCheckout(active) === active.checkout
+        )
+          return active.loop
       }
       const location = locate(cwd)
       if (!location) {
@@ -220,7 +230,8 @@ export function reviewWorkspace() {
         directory === cwd &&
         active.location.gitDir === location.gitDir &&
         active.clone.uuid === clone.uuid &&
-        active.clone.repository === clone.repository
+        active.clone.repository === clone.repository &&
+        markerCheckout(active) === active.checkout
       )
         return active.loop
       close()
