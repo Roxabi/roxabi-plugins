@@ -326,34 +326,40 @@ function admitContest(history: History, event: ContestEvent, session: string) {
   }
 }
 
-function requireContestable({ id, invalid, answer }: Decision) {
+function requireContestable({ id, nature, invalid, answer }: Decision) {
   if (answer) throw new Error(`The operator already answered decision ${id}: ${answer.answer}`)
   if (invalid !== undefined) throw new Error(`Decision ${id} is already invalid: ${invalid}`)
+  if (nature !== 'technical')
+    throw new Error(`Decision ${id} already waits for the operator, as it is about: ${nature}`)
 }
 
-/** Only its author withdraws a question to the operator, or the session that took its place on the PR. */
+/**
+ * Only its author withdraws a question to the operator, or the session that took its place. When the question is about
+ * a refusal, the roles of that PR decide, whatever the sessions do on the others.
+ */
 function requireWithdrawal(history: History, decision: Decision, session: string) {
-  const { by } = decision
-  const replaced = answered(history, involved(decision)).some((pr) => {
-    const { authors, orchestrator, released } = findRoles(history, pr)
-    return (authors.includes(by) && authors.at(-1) === session) || (released.includes(by) && orchestrator === session)
-  })
-  if (by !== session && !replaced) {
+  const { id, by, review } = decision
+  const reviews = review === undefined ? involved(decision) : [review]
+  const roles = answered(history, reviews).map((pr) => findRoles(history, pr))
+  const succeeds = roles.some(
+    ({ authors, orchestrator, released }) =>
+      (authors.includes(by) && authors.at(-1) === session) ||
+      ((orchestrator === by || released.includes(by)) && orchestrator === session),
+  )
+  const replaced = review !== undefined && roles.some((held) => held.authors.includes(by) || held.released.includes(by))
+  if (!succeeds && (by !== session || replaced)) {
     throw new Error(
-      `Decision ${decision.id} waits for the operator. Only session ${by}, which took it, can withdraw it`,
+      `Decision ${id} waits for the operator. Only session ${by}, which took it, can withdraw it, or the one that replaced it on the PR`,
     )
   }
 }
 
 function admitInvalidation(history: History, event: InvalidationEvent, session: string) {
   const decision = findDecision(history, event.decision)
+  const [pr] = answered(history, decision.review === undefined ? [] : [decision.review])
+  if (pr === undefined) requireNotReplaced(history, decision.workstream, session)
   if (isWaiting(decision)) requireWithdrawal(history, decision, session)
-  const { workstream } = decision
-  const source = [...history.reviews.values()].find(({ stepBacks }) =>
-    stepBacks.some(({ id }) => id === event.decision),
-  )
-  if (!source) requireNotReplaced(history, workstream, session)
-  else if (history.roles.get(source.pr)?.orchestrator !== session) requireAuthor(history, source.pr, session)
+  else if (pr !== undefined && history.roles.get(pr)?.orchestrator !== session) requireAuthor(history, pr, session)
 }
 
 function admitDirection(history: History, { kind, pr }: StopEvent | ReleaseEvent, session: string) {

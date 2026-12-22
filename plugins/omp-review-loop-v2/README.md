@@ -40,7 +40,7 @@ Every decision, in a step back or not, declares what it changes: `technical`, `s
 - **Technical.** It applies at once and never waits.
 - **The four others.** They wait for the operator. Meanwhile, no commit that applies the decision is reviewed or approved, nor any that answers its refusal, directly or through later refusals, on any PR.
 - **Contest.** The reviewer contests a technical decision by listing it in `contests` with a refused verdict. The orchestrator or an independent agent uses `contest`. The decision then waits like the others. The author of the PR cannot contest.
-- **Withdrawal.** Only the session that took a waiting decision, or the one that replaced it on the PR, withdraws it with `invalidation`. The work continues without it. Proposing it again takes a new decision.
+- **Withdrawal.** Only the session that took a waiting decision, or the one that replaced it on the PR of its refusal, withdraws it with `invalidation`. The work continues without it. Proposing it again takes a new decision.
 
 The operator answers and steps in with a command. No action of the tool does it, and subagents and sessions without an interface are refused.
 
@@ -82,7 +82,7 @@ Roles follow the PR, not the workstream: two workers can advance side by side. T
 - **End of the role.** Session identifiers decide, never a process or a delay: a restored session keeps its role, and silence changes nothing. The orchestrator can end its role on a PR once any stop is lifted. The operator can remove or replace it at any time, and lift its stop.
 - **New PR.** It keeps the orchestrator of the refusals it answers. It is refused when its author was launched by another one.
 - **Contested statement.** When a contest reveals a refusal that has an orchestrator, a PR without one receives it. A PR that already has one keeps it.
-- **Decisions.** Only the author or the orchestrator of a PR invalidates the decision of its step backs. A decision taken outside a step back belongs to the workstream.
+- **Decisions.** Only the author or the orchestrator of a PR invalidates the decisions about its refusals, step backs included. A decision that names no refusal belongs to the workstream.
 - **Other directory.** `checkout`, next to `action`, names the worktree concerned when it is not the current directory.
 
 A worker restored without `OMP_REVIEW_COORDINATOR_SESSION` keeps the orchestrator of its known PRs and of those that answer their refusals. An unrelated new PR then has none.

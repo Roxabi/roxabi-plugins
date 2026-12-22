@@ -2,7 +2,7 @@ import { resolve } from 'node:path'
 import type { ExtensionAPI, ExtensionCommandContext } from '@oh-my-pi/pi-coding-agent'
 import { admitAnswer, admitIntervention, type Intervention, presentDecision, presentPr } from './cycle.ts'
 import type { AnswerEvent } from './events.ts'
-import { appendEvent, extendJournal, openJournal, readJournal } from './journal.ts'
+import { extendJournal, findJournal, openJournal } from './journal.ts'
 import { findReference } from './registry.ts'
 
 const USAGE =
@@ -56,7 +56,10 @@ async function answerDecision(ctx: ExtensionCommandContext, reference: string) {
 }
 
 async function stepIn(ctx: ExtensionCommandContext, act: string, pr: number, cwd: string) {
-  const state = presentPr(readJournal(cwd) ?? [], pr)
+  // Another repository may take the path while a dialog is open: the event goes to the journal shown.
+  const journal = findJournal(cwd)
+  if (!journal) throw new Error(`No review is recorded in ${cwd}`)
+  const state = `Repository: ${cwd}\n${presentPr(openJournal(journal), pr)}`
   const session = ctx.sessionManager.getSessionId()
   let request: Intervention
   if (act === 'hold' || act === 'stop' || act === 'instruct') {
@@ -81,7 +84,7 @@ async function stepIn(ctx: ExtensionCommandContext, act: string, pr: number, cwd
         ? { kind: 'intervention', pr, act, text: effect }
         : { kind: 'release', pr, reason: `${effect}, by the operator`, successor }
   }
-  appendEvent(cwd, (entries) => admitIntervention(entries, request, session))
+  extendJournal(journal, (entries) => admitIntervention(entries, request, session))
   ctx.ui.notify(`PR ${pr}: ${act} recorded. The agents read it in the state of the review loop`, 'info')
 }
 

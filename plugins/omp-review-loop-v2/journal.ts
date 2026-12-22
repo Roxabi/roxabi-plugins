@@ -15,9 +15,12 @@ type Row = { id: number; at: number; event: string }
  * Creates nothing. Nothing is kept between calls: the path may hold another repository next time.
  */
 export function readJournal(cwd: string): Entry[] | undefined {
-  const id = readLabel(labelPath(cwd))
+  const id = findJournal(cwd)
   return id ? openJournal(id) : undefined
 }
+
+/** The identifier of the journal of the clone that holds `cwd`, or undefined before its first review. */
+export const findJournal = (cwd: string): string | undefined => readLabel(labelPath(cwd))
 
 /** Returns the events of a journal named by its identifier. */
 export const openJournal = (id: string): Entry[] => withJournal(id, false, select)

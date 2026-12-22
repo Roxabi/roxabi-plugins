@@ -592,6 +592,35 @@ it('leaves the withdrawal of a held decision to its author, or to the session th
   })
 })
 
+it('takes the withdrawal from the PR of the refusal, not from a session active elsewhere in the workstream', () => {
+  actor = { session: 'worker', orchestrator: 'lead' }
+  const refusal = refuse(1, { answers: [] })
+  open(2, { answers: [] })
+  const question = decide('scope', refusal)
+  const directed = as('lead', () => decide('risk', refusal))
+  const technical = decide('technical', refusal)
+  as('next', () => takeOver(1))
+  intervene({ kind: 'release', pr: 1, reason: 'Changed', successor: 'lead 2' })
+  expect(() => withdraw(question)).toThrow('or the one that replaced it on the PR')
+  expect(() => as('lead', () => withdraw(directed))).toThrow('or the one that replaced it on the PR')
+  expect(() => withdraw(technical)).toThrow('PR 1 is followed by session next')
+  expect(waiting()).toEqual([question, directed])
+  as('next', () => withdraw(question))
+  as('lead 2', () => withdraw(directed))
+  as('next', () => open(1))
+})
+
+it('does not tie a decision already reserved to another PR through a contest', () => {
+  const decision = decide('scope', refuse(1, { answers: [] }))
+  const review = open(2, { answers: [] })
+  const verdict = { kind: 'verdict', review, sha: commit(review), verdict: 'refused', reason: 'Because' } as const
+  const message = `Decision ${decision} already waits for the operator, as it is about: scope`
+  expect(() => record({ ...verdict, contests: [decision] })).toThrow(message)
+  expect(() => as('independent', () => contest(decision))).toThrow(message)
+  record(verdict)
+  open(2)
+})
+
 it('does not let the author of a PR contest the decision of its orchestrator', () => {
   actor = { session: 'worker', orchestrator: 'lead' }
   const refusal = refuse(1, { answers: [] })

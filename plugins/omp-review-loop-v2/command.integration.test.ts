@@ -9,6 +9,7 @@ import { afterEach, beforeEach, expect, it } from 'vitest'
 // command of the operator. A command receives the given answers from its dialogs; an answer can first run an action of
 // the tool, as an agent working while the dialog is open.
 const script = `
+  import { renameSync } from 'node:fs'
   import { loadExtensions } from '@oh-my-pi/pi-coding-agent/extensibility/extensions/loader'
   const { extensions, errors } = await loadExtensions([process.env.TEST_ENTRY], process.env.HOME)
   if (errors.length > 0) throw new Error(JSON.stringify(errors))
@@ -22,7 +23,8 @@ const script = `
       shown.push(text.filter((part) => typeof part === 'string').join('\\n'))
       const next = answers.shift()
       if (next?.meanwhile) await act(next.meanwhile, session, cwd)
-      return next?.meanwhile ? next.answer : next
+      for (const [from, to] of next?.moves ?? []) renameSync(from, to)
+      return next?.meanwhile || next?.moves ? next.answer : next
     }
     const ui = { select: answer, confirm: answer, editor: answer, input: answer, notify: (text) => shown.push(text) }
     const ctx = { cwd, hasUI, ui, agent: { kind: agent }, sessionManager: { getSessionId: () => 'operator' } }
@@ -170,6 +172,25 @@ it('lets the operator hold a PR, read-only branch included, instruct it and resu
   expect(open.details).toMatchObject({ pending: [{ operatorInstructions: ['Reuse the parser'] }] })
 })
 
+it('steps in on the repository shown, even when another one takes its path meanwhile', () => {
+  const other = newRepository('other')
+  const away = join(home, 'away')
+  const moves = [
+    [repo, away],
+    [other, repo],
+  ]
+  const [, , held, taken, shown] = play(
+    review(1, []),
+    { ...review(1, []), cwd: other },
+    { command: 'hold 1', answers: [{ moves, answer: 'Wait' }] },
+    state,
+    { ...state, cwd: away },
+  )
+  expect(held.shown?.[0]).toContain(`Repository: ${repo}`)
+  expect(taken.details?.pending).not.toMatchObject([{ heldByOperator: expect.anything() }])
+  expect(shown.details).toMatchObject({ pending: [{ heldByOperator: { act: 'hold', reason: 'Wait' } }] })
+})
+
 it('lets the operator replace or remove the orchestrator', () => {
   const [, named, first, here, second, removed, third, again] = play(
     review(1, []),
@@ -208,6 +229,6 @@ it('takes nothing from an agent, a session without interface, a cancelled dialog
 it('creates nothing when there is nothing to answer', () => {
   const [unknown, hold] = play({ command: 'R001' }, { command: 'hold 1' })
   expect(unknown.error).toBe('R001 is not a decision of this machine')
-  expect(hold.error).toBe('PR 1 has no recorded review')
+  expect(hold.error).toBe(`No review is recorded in ${repo}`)
   expect(existsSync(join(home, '.local'))).toBe(false)
 })
