@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -7,8 +7,13 @@ import { expect, it } from 'vitest'
 
 const journal = fileURLToPath(new URL('./journal.ts', import.meta.url))
 
+// The repositories below are bare directories: a journal label is written there.
 function run(source: string, root: string): void {
+  for (const repo of ['repo/.git', 'other/.git', 'checkout', 'truncated/.git']) {
+    mkdirSync(join(root, repo), { recursive: true })
+  }
   const child = spawnSync('bun', ['-e', source], {
+    cwd: root,
     env: { ...process.env, TEST_ROOT: root },
     encoding: 'utf8',
     timeout: 20_000,

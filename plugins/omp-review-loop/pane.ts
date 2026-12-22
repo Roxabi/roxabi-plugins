@@ -76,7 +76,12 @@ export function projectPaneDecisions(scope: PaneScope, view: Registry): PaneProj
   const closed: Item[] = []
   const seen = new Set<string>()
   for (const { repo, project } of scope.repos) {
-    const path = journalPath(repo)
+    let path: string
+    try {
+      path = journalPath(repo)
+    } catch {
+      continue
+    }
     if (seen.has(path) || !existsSync(path)) continue
     seen.add(path)
     const entries = readEntries(path)

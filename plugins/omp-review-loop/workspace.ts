@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { realpathSync } from 'node:fs'
-import { existingJournal, journalPath, openJournal } from './journal.ts'
+import { claimJournal, existingJournal, journalPath, openJournal } from './journal.ts'
 import { ReviewLoop } from './loop.ts'
 import { type Registry, registry } from './orchestrators.ts'
 import type { Journal } from './types.ts'
@@ -85,6 +85,8 @@ export function reviewWorkspace() {
         if (create) throw new Error('Open the reviewed Git checkout before starting a review')
         return undefined
       }
+      // A journal already open for reading has not labelled the clone yet.
+      if (loop && create) claimJournal(location.repo)
       if (!loop) {
         journal = create ? openJournal(location.repo) : existingJournal(location.repo)
         if (journal)

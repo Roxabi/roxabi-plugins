@@ -1,7 +1,7 @@
 ---
 name: review-loop
 description: "Before dispatching a PR review, receiving external review findings, correcting a reviewed commit or resuming a split or replacement PR in OMP. Capture the consolidated verdict and handle recurring blockers."
-version: "0.20.1"
+version: "0.21.0"
 ---
 
 # Review loop

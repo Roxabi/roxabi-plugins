@@ -1,6 +1,19 @@
 import { Database } from 'bun:sqlite'
-import { createHash } from 'node:crypto'
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, statSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { createHash, randomBytes } from 'node:crypto'
+import {
+  chmodSync,
+  closeSync,
+  existsSync,
+  linkSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { Entry, Journal, ReviewEvent } from './types.ts'
@@ -18,8 +31,102 @@ export function journalDirectory() {
   return process.env.OMP_REVIEW_LOOP_DIR || join(homedir(), '.local', 'state', 'omp-review-loop')
 }
 
-export function journalPath(repo: string, directory = journalDirectory()): string {
+// The label sits in the Git directory shared by all worktrees: it follows the clone when it
+// moves, and a new clone has none. omp-identity reads it too.
+const LABEL = 'omp-review-loop-journal'
+
+const randomName = () => randomBytes(32).toString('hex')
+
+function readLabel(label: string): string | undefined {
+  let content: string
+  try {
+    content = readFileSync(label, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+    throw new Error(`Cannot read the review journal label ${label}: ${(error as Error).message}`, { cause: error })
+  }
+  const name = content.replace(/\n$/, '')
+  if (!/^[a-f0-9]{64}$/.test(name)) {
+    throw new Error(`Invalid review journal label ${label}: expected 64 lowercase hexadecimal characters`)
+  }
+  return name
+}
+
+function writeLabel(label: string, name: string): string {
+  const draft = `${label}.${randomName()}`
+  try {
+    writeFileSync(draft, `${name}\n`)
+    // Unlike a rename, a link never replaces an existing label.
+    linkSync(draft, label)
+    return name
+  } catch (error) {
+    const winner = readLabel(label)
+    if (winner) return winner
+    throw error
+  } finally {
+    rmSync(draft, { force: true })
+  }
+}
+
+function presentCommits(repo: string, shas: string[]) {
+  const git = spawnSync('git', ['--git-dir', repo, 'cat-file', '--batch-check=%(objecttype)'], {
+    input: `${shas.join('\n')}\n`,
+    encoding: 'utf8',
+    // A partial clone would otherwise ask its remote for every commit it lacks.
+    // The other two, inherited from a Git hook, would read another object database.
+    env: { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_COMMON_DIR: undefined, GIT_OBJECT_DIRECTORY: undefined },
+  })
+  if (git.status !== 0) {
+    throw new Error(`Cannot look up reviewed commits in ${repo}: ${git.error?.message ?? git.stderr.trim()}`)
+  }
+  return git.stdout.split('\n').filter((line) => line === 'commit').length
+}
+
+function reviewedCommits(path: string): string[] {
+  try {
+    const db = openReader(path, 'entries')
+    if (!db) return []
+    try {
+      return db
+        .query<{ sha: string }, []>(
+          "SELECT DISTINCT payload ->> '$.sha' AS sha FROM entries WHERE payload ->> '$.kind' = 'begin'",
+        )
+        .all()
+        .map((row) => row.sha)
+    } finally {
+      db.close()
+    }
+  } catch (error) {
+    throw new Error(`Unable to open journal ${path}`, { cause: error })
+  }
+}
+
+// Journals written before labels are named by the path, where several repositories may have lived in turn.
+// Returns undefined when the one found there records another repository.
+function unlabelledName(repo: string, directory: string): string | undefined {
   const name = createHash('sha256').update(repo).digest('hex')
+  const path = join(directory, `${name}.sqlite`)
+  const shas = existsSync(path) ? reviewedCommits(path) : []
+  if (!shas.length) return name
+  const present = presentCommits(repo, shas)
+  if (present === shas.length) return name
+  if (!present) return
+  throw new Error(
+    `Review journal ownership is ambiguous: only ${present} of ${shas.length} reviewed commits in ${path} exist in this clone. The operator must choose, by writing one line into ${join(repo, LABEL)}. Write ${name} to keep every review of that journal, including those of another repository, whose equal PR numbers then still collide. Write a new name of 64 lowercase hexadecimal characters to start an empty history: that journal stays intact, but the reviews of this clone recorded there are hidden.`,
+  )
+}
+
+// Where the clone's journal is, without writing anything. A clone whose path holds the journal
+// of another repository gets a name nothing is filed under.
+export function journalPath(repo: string, directory = journalDirectory()): string {
+  const name = readLabel(join(repo, LABEL)) ?? unlabelledName(repo, directory) ?? randomName()
+  return join(directory, `${name}.sqlite`)
+}
+
+// Same journal, made permanent by labelling the clone before anything is written for it.
+export function claimJournal(repo: string, directory = journalDirectory()): string {
+  const label = join(repo, LABEL)
+  const name = readLabel(label) ?? writeLabel(label, unlabelledName(repo, directory) ?? randomName())
   return join(directory, `${name}.sqlite`)
 }
 
@@ -221,8 +328,9 @@ export function prepareJournal(path: string) {
 }
 
 export function openJournal(repo: string, directory?: string): Journal {
+  // Outside the `try`: a label refusal must reach the operator as written.
+  const path = claimJournal(repo, directory)
   try {
-    const path = journalPath(repo, directory)
     prepareJournal(path)
     return connect(path, true)
   } catch {
@@ -231,8 +339,8 @@ export function openJournal(repo: string, directory?: string): Journal {
 }
 
 export function existingJournal(repo: string, directory?: string): Journal | undefined {
+  const path = journalPath(repo, directory)
   try {
-    const path = journalPath(repo, directory)
     if (!existsSync(path)) return undefined
     return connect(path, false)
   } catch {

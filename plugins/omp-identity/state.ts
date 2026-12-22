@@ -272,16 +272,27 @@ export function isNestedPaneProcess(pane: string, env: Env = process.env, pid = 
   return ownerPane === pane && ownerPid !== pid && processAlive(ownerPid, ownerStart)
 }
 
+// omp-review-loop labels a clone with the name of its journal; before that the path names it.
+// Undefined for a label that cannot be trusted: showing nothing beats another history.
+function reviewJournalName(repoKey: string): string | undefined {
+  try {
+    const name = readFileSync(join(repoKey, 'omp-review-loop-journal'), 'utf8').replace(/\n$/, '')
+    return /^[a-f0-9]{64}$/.test(name) ? name : undefined
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return undefined
+    return createHash('sha256').update(repoKey).digest('hex')
+  }
+}
+
 export function detectReviewLoopPr(
   repoKey: string,
   tree: string,
   headSha?: string,
   env: Env = process.env,
 ): number | undefined {
-  const path = join(
-    env.OMP_REVIEW_LOOP_DIR || join(homedir(), '.local', 'state', 'omp-review-loop'),
-    `${createHash('sha256').update(repoKey).digest('hex')}.sqlite`,
-  )
+  const name = reviewJournalName(repoKey)
+  if (!name) return undefined
+  const path = join(env.OMP_REVIEW_LOOP_DIR || join(homedir(), '.local', 'state', 'omp-review-loop'), `${name}.sqlite`)
   if (!existsSync(path)) return undefined
   let db: Database | undefined
   try {
@@ -377,8 +388,9 @@ function scanPendingOperatorDecisions(
   if (!existsSync(dir)) return ids
 
   for (const repoKey of uniqueRepos) {
-    const hash = createHash('sha256').update(repoKey).digest('hex')
-    const path = join(dir, `${hash}.sqlite`)
+    const journal = reviewJournalName(repoKey)
+    if (!journal) continue
+    const path = join(dir, `${journal}.sqlite`)
     if (!existsSync(path)) continue
     let db: Database | undefined
     try {
@@ -433,8 +445,8 @@ function scanPendingOperatorDecisions(
       for (const r of reviews.values()) {
         if (treeFilter && r.tree !== treeFilter) continue
         if (!awaitingAnswer(r) || r.decisionId === undefined || r.decisionAt === undefined) continue
-        ids.set(`${hash.slice(0, 12)}:${r.id}:${r.decisionId}`, {
-          journal: hash,
+        ids.set(`${journal.slice(0, 12)}:${r.id}:${r.decisionId}`, {
+          journal,
           entry: r.decisionId,
           at: r.decisionAt,
           pr: r.pr,
