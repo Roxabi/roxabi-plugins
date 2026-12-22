@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.21.43 (unreleased)
+
+- Concurrent checkout preparations no longer refuse with `base-not-current` or `branch-not-current` when a sibling preparation is fetching the same branch. The preparation now waits up to 10 seconds for the tracking ref and accepts the tip a sibling fetched once the origin confirms it. An unreachable origin still refuses.
+
 ## 0.21.41 (unreleased)
 
 - With assisted `/feature` framing enabled, OMP now loads form instructions as the interview progresses instead of including all nine formats in every prompt. The read-only submit tool takes `supplyToken` and `formJson` (one JSON-encoded form). Strict validation and operator confirmation are unchanged.
