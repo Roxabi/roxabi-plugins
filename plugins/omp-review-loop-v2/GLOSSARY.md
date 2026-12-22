@@ -12,6 +12,8 @@
 
 **Label**: The file in the common Git directory of a clone that names its journal. Worktrees share it; another clone has its own.
 
+**Attached journal**: A journal of the current plugin whose reviews belong to the history of a clone. It is only read.
+
 **Workstream**: The shared memory of related PRs: their history and open obligations. It is not a counter, and it never carries approvals or rights from one PR to another.
 
 **Author**: The one active session that writes the corrections. Another session of the same clone can take over by declaring it.

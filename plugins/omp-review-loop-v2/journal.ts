@@ -35,7 +35,7 @@ export function appendEvent(cwd: string, event: JournalEvent): void {
 
 // The label sits in the Git directory shared by all worktrees: it follows the repository
 // when it moves, and is absent from a new clone.
-function labelPath(cwd: string): string {
+export function labelPath(cwd: string): string {
   const git = spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], {
     cwd,
     encoding: 'utf8',
@@ -53,7 +53,7 @@ function directoryIdentity(label: string): string {
   return `${dev}:${ino}`
 }
 
-function readLabel(label: string): string | undefined {
+export function readLabel(label: string): string | undefined {
   let content: string
   try {
     content = readFileSync(label, 'utf8')
