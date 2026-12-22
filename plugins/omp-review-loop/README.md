@@ -125,6 +125,7 @@ Accepted limits:
 - Restart sessions still running 0.20.x after the upgrade: they ignore the label. Where it differs from the path hash, they use another journal and neither side sees the other's pending reviews.
 - A pending review stays bound to the checkout path where it began: after a move the history is there, but the hold is not enforced at the new path.
 - Before a clone has its label, `omp-identity` can still show a review of the repository that used the path before.
+- A Git pointer that leads nowhere holds every non-inspection tool, with or without a pending review: a linked worktree whose main checkout moved, or a wrong `GIT_DIR`. For the worktree, run `git worktree repair <worktree path>` from a terminal in the main checkout's new place.
 
 `omp-review-loop` maintains the operator's shared `decisions.sqlite` in the same private directory. It records the mapping from a stable number to a journal, entry and timestamp; dossiers, comments and permissions stay in their original journals. Keep this file with the journals when backing up or restoring local state. Removing it loses the numbering. The Tern widget requests presentation only; closing a dossier never grants permission.
 

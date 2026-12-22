@@ -1353,8 +1353,9 @@ it('holds owner and child edits until the pinned review is decided, including af
   }
 }, 90_000)
 
-it('frees a session whose worktree is gone and holds it again once recreated, failing closed on anything else', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'review-gone-'))
+// Extension sessions on one real repository, for what happens to their checkout between two calls.
+function onRepository(source: string) {
+  const dir = mkdtempSync(join(tmpdir(), 'review-checkout-'))
   try {
     const result = spawnSync(
       'bun',
@@ -1363,25 +1364,48 @@ it('frees a session whose worktree is gone and holds it again once recreated, fa
         `
       import assert from 'node:assert/strict'
       import {execFileSync} from 'node:child_process'
-      import {appendFileSync,chmodSync} from 'node:fs'
+      import {appendFileSync,chmodSync,existsSync,mkdirSync,readFileSync,readdirSync,renameSync} from 'node:fs'
       import * as zod from '@oh-my-pi/omptype/zod'
       import {installLegacyPiSpecifierShim,loadLegacyPiModule} from '@oh-my-pi/pi-coding-agent/extensibility/plugins/legacy-pi-compat'
       installLegacyPiSpecifierShim()
       const {default:extension}=await loadLegacyPiModule(${JSON.stringify(fileURLToPath(new URL('./index.ts', import.meta.url)))})
       const root=${JSON.stringify(dir)},repo=root+'/repo',tree=root+'/tree'
       const git=(...args)=>execFileSync('git',args,{cwd:repo,encoding:'utf8'}).trim()
-      execFileSync('git',['init','-q',repo])
-      git('-c','user.name=t','-c','user.email=t@t','commit','-q','--allow-empty','-m','first')
+      function init(message){
+        execFileSync('git',['init','-q',repo])
+        git('-c','user.name=t','-c','user.email=t@t','commit','-q','--allow-empty','-m',message)
+      }
+      let sessions=0
+      function session(cwd,confirm=async()=>false){
+        const id='s'+(++sessions)
+        const handlers={}
+        const ctx={cwd,agent:{kind:'main'},hasUI:true,ui:{confirm,notify(){}},setInterval:fn=>fn,clearTimer(){},
+          sessionManager:{getSessionId:()=>id,getBranch:()=>[],getHeader:()=>({id,cwd})}}
+        extension({zod,registerLinkScheme(){},events:{on:()=>()=>{}},on:(event,fn)=>{handlers[event]??=fn},
+          registerTool:t=>handlers[t.name]=t,registerCommand(){},appendEntry(){},sendMessage(){}})
+        return {
+          call:async ({kind,...args})=>(await handlers.review_loop.execute('test',{action:{kind,argsJson:JSON.stringify(args)}},undefined,undefined,ctx)).details,
+          check:toolName=>handlers.tool_call({toolName},ctx),
+        }
+      }
+      init('first')
       const addTree=()=>git('worktree','add','-q','--detach',tree)
-      addTree()
-      const handlers={}
-      const ctx={cwd:tree,agent:{kind:'main'},hasUI:false,ui:{notify(){}},setInterval:fn=>fn,clearTimer(){},
-        sessionManager:{getSessionId:()=>'s',getBranch:()=>[],getHeader:()=>({id:'s',cwd:tree})}}
-      extension({zod,registerLinkScheme(){},events:{on:()=>()=>{}},on:(event,fn)=>{handlers[event]??=fn},
-        registerTool:t=>handlers[t.name]=t,registerCommand(){},appendEntry(){},sendMessage(){}})
-      const call=async ({kind,...args})=>(await handlers.review_loop.execute('test',{action:{kind,argsJson:JSON.stringify(args)}},undefined,undefined,ctx)).details
-      const check=toolName=>handlers.tool_call({toolName},ctx)
       const begin={kind:'begin',pr:1,stream:'s',sha:git('rev-parse','HEAD'),tier:'S',budget:'strict'}
+      ${source}
+    `,
+      ],
+      { encoding: 'utf8', env: { ...process.env, OMP_REVIEW_LOOP_DIR: join(dir, 'state') }, timeout: 30_000 },
+    )
+    expect(result.status, result.error?.message ?? result.stderr).toBe(0)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+it('frees a session whose worktree is gone and holds it again once recreated, failing closed on anything else', () => {
+  onRepository(`
+      addTree()
+      const {call,check}=session(tree)
       const {review}=await call(begin)
       // The session cannot drop its own hold: the command that removes the worktree is held too.
       assert.equal(check('bash').block,true)
@@ -1395,6 +1419,9 @@ it('frees a session whose worktree is gone and holds it again once recreated, fa
       assert.equal(check('bash').block,true)
       assert.equal((await call({kind:'status'})).review,review)
 
+      process.env.GIT_DIR=root+'/nothing'
+      assert.throws(()=>check('bash'),/Cannot resolve the review checkout/)
+      delete process.env.GIT_DIR
       const path=process.env.PATH
       process.env.PATH=root+'/nothing'
       assert.throws(()=>check('bash'),/Executable not found/)
@@ -1406,12 +1433,53 @@ it('frees a session whose worktree is gone and holds it again once recreated, fa
       }
       appendFileSync(repo+'/.git/config','[broken')
       assert.throws(()=>check('bash'),/Cannot resolve the review checkout/)
-    `,
-      ],
-      { encoding: 'utf8', env: { ...process.env, OMP_REVIEW_LOOP_DIR: join(dir, 'state') }, timeout: 30_000 },
-    )
-    expect(result.status, result.error?.message ?? result.stderr).toBe(0)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  `)
+}, 35_000)
+
+it('keeps a linked worktree held when its main checkout moves, until the pointer is repaired', () => {
+  onRepository(`
+      addTree()
+      const owner=session(tree)
+      const {review}=await owner.call(begin)
+      const moved=root+'/moved'
+      renameSync(repo,moved)
+      assert.throws(()=>owner.check('edit'),/Cannot resolve the review checkout/)
+      assert.throws(()=>session(tree).check('edit'),/Cannot resolve the review checkout/)
+
+      execFileSync('git',['-C',moved,'worktree','repair',tree])
+      assert.equal(owner.check('edit').block,true)
+      assert.equal((await owner.call({kind:'status'})).review,review)
+
+      mkdirSync(root+'/none')
+      assert.equal(session(root+'/none').check('edit'),undefined)
+  `)
+}, 35_000)
+
+it('refuses a begin whose repository is replaced while the consent dialog is open', () => {
+  onRepository(`
+      const state=process.env.OMP_REVIEW_LOOP_DIR
+      const journals=()=>readdirSync(state).filter(file=>/^[0-9a-f]{64}\\.sqlite$/.test(file))
+        .map(file=>[file,readFileSync(state+'/'+file,'base64')])
+      // Without a budget, a standalone begin offers the session mandate before it records anything.
+      // The first round replaces a clone whose journal is still empty, the second one with a review.
+      for (const [round,refusal] of [[1,/bad object/],[2,/checkout changed during confirmation/]]) {
+        let before
+        const owner=session(repo,async()=>{
+          before=journals()
+          renameSync(repo,root+'/away'+round)
+          init('repository '+round)
+          return true
+        })
+        const next={pr:round+1,stream:'s'+round,sha:git('rev-parse','HEAD'),budget:undefined}
+        await assert.rejects(owner.call({...begin,...next}),refusal)
+        assert.ok(before.length)
+        assert.deepEqual(journals(),before)
+        assert.equal(existsSync(repo+'/.git/omp-review-loop-journal'),false)
+        if (round===1) {
+          const sha=git('rev-parse','HEAD')
+          const {review}=await session(repo).call({...begin,sha})
+          await session(repo).call({kind:'verdict',review,sha,verdict:'approve',findings:[]})
+        }
+      }
+  `)
 }, 35_000)

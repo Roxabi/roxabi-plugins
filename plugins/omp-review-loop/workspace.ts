@@ -15,7 +15,9 @@ function probe(cwd: string) {
   })
   if (git.error) return git.error
   if (git.status !== 0) {
-    if (git.stderr.includes('not a git repository')) return undefined
+    // Only this message means no repository at all. A broken pointer (moved main checkout) or a bad
+    // GIT_DIR must not release a hold.
+    if (git.stderr.includes('not a git repository (or any ')) return undefined
     return new Error('Cannot resolve the review checkout')
   }
   const [common, root] = git.stdout.trimEnd().split('\n')

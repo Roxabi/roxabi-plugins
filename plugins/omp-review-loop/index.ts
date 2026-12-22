@@ -331,8 +331,10 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
             const offer = freshBounded
               ? await manageDelegation.offerDispatch(ctx, dispatcher(sessionId), signal)
               : undefined
-            if (signal?.aborted || sessionId !== ctx.sessionManager.getSessionId())
-              throw new Error('Review session changed during confirmation; check status before starting')
+            if (signal?.aborted || sessionId !== ctx.sessionManager.getSessionId() || workspace.get(ctx.cwd) !== loop)
+              throw new Error('Review session or checkout changed during confirmation; check status before starting')
+            // An empty journal passes to whatever repository takes the path: the commit must still be here.
+            workspace.requireCommit(ctx.cwd, action.sha)
             if (!offer || offer.state === 'active' || offer.state === 'delegated' || offer.state === 'resumed')
               holder = dispatcher(sessionId)
           }
