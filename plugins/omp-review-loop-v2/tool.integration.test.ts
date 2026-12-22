@@ -145,9 +145,10 @@ it.each([
 })
 
 // Records events with the current plugin itself, at the path of the repository.
-function recordInCurrentPlugin(events: object[]) {
+function recordInCurrentPlugin(events: object[], date?: string) {
   const code = `
     const { openJournal } = await import(process.env.TEST_MODULE)
+    if (process.env.TEST_DATE) Date.now = () => Date.parse(process.env.TEST_DATE)
     const journal = openJournal(process.env.TEST_REPO)
     for (const event of JSON.parse(process.env.TEST_EVENTS)) journal.append(journal.lastId(), 'tree', event)
     journal.close()
@@ -160,6 +161,7 @@ function recordInCurrentPlugin(events: object[]) {
       TEST_MODULE: fileURLToPath(new URL('../omp-review-loop/journal.ts', import.meta.url)),
       TEST_REPO: join(repo, '.git'),
       TEST_EVENTS: JSON.stringify(events),
+      TEST_DATE: date ?? '',
     },
     stdio: 'pipe',
   })
@@ -202,12 +204,30 @@ it('keeps a refusal of the current plugin that a review answers once Git deleted
   expect(state.details).toMatchObject({ reviews: [{ id: 'v1-1-1' }, { pr: 2 }], unanswered: [] })
 })
 
-it('keeps the history of the current plugin once the state showed it, even if the clone moves before any action', async () => {
+it('shows the history of the current plugin without writing, then keeps it across a move once an action used it', async () => {
   recordInCurrentPlugin([begin(1, newCommit()), block(1)])
   const [before] = await run([{ kind: 'state' }])
+  expect(before).toMatchObject({ tier: 'read', details: { unanswered: [{ id: 'v1-1-1' }] } })
+  expect(existsSync(join(repo, '.git', 'omp-review-loop-v2'))).toBe(false)
+  expect(existsSync(join(home, '.local', 'state', 'omp-review-loop-v2'))).toBe(false)
+
+  await run([{ kind: 'decision', workstream: 'work', decision: 'Any' }])
   const moved = join(home, 'moved')
   renameSync(repo, moved)
   const [after] = await run([{ kind: 'state' }], moved)
-  expect(after.details).toMatchObject({ unanswered: [{ id: 'v1-1-1' }] })
   expect(after.details).toEqual(before.details)
+})
+
+it('sees a refusal of the current plugin recorded after an approval here but dated before it', async () => {
+  const sha = newCommit()
+  recordInCurrentPlugin([begin(9, sha), { kind: 'verdict', review: 1, verdict: 'approve', findings: [] }])
+  await run([review(1), { ...refusal(1, 1), verdict: 'approved' }])
+  recordInCurrentPlugin(
+    [begin(1, sha), block(3), { kind: 'decision', review: 3, decision: { kind: 'scope' } }],
+    '2001-01-01',
+  )
+  const { answers: _, ...next } = review(2)
+  const [held, state] = await run([next, { kind: 'state' }])
+  expect(held.error).toContain('before the operator answers the last decision on refusal v1-1-3 (PR 1)')
+  expect(state.details).toMatchObject({ unanswered: [{ id: 'v1-1-3', awaitingOperator: true }] })
 })

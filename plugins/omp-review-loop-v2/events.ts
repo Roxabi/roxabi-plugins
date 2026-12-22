@@ -55,13 +55,46 @@ export type InvalidationEvent = {
 
 export type CycleEvent = ReviewEvent | VerdictEvent | StepBackEvent | DecisionEvent | InvalidationEvent
 
-/** Which journals of the current plugin belong to the history of the clone. Detaching is always the first event. */
+/** Records which journals of the current plugin belong to the history of the clone. Detaching is always the first event. */
 export type HistoryEvent = { kind: 'attach'; journal: string } | { kind: 'detach' }
 
-/** The attached journals, in a stable order: they are only ever added. */
-export function attachedJournals(entries: readonly Entry[]): string[] {
-  const events = entries.map(({ event }) => event as HistoryEvent)
-  return [...new Set(events.flatMap((event) => (event.kind === 'attach' ? [event.journal] : [])))]
+/** The last entry read in a journal of the current plugin. */
+export type Position = { journal: string; entry: number; at: number }
+
+/**
+ * Every event also notes how far each journal of the current plugin had been read when it was recorded.
+ * This orders the events of both plugins without a clock, and attaches those journals to the clone.
+ */
+export type Positioned = { read?: Position[] }
+
+/** What to note in an event recorded after reading `journals`. */
+export const positions = (journals: readonly Position[]): Position[] =>
+  journals.map(({ journal, entry, at }) => ({ journal, entry, at }))
+
+/** What the journal of the clone says about its history in the current plugin. */
+export type Attachments = {
+  /** The attached journals, in a stable order: they are only ever added. */
+  attached: string[]
+  detached: boolean
+}
+
+export function attachments(entries: readonly Entry[]): Attachments {
+  const events = entries.map(({ event }) => event as HistoryEvent & Positioned)
+  const attached = events.flatMap((event) => [
+    ...(event.read ?? []).map(({ journal }) => journal),
+    ...(event.kind === 'attach' ? [event.journal] : []),
+  ])
+  return { attached: [...new Set(attached)], detached: events.some(({ kind }) => kind === 'detach') }
+}
+
+/** Another session may have attached or detached a journal since `known` was read: what it allowed no longer holds. */
+export function requireSameAttachments(entries: readonly Entry[], known: Attachments): void {
+  const { attached, detached } = attachments(entries)
+  if (detached !== known.detached || attached.join('\n') !== known.attached.join('\n')) {
+    throw new Error(
+      'The attached history of this clone has just changed. Nothing was recorded: read the state, then retry',
+    )
+  }
 }
 
 /** The reviews that an event names. */

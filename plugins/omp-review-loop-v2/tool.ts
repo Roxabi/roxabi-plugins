@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from '@oh-my-pi/pi-coding-agent'
 import { admit, describe } from './cycle.ts'
 import { appendEvent, readJournal } from './journal.ts'
-import { loadPast, pendingInCurrentPlugin } from './past.ts'
+import { loadPast } from './past.ts'
 
 export function registerReviewLoop(pi: ExtensionAPI) {
   const z = pi.zod
@@ -89,12 +89,6 @@ export function registerReviewLoop(pi: ExtensionAPI) {
     parameters,
     async execute(_id, params, _signal, _update, ctx) {
       const { action } = parameters.parse(params)
-      const pending = action.kind === 'review' && pendingInCurrentPlugin(ctx.cwd, action.pr)
-      if (pending) {
-        throw new Error(
-          `PR ${pending.pr} has a pending review of commit ${pending.sha} in the current review loop. Record its verdict or stop it there first. Journal: ${pending.journal}`,
-        )
-      }
       const past = loadPast(ctx.cwd)
       let details: object
       if (action.kind === 'state') {

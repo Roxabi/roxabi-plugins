@@ -58,7 +58,7 @@ const script = `
   const { module, name, args } = JSON.parse(process.env.CALL)
   console.log(JSON.stringify((await import(module))[name](...args)) ?? 'null')
 `
-function bun(code: string, call: { module?: string; name?: string; args: unknown[] }, extra: NodeJS.ProcessEnv = {}) {
+function bun(code: string, call: object, extra: NodeJS.ProcessEnv = {}) {
   const env: NodeJS.ProcessEnv = { ...process.env, HOME: root, CALL: JSON.stringify(call), ...extra }
   if (!('OMP_REVIEW_LOOP_DIR' in extra)) delete env.OMP_REVIEW_LOOP_DIR
   return spawnSync('bun', ['--no-install', '-e', code], { cwd: root, env, encoding: 'utf8' })
@@ -86,9 +86,25 @@ function call(name: string, args: unknown[], extra?: NodeJS.ProcessEnv) {
   expect(child.status, child.stderr).toBe(0)
   return JSON.parse(child.stdout)
 }
-const past = (cwd: string, extra?: NodeJS.ProcessEnv): Past['events'] => call('loadPast', [cwd], extra).events
+const past = (cwd: string, extra?: NodeJS.ProcessEnv) =>
+  (call('loadPast', [cwd], extra) as Past).journals.flatMap(({ events }) => events)
 const reviews = (cwd: string) => past(cwd).flatMap((event) => (event.type === 'review' ? [event.pr] : []))
-const pending = (cwd: string, pr: number) => call('pendingInCurrentPlugin', [cwd, pr])
+const pending = (cwd: string, pr: number) =>
+  (call('loadPast', [cwd]) as Past).pending.find((review) => review.pr === pr)
+
+/** Records any event of this plugin after reading the past, as the tool does. */
+function use(cwd: string) {
+  const code = `
+    const { modules: [past, events, journal], cwd } = JSON.parse(process.env.CALL)
+    const { journals } = (await import(past)).loadPast(cwd)
+    const read = (await import(events)).positions(journals)
+    const event = { kind: 'decision', workstream: 'work', decision: 'Any', read }
+    ;(await import(journal)).appendEvent(cwd, () => event)
+  `
+  const modules = [path('./past.ts'), path('./events.ts'), path('./journal.ts')]
+  const child = bun(code, { modules, cwd })
+  expect(child.status, child.stderr).toBe(0)
+}
 
 /** Records events with the current plugin itself, at the path of `cwd`. Returns the path of its journal. */
 function record(cwd: string, events: object[], extra?: NodeJS.ProcessEnv): string {
@@ -140,17 +156,18 @@ it('reads reviews, verdicts, decisions and operator answers, and nothing else', 
   ])
   const at = expect.any(Number)
   expect(past(repo)).toEqual([
-    { type: 'review', review: 'v1-1-1', pr: 1, sha, tier: 'M', stream: 'work', at },
+    { type: 'review', review: 'v1-1-1', pr: 1, sha, tier: 'M', stream: 'work', at, entry: 1 },
     {
       type: 'verdict',
       review: 'v1-1-1',
       verdict: 'refused',
       findings: [{ invariant: 'i', surface: 's', mechanism: 'm', category: 'A' }],
       at,
+      entry: 2,
     },
-    { type: 'decision', review: 'v1-1-1', decision, at },
-    { type: 'operator', review: 'v1-1-1', action: 'revise', feedback: 'smaller', at },
-    { type: 'operator', review: 'v1-1-1', action: 'confirm', exit: 'ship', at },
+    { type: 'decision', review: 'v1-1-1', decision, at, entry: 4 },
+    { type: 'operator', review: 'v1-1-1', action: 'revise', feedback: 'smaller', at, entry: 5 },
+    { type: 'operator', review: 'v1-1-1', action: 'confirm', exit: 'ship', at, entry: 9 },
   ])
 })
 
@@ -160,17 +177,14 @@ it('does not give a product the reviews of the template it was cloned from', () 
   const product = join(root, 'product')
   expect(git(product, 'cat-file', '-t', head(repo))).toBe('commit')
   expect(past(product)).toEqual([])
-  expect(pending(product, 1)).toBeNull()
+  expect(pending(product, 1)).toBeUndefined()
   expect(existsSync(join(product, label))).toBe(false)
   expect(reviews(repo)).toEqual([1])
 })
 
 it('separates two repositories that used the same path in turn, and follows the one that moved', () => {
   record(repo, [begin(1, head(repo)), verdict(1, 'block')])
-  past(repo)
-  past(repo)
-  const own = bun(script, { module: path('./journal.ts'), name: 'readJournal', args: [repo] })
-  expect(JSON.parse(own.stdout)).toHaveLength(1)
+  use(repo)
   const moved = join(root, 'moved')
   renameSync(repo, moved)
   // Its first commit must differ from that of the repository that moved.
@@ -179,19 +193,20 @@ it('separates two repositories that used the same path in turn, and follows the 
   record(second, [begin(2, head(second))])
   expect(reviews(second)).toEqual([2])
   expect(reviews(moved)).toEqual([1])
-  expect(pending(second, 2)).not.toBeNull()
-  expect(pending(moved, 2)).toBeNull()
+  expect(pending(second, 2)).toBeDefined()
+  expect(pending(moved, 2)).toBeUndefined()
 
   // The current plugin starts another journal at the new path, then the clone returns to its first path.
   record(moved, [begin(3, head(moved))])
   expect(reviews(moved)).toEqual([1, 3])
+  use(moved)
   renameSync(second, join(root, 'away'))
   renameSync(moved, repo)
   record(repo, [begin(4, head(repo))])
   expect(past(repo).flatMap((event) => (event.type === 'review' ? [[event.review, event.pr]] : []))).toEqual([
     ['v1-1-1', 1],
-    ['v1-2-1', 3],
     ['v1-1-4', 4],
+    ['v1-2-1', 3],
   ])
 })
 
@@ -216,7 +231,7 @@ it('attaches nothing by itself without a journal at the path, then the chosen on
 
 it('detaches a copied Git directory without changing the original', () => {
   record(repo, [begin(1, head(repo)), verdict(1, 'block')])
-  past(repo)
+  use(repo)
   const copy = join(root, 'copy')
   cpSync(repo, copy, { recursive: true })
   expect(reviews(copy)).toEqual([1])
@@ -229,7 +244,7 @@ it('detaches a copied Git directory without changing the original', () => {
 
 it('stays attached when detaching fails', () => {
   record(repo, [begin(1, head(repo)), verdict(1, 'block')])
-  past(repo)
+  use(repo)
   const former = readFileSync(join(repo, label), 'utf8')
   const files = readdirSync(join(repo, '.git'))
   const state = join(root, '.local', 'state', 'omp-review-loop-v2')
@@ -245,7 +260,7 @@ it('stays detached at a path that has a journal, but still sees a review in prog
   record(repo, [begin(1, head(repo)), verdict(1, 'block'), begin(2, head(repo))])
   expect(call('detachClone', [repo])).toBeNull()
   expect(past(repo)).toEqual([])
-  expect(pending(repo, 1)).toBeNull()
+  expect(pending(repo, 1)).toBeUndefined()
   expect(pending(repo, 2)).toMatchObject({ sha: head(repo) })
 })
 
@@ -254,7 +269,7 @@ it('reports a review as pending until its verdict or its stop', () => {
   record(repo, [begin(1, sha), begin(2, sha)])
   expect(pending(repo, 1)).toMatchObject({ sha })
   record(repo, [verdict(1, 'block'), { kind: 'operator', review: 2, action: 'stop' }])
-  expect([pending(repo, 1), pending(repo, 2)]).toEqual([null, null])
+  expect([pending(repo, 1), pending(repo, 2)]).toEqual([undefined, undefined])
 })
 
 it('reads the directory chosen for the current plugin, from a worktree and with inherited Git variables', () => {
@@ -291,7 +306,7 @@ it('reports an interrupted write instead of repairing it, and blocks only that c
   copyFileSync(join(root, 'crashed'), journal)
   copyFileSync(join(root, 'crashed-journal'), `${journal}-journal`)
 
-  for (const [name, ...args] of [['loadPast'], ['pendingInCurrentPlugin', 1]]) {
+  for (const [name, ...args] of [['loadPast'], ['attachPast', journal]]) {
     const failed = attempt(String(name), [repo, ...args])
     expect(failed.status).not.toBe(0)
     expect(failed.stderr).toContain(`Cannot read the journal of the current review loop ${journal}`)
@@ -302,5 +317,39 @@ it('reports an interrupted write instead of repairing it, and blocks only that c
 it('finds nothing in a journal the current plugin has only started to create', () => {
   const journal = record(repo, [])
   writeFileSync(journal, '')
+  expect(past(repo)).toEqual([])
+})
+
+it('writes nothing when it reads, and keeps the same names after the first recorded action', () => {
+  record(repo, [begin(1, head(repo)), verdict(1, 'block')])
+  const files = readdirSync(join(repo, '.git'))
+  const before = past(repo)
+  expect(before).toHaveLength(2)
+  expect(readdirSync(join(repo, '.git'))).toEqual(files)
+  expect(existsSync(join(root, '.local', 'state', 'omp-review-loop-v2'))).toBe(false)
+  use(repo)
+  expect(past(repo)).toEqual(before)
+
+  // Attaching another journal does not rename them either.
+  const other = init('other')
+  git(other, 'fetch', '--quiet', repo)
+  const journal = record(other, [begin(2, head(repo))])
+  call('attachPast', [repo, journal])
+  expect(past(repo).slice(0, 2)).toEqual(before)
+  expect(reviews(repo)).toEqual([1, 2])
+})
+
+it('reports a journal that no longer holds what was read, and blocks only the clones that read it', () => {
+  const journal = record(repo, [begin(1, head(repo)), verdict(1, 'block')])
+  const other = init('other')
+  record(other, [begin(2, head(other))])
+  use(repo)
+  rmSync(journal)
+  record(repo, [begin(1, head(repo))])
+  const failed = attempt('loadPast', [repo])
+  expect(failed.status).not.toBe(0)
+  expect(failed.stderr).toContain(`${journal} no longer holds entry 2, already read here. Restore the journal, or run`)
+  expect(reviews(other)).toEqual([2])
+  call('detachClone', [repo])
   expect(past(repo)).toEqual([])
 })

@@ -1,16 +1,17 @@
 import {
-  attachedJournals,
   type CycleEvent,
   type DecisionEvent,
-  namedReviews,
+  type Positioned,
+  positions,
   type ReviewEvent,
   type ReviewRef,
+  requireSameAttachments,
   type StepBackEvent,
   type VerdictEvent,
 } from './events.ts'
 import type { Entry } from './journal.ts'
 import { awaitingOperator } from './mandate.ts'
-import type { Past } from './past.ts'
+import type { Past, PastEvent } from './past.ts'
 import { deriveProgress, type Fact, inherit, type Progress, type StepBack } from './progress.ts'
 
 /** What an agent asks to record. On a PR already reviewed, `answers` is omitted: its last refusal is linked. */
@@ -50,24 +51,27 @@ const OWED: Record<StepBack, string> = {
  * Pass it to `appendEvent`: the journal must not change between this check and the write.
  * `past` is what the current plugin recorded, read beforehand.
  */
-export function admit(entries: readonly Entry[], past: Past, request: Request): CycleEvent {
-  // Another session may have attached or detached a journal since `past` was read.
-  if (attachedJournals(entries).join('\n') !== past.journals.join('\n')) {
-    throw new Error(
-      'The attached history of this clone has just changed. Nothing was recorded: read the state, then retry',
-    )
-  }
+export function admit(entries: readonly Entry[], past: Past, request: Request): CycleEvent & Positioned {
+  requireSameAttachments(entries, past)
   const history = replay(entries, past)
-  const event = request.kind === 'review' ? admitReview(history, request) : request
+  const event = request.kind === 'review' ? admitReview(history, past, request) : request
   if (event.kind === 'verdict') admitVerdict(history, event)
   if (event.kind === 'invalidation') findDecision(history, event.decision)
+  const read = positions(past.journals)
+  const positioned = read.length > 0 ? { ...event, read } : event
   // The progress rules reject the rest, such as a second verdict or a step back on an approval.
-  replay([...entries, { id: (entries.at(-1)?.id ?? 0) + 1, at: Number.POSITIVE_INFINITY, event }], past)
-  return event
+  replay([...entries, { id: (entries.at(-1)?.id ?? 0) + 1, at: Number.POSITIVE_INFINITY, event: positioned }], past)
+  return positioned
 }
 
-function admitReview(history: History, request: Request & { kind: 'review' }): ReviewEvent {
+function admitReview(history: History, past: Past, request: Request & { kind: 'review' }): ReviewEvent {
   const { pr, sha, applies } = request
+  const elsewhere = past.pending.find((review) => review.pr === pr)
+  if (elsewhere) {
+    throw new Error(
+      `PR ${pr} has a pending review of commit ${elsewhere.sha} in the current review loop. Record its verdict or stop it there first. Journal: ${elsewhere.journal}`,
+    )
+  }
   const reviews = [...history.reviews.values()]
   const last = reviews.findLast((review) => review.pr === pr)
   if (last && !last.verdict) {
@@ -148,7 +152,7 @@ export function describe(entries: readonly Entry[], past: Past, workstream?: str
       reviews: all.filter((review) => review.workstream === workstream).map(view),
       decisions: [...history.decisions.values()].filter((decision) => decision.workstream === workstream),
       // Kept in their recorded form: they are read, never applied or invalidated here.
-      pastDecisions: past.events.filter(
+      pastDecisions: pastEvents(past).filter(
         ({ type, review }) =>
           (type === 'decision' || type === 'operator') && history.reviews.get(review)?.workstream === workstream,
       ),
@@ -168,21 +172,47 @@ function describeReview(history: History, { answers, verdict, ...review }: Revie
   }
 }
 
+const pastEvents = ({ journals }: Past) => journals.flatMap(({ events }) => events)
+
 /**
- * Replays both plugins in the order of time, since a PR can pass from one to the other and back.
- * A review of the current plugin counts once it has a verdict. Before that, it is either pending there, which the
- * caller of `admit` checks, or it was stopped.
+ * The only place that orders the events of both plugins, since a PR can pass from one to the other and back.
+ * An event of this plugin comes after the entries it had read. The clock only decides where nothing was noted:
+ * between two journals of the current plugin, or with one attached later.
+ */
+function timeline(entries: readonly Entry[], { journals }: Past): (PastEvent | { id: number; event: CycleEvent })[] {
+  const ordered: ReturnType<typeof timeline> = []
+  const queues = journals.map(({ journal, events }) => ({ journal, events, next: 0 }))
+  const advance = (precedes: (event: PastEvent, journal: string) => boolean) => {
+    for (;;) {
+      const ready = queues.filter(
+        ({ journal, events, next }) => next < events.length && precedes(events[next], journal),
+      )
+      if (ready.length === 0) return
+      const first = ready.reduce((a, b) => (b.events[b.next].at < a.events[a.next].at ? b : a))
+      ordered.push(first.events[first.next++])
+    }
+  }
+  for (const { id, at, event: recorded } of entries) {
+    const { read = [], ...event } = recorded as CycleEvent & Positioned
+    const last = new Map(read.map(({ journal, entry }) => [journal, entry]))
+    advance((past, journal) => (last.has(journal) ? past.entry <= (last.get(journal) as number) : past.at <= at))
+    ordered.push({ id, event })
+  }
+  advance(() => true)
+  return ordered
+}
+
+/**
+ * A review of the current plugin counts once it has a verdict. Before that, it is either pending there or was stopped.
  */
 function replay(entries: readonly Entry[], past: Past): History {
-  const events = entries.map(({ id, at, event }) => ({ id, at, event: event as CycleEvent }))
+  const events = timeline(entries, past)
   const contested = new Map(
-    events.flatMap(({ event }) => (event.kind === 'verdict' ? [[event.review, event.missing ?? []] as const] : [])),
-  )
-  const judgedAt = new Map(
-    past.events.flatMap(({ type, review }, index) =>
-      type === 'verdict' ? [[review as ReviewRef, index] as const] : [],
+    events.flatMap((item) =>
+      'event' in item && item.event.kind === 'verdict' ? [[item.event.review, item.event.missing ?? []] as const] : [],
     ),
   )
+  const judged = new Set(events.flatMap((item) => ('type' in item && item.type === 'verdict' ? [item.review] : [])))
   const reviews: History['reviews'] = new Map()
   const decisions: History['decisions'] = new Map()
   const facts: Fact[] = []
@@ -202,30 +232,24 @@ function replay(entries: readonly Entry[], past: Past): History {
     facts.push({ type: 'verdict', review: String(id), verdict })
   }
 
-  let next = 0
-  const replayPast = (at: number, needed = -1) => {
-    for (; next < past.events.length && (past.events[next].at <= at || next <= needed); next++) {
-      const event = past.events[next]
-      if (event.type === 'review') {
-        const { review, pr, sha, tier, stream: workstream, from, prerequisite } = event
+  for (const item of events) {
+    if ('type' in item) {
+      if (item.type === 'review') {
+        const { review, pr, sha, tier, stream: workstream, from, prerequisite } = item
         // A later PR names its predecessor in `from`; a prerequisite corrects nothing.
         const answers = open.get(pr) ?? (from === undefined || prerequisite ? [] : (open.get(from) ?? []))
         open.set(pr, answers)
-        if (judgedAt.has(review)) addReview(review, { kind: 'review', pr, sha, tier, workstream, answers, applies: [] })
-      } else if (event.type === 'verdict') {
-        const reason = event.findings.map(({ invariant }) => invariant).join('; ')
-        addVerdict(event.review, { verdict: event.verdict, reason })
+        if (judged.has(review)) addReview(review, { kind: 'review', pr, sha, tier, workstream, answers, applies: [] })
+      } else if (item.type === 'verdict') {
+        const reason = item.findings.map(({ invariant }) => invariant).join('; ')
+        addVerdict(item.review, { verdict: item.verdict, reason })
       }
+      continue
     }
-  }
-
-  for (const { id, at, event } of events) {
-    const missing = contested.get(id) ?? []
-    // A review that an event names came before it, even if the clock was set back since.
-    replayPast(at, Math.max(-1, ...[...namedReviews(event), ...missing].map((name) => judgedAt.get(name) ?? -1)))
+    const { id, event } = item
     if (event.kind === 'review') {
       // A contested review counts as if it had named the missing refusals from the start.
-      const answers = [...new Set([...event.answers, ...missing])]
+      const answers = [...new Set([...event.answers, ...(contested.get(id) ?? [])])]
       addReview(id, { ...event, answers })
       open.set(event.pr, answers)
       for (const { decision, evidence } of event.applies) apply(decisions.get(decision), id, evidence)
@@ -246,8 +270,7 @@ function replay(entries: readonly Entry[], past: Past): History {
       if (decision) decision.invalid = event.reason
     }
   }
-  replayPast(Number.POSITIVE_INFINITY)
-  const held = new Set<ReviewRef>(awaitingOperator(past.events, [...reviews.keys()].map(String)))
+  const held = new Set<ReviewRef>(awaitingOperator(pastEvents(past), [...reviews.keys()].map(String)))
   return { reviews, decisions, progress: deriveProgress(facts), held }
 }
 
