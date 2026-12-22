@@ -152,7 +152,7 @@
       "name": "mattpocock-skills",
       "source": "https://github.com/mattpocock/skills",
       "added": "2026-05-20",
-      "last_checked_commit": "b8be62ffacb0118fa3eaa29a0923c87c8c11985c",
+      "last_checked_commit": "6634aff3416b6cd9cc6ac825ab68349096ff35eb",
       "upstream_branch": "main",
       "watched_paths": ["skills/productivity/grilling"],
       "criteria_met": ["marketplace_json", "install_mechanism", "maintained_90d", "quality_content", "lt50pct_overlap"],
