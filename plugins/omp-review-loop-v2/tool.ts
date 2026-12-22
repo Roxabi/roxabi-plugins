@@ -1,3 +1,4 @@
+import { resolve } from 'node:path'
 import type { ExtensionAPI } from '@oh-my-pi/pi-coding-agent'
 import { admit, describe } from './cycle.ts'
 import { appendEvent, readJournal } from './journal.ts'
@@ -66,9 +67,31 @@ export function registerReviewLoop(pi: ExtensionAPI) {
           })
           .strict(),
         z
+          .object({
+            kind: z.literal('takeover'),
+            pr: id.describe('PR to continue from this session. The previous session can no longer write on it'),
+          })
+          .strict(),
+        z
+          .object({
+            kind: z
+              .enum(['stop', 'resume', 'release'])
+              .describe(
+                'Orchestrator only. stop: no review of the PR or its replacements opens until resume. release: ends its own role',
+              ),
+            pr: id,
+            reason: text,
+          })
+          .strict(),
+        z
           .object({ kind: z.literal('state'), workstream: workstream.optional().describe('Adds its whole history') })
           .strict(),
       ]),
+      checkout: z
+        .string()
+        .regex(/\S/)
+        .optional()
+        .describe('Directory of the work, when it is not the current one, such as the worktree of a launched worker'),
     })
     .strict()
 
@@ -76,7 +99,7 @@ export function registerReviewLoop(pi: ExtensionAPI) {
     name: 'review_loop_v2',
     label: 'Review loop V2',
     description:
-      'Record the reviews of a PR, their verdicts, step backs and decisions, one action per call. Open a review before asking for it and give the reviewer its statement, which the reviewer can contest. The result lists pending reviews and unanswered refusals, with the step backs due. After an error, read the state before retrying: the action may be recorded. It approves no PR and no merge. No code or secrets.',
+      'Record the reviews of a PR, their verdicts, step backs and decisions, one action per call. Open a review before asking for it and give the reviewer its statement, which the reviewer can contest. One session writes on a PR; another declares a takeover first. The orchestrator that launched the author gives its strategic assessments and can stop the PR. The result names this session and lists pending reviews and unanswered refusals, with the step backs due. After an error, read the state before retrying: the action may be recorded. It approves no PR and no merge. No code or secrets.',
     loadMode: 'essential',
     approval(input) {
       const parsed = parameters.safeParse(input)
@@ -84,13 +107,17 @@ export function registerReviewLoop(pi: ExtensionAPI) {
     },
     parameters,
     async execute(_id, params, _signal, _update, ctx) {
-      const { action } = parameters.parse(params)
+      const { action, checkout = '.' } = parameters.parse(params)
+      const cwd = resolve(ctx.cwd, checkout)
+      const session = ctx.sessionManager.getSessionId()
       let details: object
       if (action.kind === 'state') {
-        details = describe(readJournal(ctx.cwd) ?? [], action.workstream)
+        details = { session, ...describe(readJournal(cwd) ?? [], action.workstream) }
       } else {
-        const entries = appendEvent(ctx.cwd, (known) => admit(known, action))
-        details = { recorded: entries.at(-1)?.id, ...describe(entries) }
+        // Set by the launcher of a worker. The identifier outlives the process of the orchestrator.
+        const orchestrator = process.env.OMP_REVIEW_COORDINATOR_SESSION || undefined
+        const entries = appendEvent(cwd, (known) => admit(known, action, { session, orchestrator }))
+        details = { session, recorded: entries.at(-1)?.id, ...describe(entries) }
       }
       return { content: [{ type: 'text', text: JSON.stringify(details) }], details }
     },

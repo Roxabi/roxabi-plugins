@@ -1,16 +1,29 @@
 import { beforeEach, expect, it } from 'vitest'
-import { admit, describe, type Request } from './cycle.ts'
+import { type Actor, admit, describe, type Request } from './cycle.ts'
 import type { Entry } from './journal.ts'
 
 let entries: Entry[]
+let actor: Actor
 beforeEach(() => {
   entries = []
+  actor = { session: 'author' }
 })
+
+/** Runs `act` as another session, launched by `orchestrator` if given. */
+function as<T>(session: string, act: () => T, orchestrator?: string): T {
+  const before = actor
+  actor = { session, orchestrator }
+  try {
+    return act()
+  } finally {
+    actor = before
+  }
+}
 
 // Records like the journal does, and returns the number of the event.
 function record(request: Request) {
   const id = entries.length + 1
-  entries.push({ id, at: id, event: admit(entries, request) })
+  entries.push({ id, at: id, event: admit(entries, request, actor) })
   return id
 }
 
@@ -49,6 +62,7 @@ it('records the PR, commit, tier, workstream and stated refusals of a review', (
     workstream: 'work',
     answers: [first],
     applies: [],
+    session: 'author',
   })
   expect(describe(entries).pending).toMatchObject([{ id: second, statement: `PR 2 answers refusals ${first}` }])
 })
@@ -93,7 +107,7 @@ it('counts a contested review as if it had named the missing refusals', () => {
   close(hidden, 'refused', [failed])
   expect(reviewed(hidden)).toMatchObject({ failureCount: 2, contested: [failed] })
   // The diagnosis that the statement had hidden is still due.
-  expect(() => open(2)).toThrow(/a diagnosis, owed by the author; .*a strategic assessment, owed by the orchestrator/)
+  expect(() => open(2)).toThrow(/a diagnosis, owed by the author, .*a strategic assessment, owed by the author, /)
 })
 
 it('allows one pending review per PR and one verdict on its exact commit', () => {
@@ -179,6 +193,181 @@ it('invalidates the decision of a step back like any other', () => {
   record({ kind: 'invalidation', decision, reason: 'Disproved' })
   expect(() => open(1, { applies: [{ decision }] })).toThrow(`Decision ${decision} is invalid: Disproved`)
   open(1)
+})
+
+const takeOver = (pr: number) => record({ kind: 'takeover', pr })
+const direct = (kind: 'stop' | 'resume' | 'release', pr: number) => record({ kind, pr, reason: 'Wrong approach' })
+const roles = (id: number) => {
+  const { author, orchestrator, stopped } = reviewed(id) ?? {}
+  return { author, orchestrator, stopped }
+}
+
+it('takes the assessment of a launched worker from its orchestrator only', () => {
+  actor = { session: 'worker', orchestrator: 'lead' }
+  refuse(1, { answers: [] })
+  stepBack(refuse(1), 'diagnosis')
+  const failed = refuse(1)
+  expect(roles(failed)).toEqual({ author: 'worker', orchestrator: 'lead', stopped: undefined })
+  expect(() => open(1)).toThrow('a strategic assessment, owed by the orchestrator, session lead')
+  expect(() => stepBack(failed, 'assessment')).toThrow('Only the orchestrator of PR 1 can do this: session lead')
+
+  // Another launcher, or none after a restore, changes nothing on a known PR.
+  actor = { session: 'worker' }
+  expect(() => stepBack(failed, 'assessment')).toThrow('session lead')
+  as('lead', () => stepBack(failed, 'assessment'))
+  expect(roles(open(1))).toMatchObject({ orchestrator: 'lead' })
+})
+
+it('takes the assessment from the author when there is no orchestrator', () => {
+  refuse(1, { answers: [] })
+  stepBack(refuse(1), 'diagnosis')
+  const failed = refuse(1)
+  expect(() => as('other', () => stepBack(failed, 'assessment'))).toThrow('PR 1 is followed by session author')
+  stepBack(failed, 'assessment')
+  open(1)
+})
+
+it('does not let the orchestrator do the work of the author', () => {
+  actor = { session: 'worker', orchestrator: 'lead' }
+  refuse(1, { answers: [] })
+  const failed = refuse(1)
+  as('lead', () => {
+    expect(() => stepBack(failed, 'diagnosis')).toThrow('declare a takeover')
+    expect(() => open(1)).toThrow('declare a takeover')
+  })
+})
+
+it('lets one session write on a PR, until another declares a takeover', () => {
+  actor = { session: 'worker', orchestrator: 'lead' }
+  refuse(1, { answers: [] })
+  const failed = refuse(1)
+  const next = <T>(act: () => T) => as('next', act)
+  expect(() => next(() => stepBack(failed, 'diagnosis'))).toThrow('PR 1 is followed by session worker')
+  expect(() => next(() => takeOver(9))).toThrow('PR 9 has no recorded review')
+  next(() => takeOver(1))
+  expect(() => next(() => takeOver(1))).toThrow('already follows PR 1')
+
+  expect(roles(failed)).toEqual({ author: 'next', orchestrator: 'lead', stopped: undefined })
+  expect(() => next(() => open(1))).toThrow('a diagnosis, owed by the author, session next')
+  expect(() => stepBack(failed, 'diagnosis')).toThrow('PR 1 is followed by session next')
+  expect(() => open(1)).toThrow('PR 1 is followed by session next')
+  next(() => stepBack(failed, 'diagnosis'))
+  const review = next(() => open(1))
+  expect(() => close(review, 'approved')).toThrow('PR 1 is followed by session next')
+  next(() => close(review, 'approved'))
+})
+
+it('keeps two PRs of a workstream with their own authors', () => {
+  refuse(1, { answers: [] })
+  as('other', () => refuse(2, { answers: [] }))
+  open(1)
+  as('other', () => open(2))
+})
+
+it('answers a refusal from a new PR without taking over the old one', () => {
+  const refusal = refuse(1, { answers: [] })
+  as('other', () => open(2, { answers: [refusal] }))
+  expect(roles(refusal)).toMatchObject({ author: 'author' })
+  open(1)
+})
+
+it('keeps the decisions of the work from a replaced session only', () => {
+  const decide = () => record({ kind: 'decision', workstream: 'work', decision: 'Rewrite' })
+  const decision = as('newcomer', decide)
+  refuse(1, { answers: [] })
+  const diagnosis = stepBack(refuse(1), 'diagnosis')
+  as('newcomer', () => {
+    decide()
+    takeOver(1)
+  })
+  const message = 'Another session took over this work'
+  expect(decide).toThrow(message)
+  for (const id of [decision, diagnosis]) {
+    expect(() => record({ kind: 'invalidation', decision: id, reason: 'Wrong' })).toThrow(message)
+  }
+  // Following another PR gives back the shared decisions, not those of the PR that was taken over.
+  open(2, { answers: [] })
+  decide()
+  expect(() => record({ kind: 'invalidation', decision: diagnosis, reason: 'Wrong' })).toThrow(message)
+})
+
+it('keeps the orchestrator of the refusals a new PR answers', () => {
+  const refusal = as('worker', () => refuse(1, { answers: [] }), 'lead')
+  const undirected = refuse(3, { answers: [] })
+  expect(() => as('worker 2', () => open(2, { answers: [refusal] }), 'lead 2')).toThrow(
+    'PR 2 cannot have two orchestrators: sessions lead and lead 2',
+  )
+  expect(roles(open(2, { answers: [undirected, refusal] }))).toMatchObject({ author: 'author', orchestrator: 'lead' })
+  expect(roles(as('worker 2', () => open(4, { answers: [undirected] }), 'lead 2'))).toMatchObject({
+    orchestrator: 'lead 2',
+  })
+})
+
+it.each([1, 2])('gives the orchestrator back to a PR that hid the refusal it answers, contested at review %i', (at) => {
+  const refusal = as('worker', () => refuse(1, { answers: [] }), 'lead')
+  if (at === 2) refuse(2, { answers: [] })
+  const hidden = open(2, at === 1 ? { answers: [] } : {})
+  close(hidden, 'refused', [refusal])
+  expect(roles(hidden)).toMatchObject({ orchestrator: 'lead' })
+  as('lead', () => direct('stop', 1))
+  expect(() => open(2)).toThrow('PR 2 cannot be reviewed: PR 1 was stopped')
+})
+
+it('stops a PR and its replacements until its orchestrator resumes it', () => {
+  actor = { session: 'worker', orchestrator: 'lead' }
+  const refusal = refuse(1, { answers: [] })
+  const replacement = refuse(2, { answers: [refusal] })
+  expect(() => direct('stop', 1)).toThrow('Only the orchestrator of PR 1 can do this: session lead')
+  as('lead', () => {
+    expect(() => direct('resume', 1)).toThrow('PR 1 is not stopped')
+    direct('stop', 1)
+    expect(() => direct('release', 1)).toThrow('Resume it before leaving it')
+  })
+  stepBack(replacement, 'diagnosis')
+  as('other', () => takeOver(1))
+  for (const act of [
+    () => as('other', () => open(1)),
+    () => open(2),
+    () => open(3, { answers: [refusal] }),
+    () => open(3, { answers: [replacement] }),
+  ]) {
+    expect(act).toThrow('PR 1 was stopped by its orchestrator, session lead, which alone can resume it. Reason: Wrong')
+  }
+  expect(() => direct('resume', 1)).toThrow('Only the orchestrator')
+  open(4, { answers: [] })
+  as('lead', () => direct('resume', 1))
+  open(2)
+})
+
+it('closes a review that was pending when its PR was stopped', () => {
+  actor = { session: 'worker', orchestrator: 'lead' }
+  const review = open(1, { answers: [] })
+  as('lead', () => direct('stop', 1))
+  close(review, 'refused')
+})
+
+it('ends the role of the orchestrator for good, also on the PRs that follow', () => {
+  actor = { session: 'worker', orchestrator: 'lead' }
+  refuse(1, { answers: [] })
+  stepBack(refuse(1), 'diagnosis')
+  const failed = refuse(1)
+  expect(() => direct('release', 1)).toThrow('Only the orchestrator')
+  as('lead', () => direct('release', 1))
+  expect(() => as('lead', () => direct('stop', 1))).toThrow('Only the orchestrator of PR 1 can do this: it has none')
+  stepBack(failed, 'assessment')
+  expect(roles(open(1))).toMatchObject({ orchestrator: undefined })
+  const replacement = refuse(2, { answers: [failed] })
+  expect(roles(replacement)).toMatchObject({ orchestrator: undefined })
+})
+
+it('gives the work of a replaced orchestrator to its successor, also on the PRs that follow', () => {
+  actor = { session: 'worker', orchestrator: 'lead' }
+  const refusal = refuse(1, { answers: [] })
+  // The operator records it; no agent can ask for it.
+  const event = { kind: 'release', pr: 1, reason: 'Gone', successor: 'lead 2', session: 'operator' }
+  entries.push({ id: entries.length + 1, at: 0, event })
+  expect(roles(refusal)).toMatchObject({ orchestrator: 'lead 2' })
+  expect(roles(open(2, { answers: [refusal] }))).toMatchObject({ orchestrator: 'lead 2' })
 })
 
 it('rejects a number that names no decision', () => {
