@@ -146,13 +146,6 @@ export type InterventionEvent = {
   text: string
 }
 
-/** The operator attaches journals of the current plugin. Any other event can also carry them, on its own. */
-export type AttachEvent = {
-  kind: 'attach'
-  /** Their paths. Only `past.ts` reads them. */
-  currentJournals: string[]
-}
-
 /** `session` is the one that records the event: for a review, the author of the PR. */
 export type CycleEvent = { session: string } & (
   | ReviewEvent
@@ -168,5 +161,4 @@ export type CycleEvent = { session: string } & (
   | ReleaseEvent
   | RulingEvent
   | InterventionEvent
-  | AttachEvent
 )

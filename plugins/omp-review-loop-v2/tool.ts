@@ -3,8 +3,8 @@ import type { ExtensionAPI } from '@oh-my-pi/pi-coding-agent'
 import { admit, buildCase, describe } from './cycle.ts'
 import { NATURES } from './events.ts'
 import { currentBranch } from './hold.ts'
-import { appendEvent, type Entry, readJournal } from './journal.ts'
-import { type Past, readPast } from './past.ts'
+import { readJournal } from './journal.ts'
+import { readPast, recordEvent } from './past.ts'
 import { assignReference } from './registry.ts'
 
 export function registerReviewLoop(pi: ExtensionAPI) {
@@ -190,12 +190,12 @@ export function registerReviewLoop(pi: ExtensionAPI) {
       let details: object
       if (action.kind === 'state') {
         const entries = readJournal(cwd) ?? []
-        const { past, error } = tryPast(cwd, entries)
+        const { unfinished, error } = readPast(cwd, entries)
         details = {
           session,
           agent,
           ...describe(entries, action.workstream),
-          unfinishedInCurrentPlugin: past?.unfinished ?? { error },
+          unfinishedInCurrentPlugin: error ? { error } : unfinished,
         }
       } else if (action.kind === 'case') {
         details = buildCase(readJournal(cwd) ?? [], action.review)
@@ -203,14 +203,9 @@ export function registerReviewLoop(pi: ExtensionAPI) {
         // Set by the launcher of a worker. The identifier outlives the process of the orchestrator.
         const orchestrator = process.env.OMP_REVIEW_COORDINATOR_SESSION || undefined
         const request = action.kind === 'review' ? { ...action, branch: currentBranch(cwd) } : action
-        // Read before the write lock: `admit` runs under it.
-        const { past, error } = tryPast(cwd, readJournal(cwd) ?? [])
-        if (!past && action.kind === 'review') throw new Error(error)
-        const entries = appendEvent(cwd, (known, journal) => {
-          const event = {
-            ...admit(known, request, { session, agent, orchestrator }, past?.unfinished),
-            ...(past && past.attach.length > 0 && { currentJournals: past.attach }),
-          }
+        const entries = recordEvent(cwd, (known, journal, { unfinished, error }) => {
+          if (error && action.kind === 'review') throw new Error(error)
+          const event = admit(known, request, { session, agent, orchestrator }, unfinished)
           if (event.kind !== 'decision' && event.kind !== 'step-back' && event.kind !== 'answer') return event
           return { ...event, reference: assignReference(journal, cwd) }
         })
@@ -220,15 +215,4 @@ export function registerReviewLoop(pi: ExtensionAPI) {
       return { content: [{ type: 'text', text: JSON.stringify(details) }], details }
     },
   })
-}
-
-/** An unreadable journal of the current plugin prevents new reviews only. */
-function tryPast(cwd: string, entries: readonly Entry[]): { past?: Past; error?: string } {
-  try {
-    return { past: readPast(cwd, entries) }
-  } catch (error) {
-    return {
-      error: `No review can open in this clone, because the PRs not finished in the current plugin are unknown. ${(error as Error).message}. If a write was interrupted, read the status with the current plugin, review_loop, in the clone that uses this journal: it repairs its own file`,
-    }
-  }
 }
