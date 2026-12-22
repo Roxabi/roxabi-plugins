@@ -232,7 +232,7 @@ it('keeps every opinion, and waits for the answer to each', () => {
   const failed = exhaust()
   const first = advise(failed)
   const second = advise(failed, 'outsider 2')
-  expect(() => open(1)).toThrow(`an answer to opinion ${first} and ${second}`)
+  expect(() => open(1)).toThrow(new RegExp(`an answer to opinion ${first}, .*an answer to opinion ${second}, `))
   answer(first)
   expect(() => answer(first)).toThrow(`Opinion ${first} already has its answer`)
   expect(() => open(1)).toThrow(`an answer to opinion ${second}, owed`)
@@ -254,6 +254,47 @@ it('holds a correction until an early opinion is answered, which completes only 
   answer(opinion)
   expect(reviewed(failed)).toMatchObject({ failureCount: 0 })
   expect(() => open(1)).toThrow('a diagnosis')
+})
+
+it('holds a replacement already refused until a later opinion on the refusal it answers is answered', () => {
+  const refusal = refuse(1, { answers: [] })
+  const replacement = refuse(2, { answers: [refusal], branch: 'two' })
+  stepBack(replacement, 'diagnosis')
+  const opinion = advise(refusal)
+  expect(() => open(2)).toThrow(`an answer to opinion ${opinion}, owed`)
+  expect(missingStepBacks(entries, 'two')).toContain(`an answer to opinion ${opinion}, owed`)
+  answer(opinion)
+  close(open(2), 'approved')
+  // The approval closed the chain: a late opinion stays visible and holds nothing.
+  const late = advise(refusal)
+  expect(reviewed(refusal)?.opinions).toMatchObject([{ id: opinion }, { id: late }])
+  open(2)
+})
+
+it('owes the answer to the same opinion through a contested statement, and no second opinion', () => {
+  const refusal = refuse(1, { answers: [] })
+  const opinion = advise(refusal)
+  const hidden = open(2, { answers: [] })
+  close(hidden, 'refused', [refusal])
+  stepBack(hidden, 'diagnosis')
+  const other = advise(hidden)
+  answer(other)
+  expect(() => open(2)).toThrow(`Missing: on refusal ${hidden}, an answer to opinion ${opinion}, owed`)
+  answer(opinion)
+  open(2)
+})
+
+it('gives no PR to direct to a session that filed an opinion', () => {
+  advise(refuse(1, { answers: [] }))
+  const launched = () => as('worker', () => open(2, { answers: [] }), 'outsider')
+  expect(launched).toThrow('PR 2 cannot be directed by session outsider, which filed an independent opinion')
+})
+
+it('finds the goal of a PR whose workstream was renamed after an approval', () => {
+  const approved = open(1, { answers: [], workstream: 'old name' })
+  close(approved, 'approved')
+  const refusal = refuse(1, { workstream: 'new name', goal: undefined })
+  expect(buildCase(entries, refusal).goals).toEqual([{ review: approved, pr: 1, goal: 'Goal of PR 1' }])
 })
 
 it('refuses the opinion of any session with a role in the work', () => {

@@ -85,15 +85,11 @@ const director = (roles?: Roles) =>
     ? `the orchestrator, session ${roles.orchestrator}`
     : `the author, session ${roles?.authors.at(-1)}, as there is no orchestrator`
 
-const OWED: Record<StepBack, (roles?: Roles, opinions?: readonly Opinion[]) => string> = {
+const OWED: Record<StepBack, (roles?: Roles) => string> = {
   diagnosis: (roles) => `a diagnosis, owed by the author, session ${roles?.authors.at(-1)}`,
   assessment: (roles) => `a strategic assessment, owed by ${director(roles)}`,
-  opinion: (roles, opinions = []) => {
-    const open = opinions.filter(({ answeredBy }) => answeredBy === undefined)
-    return open.length > 0
-      ? `an answer to opinion ${open.map(({ id }) => id).join(' and ')}, owed by ${director(roles)}`
-      : 'an independent opinion, owed by an agent with no other role: it reads the case, then files its opinion'
-  },
+  opinion: () =>
+    'an independent opinion, owed by an agent with no other role: it reads the case, then files its opinion',
 }
 
 /** What the independent agent is asked. The plugin words it, so that the author cannot steer it. */
@@ -170,9 +166,10 @@ function admitReview(history: History, request: Request & { kind: 'review' }, ac
       `PR ${pr} cannot be reviewed: PR ${from} was stopped by its orchestrator${orchestrator ? `, session ${orchestrator}, which alone can resume it` : ''}. Reason: ${stopped}`,
     )
   }
-  if (inherit(history.progress, answers.map(String)).due.length > 0) {
-    throw new Error(`PR ${pr} cannot be reviewed before these step backs. Missing: ${listDue(history, answers)}`)
-  }
+  // Rejects an answer that is not a refusal.
+  inherit(history.progress, answers.map(String))
+  const missing = listDue(history, answers)
+  if (missing) throw new Error(`PR ${pr} cannot be reviewed before these step backs. Missing: ${missing}`)
   for (const { decision: id, evidence } of applies) {
     const decision = findDecision(history, id)
     if (decision.invalid && (!evidence || decision.evidence.includes(evidence))) {
@@ -185,6 +182,11 @@ function admitReview(history: History, request: Request & { kind: 'review' }, ac
   if (other) {
     throw new Error(
       `PR ${pr} cannot have two orchestrators: sessions ${orchestrator} and ${other}. A PR keeps the orchestrator of the refusals it answers. Only that orchestrator or the operator can end its role`,
+    )
+  }
+  if (reviews.some(({ opinions }) => opinions.some((opinion) => opinion.session === orchestrator))) {
+    throw new Error(
+      `PR ${pr} cannot be directed by session ${orchestrator}, which filed an independent opinion and can record nothing else. Launch its author from another session`,
     )
   }
   return { ...request, answers, orchestrator }
@@ -323,10 +325,37 @@ function findDecision({ decisions }: History, id: number): Decision {
   return decision
 }
 
-function due({ progress, reviews, roles }: History, id: number): string[] {
-  const { pr, opinions } = reviews.get(id) ?? {}
-  const owner = pr === undefined ? undefined : roles.get(pr)
-  return (progress.get(String(id))?.due ?? []).map((step) => OWED[step](owner, opinions))
+/** A review and the refusals it descends from. */
+function findLineage({ reviews }: History, id: number): Set<Review> {
+  const lineage = new Set([reviews.get(id)].filter((review) => review !== undefined))
+  // A set also visits what is added to it meanwhile.
+  for (const { answers } of lineage) {
+    for (const answer of answers) {
+      const parent = reviews.get(answer)
+      if (parent) lineage.add(parent)
+    }
+  }
+  return lineage
+}
+
+const unansweredOpinions = ({ opinions }: Review) => opinions.filter(({ answeredBy }) => answeredBy === undefined)
+
+/** The step backs that the progress rules require, then the answers to the opinions filed anywhere on the lineage. */
+function due(history: History, id: number): string[] {
+  const { progress, reviews, roles } = history
+  const review = reviews.get(id)
+  // An approval closes the chain.
+  if (!review || review.verdict?.verdict === 'approved') return []
+  const filed = unansweredOpinions(review).length > 0
+  const steps = (progress.get(String(id))?.due ?? []).filter((step) => step !== 'opinion' || !filed)
+  return [
+    ...steps.map((step) => OWED[step](roles.get(review.pr))),
+    ...[...findLineage(history, id)].flatMap((from) =>
+      unansweredOpinions(from).map(
+        (opinion) => `an answer to opinion ${opinion.id}, owed by ${director(roles.get(from.pr))}`,
+      ),
+    ),
+  ]
 }
 
 const listDue = (history: History, refusals: readonly number[]) =>
@@ -364,21 +393,16 @@ export function describe(entries: readonly Entry[], workstream?: string) {
 }
 
 /**
- * What an independent agent reads before its opinion on a refusal, from the journal alone. It covers the workstream of
- * the refusal and those of the refusals it descends from: a new name hides nothing.
+ * What an independent agent reads before its opinion on a refusal, from the journal alone. It covers every
+ * workstream of its PR and of the PRs it descends from: a new name hides nothing.
  */
 export function buildCase(entries: readonly Entry[], refusal: number) {
   const history = replay(entries)
-  const lineage = new Set([findOpinionTarget(history, refusal)])
-  // A set also visits what is added to it meanwhile.
-  for (const { answers } of lineage) {
-    for (const id of answers) {
-      const parent = history.reviews.get(id)
-      if (parent) lineage.add(parent)
-    }
-  }
-  const workstreams = new Set([...lineage].map(({ workstream }) => workstream))
-  const reviews = [...history.reviews.values()].filter(({ workstream }) => workstreams.has(workstream))
+  findOpinionTarget(history, refusal)
+  const all = [...history.reviews.values()]
+  const prs = new Set([...findLineage(history, refusal)].map(({ pr }) => pr))
+  const workstreams = new Set(all.flatMap(({ pr, workstream }) => (prs.has(pr) ? [workstream] : [])))
+  const reviews = all.filter(({ workstream }) => workstreams.has(workstream))
   return {
     request: OPINION_REQUEST,
     refusal,
@@ -451,7 +475,6 @@ function replay(entries: readonly Entry[]): History {
     } else if (event.kind === 'opinion') {
       const { kind: _, review, ...opinion } = event
       reviews.get(review)?.opinions.push({ id, ...opinion })
-      facts.push({ type: 'opinion', review: String(review) })
     } else if (event.kind === 'answer') {
       const { opinion, answer, decision, check } = event
       const review = findOpinionReview(history, opinion)

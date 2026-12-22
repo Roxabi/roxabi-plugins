@@ -39,13 +39,13 @@ The tool `review_loop_v2` takes one action per call.
 
 It is due after three failed corrections, and can be filed earlier on any refusal that is the last review of its PR. The plugin launches no agent.
 
-1. A new agent reads the `case`. The plugin builds it from the journal: the goals, reviews, refusals, failed corrections, step backs, opinions and decisions of the workstream, and of those it descends from. It asks about strategy and simplification, not for another code review. The author adds nothing to it.
+1. A new agent reads the `case`. The plugin builds it from the journal: the goals, reviews, refusals, failed corrections, step backs, opinions and decisions of every workstream of the PR, and of the PRs it descends from. It asks about strategy and simplification, not for another code review. The author adds nothing to it.
 2. The agent files its `opinion` itself. Several opinions can be filed, and each stays visible. None replaces another.
-3. The orchestrator, or the author when there is none, records an `answer` to each opinion. The step back is then complete and the count of failed corrections restarts at zero. Until then, the review is refused and the branch is read-only, even when the opinion was not required.
+3. The orchestrator, or the author when there is none, records an `answer` to each opinion. The step back is then complete and the count of failed corrections restarts at zero. Until then, the review of any correction that descends from the refusal is refused and its branch is read-only, even when the opinion was not required.
 
 An opinion is advice: the answer can reject it. Its decision can be applied or invalidated like that of any step back.
 
-The agent that files an opinion has no other part in the recorded work. A session that recorded anything else, or directs or directed a PR, is refused. So are the reviewers of the refused commit, which the verdict names. After its opinion, a session can record only opinions. This relies on what the verdict states, and on agent identifiers: a new agent with the name of a reviewer is refused, so give it another one.
+The agent that files an opinion has no other part in the recorded work. A session that recorded anything else, or directs or directed a PR, is refused. So are the reviewers of the refused commit, which the verdict names. After its opinion, a session can record only opinions, and cannot direct a new PR. This relies on what the verdict states, and on agent identifiers: a new agent with the name of a reviewer is refused, so give it another one.
 
 ## Read-only branch
 
