@@ -19,7 +19,7 @@ Read [Everyone](#everyone), then the part of your role. The schema of `review_lo
 
 ## Everyone
 
-- Every recorded event has a number, in one sequence, so the review after review 1 and its verdict is review 3. A **refusal** is named by the number of its review, which is the one to use later, not the one returned after its verdict. A decision has two names: `recorded` is the number that the tool takes, `reference` (`R001`) is the one the operator uses.
+- Every recorded event has its own number: reviews, verdicts, step backs and decisions share one sequence. The number to use later is that of the review: `recorded` in the result of `review`, or its `id` in `state`. It also names a **refusal**, not the number returned after the verdict. A decision has two names: `recorded` is the number that the tool takes, `reference` (`R001`) is the one the operator uses.
 - Pass `checkout` when the worktree concerned is not your current directory.
 - After an error, read `state` before retrying: the action may be recorded.
 - Scope, acceptance criteria, accepted risk and dead ends belong to the operator. Declare such a decision with its real `nature`, give the operator its `operatorCommand` from `waiting`, and leave the answer to them.
@@ -88,7 +88,7 @@ Report to the author, who records the verdict. Your only calls to the tool are `
    | **B** | Direct violation of an explicit criterion of the issue, on a normal path in normal use | When found on the first review of the PR, until it is closed |
    | **C** | Everything else: the comfort of an error that already fails safely, extreme sizes, short races without a wrong write, cases outside the criteria or born from an earlier fix | Never: known limit and follow-up issue |
 
-   For a category B finding, say why it happens in normal use. Without that reason, for example when its frequency is unknown, it is a known limit.
+   For a category B finding, say why its path belongs to normal use. A measured frequency is not required, but without that reason it is a known limit.
 
    A suggestion that supposes a future feature or caller is not a finding.
 5. **Conclude** on the exact commit: `approved` or `refused`, a one-sentence reason, the findings with their category, and the missing refusals and contested decisions by number. Either of these two requires `refused`. Say when a family of findings returns: it questions the strategy.
