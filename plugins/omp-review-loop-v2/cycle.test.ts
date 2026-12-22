@@ -198,31 +198,23 @@ it('rejects a number that names no decision', () => {
   expect(() => open(2, { answers: [], applies: [{ decision: 99 }] })).toThrow('99 is not a recorded decision')
 })
 
-type Unnumbered<T> = T extends unknown ? Omit<T, 'entry'> : never
 type PastReview = Partial<Extract<PastEvent, { type: 'review' }>>
-// `at` is the instant of the verdict. Reviews of this plugin are recorded at 1, 2, 3 and so on.
-const pastReview = (
-  id: number,
-  at: number,
-  verdict?: 'approved' | 'refused',
-  more: PastReview = {},
-): Unnumbered<PastEvent>[] => {
+const pastReview = (id: number, verdict?: 'approved' | 'refused', more: PastReview = {}): PastEvent[] => {
   const review = `v1-1-${id}`
   return [
-    { type: 'review', review, pr: 1, sha: commit(1000 + id), tier: 'M', stream: 'work', at, ...more },
-    ...(verdict ? [{ type: 'verdict' as const, review, verdict, findings: [{ invariant: 'Kept' }], at }] : []),
+    { type: 'review', review, pr: 1, sha: commit(1000 + id), tier: 'M', stream: 'work', at: 0, ...more },
+    ...(verdict ? [{ type: 'verdict' as const, review, verdict, findings: [{ invariant: 'Kept' }], at: 0 }] : []),
   ]
 }
-const scope = (review: string, at = 0) => ({ type: 'decision' as const, review, decision: { kind: 'scope' }, at })
-// The whole journal of the current plugin, numbered in the order given.
-const know = (...events: Unnumbered<PastEvent>[][]) => {
-  const numbered = events.flat().map((event, index) => ({ ...event, entry: index + 1 }) as PastEvent)
-  past.journals = [{ journal: 'a', entry: numbered.length, at: numbered.at(-1)?.at ?? 0, events: numbered }]
+const scope = (review: string) => ({ type: 'decision' as const, review, decision: { kind: 'scope' }, at: 0 })
+// The whole journal of the current plugin, in its order.
+const know = (...events: PastEvent[][]) => {
+  past.journals = [{ journal: 'a', events: events.flat() }]
 }
 
 it('links a PR to its last refusal in the current plugin, whose name never means a review of this one', () => {
   const other = open(7, { answers: [] })
-  know(pastReview(1, 0, 'refused'))
+  know(pastReview(1, 'refused'))
   expect(describe(entries, known()).unanswered).toMatchObject([
     { id: 'v1-1-1', pr: 1, reason: 'Kept', failureCount: 0 },
   ])
@@ -237,12 +229,12 @@ it('links a PR to its last refusal in the current plugin, whose name never means
 
 it('continues a chain of the current plugin through a replacement PR, not through an approval or a prerequisite', () => {
   know(
-    pastReview(1, 0, 'refused'),
-    pastReview(2, 0, 'refused'),
-    pastReview(3, 0, undefined, { pr: 2, from: 1 }),
-    pastReview(4, 0, 'refused', { pr: 2 }),
-    pastReview(5, 0, 'approved', { pr: 3, from: 1, prerequisite: true }),
-    pastReview(6, 0, 'refused', { pr: 3 }),
+    pastReview(1, 'refused'),
+    pastReview(2, 'refused'),
+    pastReview(3, undefined, { pr: 2, from: 1 }),
+    pastReview(4, 'refused', { pr: 2 }),
+    pastReview(5, 'approved', { pr: 3, from: 1, prerequisite: true }),
+    pastReview(6, 'refused', { pr: 3 }),
   )
   expect(describe(entries, known(), 'work').reviews).toMatchObject([
     { id: 'v1-1-1', statement: 'PR 1 answers no refusal' },
@@ -254,7 +246,7 @@ it('continues a chain of the current plugin through a replacement PR, not throug
 })
 
 it('names every step back that a chain of the current plugin owes, and takes it on that refusal', () => {
-  know(pastReview(1, 0, 'refused'), pastReview(2, 0, 'refused'), pastReview(3, 0, 'refused'))
+  know(pastReview(1, 'refused'), pastReview(2, 'refused'), pastReview(3, 'refused'))
   const correction = () => open(2, { answers: ['v1-1-3'] })
   expect(correction).toThrow(/Missing: on refusal v1-1-3, a diagnosis, .*; on refusal v1-1-3, a strategic assessment/)
   stepBack('v1-1-3', 'diagnosis')
@@ -265,71 +257,90 @@ it('names every step back that a chain of the current plugin owes, and takes it 
 })
 
 it('holds any correction of a refusal of the current plugin until the operator answers there', () => {
-  know(pastReview(1, 0, 'refused'), [scope('v1-1-1')])
+  know(pastReview(1, 'refused'), [scope('v1-1-1')])
   const message = 'before the operator answers the last decision on refusal v1-1-1 (PR 1). The answer is given in'
   expect(() => open(1)).toThrow(message)
   expect(() => open(2, { answers: ['v1-1-1'] })).toThrow(message)
   expect(reviewed('v1-1-1')).toMatchObject({ awaitingOperator: true })
-  expect(describe(entries, known(), 'work').pastDecisions).toEqual([{ ...scope('v1-1-1'), entry: 3 }])
+  expect(describe(entries, known(), 'work').pastDecisions).toEqual([scope('v1-1-1')])
 
-  // A statement that left it out does not lift the hold once contested.
+  // A statement that left it out does not lift the hold once contested, whatever the PR.
   const hidden = open(2, { answers: [] })
   close(hidden, 'refused', ['v1-1-1'])
   stepBack(hidden, 'diagnosis')
   expect(() => open(2)).toThrow(message)
+  expect(() => open(3, { answers: [hidden] })).toThrow(message)
+  expect(() => open(1)).toThrow(message)
 
-  know(pastReview(1, 0, 'refused'), [scope('v1-1-1'), { type: 'operator', review: 'v1-1-1', action: 'confirm', at: 0 }])
+  know(pastReview(1, 'refused'), [scope('v1-1-1'), { type: 'operator', review: 'v1-1-1', action: 'confirm', at: 0 }])
   open(2)
 })
 
 it('ignores a review of the current plugin that was stopped without a verdict', () => {
-  know(pastReview(1, 0))
+  know(pastReview(1))
   open(1, { answers: [] })
   expect(describe(entries, known())).toMatchObject({ pending: [{ pr: 1 }], unanswered: [] })
 })
 
-it('follows a PR that passes to the current plugin and back, whatever the clock says', () => {
-  know(pastReview(9, 5000, 'approved', { pr: 9 }))
-  close(open(1, { answers: [] }), 'approved')
-  // Both refusals are recorded after that approval, but dated before it.
-  know(
-    pastReview(9, 5000, 'approved', { pr: 9 }),
-    pastReview(1, 0, 'refused'),
-    [scope('v1-1-1')],
-    pastReview(2, 0, 'refused', { pr: 3, from: 1 }),
-  )
+it('keeps a contested refusal of the same PR on hold until the operator answers', () => {
+  // The refusal was recorded there while the review was pending here.
+  const review = open(1, { answers: [] })
+  know(pastReview(1, 'refused'), [scope('v1-1-1')])
+  close(review, 'refused', ['v1-1-1'])
+  stepBack(review, 'diagnosis')
   const message = 'before the operator answers the last decision on refusal v1-1-1 (PR 1)'
   expect(() => open(1)).toThrow(message)
-  expect(() => open(4, { answers: ['v1-1-1'] })).toThrow(message)
-  expect(reviewed('v1-1-1')).toMatchObject({ awaitingOperator: true, statement: 'PR 1 answers no refusal' })
+  expect(() => open(2, { answers: [review] })).toThrow(message)
+  know(pastReview(1, 'refused'), [scope('v1-1-1'), { type: 'operator', review: 'v1-1-1', action: 'confirm', at: 0 }])
+  expect(reviewed(open(1))?.statement).toBe(`PR 1 answers refusals ${review}`)
+})
+
+it('does not let an approval here close a refusal of the current plugin, until a review of the PR names it', () => {
+  close(open(1, { answers: [] }), 'approved')
+  know(pastReview(1, 'refused'), pastReview(2, 'refused', { pr: 3, from: 1 }))
   expect(reviewed('v1-1-2')).toMatchObject({ statement: 'PR 3 answers refusals v1-1-1', failureCount: 1 })
+  const correction = open(1)
+  expect(reviewed(correction)?.statement).toBe('PR 1 answers refusals v1-1-1')
+  close(correction, 'approved')
+  expect(reviewed(open(1))?.statement).toBe('PR 1 answers no refusal')
 })
 
-it('continues in the current plugin the refusals of this one', () => {
-  const filler = pastReview(9, 5000, 'approved', { pr: 9 })
-  know(filler)
-  const own = refuse(2, { answers: [] })
-  know(filler, pastReview(1, 0, 'refused', { pr: 2 }))
-  expect(reviewed('v1-1-1')).toMatchObject({ statement: `PR 2 answers refusals ${own}`, failureCount: 1 })
-  expect(() => open(2)).toThrow('on refusal v1-1-1, a diagnosis')
-})
-
-it('orders by date a journal that was attached after the events of this plugin', () => {
+it('counts a refusal of the current plugin after the last refusal of its PR here, and answers both', () => {
   const own = refuse(1, { answers: [] })
-  entries.push({ id: 3, at: 3, event: { kind: 'attach', journal: 'a' } })
-  // An old approval must not hide the refusal, nor a newer refusal be hidden by it.
-  know(pastReview(1, 0, 'approved'))
-  expect(describe(entries, known()).unanswered).toMatchObject([{ id: own }])
-  know(pastReview(1, 0, 'approved'), pastReview(2, 4, 'refused'))
-  expect(describe(entries, known()).unanswered).toMatchObject([
-    { id: 'v1-1-2', statement: `PR 1 answers refusals ${own}` },
-  ])
+  know(pastReview(1, 'refused'))
+  expect(reviewed('v1-1-1')).toMatchObject({ statement: `PR 1 answers refusals ${own}`, failureCount: 1 })
+  expect(describe(entries, known()).unanswered).toMatchObject([{ id: own }, { id: 'v1-1-1' }])
+  expect(() => open(1)).toThrow('Missing: on refusal v1-1-1, a diagnosis')
+  stepBack('v1-1-1', 'diagnosis')
+  const correction = refuse(1)
+  expect(reviewed(correction)).toMatchObject({
+    statement: `PR 1 answers refusals ${own}, v1-1-1`,
+    failureCount: 2,
+  })
+  // Once named, it keeps its place: what comes later here does not change its count.
+  expect(reviewed('v1-1-1')).toMatchObject({ statement: `PR 1 answers refusals ${own}`, failureCount: 1 })
+  expect(describe(entries, known()).unanswered).toMatchObject([{ id: correction }])
 })
 
-it('still resolves the refusals it names when the clock was set back after them', () => {
-  know(pastReview(1, 1000, 'refused'))
-  const correction = refuse(1)
-  expect(reviewed(correction)).toMatchObject({ statement: 'PR 1 answers refusals v1-1-1', failureCount: 1 })
+it('keeps a refusal of the current plugin due on its PR when only another PR named it', () => {
+  know(pastReview(1, 'refused'))
+  close(open(4, { answers: ['v1-1-1'] }), 'approved')
+  expect(reviewed(open(1))?.statement).toBe('PR 1 answers refusals v1-1-1')
+})
+
+it('does not let an approval of the current plugin close a refusal here', () => {
+  const own = refuse(1, { answers: [] })
+  know(pastReview(1, 'approved'))
+  expect(describe(entries, known()).unanswered).toMatchObject([{ id: own }])
+  expect(reviewed(open(1))?.statement).toBe(`PR 1 answers refusals ${own}`)
+  expect(() => open(1)).toThrow('PR 1 already has a pending review')
+})
+
+it('reports a refusal that a review names and the current plugin lost', () => {
+  know(pastReview(1, 'refused'))
+  refuse(1)
+  know()
+  expect(() => describe(entries, known())).toThrow('Review v1-1-1 is not a recorded refusal')
 })
 
 it('refuses a PR that has a review pending in the current plugin', () => {
@@ -348,7 +359,7 @@ it('records nothing when a journal was attached or detached since the past was r
     answers: [],
     applies: [],
   }
-  const attach: Entry = { id: 1, at: 1, event: { kind: 'attach', journal: 'a' } }
+  const attach: Entry = { id: 1, at: 1, event: { kind: 'attach', journals: ['a'] } }
   const detach: Entry = { id: 1, at: 1, event: { kind: 'detach' } }
   for (const [before, after] of [
     [[], [attach]],

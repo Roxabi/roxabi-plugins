@@ -47,17 +47,19 @@ Each clone has one journal, `<identifier>.sqlite`, in that directory. The first 
 
 The reviews, verdicts, decisions and operator answers recorded by [omp-review-loop](../omp-review-loop/README.md) stay in force. They are read from its journals at each use, never copied. Those files are never modified. Budgets, extensions and session mandates are ignored.
 
-- The source is the journal recorded for the path of the clone, limited to the reviews whose commit exists in the clone, or that a review here already names. The first recorded action, or `attach`, notes its path in the journal of the clone, so a later move keeps it. `state` finds it but writes nothing: if the clone moves before any recorded action, run `attach` with its former path.
+- The source is the journal recorded for the path of the clone, limited to the reviews whose commit exists in the clone, or that a review here already names. The first recorded action, or `attach`, records its path in the journal of the clone, so a later move keeps it. `state` finds it but writes nothing: if the clone moves before any recorded action, run `attach` with its former path.
 - With no journal at that path, nothing is attached, even when another journal holds reviews of the same commits. This is the normal case of a product cloned from a template.
 - `/review-loop-v2 attach <source>` attaches a journal. The source is the journal file, or the former path of the clone. A journal without any commit of the clone is refused.
 - `/review-loop-v2 detach` gives the clone a new journal without history. Use it on a copied Git directory. The former journal and the other clone do not change.
-- Its reviews have names such as `v1-1-42`, never plain numbers: the first number is the attached journal, the second the review in it. Use them in `answers`, `missing` and `step-back`. The state lists them with the others.
-- A PR can pass from one plugin to the other and back. Each event here notes the last entry read in each journal of the current plugin, which gives the order whatever the clock says. The clock only decides between two journals of the current plugin with no event here in between, or for a journal attached after events here.
+- Its reviews have names such as `v1-3fa92c1b-42`, never plain numbers: the first part comes from the path of the journal, the second is the review in it. Use them in `answers`, `missing` and `step-back`. The state lists them with the others.
+- A PR can pass from one plugin to the other and back. The clock plays no part. A refusal of the current plugin stays due until that plugin approves the PR, or a review of the same PR here names it, which is automatic. Until then it counts as following the last refusal of the PR here, and the next review answers both.
+- An approval in one plugin closes nothing in the other: the next review still answers the refusal.
+- An old refusal attached late is due too, and can count one failed correction too many.
 - They count in the progress like any other refusal, but that plugin records no step back. A long chain can owe several. The error names each one, and the refusal to record it on.
 - A PR with a pending review in the current plugin cannot start one here. Record its verdict or stop it there first.
 - A refusal whose last decision changes the scope, the criteria or the accepted risk waits for the operator's answer in the current plugin. Until then, no correction can answer it, even from another PR. A technical decision does not wait. A decision withdrawn or sent back by the orchestrator still waits until a new one is recorded there.
 - If the current plugin was interrupted while writing, its journal cannot be read without modifying it. The error names the file, and only the clones that use it are blocked. The current plugin repairs it at its next use in that clone.
-- If a journal of the current plugin no longer holds an entry already read, because it was truncated or replaced, the clones that read it are blocked with an error. Restore the journal, or run `/review-loop-v2 detach`.
+- If a journal of the current plugin is restored to an earlier state, a refusal that no review here named is lost without a warning. If a review here named it, the clone is blocked with an error: restore the journal, or run `/review-loop-v2 detach`.
 
 One case cannot be told apart: a product cloned from a template, then placed at the former path of that template, finds the reviews of the template. Run `/review-loop-v2 detach` there.
 

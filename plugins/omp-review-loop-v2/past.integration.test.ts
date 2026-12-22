@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import {
   chmodSync,
   copyFileSync,
@@ -92,16 +93,20 @@ const reviews = (cwd: string) => past(cwd).flatMap((event) => (event.type === 'r
 const pending = (cwd: string, pr: number) =>
   (call('loadPast', [cwd]) as Past).pending.find((review) => review.pr === pr)
 
+/** The name of a review of the current plugin: it depends only on the path of its journal. */
+const named = (journal: string, id: number) =>
+  `v1-${createHash('sha256').update(journal).digest('hex').slice(0, 8)}-${id}`
+
 /** Records any event of this plugin after reading the past, as the tool does. */
 function use(cwd: string) {
   const code = `
-    const { modules: [past, events, journal], cwd } = JSON.parse(process.env.CALL)
-    const { journals } = (await import(past)).loadPast(cwd)
-    const read = (await import(events)).positions(journals)
-    const event = { kind: 'decision', workstream: 'work', decision: 'Any', read }
-    ;(await import(journal)).appendEvent(cwd, () => event)
+    const { modules: [past, cycle, journal], cwd } = JSON.parse(process.env.CALL)
+    const known = (await import(past)).loadPast(cwd)
+    const { admit } = await import(cycle)
+    const decision = { kind: 'decision', workstream: 'work', decision: 'Any' }
+    ;(await import(journal)).appendEvent(cwd, (entries) => admit(entries, known, decision))
   `
-  const modules = [path('./past.ts'), path('./events.ts'), path('./journal.ts')]
+  const modules = [path('./past.ts'), path('./cycle.ts'), path('./journal.ts')]
   const child = bun(code, { modules, cwd })
   expect(child.status, child.stderr).toBe(0)
 }
@@ -143,7 +148,7 @@ const head = (cwd: string) => git(cwd, 'rev-parse', 'HEAD')
 it('reads reviews, verdicts, decisions and operator answers, and nothing else', () => {
   const sha = head(repo)
   const decision = { kind: 'scope', problem: 'p', action: 'a', cost: 'c', check: 'k' }
-  record(repo, [
+  const journal = record(repo, [
     begin(1, sha, { budget: 'bounded', coordinator: 7, autonomy: { id: 1, standalone: true } }),
     verdict(1, 'block'),
     { kind: 'compared', review: 1, matches: [] },
@@ -155,19 +160,19 @@ it('reads reviews, verdicts, decisions and operator answers, and nothing else', 
     { kind: 'operator', review: 1, action: 'confirm', exit: 'ship' },
   ])
   const at = expect.any(Number)
+  const review = named(journal, 1)
   expect(past(repo)).toEqual([
-    { type: 'review', review: 'v1-1-1', pr: 1, sha, tier: 'M', stream: 'work', at, entry: 1 },
+    { type: 'review', review, pr: 1, sha, tier: 'M', stream: 'work', at },
     {
       type: 'verdict',
-      review: 'v1-1-1',
+      review,
       verdict: 'refused',
       findings: [{ invariant: 'i', surface: 's', mechanism: 'm', category: 'A' }],
       at,
-      entry: 2,
     },
-    { type: 'decision', review: 'v1-1-1', decision, at, entry: 4 },
-    { type: 'operator', review: 'v1-1-1', action: 'revise', feedback: 'smaller', at, entry: 5 },
-    { type: 'operator', review: 'v1-1-1', action: 'confirm', exit: 'ship', at, entry: 9 },
+    { type: 'decision', review, decision, at },
+    { type: 'operator', review, action: 'revise', feedback: 'smaller', at },
+    { type: 'operator', review, action: 'confirm', exit: 'ship', at },
   ])
 })
 
@@ -183,7 +188,7 @@ it('does not give a product the reviews of the template it was cloned from', () 
 })
 
 it('separates two repositories that used the same path in turn, and follows the one that moved', () => {
-  record(repo, [begin(1, head(repo)), verdict(1, 'block')])
+  const first = record(repo, [begin(1, head(repo)), verdict(1, 'block')])
   use(repo)
   const moved = join(root, 'moved')
   renameSync(repo, moved)
@@ -197,16 +202,16 @@ it('separates two repositories that used the same path in turn, and follows the 
   expect(pending(moved, 2)).toBeUndefined()
 
   // The current plugin starts another journal at the new path, then the clone returns to its first path.
-  record(moved, [begin(3, head(moved))])
+  const other = record(moved, [begin(3, head(moved))])
   expect(reviews(moved)).toEqual([1, 3])
   use(moved)
   renameSync(second, join(root, 'away'))
   renameSync(moved, repo)
   record(repo, [begin(4, head(repo))])
   expect(past(repo).flatMap((event) => (event.type === 'review' ? [[event.review, event.pr]] : []))).toEqual([
-    ['v1-1-1', 1],
-    ['v1-1-4', 4],
-    ['v1-2-1', 3],
+    [named(first, 1), 1],
+    [named(first, 4), 4],
+    [named(other, 1), 3],
   ])
 })
 
@@ -337,19 +342,4 @@ it('writes nothing when it reads, and keeps the same names after the first recor
   call('attachPast', [repo, journal])
   expect(past(repo).slice(0, 2)).toEqual(before)
   expect(reviews(repo)).toEqual([1, 2])
-})
-
-it('reports a journal that no longer holds what was read, and blocks only the clones that read it', () => {
-  const journal = record(repo, [begin(1, head(repo)), verdict(1, 'block')])
-  const other = init('other')
-  record(other, [begin(2, head(other))])
-  use(repo)
-  rmSync(journal)
-  record(repo, [begin(1, head(repo))])
-  const failed = attempt('loadPast', [repo])
-  expect(failed.status).not.toBe(0)
-  expect(failed.stderr).toContain(`${journal} no longer holds entry 2, already read here. Restore the journal, or run`)
-  expect(reviews(other)).toEqual([2])
-  call('detachClone', [repo])
-  expect(past(repo)).toEqual([])
 })

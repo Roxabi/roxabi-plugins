@@ -7,8 +7,8 @@ export function registerReviewLoop(pi: ExtensionAPI) {
   const z = pi.zod
   const id = z.number().int().positive()
   const reviewRef = z
-    .union([id, z.string().regex(/^v1-\d+-\d+$/)])
-    .describe('Number of a review, or name of a review of the current plugin, such as v1-1-42')
+    .union([id, z.string().regex(/^v1-[0-9a-f]{8}-\d+$/)])
+    .describe('Number of a review, or name of a review of the current plugin, such as v1-3fa92c1b-42')
   const text = z.string().regex(/\S/).max(600)
   const sha = z.string().regex(/^[0-9a-f]{40}$/)
   const workstream = z.string().regex(/\S/).max(120)

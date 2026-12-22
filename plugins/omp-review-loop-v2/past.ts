@@ -5,14 +5,12 @@ import { realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import {
+  type Attaching,
   type Attachments,
   attachments,
   type CycleEvent,
   type HistoryEvent,
   namedReviews,
-  type Position,
-  type Positioned,
-  positions,
   type ReviewRef,
   requireSameAttachments,
 } from './events.ts'
@@ -21,14 +19,14 @@ import type { Fact } from './progress.ts'
 
 /** What the current plugin recorded and stays in force for a clone. */
 export interface Past extends Attachments {
-  /** The attached journals, then the one at the path of the clone if no event has noted it yet. */
-  journals: (Position & { events: PastEvent[] })[]
+  /** The attached journals, and the one at the path of the clone even if no event attaches it yet. */
+  journals: { journal: string; events: PastEvent[] }[]
   /** Its reviews that still await a verdict, even once the clone is detached. */
   pending: { pr: number; sha: string; journal: string }[]
 }
 
-/** `entry` is its number in its journal. */
-export type PastEvent = { entry: number; at: number } & (
+/** Oldest first in each journal. `at` is shown, never compared: the clock may have been set back. */
+export type PastEvent = { at: number } & (
   | {
       type: 'review'
       review: string
@@ -82,18 +80,16 @@ const READ = ['begin', 'verdict', 'decision', 'operator']
  * Reads everything again at each call: that plugin may still be recording.
  */
 export function loadPast(cwd: string): Past {
-  const { git, attached, detached, journals, noted, named } = sources(cwd)
-  const read = readOwn(git, journals, noted, named)
+  const { git, attached, detached, journals, named } = sources(cwd)
+  const read = readOwn(git, journals, named)
   return {
     attached,
     detached,
     journals: read
       .filter(({ journal, entries }) => attached.includes(journal) || (!detached && entries.length > 0))
-      .map(({ journal, entry, at, entries }, index) => ({
+      .map(({ journal, entries }) => ({
         journal,
-        entry,
-        at,
-        events: entries.map((recorded) => translate(recorded, (id) => reviewName(index, id))),
+        events: entries.map((recorded) => translate(recorded, (id) => reviewName(journal, id))),
       })),
     pending: read.flatMap(({ journal, entries }) => pendingReviews(entries).map((review) => ({ ...review, journal }))),
   }
@@ -111,11 +107,10 @@ export function attachPast(cwd: string, source: string): string {
     throw new Error(`No review in ${journal} names a commit of this clone`)
   }
   const past = loadPast(cwd)
-  // The journals already found come first: they keep their names.
-  const read = positions(past.journals)
-  appendEvent(cwd, (entries): HistoryEvent & Positioned => {
+  const journals = [...past.journals.map((found) => found.journal), journal]
+  appendEvent(cwd, (entries): HistoryEvent & Attaching => {
     requireSameAttachments(entries, past)
-    return { kind: 'attach', journal, read }
+    return { kind: 'attach', journals }
   })
   return journal
 }
@@ -140,8 +135,6 @@ function sources(cwd: string) {
     attached,
     detached,
     journals: [...new Set([...attached, ...(own ? [own] : [])])],
-    /** The last entry noted in each journal. */
-    noted: new Map(entries.flatMap(({ event }) => ((event as Positioned).read ?? []).map((at) => [at.journal, at]))),
     named: new Set(entries.flatMap(({ event }) => namedReviews(event as CycleEvent))),
   }
 }
@@ -174,55 +167,43 @@ const existing = (path: string) =>
 function readOwn(
   git: string,
   journals: readonly string[],
-  noted?: ReadonlyMap<string, Position>,
   named?: ReadonlySet<ReviewRef>,
-): (Position & { entries: Recorded[] })[] {
-  const read = journals.map((journal) => readRecorded(journal, noted?.get(journal)))
+): { journal: string; entries: Recorded[] }[] {
+  const read = journals.map((journal) => ({ journal, entries: readRecorded(journal) }))
   const commits = existingCommits(
     git,
     read.flatMap(({ entries }) => entries.flatMap(({ event }) => (event.kind === 'begin' ? [event.sha] : []))),
   )
-  return read.map(({ entries, ...position }, index) => {
+  return read.map(({ journal, entries }) => {
     const kept = new Set(
       entries.flatMap(({ id, event }) =>
-        event.kind === 'begin' && (commits.has(event.sha) || named?.has(reviewName(index, id))) ? [id] : [],
+        event.kind === 'begin' && (commits.has(event.sha) || named?.has(reviewName(journal, id))) ? [id] : [],
       ),
     )
-    return {
-      ...position,
-      entries: entries.filter(({ id, event }) => kept.has(event.kind === 'begin' ? id : event.review)),
-    }
+    return { journal, entries: entries.filter(({ id, event }) => kept.has(event.kind === 'begin' ? id : event.review)) }
   })
 }
 
-function readRecorded(journal: string, noted?: Position): Position & { entries: Recorded[] } {
-  let rows: { id: number; at: number; payload: string }[] = []
+function readRecorded(path: string): Recorded[] {
   let db: Database | undefined
   try {
     // Never open for writing, even to roll back an interrupted write: only the current plugin changes its files.
-    db = new Database(journal, { readonly: true })
+    db = new Database(path, { readonly: true })
     db.run('PRAGMA busy_timeout = 5000')
     // The current plugin creates the file before its table.
-    if (db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'entries'").get()) {
-      rows = db.query<(typeof rows)[number], []>('SELECT id, at, payload FROM entries ORDER BY id').all()
-    }
+    if (!db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'entries'").get()) return []
+    return db
+      .query<{ id: number; at: number; payload: string }, []>('SELECT id, at, payload FROM entries ORDER BY id')
+      .all()
+      .map(({ id, at, payload }) => ({ id, at, event: JSON.parse(payload) }))
+      .filter(({ event }) => READ.includes(event.kind))
   } catch (error) {
-    throw new Error(`Cannot read the journal of the current review loop ${journal}: ${(error as Error).message}`, {
+    throw new Error(`Cannot read the journal of the current review loop ${path}: ${(error as Error).message}`, {
       cause: error,
     })
   } finally {
     db?.close()
   }
-  if (noted && !rows.some(({ id, at }) => id === noted.entry && at === noted.at)) {
-    throw new Error(
-      `The journal of the current review loop ${journal} no longer holds entry ${noted.entry}, already read here. Restore the journal, or run /review-loop-v2 detach`,
-    )
-  }
-  const last = rows.at(-1)
-  const entries = rows
-    .map(({ id, at, payload }) => ({ id, at, event: JSON.parse(payload) }))
-    .filter(({ event }) => READ.includes(event.kind))
-  return { journal, entry: last?.id ?? 0, at: last?.at ?? 0, entries }
 }
 
 function existingCommits(git: string, shas: string[]): Set<string> {
@@ -242,22 +223,23 @@ function existingCommits(git: string, shas: string[]): Set<string> {
   )
 }
 
-/** The position of an attached journal is stable. Never a number, unlike the reviews of this plugin. */
-const reviewName = (index: number, id: number) => `v1-${index + 1}-${id}`
+/** Depends only on the journal, so it never changes. Never a number, unlike the reviews of this plugin. */
+const reviewName = (journal: string, id: number) =>
+  `v1-${createHash('sha256').update(journal).digest('hex').slice(0, 8)}-${id}`
 
-function translate({ id: entry, at, event }: Recorded, name: (id: number) => string): PastEvent {
+function translate({ id, at, event }: Recorded, name: (id: number) => string): PastEvent {
   if (event.kind === 'begin') {
     const { pr, sha, tier, stream, from, prerequisite } = event
-    return { type: 'review', review: name(entry), pr, sha, tier, stream, from, prerequisite, entry, at }
+    return { type: 'review', review: name(id), pr, sha, tier, stream, from, prerequisite, at }
   }
   const review = name(event.review)
   if (event.kind === 'verdict') {
     const verdict = event.verdict === 'block' ? 'refused' : 'approved'
-    return { type: 'verdict', review, verdict, findings: event.findings, entry, at }
+    return { type: 'verdict', review, verdict, findings: event.findings, at }
   }
-  if (event.kind === 'decision') return { type: 'decision', review, decision: event.decision, entry, at }
+  if (event.kind === 'decision') return { type: 'decision', review, decision: event.decision, at }
   const { feedback, exit, revisionRequested } = event
   // The current plugin stores a requested revision as a marked `keep`.
   const action = revisionRequested ? 'revise' : event.action
-  return { type: 'operator', review, action, feedback, exit, entry, at }
+  return { type: 'operator', review, action, feedback, exit, at }
 }

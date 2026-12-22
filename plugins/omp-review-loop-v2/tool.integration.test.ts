@@ -1,4 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import {
   existsSync,
@@ -175,6 +176,12 @@ const newCommit = () => {
   return git('rev-parse', 'HEAD')
 }
 const begin = (pr: number, sha: string) => ({ kind: 'begin', stream: 'work', pr, sha, tier: 'M' })
+/** The name here of a review recorded at the path of the clone. */
+const named = (id: number) => {
+  const hash = (text: string) => createHash('sha256').update(text).digest('hex')
+  const file = `${hash(realpathSync(join(repo, '.git')))}.sqlite`
+  return `v1-${hash(join(realpathSync(home), '.local', 'state', 'omp-review-loop', file)).slice(0, 8)}-${id}`
+}
 const block = (id: number) => ({ kind: 'verdict', review: id, verdict: 'block', findings: [{ invariant: 'Kept' }] })
 
 it('does not open a review while the current plugin has one pending on the PR, then answers its refusal', async () => {
@@ -189,25 +196,28 @@ it('does not open a review while the current plugin has one pending on the PR, t
   recordInCurrentPlugin([block(1)])
   const judged = currentFiles()
   const [opened] = await run([next])
-  expect(opened.details).toMatchObject({ pending: [{ statement: 'PR 1 answers refusals v1-1-1' }], unanswered: [] })
+  expect(opened.details).toMatchObject({
+    pending: [{ statement: `PR 1 answers refusals ${named(1)}` }],
+    unanswered: [],
+  })
   expect(currentFiles()).toEqual(judged)
 })
 
 it('keeps a refusal of the current plugin that a review answers once Git deleted its commit', async () => {
   const base = git('rev-parse', 'HEAD')
   recordInCurrentPlugin([begin(1, newCommit()), block(1), begin(5, git('rev-parse', 'HEAD')), block(3)])
-  await run([{ ...review(1, 2), answers: ['v1-1-1'] }])
+  await run([{ ...review(1, 2), answers: [named(1)] }])
   git('update-ref', 'HEAD', base)
   git('reflog', 'expire', '--expire=now', '--all')
   git('gc', '--quiet', '--prune=now')
   const [state] = await run([{ kind: 'state', workstream: 'work' }])
-  expect(state.details).toMatchObject({ reviews: [{ id: 'v1-1-1' }, { pr: 2 }], unanswered: [] })
+  expect(state.details).toMatchObject({ reviews: [{ id: named(1) }, { pr: 2 }], unanswered: [] })
 })
 
 it('shows the history of the current plugin without writing, then keeps it across a move once an action used it', async () => {
   recordInCurrentPlugin([begin(1, newCommit()), block(1)])
   const [before] = await run([{ kind: 'state' }])
-  expect(before).toMatchObject({ tier: 'read', details: { unanswered: [{ id: 'v1-1-1' }] } })
+  expect(before).toMatchObject({ tier: 'read', details: { unanswered: [{ id: named(1) }] } })
   expect(existsSync(join(repo, '.git', 'omp-review-loop-v2'))).toBe(false)
   expect(existsSync(join(home, '.local', 'state', 'omp-review-loop-v2'))).toBe(false)
 
@@ -218,16 +228,36 @@ it('shows the history of the current plugin without writing, then keeps it acros
   expect(after.details).toEqual(before.details)
 })
 
-it('sees a refusal of the current plugin recorded after an approval here but dated before it', async () => {
+const pastModule = fileURLToPath(new URL('./past.ts', import.meta.url))
+const ATTACH = `(await import(process.env.TEST_MODULE)).attachPast(...JSON.parse(process.env.TEST_ARGS))`
+
+it('sees a refusal of the current plugin recorded after an attach and an approval here, but dated before both', async () => {
   const sha = newCommit()
+  const former = join(home, 'former')
+  const path = repo
   recordInCurrentPlugin([begin(9, sha), { kind: 'verdict', review: 1, verdict: 'approve', findings: [] }])
-  await run([review(1), { ...refusal(1, 1), verdict: 'approved' }])
+  const name = named(3)
+  renameSync(repo, former)
+  repo = former
+  execFileSync('bun', ['--no-install', '-e', ATTACH], {
+    env: {
+      ...process.env,
+      HOME: home,
+      OMP_REVIEW_LOOP_DIR: '',
+      TEST_MODULE: pastModule,
+      TEST_ARGS: JSON.stringify([former, path]),
+    },
+    stdio: 'pipe',
+  })
+  await run([review(1), { ...refusal(1, 2), verdict: 'approved' }])
+  renameSync(former, path)
+  repo = path
   recordInCurrentPlugin(
     [begin(1, sha), block(3), { kind: 'decision', review: 3, decision: { kind: 'scope' } }],
     '2001-01-01',
   )
   const { answers: _, ...next } = review(2)
   const [held, state] = await run([next, { kind: 'state' }])
-  expect(held.error).toContain('before the operator answers the last decision on refusal v1-1-3 (PR 1)')
-  expect(state.details).toMatchObject({ unanswered: [{ id: 'v1-1-3', awaitingOperator: true }] })
+  expect(held.error).toContain(`before the operator answers the last decision on refusal ${name} (PR 1)`)
+  expect(state.details).toMatchObject({ unanswered: [{ id: name, awaitingOperator: true }] })
 })
