@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.21.44 (unreleased)
+
+- Require Oh My Pi 19.8.9 peers.
+
 ## 0.21.43 (unreleased)
 
 - Concurrent checkout preparations no longer refuse with `base-not-current` or `branch-not-current` when a sibling preparation is fetching the same branch. The preparation now waits up to 10 seconds for the tracking ref and accepts the tip a sibling fetched once the origin confirms it. An unreachable origin still refuses.
