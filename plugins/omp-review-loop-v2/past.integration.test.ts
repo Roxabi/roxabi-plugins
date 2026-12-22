@@ -225,8 +225,11 @@ it('follows the label of a clone that moved, and still counts only its own revie
   // The label wins over the journal of the present path.
   record(moved, [begin(4, head(moved))])
   expect(prs(moved)).toEqual([4])
-  writeFileSync(join(moved, currentLabel), `${name}\n`)
-  expect(prs(moved)).toEqual([1, 2])
+  // Written by hand, it may lack its final newline.
+  for (const content of [name, `${name}\n`]) {
+    writeFileSync(join(moved, currentLabel), content)
+    expect(prs(moved)).toEqual([1, 2])
+  }
   expect(prs(repo)).toEqual([3])
   expect(play([{ ...review(1, head(moved)), cwd: moved }])[0].error).toContain('its last verdict is a refusal')
   expect(readFileSync(join(moved, currentLabel), 'utf8')).toBe(`${name}\n`)
@@ -236,7 +239,6 @@ it('follows the label of a clone that moved, and still counts only its own revie
 it.each([
   ['an empty label', '', 'Invalid review label'],
   ['a label in another format', `${'A'.repeat(64)}\n`, 'Invalid review label'],
-  ['a label without its final newline', 'a'.repeat(64), 'Invalid review label'],
   ['an unreadable label', undefined, 'Cannot read the review label'],
 ])('opens no review with %s, and keeps the rest of the state', (_name, content, message) => {
   record(repo, [begin(1, head(repo))])
