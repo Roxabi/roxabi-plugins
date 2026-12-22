@@ -11,6 +11,8 @@ import {
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
+  writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -226,6 +228,47 @@ it('shows only its own reviews to the clone in place, and none to the one that m
   renameSync(moved, repo)
   expect(prs(repo)).toEqual([1, 2])
   expect(play([review(2, head(repo))])[0].error).toContain('it has a pending review')
+})
+
+it.each([
+  ['a link to the clone', true, true],
+  ['the clone', false, true],
+  ['the clone, before its first review here', false, false],
+])('records nothing when another repository replaces %s while the review opens', (_name, linked, started) => {
+  const second = init('second')
+  const sha = head(repo)
+  record(repo, [begin(9, sha)])
+  record(second, [begin(1, head(second)), verdict(1, 'block')])
+  expect(play([{ ...decision, cwd: second }])[0].error).toBeUndefined()
+  if (started) expect(play([decision])[0].error).toBeUndefined()
+  let [path, other] = [repo, second]
+  if (linked) {
+    ;[path, other] = [join(root, 'link'), join(root, 'other')]
+    symlinkSync(repo, path)
+    symlinkSync(second, other)
+  }
+  // Swaps them as soon as Git has looked up the commits reviewed with the current plugin.
+  const bin = join(root, 'bin')
+  mkdirSync(bin)
+  const script = `#!/bin/sh
+PATH=$TEST_PATH
+git "$@"
+status=$?
+case "$*" in *cat-file*) mv "$TEST_TAKEN" "$TEST_TAKEN.away" && mv "$TEST_OTHER" "$TEST_TAKEN" ;; esac
+exit $status
+`
+  writeFileSync(join(bin, 'git'), script, { mode: 0o755 })
+  const files = () => contents(join(root, '.local', 'state', 'omp-review-loop-v2'))
+  const before = files()
+  const [opened] = play([{ ...review(1, sha), cwd: path }], {
+    PATH: `${bin}:${process.env.PATH}`,
+    TEST_PATH: process.env.PATH,
+    TEST_TAKEN: path,
+    TEST_OTHER: other,
+  })
+  expect(existsSync(`${path}.away`)).toBe(true)
+  expect(files()).toEqual(before)
+  expect(opened.error).toContain(`Another repository took ${path}`)
 })
 
 it('shares the reviews of a template with a product at its former path, an accepted limit', () => {

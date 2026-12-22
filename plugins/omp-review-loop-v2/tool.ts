@@ -3,7 +3,7 @@ import type { ExtensionAPI } from '@oh-my-pi/pi-coding-agent'
 import { admit, buildCase, describe } from './cycle.ts'
 import { NATURES } from './events.ts'
 import { currentBranch } from './hold.ts'
-import { appendEvent, readJournal } from './journal.ts'
+import { appendEvent, pinClone, readJournal } from './journal.ts'
 import { readUnfinished, type UnfinishedPr } from './past.ts'
 import { assignReference } from './registry.ts'
 
@@ -203,9 +203,11 @@ export function registerReviewLoop(pi: ExtensionAPI) {
       } else {
         // Set by the launcher of a worker. The identifier outlives the process of the orchestrator.
         const orchestrator = process.env.OMP_REVIEW_COORDINATOR_SESSION || undefined
+        const checkClone = pinClone(cwd)
         const request = action.kind === 'review' ? { ...action, branch: currentBranch(cwd) } : action
         const unfinished = action.kind === 'review' ? readUnfinished(cwd) : []
         const entries = appendEvent(cwd, (known, journal) => {
+          checkClone()
           const event = admit(known, request, { session, agent, orchestrator }, unfinished)
           if (event.kind !== 'decision' && event.kind !== 'step-back' && event.kind !== 'answer') return event
           return { ...event, reference: assignReference(journal, cwd) }
