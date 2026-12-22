@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -22,6 +22,11 @@ const script = `
     const answer = async (...text) => {
       shown.push(text.filter((part) => typeof part === 'string').join('\\n'))
       const next = answers.shift()
+      // Chooses a line of a list by its place, and shows the whole list.
+      if (typeof next === 'number') {
+        shown.push(...text[1].map(({ label, description }) => label + '\\n' + description))
+        return text[1][next]?.label
+      }
       if (next?.meanwhile) await act(next.meanwhile, session, cwd)
       for (const [from, to] of next?.moves ?? []) renameSync(from, to)
       return next?.meanwhile || next?.moves ? next.answer : next
@@ -30,7 +35,7 @@ const script = `
     const ctx = { cwd, hasUI, ui, agent: { kind: agent }, sessionManager: { getSessionId: () => 'operator' } }
     try {
       if (action) results.push({ details: (await act(action, session, cwd)).details })
-      else if (command) results.push({ shown, done: await commands.get('review-loop-v2').handler(command, ctx) })
+      else if (command !== undefined) results.push({ shown, done: await commands.get('review-loop-v2').handler(command, ctx) })
       else results.push({ blocked: (await handlers.get('tool_call')[0]({ toolName: 'edit', input: {} }, { cwd }))?.reason })
     } catch (error) {
       results.push({ shown, error: error.message })
@@ -241,13 +246,155 @@ it('takes nothing from an agent, a session without interface, a cancelled dialog
   )
   expect(results.slice(1, 3).map(({ error }) => error)).toEqual(Array(2).fill('Only the operator can use this command'))
   for (const { error } of results.slice(3, 5)) expect(error).toBeDefined()
-  expect(results[6].error).toContain('Use /review-loop-v2 R001')
+  expect(results[6].error).toContain('Use /review-loop-v2 alone')
   expect(results[7].details).toMatchObject({ waiting: [{ id: 1 }] })
 })
 
-it('creates nothing when there is nothing to answer', () => {
-  const [unknown, hold] = play({ command: 'R001' }, { command: 'hold 1' })
+const stateFiles = () => {
+  const directory = join(home, '.local/state/omp-review-loop-v2')
+  return readdirSync(directory).map((name) => [name, readFileSync(join(directory, name), 'hex')])
+}
+
+const journal = (cwd: string) =>
+  join(
+    home,
+    '.local/state/omp-review-loop-v2',
+    `${readFileSync(join(cwd, '.git/omp-review-loop-v2'), 'utf8').trim()}.sqlite`,
+  )
+
+/** Kills a writer in the middle of a transaction, once SQLite has already changed the file. */
+function interruptWrite(file: string) {
+  const writer = `
+    import { Database } from 'bun:sqlite'
+    const db = new Database(process.env.TEST_FILE)
+    db.run('PRAGMA cache_size = 2')
+    db.run('BEGIN IMMEDIATE')
+    db.run('CREATE TABLE unfinished (text TEXT)')
+    for (let i = 0; i < 200; i++) db.run('INSERT INTO unfinished VALUES (?)', ['x'.repeat(3000)])
+    process.kill(process.pid, 'SIGKILL')
+  `
+  const { signal } = spawnSync('bun', ['-e', writer], { cwd: home, env: { ...process.env, TEST_FILE: file } })
+  expect(signal).toBe('SIGKILL')
+  expect(existsSync(`${file}-journal`)).toBe(true)
+}
+
+it('writes nothing in a view after an interrupted write, and says how to repair the journal', () => {
+  const other = newRepository('other')
+  play(review(1, []), decision('scope'), { ...decision('risk'), cwd: other })
+  interruptWrite(journal(repo))
+  const before = stateFiles()
+  const [listed, past] = play({ command: '', answers: [-1] }, { command: '1' })
+  const advice = /If a write was interrupted, have an agent read the state with review_loop_v2 in this clone/
+  expect(listed.shown).toEqual([
+    'Decisions that wait for you: 1\nIncomplete list. Unreadable journals: 1',
+    expect.stringMatching(advice),
+    expect.stringContaining(`R002 · ${other}`),
+  ])
+  expect(listed.shown?.[1]).toContain(`Unreadable journal: ${journal(repo)}\nRepository: ${repo}`)
+  expect(past.error).toMatch(advice)
+  expect(past.error).toContain(journal(repo))
+  expect(stateFiles()).toEqual(before)
+
+  const [, repaired, history] = play(state, { command: '', answers: [-1] }, { command: '1' })
+  expect(repaired.shown).toEqual([
+    'Decisions that wait for you: 2',
+    expect.stringContaining('R001'),
+    expect.stringContaining('R002'),
+  ])
+  expect(history.shown?.[0]).toContain('R001, scope: Drop the export')
+})
+
+it('says that nothing can be listed when the registry of numbers is unreadable', () => {
+  play(decision('scope'))
+  interruptWrite(join(home, '.local/state/omp-review-loop-v2/decisions.sqlite'))
+  const before = stateFiles()
+  const [listed] = play({ command: '' })
+  expect(listed.error).toMatch(/^The waiting decisions cannot be listed\. .*decisions\.sqlite.*by its number/)
+  expect(listed.shown).toEqual([])
+  expect(stateFiles()).toEqual(before)
+
+  const [opened, repaired] = play({ command: 'R001' }, { command: '', answers: [-1] })
+  expect(opened.shown?.[0]).toContain('Decision: Drop the export')
+  expect(repaired.shown?.[0]).toBe('Decisions that wait for you: 1')
+})
+
+it('lists the decisions that wait in every clone, and opens the one chosen', () => {
+  const other = newRepository('other')
+  play(
+    review(1, []),
+    refusal(1, 1),
+    decision('scope', { review: 1 }),
+    decision('technical'),
+    { ...decision('risk'), cwd: other },
+    { ...review(1, []), cwd: other },
+  )
+  const before = stateFiles()
+  const [listed] = play({ command: '', cwd: home, answers: [1] })
+  expect(listed.shown).toEqual([
+    'Decisions that wait for you: 2',
+    `R001 · ${repo} · PR 1\nscope: Drop the export`,
+    `R003 · ${other} · PR 1\nrisk: Drop the export`,
+    expect.stringContaining('R003 · risk · work'),
+  ])
+  expect(stateFiles()).toEqual(before)
+
+  const [, after] = play({ command: '', answers: [0, 'Accept'] }, { command: '', answers: [-1] })
+  // The first answer picks the line, the second one rules on the decision.
+  expect(after.shown?.slice(0, 2)).toEqual(['Decisions that wait for you: 1', expect.stringContaining('R003')])
+})
+
+it('reports each unreadable journal with its path and still lists the others', () => {
+  const [first, second, third, interrupted] = ['first', 'second', 'third', 'interrupted'].map(newRepository)
+  play(
+    decision('scope'),
+    { ...decision('scope'), cwd: first },
+    { ...decision('scope'), cwd: second },
+    { ...decision('scope'), cwd: third },
+    { ...decision('scope'), cwd: interrupted },
+  )
+  writeFileSync(journal(first), 'not a database '.repeat(100))
+  rmSync(journal(second))
+  // What an interrupted first action leaves: its number, without a journal or a label.
+  rmSync(journal(interrupted))
+  rmSync(join(interrupted, '.git/omp-review-loop-v2'))
+  const before = stateFiles()
+  const [listed] = play({ command: '', answers: [0] })
+  expect(listed.shown).toEqual([
+    'Decisions that wait for you: 2\nIncomplete list. Unreadable journals: 2',
+    expect.stringContaining(`Unreadable journal: ${journal(first)}\n`),
+    expect.stringContaining(`Unreadable journal: ${journal(second)}\n`),
+    `R001 · ${repo} · no PR yet, work\nscope: Drop the export`,
+    `R004 · ${third} · no PR yet, work\nscope: Drop the export`,
+    expect.stringContaining(`Repository: ${first}`),
+  ])
+  expect(stateFiles()).toEqual(before)
+})
+
+it('shows the history of a PR of the current or named repository, and records nothing', () => {
+  play(review(1, []), refusal(1, 1))
+  const before = stateFiles()
+  const [here, named, unknown] = play(
+    { command: '1' },
+    { command: `#1 ${repo}`, cwd: home },
+    { command: '2', answers: [] },
+  )
+  expect(here.shown?.[0]).toContain(`PR 1 · ${repo}\nAuthor: session worker\n`)
+  expect(here.shown?.[0]).toContain('Review 1 (PR 1) refused: Too slow')
+  expect(named).toEqual(here)
+  expect(unknown.error).toBe('PR 2 has no recorded review')
+  expect(stateFiles()).toEqual(before)
+})
+
+it('creates nothing when there is nothing to answer or show', () => {
+  const [unknown, hold, list, past] = play(
+    { command: 'R001' },
+    { command: 'hold 1' },
+    { command: '' },
+    { command: '1' },
+  )
   expect(unknown.error).toBe('R001 is not a decision of this machine')
   expect(hold.error).toBe(`No review is recorded in ${repo}`)
+  expect(list.shown).toEqual(['No decision waits for you'])
+  expect(past.error).toBe(`No review is recorded in ${repo}`)
   expect(existsSync(join(home, '.local'))).toBe(false)
 })

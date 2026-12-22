@@ -22,8 +22,8 @@ export function readJournal(cwd: string): Entry[] | undefined {
 /** The identifier of the journal of the clone that holds `cwd`, or undefined before its first review. */
 export const findJournal = (cwd: string): string | undefined => readLabel(labelPath(cwd))
 
-/** Returns the events of a journal named by its identifier. */
-export const openJournal = (id: string): Entry[] => withJournal(id, false, select)
+/** Returns the events of a journal named by its identifier. With `view`, it writes nothing, not even a recovery. */
+export const openJournal = (id: string, mode: 'view' | 'open' = 'open'): Entry[] => withJournal(id, mode, select)
 
 /** Turns the known entries, and the identifier of their journal, into the event to add. */
 type Admit = (entries: readonly Entry[], journal: string) => JournalEvent
@@ -43,7 +43,7 @@ export function appendEvent(cwd: string, admit: Admit): Entry[] {
 
 /** Like `appendEvent`, on an existing journal named by its identifier. */
 export function extendJournal(id: string, admit: Admit): Entry[] {
-  return withJournal(id, false, (db) =>
+  return withJournal(id, 'open', (db) =>
     db
       .transaction(() => {
         const entries = select(db)
@@ -105,7 +105,7 @@ function createJournal(label: string, directory: string, admit: Admit): Entry[] 
       throw new Error(`Another repository replaced ${dirname(label)} during its first review`)
     }
     mkdirSync(stateDirectory(), { recursive: true, mode: 0o700 })
-    withJournal(id, true, (db) =>
+    withJournal(id, 'create', (db) =>
       db.transaction(() => {
         db.run('CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, event TEXT NOT NULL)')
         entries.push(insert(db, event))
@@ -127,7 +127,7 @@ function createJournal(label: string, directory: string, admit: Admit): Entry[] 
   return entries
 }
 
-const journalPath = (id: string) => join(stateDirectory(), `${id}.sqlite`)
+export const journalPath = (id: string) => join(stateDirectory(), `${id}.sqlite`)
 
 function select(db: Database): Entry[] {
   return db
@@ -142,14 +142,16 @@ function insert(db: Database, event: JournalEvent): Entry {
   return { id: Number(lastInsertRowid), at, event }
 }
 
-const withJournal = <T>(id: string, create: boolean, use: (db: Database) => T): T =>
-  withDatabase('review journal', journalPath(id), create, use)
+const withJournal = <T>(id: string, mode: Mode, use: (db: Database) => T): T =>
+  withDatabase('review journal', journalPath(id), mode, use)
 
-export function withDatabase<T>(name: string, path: string, create: boolean, use: (db: Database) => T): T {
+/** After an interrupted append, SQLite must roll it back in the file: `open` does it, `view` fails instead. */
+type Mode = 'view' | 'open' | 'create'
+
+export function withDatabase<T>(name: string, path: string, mode: Mode, use: (db: Database) => T): T {
   let db: Database | undefined
   try {
-    // Reads also open for writing: SQLite may have to roll back an interrupted append.
-    db = new Database(path, { readwrite: true, create })
+    db = new Database(path, mode === 'view' ? { readonly: true } : { readwrite: true, create: mode === 'create' })
     db.run('PRAGMA busy_timeout = 5000')
     db.run('PRAGMA synchronous = EXTRA')
     return use(db)

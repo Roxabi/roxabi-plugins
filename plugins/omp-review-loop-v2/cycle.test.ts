@@ -10,6 +10,7 @@ import {
   missingStepBacks,
   operatorHold,
   presentDecision,
+  presentHistory,
   type Request,
 } from './cycle.ts'
 import type { InterventionEvent, Nature, RulingEvent } from './events.ts'
@@ -966,4 +967,48 @@ it('does not give the role of orchestrator to a session that filed an opinion', 
   )
   expect(roles(refusal)).toMatchObject({ orchestrator: undefined })
   give('lead 2')
+})
+
+it('tells the history of a PR and of the PRs it answers directly, oldest first', () => {
+  const origin = refuse(1, { answers: [] })
+  const parent = refuse(2, { answers: [origin] })
+  const diagnosis = stepBack(parent, 'diagnosis')
+  const scope = decide('scope')
+  const elsewhere = record({ kind: 'decision', workstream: 'other', decision: 'Unrelated', nature: 'technical' })
+  rule(scope, 'returned', 'Keep it')
+  rule(scope, 'accepted')
+  const child = open(3, { answers: [parent], applies: [{ decision: diagnosis }] })
+  refuse(4, { answers: [], workstream: 'other' })
+  close(child, 'refused')
+  const opinion = advise(child, 'outsider', 'Outsider', [diagnosis])
+  const answered = answer(opinion)
+  act('hold', 3)
+
+  const [linked, ...lines] = presentHistory(entries, 3).split('\n')
+  expect(linked).toBe('Linked PRs, by the refusals answered: 2')
+  expect(lines.map((line) => line.replace(/^\d{4}-\d\d-\d\d \d\d:\d\d · /, '- '))).toEqual([
+    `- Review ${parent} (PR 2) of commit ${commit(parent).slice(0, 8)}, answers refusals ${origin} (PR 1)`,
+    `- Review ${parent} (PR 2) refused, failed correction: Because`,
+    `- Step back on refusal ${parent} (PR 2), diagnosis: Seen`,
+    `  R${diagnosis}, technical: Do ${parent}`,
+    '  Check: Test',
+    `- Decision in work, R${scope}, scope: Drop it`,
+    `- R${scope} returned by you: Keep it`,
+    `- R${scope} accepted by you`,
+    `- Review ${child} (PR 3) of commit ${commit(child).slice(0, 8)}, answers refusals ${parent} (PR 2), applies R${diagnosis}`,
+    `- Review ${child} (PR 3) refused, failed correction: Because`,
+    `- Opinion ${opinion} on refusal ${child} (PR 3): Too complex`,
+    '  Recommendation: Delete it',
+    '  Objections: Why?',
+    `  Contests R${diagnosis}`,
+    `- Step back, answer to opinion ${opinion}: Agreed`,
+    `  R${answered}, technical: Delete`,
+    '  Check: Test',
+    '- PR 3, hold by you: To hold',
+  ])
+  expect(presentHistory(entries, 3)).not.toContain(`R${elsewhere}`)
+  // The PR that is replaced shows nothing of its successor, even when an opinion there contests its decision.
+  expect(presentHistory(entries, 2)).toContain('Linked PRs, by the refusals answered: 1')
+  expect(presentHistory(entries, 2)).toContain(`R${diagnosis}, technical`)
+  expect(presentHistory(entries, 2)).not.toContain('PR 3')
 })
