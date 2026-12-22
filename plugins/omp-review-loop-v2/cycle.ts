@@ -338,23 +338,26 @@ function findLineage({ reviews }: History, id: number): Set<Review> {
   return lineage
 }
 
-const unansweredOpinions = ({ opinions }: Review) => opinions.filter(({ answeredBy }) => answeredBy === undefined)
-
-/** The step backs that the progress rules require, then the answers to the opinions filed anywhere on the lineage. */
+/**
+ * The step backs that the progress rules require, and the answers to the opinions filed anywhere on the lineage.
+ * While an answer is owed, no other opinion is asked for: that answer may complete the one required.
+ */
 function due(history: History, id: number): string[] {
   const { progress, reviews, roles } = history
   const review = reviews.get(id)
   // An approval closes the chain.
   if (!review || review.verdict?.verdict === 'approved') return []
-  const filed = unansweredOpinions(review).length > 0
-  const steps = (progress.get(String(id))?.due ?? []).filter((step) => step !== 'opinion' || !filed)
+  const answers = [...findLineage(history, id)].flatMap(({ pr, opinions }) =>
+    opinions
+      .filter(({ answeredBy }) => answeredBy === undefined)
+      .map((opinion) => `an answer to opinion ${opinion.id}, owed by ${director(roles.get(pr))}`),
+  )
+  const steps = progress.get(String(id))?.due ?? []
   return [
-    ...steps.map((step) => OWED[step](roles.get(review.pr))),
-    ...[...findLineage(history, id)].flatMap((from) =>
-      unansweredOpinions(from).map(
-        (opinion) => `an answer to opinion ${opinion.id}, owed by ${director(roles.get(from.pr))}`,
-      ),
-    ),
+    ...steps
+      .filter((step) => step !== 'opinion' || answers.length === 0)
+      .map((step) => OWED[step](roles.get(review.pr))),
+    ...answers,
   ]
 }
 
@@ -440,6 +443,7 @@ function replay(entries: readonly Entry[]): History {
   const contested = new Map(
     events.flatMap(({ event }) => (event.kind === 'verdict' ? [[event.review, event.missing ?? []] as const] : [])),
   )
+  const answered = new Set(events.flatMap(({ event }) => (event.kind === 'answer' ? [event.opinion] : [])))
   const reviews: History['reviews'] = new Map()
   const decisions: History['decisions'] = new Map()
   const roles: History['roles'] = new Map()
@@ -475,6 +479,8 @@ function replay(entries: readonly Entry[]): History {
     } else if (event.kind === 'opinion') {
       const { kind: _, review, ...opinion } = event
       reviews.get(review)?.opinions.push({ id, ...opinion })
+      // Counts only once answered, but from its filing: a refusal recorded in between inherits it as completed.
+      if (answered.has(id)) facts.push({ type: 'step-back', review: String(review), stepBack: 'opinion' })
     } else if (event.kind === 'answer') {
       const { opinion, answer, decision, check } = event
       const review = findOpinionReview(history, opinion)
@@ -482,9 +488,6 @@ function replay(entries: readonly Entry[]): History {
       for (const filed of review.opinions) if (filed.id === opinion) filed.answeredBy = id
       review.stepBacks.push({ id, stepBack: 'opinion', opinion, finding: answer, decision, check })
       decisions.set(id, newDecision(id, review.workstream, decision))
-      if (review.opinions.every(({ answeredBy }) => answeredBy !== undefined)) {
-        facts.push({ type: 'step-back', review: String(review.id), stepBack: 'opinion' })
-      }
     } else if (event.kind === 'decision') {
       decisions.set(id, newDecision(id, event.workstream, event.decision))
     } else if (event.kind === 'invalidation') {

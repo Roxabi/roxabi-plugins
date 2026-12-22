@@ -284,6 +284,23 @@ it('owes the answer to the same opinion through a contested statement, and no se
   open(2)
 })
 
+it('asks no second opinion of a contested refusal when the required one was already filed', () => {
+  const failed = exhaust()
+  const opinion = advise(failed)
+  const hidden = open(2, { answers: [] })
+  close(hidden, 'refused', [failed])
+  expect(reviewed(hidden)).toMatchObject({ failureCount: 4 })
+  expect(() => open(2)).toThrow(
+    new RegExp(`a diagnosis, [^;]*; on refusal ${hidden}, an answer to opinion ${opinion}, `),
+  )
+  expect(() => open(2)).not.toThrow('an independent opinion')
+  stepBack(hidden, 'diagnosis')
+  answer(opinion)
+  // Its own failure is the first one since that opinion.
+  expect(reviewed(hidden)).toMatchObject({ failureCount: 1, due: [] })
+  open(2)
+})
+
 it('gives no PR to direct to a session that filed an opinion', () => {
   advise(refuse(1, { answers: [] }))
   const launched = () => as('worker', () => open(2, { answers: [] }), 'outsider')
