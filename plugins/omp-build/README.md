@@ -698,7 +698,7 @@ Exit 0 emits one JSON status: `pushed`, `already-published`, `created`, `existin
 
 #### Legacy Kit merge-on-green head authorization
 
-An existing Kit merge-on-green integration reads authenticated `kit-head-authorization:v1` PR comments; `reviewed` is only a hint. The grant binds immutable repository and PR identities, PR number, reviewed head and base ref. The manual CLI rechecks identity, scope and predecessor before issuing, and confirms the grant by readback. A newer withdrawal denies all lanes, except that a Kit App withdrawal for a merge or push event cancels only the receipt it names, so a newer grant stays valid. Dependabot grants additionally bind the evaluated base SHA. Issuing a receipt does not enable native auto-merge or merge the PR.
+An existing Kit merge-on-green integration reads authenticated `kit-head-authorization:v1` PR comments; `reviewed` is only a hint. The grant binds immutable repository and PR identities, PR number, reviewed head and base ref. The manual CLI rechecks identity, scope and predecessor before issuing, and confirms the grant by readback. A newer withdrawal denies all lanes, with one exception: two kinds of Kit App withdrawal cancel only the receipt they name, so a newer grant stays valid. One follows a failed Dependabot publication (`deps-revoke:publication:<n>`). The other follows a push or a reopen (`merge-revoke:event:<n>`); the current Kit no longer writes it, but older PR comments can contain it. Dependabot grants additionally bind the evaluated base SHA. Issuing a receipt does not enable native auto-merge or merge the PR.
 
 Configure trusted repository Actions variables `HEAD_AUTH_REPOSITORY_ID` (numeric
 repository ID), `HEAD_AUTH_OPERATOR_IDS` (JSON array of numeric trusted human IDs),

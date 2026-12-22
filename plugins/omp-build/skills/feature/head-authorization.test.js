@@ -99,7 +99,7 @@ const issue = (f, snapshot, operationId = 'grant-1') =>
 const app = { user: { id: 11, type: 'Bot' }, performed_via_github_app: { id: 10 } }
 const operator = { user: { id: 9, type: 'User' }, performed_via_github_app: null }
 
-/** Appends a withdrawal whose `previous` names the comment `target`, as the Kit App writes on a merge or push event. */
+/** Appends a withdrawal whose `previous` names the comment `target`, by default as the Kit App wrote it on a push or reopen. */
 function withdrawalOf(f, target, { operationId = `merge-revoke:event:${f.state.comments.length}`, author = app } = {}) {
   const id = f.state.comments.at(-1).id + 1
   const body = core.render({

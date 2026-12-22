@@ -2,7 +2,7 @@
 
 ## 0.21.47 (unreleased)
 
-- Head authorization now follows the current Kit rule for event withdrawals: when the Kit App withdraws an older authorization after a merge or push event, a newer authorization on the same pull request stays valid instead of being reported as `withdrawn`. Operator withdrawals and withdrawals of the current authorization still stop it.
+- Head authorization now follows the current Kit rule for withdrawals: when the Kit App withdraws an older authorization after a failed Dependabot publication, or did so after a push or a reopen, a newer authorization on the same pull request stays valid instead of being reported as `withdrawn`. Operator withdrawals and withdrawals of the current authorization still stop it.
 
 ## 0.21.45 (unreleased)
 
