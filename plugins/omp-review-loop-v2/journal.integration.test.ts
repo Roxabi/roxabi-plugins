@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 
-const module = JSON.stringify(new URL('./journal.ts', import.meta.url).pathname)
+const module = new URL('./journal.ts', import.meta.url).pathname
 const label = join('.git', 'omp-review-loop-v2')
 
 let root: string
@@ -41,32 +41,40 @@ function init(name: string) {
 }
 
 // bun:sqlite exists only in Bun, so every access runs in a Bun process, with a temporary home for its state.
-// `setup` runs before the module loads.
+// `setup` runs before the module loads. A script holds only constant code: its values come from its environment.
 const command = (code: string, setup = '') => [
   '--no-install',
   '-e',
-  `${setup}\nconst { appendEvent, readJournal } = await import(${module})\n${code}`,
+  `${setup}
+  const { REPO, OTHER, MOVED, NAME, LABEL } = process.env
+  const { appendEvent, readJournal } = await import(process.env.JOURNAL_MODULE)
+  const append = (cwd, name) => appendEvent(cwd, () => ({ kind: 'test', name }))
+  const names = (cwd) => readJournal(cwd)?.map(({ event }) => event.name) ?? null
+  ${code}`,
 ]
-const options = () => ({ cwd: root, env: { ...process.env, HOME: root } })
-const bun = (code: string, setup?: string) => spawnSync('bun', command(code, setup), { ...options(), encoding: 'utf8' })
+type Values = Partial<Record<'REPO' | 'OTHER' | 'MOVED' | 'NAME' | 'LABEL' | 'COMMAND', string>>
+const options = (values: Values) => ({
+  cwd: root,
+  env: { ...process.env, HOME: root, JOURNAL_MODULE: module, REPO: repo, ...values },
+})
+const bun = (code: string, setup?: string, values: Values = {}) =>
+  spawnSync('bun', command(code, setup), { ...options(values), encoding: 'utf8' })
 
-function run(code: string) {
-  const child = bun(code)
+function run(code: string, values?: Values) {
+  const child = bun(code, '', values)
   expect(child.status, child.stderr).toBe(0)
   return child.stdout
 }
 
-const append = (cwd: string, name: string) =>
-  `appendEvent(${JSON.stringify(cwd)}, () => ({ kind: 'test', name: ${JSON.stringify(name)} }))`
-const review = (cwd: string, name: string) => run(append(cwd, name))
+const review = (cwd: string, name: string) => run('append(REPO, NAME)', { REPO: cwd, NAME: name })
 const names = (cwd: string): string[] | null =>
-  JSON.parse(
-    run(`console.log(JSON.stringify(readJournal(${JSON.stringify(cwd)})?.map(({ event }) => event.name) ?? null))`),
-  )
+  JSON.parse(run('console.log(JSON.stringify(names(REPO)))', { REPO: cwd }))
 const failure = (cwd: string) => {
   const child = bun(
-    `for (const access of [() => readJournal(${JSON.stringify(cwd)}), () => ${append(cwd, 'refused')}])
+    `for (const access of [() => readJournal(REPO), () => append(REPO, 'refused')])
       try { access(); console.log('accepted') } catch (error) { console.log(error.message) }`,
+    '',
+    { REPO: cwd },
   )
   expect(child.status, child.stderr).toBe(0)
   return child.stdout.trimEnd().split('\n')
@@ -105,22 +113,22 @@ it('does not share the journal with a second clone', () => {
 })
 
 it('follows the repository, not the path, within one open session', () => {
-  const moved = join(root, 'moved')
-  const output = run(`
+  const output = run(
+    `
     import { spawnSync } from 'node:child_process'
     import { renameSync } from 'node:fs'
-    const [repo, moved] = ${JSON.stringify([repo, moved])}
-    const read = (cwd) => readJournal(cwd)?.map(({ event }) => event.name) ?? null
     const seen = []
-    ${append(repo, 'old')}
-    seen.push(read(repo))
-    renameSync(repo, moved)
-    spawnSync('git', ['init', '--quiet', repo])
-    seen.push(read(repo), read(moved))
-    ${append(repo, 'new')}
-    seen.push(read(repo), read(moved))
+    append(REPO, 'old')
+    seen.push(names(REPO))
+    renameSync(REPO, MOVED)
+    spawnSync('git', ['init', '--quiet', REPO])
+    seen.push(names(REPO), names(MOVED))
+    append(REPO, 'new')
+    seen.push(names(REPO), names(MOVED))
     console.log(JSON.stringify(seen))
-  `)
+  `,
+    { MOVED: join(root, 'moved') },
+  )
   expect(JSON.parse(output)).toEqual([['old'], null, ['old'], ['new'], ['old']])
 })
 
@@ -150,19 +158,23 @@ it.each([
   ['before the label appears', replace('linkSync', 'die()'), null],
   ['after the label appears', replace('linkSync', 'real(...args); die()'), ['interrupted']],
 ])('leaves a complete journal or none when interrupted %s', (_moment, setup, expected) => {
-  expect(bun(append(repo, 'interrupted'), setup).signal).toBe('SIGKILL')
+  expect(bun(`append(REPO, 'interrupted')`, setup).signal).toBe('SIGKILL')
   expect(names(repo)).toEqual(expected)
   review(repo, 'next')
   expect(names(repo)).toEqual([...(expected ?? []), 'next'])
 })
 
+// Another process completes its first review just before the label of this one appears.
+const overtaken = replace(
+  'linkSync',
+  `const child = Bun.spawnSync(['bun', ...JSON.parse(process.env.COMMAND)])
+   if (!child.success) throw new Error(String(child.stderr))
+   real(...args)`,
+)
+const first = { COMMAND: JSON.stringify(command(`append(REPO, 'first')`)) }
+
 it('keeps both events and one journal when another first review finishes in between', () => {
-  const other = JSON.stringify(command(append(repo, 'first')))
-  const setup = replace(
-    'linkSync',
-    `const child = Bun.spawnSync(['bun', ...${other}]); if (!child.success) throw new Error(String(child.stderr)); real(...args)`,
-  )
-  const child = bun(append(repo, 'second'), setup)
+  const child = bun(`append(REPO, 'second')`, overtaken, first)
   expect(child.status, child.stderr).toBe(0)
   expect(names(repo)).toEqual(['first', 'second'])
   expect(journals()).toHaveLength(1)
@@ -174,8 +186,9 @@ it('uses the repository that holds the directory, whatever Git variables the ses
   review(repo, 'mine')
   for (const name of ['GIT_DIR', 'GIT_COMMON_DIR']) {
     const child = bun(
-      `${append(other, name)}; console.log(readJournal(${JSON.stringify(other)}).at(-1).event.name)`,
-      `process.env.${name} = ${JSON.stringify(join(repo, '.git'))}`,
+      'append(OTHER, NAME); console.log(names(OTHER).at(-1))',
+      "process.env[process.env.NAME] = process.env.REPO + '/.git'",
+      { OTHER: other, NAME: name },
     )
     expect(child.status, child.stderr).toBe(0)
     expect(child.stdout).toBe(`${name}\n`)
@@ -195,8 +208,8 @@ it.each([
     const moved = join(root, 'moved')
     const newcomer = init('newcomer')
     if (reviewed) review(newcomer, 'its own')
-    const swap = `fs.renameSync(${JSON.stringify(repo)}, ${JSON.stringify(moved)}); fs.renameSync(${JSON.stringify(newcomer)}, ${JSON.stringify(repo)}); real(...args)`
-    const child = bun(append(repo, 'for the moved one'), replace(step, swap))
+    const swap = 'fs.renameSync(REPO, MOVED); fs.renameSync(OTHER, REPO); real(...args)'
+    const child = bun(`append(REPO, 'for the moved one')`, replace(step, swap), { MOVED: moved, OTHER: newcomer })
     expect(child.status).not.toBe(0)
     expect(child.stderr).toContain(message)
     expect(names(repo)).toEqual(reviewed ? ['its own'] : null)
@@ -205,17 +218,13 @@ it.each([
 )
 
 it('shows the event of a simultaneous first review to the check of the other one', () => {
-  const other = JSON.stringify(command(append(repo, 'first')))
-  const setup = replace(
-    'linkSync',
-    `const child = Bun.spawnSync(['bun', ...${other}]); if (!child.success) throw new Error(String(child.stderr)); real(...args)`,
-  )
   const child = bun(
-    `appendEvent(${JSON.stringify(repo)}, (entries) => {
+    `appendEvent(REPO, (entries) => {
       if (entries.length > 0) throw new Error('refused after ' + entries[0].event.name)
       return { kind: 'test', name: 'second' }
     })`,
-    setup,
+    overtaken,
+    first,
   )
   expect(child.status).not.toBe(0)
   expect(child.stderr).toContain('error: refused after first')
@@ -225,29 +234,31 @@ it('shows the event of a simultaneous first review to the check of the other one
 
 it('lets no other write in between the check and its event', () => {
   review(repo, 'one')
-  const other = JSON.stringify(command(append(repo, 'intruder')))
   // The other process gives up only after its whole wait for the lock.
-  const output = run(`
+  const output = run(
+    `
     let intruder
-    appendEvent(${JSON.stringify(repo)}, () => {
-      intruder = Bun.spawnSync(['bun', ...${other}])
+    appendEvent(REPO, () => {
+      intruder = Bun.spawnSync(['bun', ...JSON.parse(process.env.COMMAND)])
       return { kind: 'test', name: 'two' }
     })
     console.log(intruder.success, String(intruder.stderr))
-  `)
+  `,
+    { COMMAND: JSON.stringify(command(`append(REPO, 'intruder')`)) },
+  )
   expect(output).toMatch(/^false .*database is locked/s)
   expect(names(repo)).toEqual(['one', 'two'])
 })
 
 it('creates nothing when the first event is refused', () => {
-  const child = bun(`appendEvent(${JSON.stringify(repo)}, () => { throw new Error('refused') })`)
+  const child = bun(`appendEvent(REPO, () => { throw new Error('refused') })`)
   expect(child.stderr).toContain('error: refused')
   expect(existsSync(join(repo, label))).toBe(false)
   expect(existsSync(state)).toBe(false)
 })
 
 it('keeps the journal when the link is created but reported as failed', () => {
-  const child = bun(append(repo, 'one'), replace('linkSync', `real(...args); throw new Error('server lost')`))
+  const child = bun(`append(REPO, 'one')`, replace('linkSync', `real(...args); throw new Error('server lost')`))
   expect(child.status, child.stderr).toBe(0)
   expect(names(repo)).toEqual(['one'])
 })
@@ -255,14 +266,17 @@ it('keeps the journal when the link is created but reported as failed', () => {
 it('reads the label again when it changes in place during a session', () => {
   const other = init('other')
   review(other, 'other')
-  const output = run(`
+  const output = run(
+    `
     import { copyFileSync } from 'node:fs'
-    ${append(repo, 'mine')}
-    readJournal(${JSON.stringify(repo)})
-    copyFileSync(${JSON.stringify(join(other, label))}, ${JSON.stringify(join(repo, label))})
-    ${append(repo, 'after the change')}
-    console.log(JSON.stringify(readJournal(${JSON.stringify(repo)}).map(({ event }) => event.name)))
-  `)
+    append(REPO, 'mine')
+    names(REPO)
+    copyFileSync(OTHER + '/' + LABEL, REPO + '/' + LABEL)
+    append(REPO, 'after the change')
+    console.log(JSON.stringify(names(REPO)))
+  `,
+    { OTHER: other, LABEL: label },
+  )
   expect(JSON.parse(output)).toEqual(['other', 'after the change'])
 })
 
@@ -271,7 +285,10 @@ it('produces one label and one journal for simultaneous first reviews', async ()
   const wait = `console.log('ready'); await Bun.stdin.text()`
   const reviews = ['a', 'b', 'c', 'd', 'e', 'f']
   const children = reviews.map((name) =>
-    spawn('bun', command(`${wait}\n${append(repo, name)}`), { ...options(), stdio: ['pipe', 'pipe', 'ignore'] }),
+    spawn('bun', command(`${wait}\nappend(REPO, NAME)`), {
+      ...options({ NAME: name }),
+      stdio: ['pipe', 'pipe', 'ignore'],
+    }),
   )
   const closed = children.map((child) => once(child, 'close'))
   await Promise.all(children.map((child) => once(child.stdout, 'data')))
