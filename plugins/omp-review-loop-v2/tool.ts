@@ -1,6 +1,6 @@
 import { resolve } from 'node:path'
 import type { ExtensionAPI } from '@oh-my-pi/pi-coding-agent'
-import { admit, describe } from './cycle.ts'
+import { admit, buildCase, describe } from './cycle.ts'
 import { currentBranch } from './hold.ts'
 import { appendEvent, readJournal } from './journal.ts'
 
@@ -8,8 +8,9 @@ export function registerReviewLoop(pi: ExtensionAPI) {
   const z = pi.zod
   const id = z.number().int().positive()
   const text = z.string().regex(/\S/).max(600)
+  const long = z.string().regex(/\S/).max(2000)
   const sha = z.string().regex(/^[0-9a-f]{40}$/)
-  const workstream = z.string().regex(/\S/).max(120)
+  const name = z.string().regex(/\S/).max(120)
 
   const parameters = z
     .object({
@@ -20,7 +21,12 @@ export function registerReviewLoop(pi: ExtensionAPI) {
             pr: id,
             sha: sha.describe('Full identifier of the exact commit to review'),
             tier: z.enum(['S', 'M', 'L']),
-            workstream: workstream.describe('Name shared by the related PRs'),
+            workstream: name.describe('Name shared by the related PRs'),
+            goal: text
+              .optional()
+              .describe(
+                'What the PR must achieve, for an outside reader. Required for the first review of a PR; later, only if it changed',
+              ),
             answers: z
               .array(id)
               .optional()
@@ -43,6 +49,12 @@ export function registerReviewLoop(pi: ExtensionAPI) {
             sha,
             verdict: z.enum(['approved', 'refused']),
             reason: text,
+            reviewers: z
+              .array(name)
+              .min(1)
+              .describe(
+                'Every agent that reviewed this commit, by its identifier, such as its task name. For a separate top-level session, its session identifier. None of them can file the independent opinion',
+              ),
             missing: z
               .array(id)
               .optional()
@@ -59,7 +71,31 @@ export function registerReviewLoop(pi: ExtensionAPI) {
             check: text.describe('How to verify it'),
           })
           .strict(),
-        z.object({ kind: z.literal('decision'), workstream, decision: text }).strict(),
+        z
+          .object({
+            kind: z.literal('case'),
+            review: id.describe('The refusal to give an independent opinion on'),
+          })
+          .strict(),
+        z
+          .object({
+            kind: z.literal('opinion'),
+            review: id.describe('The refusal of the case'),
+            finding: long.describe('Why the corrections keep failing'),
+            recommendation: long.describe('The strategy to follow, simplest first'),
+            objections: long.describe('What must be answered before the correction resumes, with counterexamples'),
+          })
+          .strict(),
+        z
+          .object({
+            kind: z.literal('answer'),
+            opinion: id,
+            answer: long.describe('For each objection, whether it is accepted, and why'),
+            decision: text.describe('What to do now'),
+            check: text.describe('How to verify it'),
+          })
+          .strict(),
+        z.object({ kind: z.literal('decision'), workstream: name, decision: text }).strict(),
         z
           .object({
             kind: z.literal('invalidation'),
@@ -84,9 +120,7 @@ export function registerReviewLoop(pi: ExtensionAPI) {
             reason: text,
           })
           .strict(),
-        z
-          .object({ kind: z.literal('state'), workstream: workstream.optional().describe('Adds its whole history') })
-          .strict(),
+        z.object({ kind: z.literal('state'), workstream: name.optional().describe('Adds its whole history') }).strict(),
       ]),
       checkout: z
         .string()
@@ -100,25 +134,28 @@ export function registerReviewLoop(pi: ExtensionAPI) {
     name: 'review_loop_v2',
     label: 'Review loop V2',
     description:
-      'Record the reviews of a PR, their verdicts, step backs and decisions, one action per call. Open a review before asking for it and give the reviewer its statement, which the reviewer can contest. One session writes on a PR; another declares a takeover first. The orchestrator that launched the author gives its strategic assessments and can stop the PR. The result names this session and lists pending reviews and unanswered refusals, with the step backs due. Open the review from the worktree of the reviewed branch, or name it in checkout: that branch is read-only while a step back is due. After an error, read the state before retrying: the action may be recorded. It approves no PR and no merge. No code or secrets.',
+      'Record the reviews of a PR, their verdicts, step backs and decisions, one action per call. Open a review before asking for it and give the reviewer its statement, which the reviewer can contest. One session writes on a PR; another declares a takeover first. The orchestrator that launched the author gives its strategic assessments and can stop the PR. An independent opinion comes from a new agent with no other role: it reads the case, which the plugin builds, then files its opinion itself, its only write action. The orchestrator, or the author when there is none, records the answer. The result names this session and lists pending reviews and unanswered refusals, with the step backs due. Open the review from the worktree of the reviewed branch, or name it in checkout: that branch is read-only while a step back is due. After an error, read the state before retrying: the action may be recorded. It approves no PR and no merge. No code or secrets.',
     loadMode: 'essential',
     approval(input) {
       const parsed = parameters.safeParse(input)
-      return parsed.success && parsed.data.action.kind === 'state' ? 'read' : 'write'
+      return parsed.success && ['state', 'case'].includes(parsed.data.action.kind) ? 'read' : 'write'
     },
     parameters,
     async execute(_id, params, _signal, _update, ctx) {
       const { action, checkout = '.' } = parameters.parse(params)
       const cwd = resolve(ctx.cwd, checkout)
       const session = ctx.sessionManager.getSessionId()
+      const agent = ctx.agent.id
       let details: object
       if (action.kind === 'state') {
-        details = { session, ...describe(readJournal(cwd) ?? [], action.workstream) }
+        details = { session, agent, ...describe(readJournal(cwd) ?? [], action.workstream) }
+      } else if (action.kind === 'case') {
+        details = buildCase(readJournal(cwd) ?? [], action.review)
       } else {
         // Set by the launcher of a worker. The identifier outlives the process of the orchestrator.
         const orchestrator = process.env.OMP_REVIEW_COORDINATOR_SESSION || undefined
         const request = action.kind === 'review' ? { ...action, branch: currentBranch(cwd) } : action
-        const entries = appendEvent(cwd, (known) => admit(known, request, { session, orchestrator }))
+        const entries = appendEvent(cwd, (known) => admit(known, request, { session, agent, orchestrator }))
         details = { session, recorded: entries.at(-1)?.id, ...describe(entries) }
       }
       return { content: [{ type: 'text', text: JSON.stringify(details) }], details }

@@ -8,7 +8,9 @@ export type Fact =
   /** `answers` names the refusals this review's commit corrects; empty when there are none. */
   | { type: 'review'; review: string; answers: readonly string[] }
   | { type: 'verdict'; review: string; verdict: 'approved' | 'refused' }
-  /** A step back completed on a refusal. An opinion counts once answered, not when requested. */
+  /** An opinion filed on a refusal, required or not: its answer is due. */
+  | { type: 'opinion'; review: string }
+  /** A step back completed on a refusal. An opinion counts once answered, not when requested or filed. */
   | { type: 'step-back'; review: string; stepBack: StepBack }
 
 export interface Standing {
@@ -65,6 +67,13 @@ export function deriveProgress(facts: readonly Fact[]): Map<string, Progress> {
     } else {
       const refusal = progress.get(review)
       if (refusal?.verdict !== 'refused') throw new Error(`Review ${review} is not a recorded refusal`)
+      if (fact.type === 'opinion') {
+        progress.set(review, {
+          ...refusal,
+          due: STEP_BACKS.filter((step) => step === 'opinion' || refusal.due.includes(step)),
+        })
+        continue
+      }
       // An opinion restarts the count but, like any step back, completes only itself.
       progress.set(review, {
         verdict: 'refused',

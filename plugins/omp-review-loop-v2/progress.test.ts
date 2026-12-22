@@ -36,6 +36,12 @@ describe('one chain', () => {
     expect(progress.get('r4')).toEqual({ verdict: 'refused', n: 1, due: ['diagnosis'] })
   })
 
+  it('makes the answer to an early opinion due, and changes nothing else until it comes', () => {
+    const facts: Fact[] = [...cycle.slice(0, 4), { type: 'opinion', review: 'r1' }]
+    expect(deriveProgress(facts).get('r1')).toEqual({ verdict: 'refused', n: 1, due: ['diagnosis', 'opinion'] })
+    expect(deriveProgress([...facts, done('r1', 'opinion')]).get('r1')).toMatchObject({ n: 0, due: ['diagnosis'] })
+  })
+
   it('keeps the count and the opinion due while it is unanswered', () => {
     expect(deriveProgress([...cycle, ...refused('r4', 'r3')]).get('r4')).toEqual({
       verdict: 'refused',

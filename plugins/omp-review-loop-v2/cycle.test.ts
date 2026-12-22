@@ -1,18 +1,18 @@
 import { beforeEach, expect, it } from 'vitest'
-import { type Actor, admit, describe, missingStepBacks, type Request } from './cycle.ts'
+import { type Actor, admit, buildCase, describe, missingStepBacks, type Request } from './cycle.ts'
 import type { Entry } from './journal.ts'
 
 let entries: Entry[]
 let actor: Actor
 beforeEach(() => {
   entries = []
-  actor = { session: 'author' }
+  actor = { session: 'author', agent: 'Main' }
 })
 
 /** Runs `act` as another session, launched by `orchestrator` if given. */
-function as<T>(session: string, act: () => T, orchestrator?: string): T {
+function as<T>(session: string, act: () => T, orchestrator?: string, agent = 'Main'): T {
   const before = actor
-  actor = { session, orchestrator }
+  actor = { session, agent, orchestrator }
   try {
     return act()
   } finally {
@@ -38,10 +38,11 @@ const open = (pr: number, options: Opening = {}) =>
     tier: 'M',
     workstream: 'work',
     applies: [],
+    goal: `Goal of PR ${pr}`,
     ...options,
   })
 const close = (review: number, verdict: 'approved' | 'refused', missing?: number[]) =>
-  record({ kind: 'verdict', review, sha: commit(review), verdict, reason: 'Because', missing })
+  record({ kind: 'verdict', review, sha: commit(review), verdict, reason: 'Because', reviewers: ['Reviewer'], missing })
 const refuse = (pr: number, options?: Opening) => {
   const review = open(pr, options)
   close(review, 'refused')
@@ -62,6 +63,7 @@ it('records the PR, commit, tier, workstream and stated refusals of a review', (
     workstream: 'work',
     answers: [first],
     applies: [],
+    goal: 'Goal of PR 2',
     session: 'author',
   })
   expect(describe(entries).pending).toMatchObject([{ id: second, statement: `PR 2 answers refusals ${first}` }])
@@ -114,9 +116,9 @@ it('allows one pending review per PR and one verdict on its exact commit', () =>
   const review = open(1, { answers: [] })
   expect(() => open(1)).toThrow(`PR 1 already has a pending review: review ${review} of commit ${commit(review)}`)
   open(2, { answers: [] })
-  expect(() => record({ kind: 'verdict', review, sha: commit(99), verdict: 'approved', reason: 'Because' })).toThrow(
-    `Review ${review} covers commit ${commit(review)}, not ${commit(99)}`,
-  )
+  expect(() =>
+    record({ kind: 'verdict', review, sha: commit(99), verdict: 'approved', reason: 'Because', reviewers: ['A'] }),
+  ).toThrow(`Review ${review} covers commit ${commit(review)}, not ${commit(99)}`)
   close(review, 'approved')
   expect(() => close(review, 'refused')).toThrow(`Review ${review} is not awaiting a verdict`)
   expect(() => close(99, 'approved')).toThrow('Review 99 is not awaiting a verdict')
@@ -170,12 +172,169 @@ it('names each refusal that lacks its step back', () => {
   expect(() => open(3, { answers: [one, two] })).toThrow(`Missing: on refusal ${two}, a diagnosis`)
 })
 
-it('keeps the review refused while an independent opinion is due, and says that it cannot be recorded yet', () => {
+it('requires the goal of a new PR only', () => {
+  expect(() => open(1, { answers: [], goal: undefined })).toThrow('first review of PR 1: state its goal')
   refuse(1, { answers: [] })
-  stepBack(refuse(1), 'diagnosis')
-  stepBack(refuse(1), 'assessment')
-  refuse(1)
-  expect(() => open(1)).toThrow(/an independent opinion, owed by an agent .* cannot record it yet/)
+  open(1, { goal: undefined })
+})
+
+const advise = (review: number, session = 'outsider', agent = 'Outsider') =>
+  as(
+    session,
+    () => record({ kind: 'opinion', review, finding: 'Too complex', recommendation: 'Delete it', objections: 'Why?' }),
+    undefined,
+    agent,
+  )
+const answer = (opinion: number) =>
+  record({ kind: 'answer', opinion, answer: 'Agreed', decision: 'Delete', check: 'Test' })
+/** Three failed corrections on PR 1, with an opinion due on the last. */
+const exhaust = () => {
+  refuse(1, { answers: [], branch: 'one' })
+  stepBack(refuse(1, { branch: 'one' }), 'diagnosis')
+  const second = refuse(1, { branch: 'one' })
+  const assess = () => stepBack(second, 'assessment')
+  if (actor.orchestrator) as(actor.orchestrator, assess)
+  else assess()
+  return refuse(1, { branch: 'one' })
+}
+
+it('restarts the cycle once the required opinion is filed, then answered', () => {
+  const failed = exhaust()
+  expect(() => open(1)).toThrow('an independent opinion, owed by an agent with no other role')
+  const opinion = advise(failed)
+  const owed = `an answer to opinion ${opinion}, owed by the author, session author, as there is no orchestrator`
+  expect(() => open(1)).toThrow(owed)
+  expect(missingStepBacks(entries, 'one')).toContain(owed)
+  expect(reviewed(failed)).toMatchObject({ failureCount: 3 })
+
+  const decision = answer(opinion)
+  expect(missingStepBacks(entries, 'one')).toBe('')
+  expect(reviewed(failed)).toMatchObject({
+    failureCount: 0,
+    due: [],
+    opinions: [{ id: opinion, agent: 'Outsider', session: 'outsider', objections: 'Why?', answeredBy: decision }],
+    stepBacks: [{ id: decision, stepBack: 'opinion', opinion, finding: 'Agreed' }],
+  })
+  expect(reviewed(refuse(1, { applies: [{ decision }] }))).toMatchObject({ failureCount: 1 })
+  record({ kind: 'invalidation', decision, reason: 'Wrong' })
+})
+
+it('takes the answer from the orchestrator only, when there is one', () => {
+  actor = { session: 'worker', agent: 'Main', orchestrator: 'lead' }
+  const opinion = advise(exhaust())
+  expect(() => open(1)).toThrow(`an answer to opinion ${opinion}, owed by the orchestrator, session lead`)
+  expect(() => answer(opinion)).toThrow('Only the orchestrator of PR 1 can do this: session lead')
+  as('lead', () => answer(opinion))
+  open(1)
+})
+
+it('keeps every opinion, and waits for the answer to each', () => {
+  const failed = exhaust()
+  const first = advise(failed)
+  const second = advise(failed, 'outsider 2')
+  expect(() => open(1)).toThrow(`an answer to opinion ${first} and ${second}`)
+  answer(first)
+  expect(() => answer(first)).toThrow(`Opinion ${first} already has its answer`)
+  expect(() => open(1)).toThrow(`an answer to opinion ${second}, owed`)
+  answer(second)
+  // Asked again after a complete step back: the new objections are due as well.
+  const third = advise(failed)
+  expect(() => open(1)).toThrow(`an answer to opinion ${third}, owed`)
+  answer(third)
+  expect(reviewed(failed)?.opinions.map(({ id }) => id)).toEqual([first, second, third])
+  open(1)
+  expect(() => answer(failed)).toThrow(`${failed} is not a recorded opinion`)
+})
+
+it('holds a correction until an early opinion is answered, which completes only itself', () => {
+  refuse(1, { answers: [] })
+  const failed = refuse(1)
+  const opinion = advise(failed)
+  expect(() => open(1)).toThrow(/a diagnosis, .*an answer to opinion/)
+  answer(opinion)
+  expect(reviewed(failed)).toMatchObject({ failureCount: 0 })
+  expect(() => open(1)).toThrow('a diagnosis')
+})
+
+it('refuses the opinion of any session with a role in the work', () => {
+  actor = { session: 'worker', agent: 'Main', orchestrator: 'lead' }
+  const failed = exhaust()
+  as('next', () => takeOver(1))
+  as('lead', () => direct('release', 1))
+  as('elsewhere', () => open(2, { answers: [] }), 'lead 2')
+  for (const session of ['worker', 'next', 'lead', 'elsewhere', 'lead 2']) {
+    expect(() => advise(failed, session), session).toThrow('This session has another role in the recorded work')
+  }
+  advise(failed)
+})
+
+it('refuses the opinion of the reviewers of the refused commit, by agent or by session', () => {
+  const review = open(1, { answers: [] })
+  record({
+    kind: 'verdict',
+    review,
+    sha: commit(review),
+    verdict: 'refused',
+    reason: 'Because',
+    reviewers: ['Critic', 'reviewing session'],
+  })
+  expect(() => advise(review, 'fresh', 'Critic')).toThrow('Agent Critic reviewed the commit')
+  expect(() => advise(review, 'reviewing session')).toThrow('reviewed the commit')
+  advise(review, 'fresh')
+})
+
+it('lets the agent that filed an opinion record nothing else', () => {
+  const failed = exhaust()
+  const opinion = advise(failed)
+  as('outsider', () => {
+    for (const act of [
+      () => answer(opinion),
+      () => takeOver(1),
+      () => open(3, { answers: [] }),
+      () => record({ kind: 'decision', workstream: 'work', decision: 'Rewrite' }),
+    ]) {
+      expect(act).toThrow('This session filed an independent opinion, so it can record nothing else')
+    }
+  })
+  advise(failed)
+})
+
+it('takes an opinion on the refused last commit of a PR only', () => {
+  const old = refuse(1, { answers: [] })
+  const last = open(1)
+  expect(() => advise(old)).toThrow(`Refusal ${old} is no longer the last review of PR 1: review ${last} is`)
+  expect(() => advise(last)).toThrow(`Review ${last} is not a recorded refusal`)
+  expect(() => buildCase(entries, last)).toThrow(`Review ${last} is not a recorded refusal`)
+})
+
+it('builds the case from the whole lineage, whatever the name of the workstream', () => {
+  const first = refuse(1, { answers: [], workstream: 'old name' })
+  const decision = record({ kind: 'decision', workstream: 'old name', decision: 'Rewrite' })
+  const sibling = refuse(2, { answers: [], workstream: 'old name' })
+  refuse(3, { answers: [], workstream: 'unrelated' })
+  const failed = refuse(4, { answers: [first], workstream: 'new name' })
+  const diagnosis = stepBack(failed, 'diagnosis')
+  const last = refuse(4, { workstream: 'new name', goal: undefined, applies: [{ decision: diagnosis }] })
+  const opinion = advise(last)
+
+  const file = buildCase(entries, last)
+  expect(file.request).toContain('not another code review')
+  expect(file.goals).toEqual([
+    { review: first, pr: 1, goal: 'Goal of PR 1' },
+    { review: sibling, pr: 2, goal: 'Goal of PR 2' },
+    { review: failed, pr: 4, goal: 'Goal of PR 4' },
+  ])
+  expect(file.failedCorrections).toEqual([failed, last])
+  expect(file.reviews).toMatchObject([
+    { id: first, verdict: 'refused', reason: 'Because' },
+    { id: sibling },
+    { id: failed, stepBacks: [{ id: diagnosis, finding: 'Seen' }] },
+    { id: last, opinions: [{ id: opinion }] },
+  ])
+  expect(file.decisions).toMatchObject([
+    { id: decision, decision: 'Rewrite' },
+    { id: diagnosis, appliedBy: [last] },
+  ])
 })
 
 it('rejects a step back on anything but a refusal', () => {
@@ -221,7 +380,7 @@ const roles = (id: number) => {
 }
 
 it('takes the assessment of a launched worker from its orchestrator only', () => {
-  actor = { session: 'worker', orchestrator: 'lead' }
+  actor = { session: 'worker', agent: 'Main', orchestrator: 'lead' }
   refuse(1, { answers: [] })
   stepBack(refuse(1), 'diagnosis')
   const failed = refuse(1)
@@ -230,7 +389,7 @@ it('takes the assessment of a launched worker from its orchestrator only', () =>
   expect(() => stepBack(failed, 'assessment')).toThrow('Only the orchestrator of PR 1 can do this: session lead')
 
   // Another launcher, or none after a restore, changes nothing on a known PR.
-  actor = { session: 'worker' }
+  actor = { session: 'worker', agent: 'Main' }
   expect(() => stepBack(failed, 'assessment')).toThrow('session lead')
   as('lead', () => stepBack(failed, 'assessment'))
   expect(roles(open(1))).toMatchObject({ orchestrator: 'lead' })
@@ -246,7 +405,7 @@ it('takes the assessment from the author when there is no orchestrator', () => {
 })
 
 it('does not let the orchestrator do the work of the author', () => {
-  actor = { session: 'worker', orchestrator: 'lead' }
+  actor = { session: 'worker', agent: 'Main', orchestrator: 'lead' }
   refuse(1, { answers: [] })
   const failed = refuse(1)
   as('lead', () => {
@@ -256,7 +415,7 @@ it('does not let the orchestrator do the work of the author', () => {
 })
 
 it('lets one session write on a PR, until another declares a takeover', () => {
-  actor = { session: 'worker', orchestrator: 'lead' }
+  actor = { session: 'worker', agent: 'Main', orchestrator: 'lead' }
   refuse(1, { answers: [] })
   const failed = refuse(1)
   const next = <T>(act: () => T) => as('next', act)
@@ -310,7 +469,7 @@ it('keeps the decisions of the work from a replaced session only', () => {
 })
 
 it('leaves the decision of a step back to the author and the orchestrator of its PR', () => {
-  actor = { session: 'worker', orchestrator: 'lead' }
+  actor = { session: 'worker', agent: 'Main', orchestrator: 'lead' }
   refuse(1, { answers: [] })
   const diagnosis = stepBack(refuse(1), 'diagnosis')
   const invalidate = () => record({ kind: 'invalidation', decision: diagnosis, reason: 'Wrong' })
@@ -352,7 +511,7 @@ it.each([
   ['released', 'release'],
 ] as const)('does not let a contest give away the role on a PR that its own orchestrator has %s', (_name, kind) => {
   const refusal = as('worker', () => refuse(1, { answers: [] }), 'lead')
-  actor = { session: 'worker 2', orchestrator: 'lead 2' }
+  actor = { session: 'worker 2', agent: 'Main', orchestrator: 'lead 2' }
   const hidden = open(2, { answers: [] })
   as('lead 2', () => direct(kind, 2))
   close(hidden, 'refused', [refusal])
@@ -366,7 +525,7 @@ it.each([
 })
 
 it('stops a PR and the new ones that answer it, until its orchestrator resumes it', () => {
-  actor = { session: 'worker', orchestrator: 'lead' }
+  actor = { session: 'worker', agent: 'Main', orchestrator: 'lead' }
   const refusal = refuse(1, { answers: [] })
   expect(() => direct('stop', 1)).toThrow('Only the orchestrator of PR 1 can do this: session lead')
   as('lead', () => {
@@ -385,7 +544,7 @@ it('stops a PR and the new ones that answer it, until its orchestrator resumes i
 })
 
 it('lets a replacement already open continue until it is stopped itself', () => {
-  actor = { session: 'worker', orchestrator: 'lead' }
+  actor = { session: 'worker', agent: 'Main', orchestrator: 'lead' }
   const refusal = refuse(1, { answers: [] })
   stepBack(refuse(2, { answers: [refusal] }), 'diagnosis')
   as('lead', () => direct('stop', 1))
@@ -395,14 +554,14 @@ it('lets a replacement already open continue until it is stopped itself', () => 
 })
 
 it('closes a review that was pending when its PR was stopped', () => {
-  actor = { session: 'worker', orchestrator: 'lead' }
+  actor = { session: 'worker', agent: 'Main', orchestrator: 'lead' }
   const review = open(1, { answers: [] })
   as('lead', () => direct('stop', 1))
   close(review, 'refused')
 })
 
 it('ends the role of the orchestrator for good, also on the PRs that follow', () => {
-  actor = { session: 'worker', orchestrator: 'lead' }
+  actor = { session: 'worker', agent: 'Main', orchestrator: 'lead' }
   refuse(1, { answers: [] })
   stepBack(refuse(1), 'diagnosis')
   const failed = refuse(1)
@@ -428,7 +587,7 @@ it.each(['stated', 'contested'])('does not bring back a released orchestrator th
 })
 
 it('gives the work of a replaced orchestrator to its successor, also on the PRs that follow', () => {
-  actor = { session: 'worker', orchestrator: 'lead' }
+  actor = { session: 'worker', agent: 'Main', orchestrator: 'lead' }
   const refusal = refuse(1, { answers: [] })
   // The operator records it; no agent can ask for it.
   const event = { kind: 'release', pr: 1, reason: 'Gone', successor: 'lead 2', session: 'operator' }
