@@ -132,7 +132,7 @@ One registry, `decisions.sqlite`, gives the numbers of decisions for the whole m
 - A new clone starts without history. Copying a Git directory shares the journal, until the operator runs `/review-loop-v2 detach` from the copy. The original keeps the journal, unchanged.
 - An invalid label, or a label whose journal is missing, blocks the reviews of that clone only. The error names the file. Restore it to keep the history. Deleting the label starts a new, empty journal.
 - A power loss just after the first review of a clone can lose that review, or leave a label without a usable journal. The clone then stays blocked, with an error that names the file, until the label is deleted.
-- An interrupted or failed first review can leave an unused file in either directory. No clone reads it.
+- An interrupted or failed first review can leave an unused file in either directory, also when another repository takes the path for good during that review. No clone reads it.
 
 ## Vocabulary
 
