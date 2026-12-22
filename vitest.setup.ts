@@ -24,8 +24,20 @@ vi.mock('@oh-my-pi/pi-coding-agent/task/settings', () => ({
 // The real registry and event bus are used by fixtures. Their Node host does
 // not provide the Bun runtime required by the SDK's logging and TUI modules;
 // isolate those unrelated dependencies rather than replacing either SDK API.
-vi.mock('@oh-my-pi/pi-utils', () => ({
+vi.mock('@oh-my-pi/pi-utils', async () => ({
   logger: { debug: vi.fn(), error: vi.fn() },
+  sanitizeText: (await import('@oh-my-pi/pi-utils/sanitize-text')).sanitizeText,
+}))
+// The native reconciler imports these terminal painters, and both load Bun's native addon.
+// No fixture registers a link scheme or renders a JSON node.
+vi.mock('@oh-my-pi/pi-tui/term/painters/md', () => ({
+  nodeLinkSchemes: () => [],
+  routedLinkSchemes: () => [],
+}))
+vi.mock('@oh-my-pi/pi-tui/term/painters/json', () => ({
+  jsonLines: () => {
+    throw new Error('SDK JSON layout is unavailable in the Node test host')
+  },
 }))
 vi.mock('@oh-my-pi/pi-tui/tools/task', () => ({
   oneLineLabel: () => {

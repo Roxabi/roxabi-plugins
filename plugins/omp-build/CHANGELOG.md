@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.21.43 (unreleased)
+
+- Require Oh My Pi 19.8.9 peers.
+
 ## 0.21.41 (unreleased)
 
 - With assisted `/feature` framing enabled, OMP now loads form instructions as the interview progresses instead of including all nine formats in every prompt. The read-only submit tool takes `supplyToken` and `formJson` (one JSON-encoded form). Strict validation and operator confirmation are unchanged.
