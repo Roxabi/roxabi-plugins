@@ -78,7 +78,7 @@ export function registerReviewLoop(pi: ExtensionAPI) {
             kind: z
               .enum(['stop', 'resume', 'release'])
               .describe(
-                'Orchestrator only. stop: no review of the PR or its replacements opens until resume. release: ends its own role',
+                'Orchestrator only. stop: until resume, no review of the PR opens, nor a new PR that answers its refusals. A replacement already open continues: stop it too. release: ends its own role',
               ),
             pr: id,
             reason: text,

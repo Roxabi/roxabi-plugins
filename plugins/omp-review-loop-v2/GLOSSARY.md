@@ -28,6 +28,6 @@
 
 **Orchestrator**: The session that launched the author of a PR. It can restrict the author, never widen its rights. Only that orchestrator or the operator ends the role. A PR that answers a refusal keeps its orchestrator.
 
-**Stop**: The order of an orchestrator to open no further review of a PR or of those that replace it. Only the orchestrator of that PR lifts it.
+**Stop**: The order of an orchestrator to open no further review of a PR, nor a new PR that answers its refusals. A replacement already open needs its own. Only the orchestrator of that PR lifts it.
 
 **Independent opinion**: The step back required after three failed corrections, given by someone other than the author and the orchestrator. The count of failed corrections then restarts at zero. It approves neither a PR nor a merge.

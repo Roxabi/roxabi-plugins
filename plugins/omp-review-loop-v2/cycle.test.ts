@@ -327,34 +327,37 @@ it.each([1, 2])('gives the orchestrator back to a PR that hid the refusal it ans
   const hidden = open(2, at === 1 ? { answers: [] } : {})
   close(hidden, 'refused', [refusal])
   expect(roles(hidden)).toMatchObject({ orchestrator: 'lead' })
-  as('lead', () => direct('stop', 1))
-  expect(() => open(2)).toThrow('PR 2 cannot be reviewed: PR 1 was stopped')
+  as('lead', () => direct('stop', 2))
+  expect(() => open(2)).toThrow('PR 2 was stopped by its orchestrator, session lead')
 })
 
-it('stops a PR and its replacements until its orchestrator resumes it', () => {
+it('stops a PR and the new ones that answer it, until its orchestrator resumes it', () => {
   actor = { session: 'worker', orchestrator: 'lead' }
   const refusal = refuse(1, { answers: [] })
-  const replacement = refuse(2, { answers: [refusal] })
   expect(() => direct('stop', 1)).toThrow('Only the orchestrator of PR 1 can do this: session lead')
   as('lead', () => {
     expect(() => direct('resume', 1)).toThrow('PR 1 is not stopped')
     direct('stop', 1)
     expect(() => direct('release', 1)).toThrow('Resume it before leaving it')
   })
-  stepBack(replacement, 'diagnosis')
   as('other', () => takeOver(1))
-  for (const act of [
-    () => as('other', () => open(1)),
-    () => open(2),
-    () => open(3, { answers: [refusal] }),
-    () => open(3, { answers: [replacement] }),
-  ]) {
+  for (const act of [() => as('other', () => open(1)), () => open(2, { answers: [refusal] })]) {
     expect(act).toThrow('PR 1 was stopped by its orchestrator, session lead, which alone can resume it. Reason: Wrong')
   }
   expect(() => direct('resume', 1)).toThrow('Only the orchestrator')
   open(4, { answers: [] })
   as('lead', () => direct('resume', 1))
-  open(2)
+  open(2, { answers: [refusal] })
+})
+
+it('lets a replacement already open continue until it is stopped itself', () => {
+  actor = { session: 'worker', orchestrator: 'lead' }
+  const refusal = refuse(1, { answers: [] })
+  stepBack(refuse(2, { answers: [refusal] }), 'diagnosis')
+  as('lead', () => direct('stop', 1))
+  close(open(2), 'approved')
+  as('lead', () => direct('stop', 2))
+  expect(() => open(2)).toThrow('PR 2 was stopped by its orchestrator, session lead')
 })
 
 it('closes a review that was pending when its PR was stopped', () => {

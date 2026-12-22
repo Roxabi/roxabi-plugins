@@ -59,7 +59,7 @@ export type TakeoverEvent = {
   pr: number
 }
 
-/** The orchestrator stops a PR and those that replace it, or lifts its stop. */
+/** The orchestrator stops a PR, or lifts its stop. No review of the PR, or that answers its refusals, opens meanwhile. */
 export type StopEvent = {
   kind: 'stop' | 'resume'
   pr: number

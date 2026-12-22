@@ -123,15 +123,14 @@ function admitReview(history: History, request: Request & { kind: 'review' }, ac
       `PR ${pr} already has reviews, so its next one answers ${linked.length > 0 ? `refusal ${linked[0]}` : 'no refusal'}. Omit answers`,
     )
   }
-  const standing = inherit(history.progress, answers.map(String))
-  for (const from of lineage(history, [pr, ...answered(history, answers)])) {
+  for (const from of [pr, ...answered(history, answers)]) {
     const { stopped, orchestrator } = history.roles.get(from) ?? {}
     if (stopped === undefined) continue
     throw new Error(
       `PR ${pr} cannot be reviewed: PR ${from} was stopped by its orchestrator${orchestrator ? `, session ${orchestrator}, which alone can resume it` : ''}. Reason: ${stopped}`,
     )
   }
-  if (standing.due.length > 0) {
+  if (inherit(history.progress, answers.map(String)).due.length > 0) {
     throw new Error(`PR ${pr} cannot be reviewed before these step backs. Missing: ${listDue(history, answers)}`)
   }
   for (const { decision: id, evidence } of applies) {
@@ -163,18 +162,6 @@ function candidates(history: History, answers: readonly number[], launcher?: str
 
 /** The PRs of the given reviews. */
 const answered = ({ reviews }: History, ids: readonly number[]) => ids.flatMap((id) => reviews.get(id)?.pr ?? [])
-
-/** These PRs and all those they replace, directly or not. */
-function lineage(history: History, prs: readonly number[]): Set<number> {
-  const found = new Set(prs)
-  // The loop also visits the PRs it adds.
-  for (const pr of found) {
-    for (const review of history.reviews.values()) {
-      if (review.pr === pr) for (const parent of answered(history, review.answers)) found.add(parent)
-    }
-  }
-  return found
-}
 
 const pullRequests = ({ reviews }: History, workstream: string) =>
   [...reviews.values()].filter((review) => review.workstream === workstream).map(({ pr }) => pr)
