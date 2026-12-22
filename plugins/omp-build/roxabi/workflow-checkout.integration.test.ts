@@ -72,17 +72,17 @@ describe('adding a checkout worktree', () => {
     { format: 'files', attachExisting: true },
     { format: 'reftable', attachExisting: false },
     { format: 'reftable', attachExisting: true },
-  ])('waits for a held $format ref lock (existing remote branch: $attachExisting)', async ({
-    format,
-    attachExisting,
-  }) => {
-    vi.stubEnv('GIT_DEFAULT_REF_FORMAT', format)
-    const repo = principal()
-    const lock = format === 'files' ? `refs/heads/${BRANCH}.lock` : 'reftable/tables.list.lock'
-    const prepared = await prepare(repo, lockedDuringAdd(join(repo, '.git', lock)), attachExisting)
-    expect(prepared).toEqual({ status: 'move', path, instruction: `/move ${path}` })
-    expect(git(path, 'symbolic-ref', '--short', 'HEAD')).toBe(BRANCH)
-  })
+  ])(
+    'waits for a held $format ref lock (existing remote branch: $attachExisting)',
+    async ({ format, attachExisting }) => {
+      vi.stubEnv('GIT_DEFAULT_REF_FORMAT', format)
+      const repo = principal()
+      const lock = format === 'files' ? `refs/heads/${BRANCH}.lock` : 'reftable/tables.list.lock'
+      const prepared = await prepare(repo, lockedDuringAdd(join(repo, '.git', lock)), attachExisting)
+      expect(prepared).toEqual({ status: 'move', path, instruction: `/move ${path}` })
+      expect(git(path, 'symbolic-ref', '--short', 'HEAD')).toBe(BRANCH)
+    },
+  )
 
   it('refuses with worktree-add-failed when the checkout path is occupied', async () => {
     const repo = principal()
