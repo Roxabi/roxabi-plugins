@@ -5,10 +5,12 @@
 The plugin is in no marketplace catalog. It runs only when loaded by path, in a session where the current review loop is disabled:
 
 ```sh
-OMP_REVIEW_LOOP=0 omp -e ./plugins/omp-review-loop-v2/index.ts
+OMP_REVIEW_LOOP=0 omp -e ./plugins/omp-review-loop-v2
 ```
 
 Without `OMP_REVIEW_LOOP=0`, it registers nothing and prints the reason once.
+
+Name the directory, not `index.ts`: OMP then also loads the [procedure](skills/review-loop-v2/SKILL.md), a skill that tells the author, the reviewer, the orchestrator and the independent agent what to do. With `index.ts` alone, add `--skill ./plugins/omp-review-loop-v2/skills/review-loop-v2`. This page describes what the plugin does; the procedure describes how to work with it, and separates the rules it enforces from the instructions.
 
 ## Cycle
 
