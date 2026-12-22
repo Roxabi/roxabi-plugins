@@ -158,7 +158,7 @@ Known and accepted: do not report them as defects of the engine, and do not use 
 - Many parallel attempts at one refusal trigger nothing.
 - A fresh clone starts without history. A copied Git directory shares it until the operator runs `/review-loop-v2 detach` there.
 - A new PR that hides that it corrects an unfinished PR of the current plugin loses that history, unless the reviewer contests it. So does one of these PRs in a new clone, or after its clone moved without the label of the current plugin.
-- A repository at the former path of its own template sees the PRs of the template not finished there. If `review_loop` refuses a PR with the same number too, a manual review remains.
+- An unlabelled repository at the former path of its own template sees the PRs of the template not finished there. If `review_loop` refuses a PR with the same number too, a manual review remains.
 - A renamed branch, or a detached HEAD, is no longer read-only. The next review is still refused.
 - Work started before a step back is due, such as an isolated task or a background command, can still change the branch. The change stays visible in Git and is not reviewed before the step back.
 - When an orchestrator is gone for good, work waits until the operator reassigns it.

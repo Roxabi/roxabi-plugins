@@ -235,7 +235,8 @@ it('follows the label of a clone that moved, and still counts only its own revie
 
 it.each([
   ['an empty label', '', 'Invalid review label'],
-  ['a label in another format', 'A'.repeat(64), 'Invalid review label'],
+  ['a label in another format', `${'A'.repeat(64)}\n`, 'Invalid review label'],
+  ['a label without its final newline', 'a'.repeat(64), 'Invalid review label'],
   ['an unreadable label', undefined, 'Cannot read the review label'],
 ])('opens no review with %s, and keeps the rest of the state', (_name, content, message) => {
   record(repo, [begin(1, head(repo))])

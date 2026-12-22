@@ -94,7 +94,7 @@ function directoryIdentity(label: string): string {
   return `${dev}:${ino}`
 }
 
-const IDENTIFIER = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
+const IDENTIFIER = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\n?$/
 
 export function readLabel(label: string, format = IDENTIFIER): string | undefined {
   let content: string
@@ -104,11 +104,10 @@ export function readLabel(label: string, format = IDENTIFIER): string | undefine
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
     throw new Error(`Cannot read the review label ${label}: ${(error as Error).message}`, { cause: error })
   }
-  const id = content.replace(/\n$/, '')
-  if (!format.test(id)) {
+  if (!format.test(content)) {
     throw new Error(`Invalid review label ${label}: expected one journal identifier`)
   }
-  return id
+  return content.replace(/\n$/, '')
 }
 
 // The journal is complete, first event included, before its label appears. So an interruption

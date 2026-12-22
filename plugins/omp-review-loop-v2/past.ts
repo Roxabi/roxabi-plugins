@@ -31,7 +31,8 @@ export function readUnfinished(cwd: string): UnfinishedPr[] {
   const git = realpathSync(dirname(labelPath(cwd)))
   const directory = process.env.OMP_REVIEW_LOOP_DIR || join(homedir(), '.local', 'state', 'omp-review-loop')
   const name =
-    readLabel(join(git, 'omp-review-loop-journal'), /^[0-9a-f]{64}$/) ?? createHash('sha256').update(git).digest('hex')
+    readLabel(join(git, 'omp-review-loop-journal'), /^[0-9a-f]{64}\n$/) ??
+    createHash('sha256').update(git).digest('hex')
   const journal = join(directory, `${name}.sqlite`)
   if (!existsSync(journal)) return []
   const rows = readFacts(journal)
