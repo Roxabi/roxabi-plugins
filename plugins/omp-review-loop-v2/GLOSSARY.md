@@ -22,8 +22,12 @@
 
 **Workstream**: The shared memory of related PRs: their history and open obligations. It is not a counter, and it never carries approvals or rights from one PR to another.
 
-**Author**: The one active session that writes the corrections. Another session of the same clone can take over by declaring it.
+**Author**: The one active session that writes the corrections of a PR. Another session of the same clone can take over by declaring it.
 
-**Orchestrator**: The session that launched the author. It can restrict the author, never widen its rights. Only that orchestrator or the operator ends the role.
+**Takeover**: The declaration by which a session becomes the author of a PR. The previous author can no longer write on it. Nothing else changes.
+
+**Orchestrator**: The session that launched the author of a PR. It can restrict the author, never widen its rights. Only that orchestrator or the operator ends the role. A PR that answers a refusal keeps its orchestrator.
+
+**Stop**: The order of an orchestrator to open no further review of a PR, nor a new PR that answers its refusals. A replacement already open needs its own. Only the orchestrator of that PR lifts it.
 
 **Independent opinion**: The step back required after three failed corrections, given by someone other than the author and the orchestrator. The count of failed corrections then restarts at zero. It approves neither a PR nor a merge.

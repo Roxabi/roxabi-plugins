@@ -1,11 +1,46 @@
-import type { CycleEvent, DecisionEvent, ReviewEvent, StepBackEvent, VerdictEvent } from './events.ts'
+import type {
+  CycleEvent,
+  DecisionEvent,
+  InvalidationEvent,
+  ReleaseEvent,
+  ReviewEvent,
+  StepBackEvent,
+  StopEvent,
+  TakeoverEvent,
+  VerdictEvent,
+} from './events.ts'
 import type { Entry } from './journal.ts'
 import { deriveProgress, type Fact, inherit, type Progress, type StepBack } from './progress.ts'
 
 /** What an agent asks to record. On a PR already reviewed, `answers` is omitted: its last refusal is linked. */
-export type Request = Exclude<CycleEvent, ReviewEvent> | (Omit<ReviewEvent, 'answers'> & { answers?: number[] })
+export type Request =
+  | (Omit<ReviewEvent, 'answers' | 'orchestrator'> & { answers?: number[] })
+  | VerdictEvent
+  | StepBackEvent
+  | DecisionEvent
+  | InvalidationEvent
+  | TakeoverEvent
+  | StopEvent
+  | Omit<ReleaseEvent, 'successor'>
 
-interface Review extends Omit<ReviewEvent, 'kind'> {
+/** The session that asks, and the one that launched it, if any. */
+export interface Actor {
+  session: string
+  orchestrator?: string
+}
+
+/** Who writes and who directs, for one PR. */
+interface Roles {
+  /** Every session that followed the PR, oldest first. Only the last one can write. */
+  authors: string[]
+  orchestrator?: string
+  /** Orchestrators whose role ended. Their former workers do not bring them back. */
+  released: string[]
+  /** Why the orchestrator stopped the PR. */
+  stopped?: string
+}
+
+interface Review extends Omit<ReviewEvent, 'kind' | 'orchestrator'> {
   id: number
   verdict?: VerdictEvent
   stepBacks: (Omit<StepBackEvent, 'kind' | 'review'> & { id: number })[]
@@ -23,12 +58,17 @@ interface History {
   reviews: Map<number, Review>
   decisions: Map<number, Decision>
   progress: Map<string, Progress>
+  /** By PR. */
+  roles: Map<number, Roles>
 }
 
-const OWED: Record<StepBack, string> = {
-  diagnosis: 'a diagnosis, owed by the author',
-  assessment: 'a strategic assessment, owed by the orchestrator, or by the author when there is none',
-  opinion:
+const OWED: Record<StepBack, (roles?: Roles) => string> = {
+  diagnosis: (roles) => `a diagnosis, owed by the author, session ${roles?.authors.at(-1)}`,
+  assessment: (roles) =>
+    roles?.orchestrator
+      ? `a strategic assessment, owed by the orchestrator, session ${roles.orchestrator}`
+      : `a strategic assessment, owed by the author, session ${roles?.authors.at(-1)}, as there is no orchestrator`,
+  opinion: () =>
     'an independent opinion, owed by an agent that is neither the author nor the orchestrator; this version cannot record it yet, so the review stays refused',
 }
 
@@ -36,18 +76,31 @@ const OWED: Record<StepBack, string> = {
  * Turns a request into the event to record, or throws the reason to refuse it.
  * Pass it to `appendEvent`: the journal must not change between this check and the write.
  */
-export function admit(entries: readonly Entry[], request: Request): CycleEvent {
+export function admit(entries: readonly Entry[], request: Request, actor: Actor): CycleEvent {
   const history = replay(entries)
-  const event = request.kind === 'review' ? admitReview(history, request) : request
-  if (event.kind === 'verdict') admitVerdict(history, event)
-  if (event.kind === 'invalidation') findDecision(history, event.decision)
+  const { session } = actor
+  const event: CycleEvent = {
+    ...(request.kind === 'review' ? admitReview(history, request, actor) : request),
+    session,
+  }
+  if (event.kind === 'verdict') admitVerdict(history, event, session)
+  if (event.kind === 'step-back') admitStepBack(history, event, session)
+  if (event.kind === 'decision') requireNotReplaced(history, event.workstream, session)
+  if (event.kind === 'invalidation') admitInvalidation(history, event, session)
+  if (event.kind === 'takeover' && findRoles(history, event.pr).authors.at(-1) === session) {
+    throw new Error(`This session already follows PR ${event.pr}`)
+  }
+  if (event.kind === 'stop' || event.kind === 'resume' || event.kind === 'release') {
+    admitDirection(history, event, session)
+  }
   // The progress rules reject the rest, such as a second verdict or a step back on an approval.
   replay([...entries, { id: (entries.at(-1)?.id ?? 0) + 1, at: 0, event }])
   return event
 }
 
-function admitReview(history: History, request: Request & { kind: 'review' }): ReviewEvent {
+function admitReview(history: History, request: Request & { kind: 'review' }, actor: Actor): ReviewEvent {
   const { pr, sha, applies } = request
+  requireAuthor(history, pr, actor.session)
   const reviews = [...history.reviews.values()]
   const last = reviews.findLast((review) => review.pr === pr)
   if (last && !last.verdict) {
@@ -70,6 +123,13 @@ function admitReview(history: History, request: Request & { kind: 'review' }): R
       `PR ${pr} already has reviews, so its next one answers ${linked.length > 0 ? `refusal ${linked[0]}` : 'no refusal'}. Omit answers`,
     )
   }
+  for (const from of [pr, ...answered(history, answers)]) {
+    const { stopped, orchestrator } = history.roles.get(from) ?? {}
+    if (stopped === undefined) continue
+    throw new Error(
+      `PR ${pr} cannot be reviewed: PR ${from} was stopped by its orchestrator${orchestrator ? `, session ${orchestrator}, which alone can resume it` : ''}. Reason: ${stopped}`,
+    )
+  }
   if (inherit(history.progress, answers.map(String)).due.length > 0) {
     throw new Error(`PR ${pr} cannot be reviewed before these step backs. Missing: ${listDue(history, answers)}`)
   }
@@ -79,11 +139,90 @@ function admitReview(history: History, request: Request & { kind: 'review' }): R
       throw new Error(`Decision ${id} is invalid: ${decision.invalid}. Applying it again requires new evidence`)
     }
   }
-  return { ...request, answers }
+  const current = history.roles.get(pr)
+  if (current) return { ...request, answers, orchestrator: current.orchestrator }
+  const [orchestrator, other] = candidates(history, answers, actor.orchestrator)
+  if (other) {
+    throw new Error(
+      `PR ${pr} cannot have two orchestrators: sessions ${orchestrator} and ${other}. A PR keeps the orchestrator of the refusals it answers. Only that orchestrator or the operator can end its role`,
+    )
+  }
+  return { ...request, answers, orchestrator }
 }
 
-function admitVerdict(history: History, event: VerdictEvent) {
+/**
+ * The orchestrators a new PR would have: those of the refusals it answers, then the one that launched its author,
+ * unless its role ended on that work.
+ */
+function candidates(history: History, answers: readonly number[], launcher?: string): string[] {
+  const parents = answered(history, answers).flatMap((pr) => history.roles.get(pr) ?? [])
+  const launched = parents.some(({ released }) => launcher && released.includes(launcher)) ? undefined : launcher
+  return [...new Set([...parents.map(({ orchestrator }) => orchestrator), launched])].filter((id) => id !== undefined)
+}
+
+/** The PRs of the given reviews. */
+const answered = ({ reviews }: History, ids: readonly number[]) => ids.flatMap((id) => reviews.get(id)?.pr ?? [])
+
+function findRoles({ roles }: History, pr: number): Roles {
+  const found = roles.get(pr)
+  if (!found) throw new Error(`PR ${pr} has no recorded review`)
+  return found
+}
+
+function requireAuthor({ roles }: History, pr: number, session: string) {
+  const author = roles.get(pr)?.authors.at(-1)
+  if (author !== undefined && author !== session) {
+    throw new Error(`PR ${pr} is followed by session ${author}. To continue it from this session, declare a takeover`)
+  }
+}
+
+function requireOrchestrator(history: History, pr: number, session: string): Roles {
+  const roles = findRoles(history, pr)
+  if (roles.orchestrator !== session) {
+    const holder = roles.orchestrator ? `session ${roles.orchestrator}` : 'it has none'
+    throw new Error(`Only the orchestrator of PR ${pr} can do this: ${holder}`)
+  }
+  return roles
+}
+
+/** A decision taken outside a step back belongs to no PR: only a session replaced in the workstream loses it. */
+function requireNotReplaced({ reviews, roles }: History, workstream: string, session: string) {
+  const known = [...reviews.values()].flatMap((review) =>
+    review.workstream === workstream ? (roles.get(review.pr) ?? []) : [],
+  )
+  const active = known.some(({ authors, orchestrator }) => authors.at(-1) === session || orchestrator === session)
+  if (!active && known.some(({ authors }) => authors.includes(session))) {
+    throw new Error('Another session took over this work. To continue it from this session, declare a takeover')
+  }
+}
+
+function admitStepBack(history: History, event: StepBackEvent, session: string) {
+  const pr = history.reviews.get(event.review)?.pr
+  // The progress rules reject an unknown review.
+  if (pr === undefined) return
+  if (event.stepBack === 'assessment' && history.roles.get(pr)?.orchestrator) requireOrchestrator(history, pr, session)
+  else requireAuthor(history, pr, session)
+}
+
+function admitInvalidation(history: History, event: InvalidationEvent, session: string) {
+  const { workstream } = findDecision(history, event.decision)
+  const source = [...history.reviews.values()].find(({ stepBacks }) =>
+    stepBacks.some(({ id }) => id === event.decision),
+  )
+  if (!source) requireNotReplaced(history, workstream, session)
+  else if (history.roles.get(source.pr)?.orchestrator !== session) requireAuthor(history, source.pr, session)
+}
+
+function admitDirection(history: History, { kind, pr }: StopEvent | ReleaseEvent, session: string) {
+  const { stopped } = requireOrchestrator(history, pr, session)
+  if (kind === 'resume' && stopped === undefined) throw new Error(`PR ${pr} is not stopped`)
+  // Nobody could lift it afterwards.
+  if (kind === 'release' && stopped !== undefined) throw new Error(`PR ${pr} is stopped. Resume it before leaving it`)
+}
+
+function admitVerdict(history: History, event: VerdictEvent, session: string) {
   const review = history.reviews.get(event.review)
+  if (review) requireAuthor(history, review.pr, session)
   if (review && review.sha !== event.sha) {
     throw new Error(`Review ${event.review} covers commit ${review.sha}, not ${event.sha}`)
   }
@@ -98,7 +237,10 @@ function findDecision({ decisions }: History, id: number): Decision {
   return decision
 }
 
-const due = ({ progress }: History, id: number) => (progress.get(String(id))?.due ?? []).map((step) => OWED[step])
+function due({ progress, reviews, roles }: History, id: number): string[] {
+  const pr = reviews.get(id)?.pr
+  return (progress.get(String(id))?.due ?? []).map((step) => OWED[step](pr === undefined ? undefined : roles.get(pr)))
+}
 
 const listDue = (history: History, refusals: readonly number[]) =>
   refusals.flatMap((id) => due(history, id).map((owed) => `on refusal ${id}, ${owed}`)).join('; ')
@@ -136,8 +278,12 @@ export function describe(entries: readonly Entry[], workstream?: string) {
 
 function describeReview(history: History, { answers, verdict, ...review }: Review) {
   const { id, pr } = review
+  const { authors, orchestrator, stopped } = findRoles(history, pr)
   return {
     ...review,
+    author: authors.at(-1),
+    orchestrator,
+    stopped,
     statement: `PR ${pr} answers ${answers.length > 0 ? `refusals ${answers.join(', ')}` : 'no refusal'}`,
     ...(verdict && { verdict: verdict.verdict, reason: verdict.reason, contested: verdict.missing }),
     failureCount: history.progress.get(String(id))?.n,
@@ -152,22 +298,30 @@ function replay(entries: readonly Entry[]): History {
   )
   const reviews: History['reviews'] = new Map()
   const decisions: History['decisions'] = new Map()
+  const roles: History['roles'] = new Map()
+  const history: History = { reviews, decisions, roles, progress: new Map() }
   const facts: Fact[] = []
 
   for (const { id, event } of events) {
     if (event.kind === 'review') {
-      const { kind: _, ...review } = event
+      const { kind: _, session, orchestrator, ...review } = event
       // A contested review counts as if it had named the missing refusals from the start.
       const answers = [...new Set([...review.answers, ...(contested.get(id) ?? [])])]
+      if (!roles.has(event.pr)) {
+        roles.set(event.pr, { authors: [session], orchestrator, released: [] })
+        linkRoles(history, event.pr, event.answers)
+      }
       reviews.set(id, { ...review, id, answers, stepBacks: [] })
       facts.push({ type: 'review', review: String(id), answers: answers.map(String) })
       for (const { decision, evidence } of event.applies) apply(decisions.get(decision), id, evidence)
     } else if (event.kind === 'verdict') {
       const review = reviews.get(event.review)
       if (review) review.verdict = event
+      // From the contest on, never before: what the orchestrator in place already recorded stays valid.
+      if (review) linkRoles(history, review.pr, event.missing ?? [])
       facts.push({ type: 'verdict', review: String(event.review), verdict: event.verdict })
     } else if (event.kind === 'step-back') {
-      const { kind: _, review: on, ...stepBack } = event
+      const { kind: _, session: __, review: on, ...stepBack } = event
       const review = reviews.get(on)
       if (review) {
         review.stepBacks.push({ id, ...stepBack })
@@ -179,9 +333,37 @@ function replay(entries: readonly Entry[]): History {
     } else if (event.kind === 'invalidation') {
       const decision = decisions.get(event.decision)
       if (decision) decision.invalid = event.reason
+    } else {
+      const current = roles.get(event.pr)
+      if (current) changeRoles(current, event)
     }
   }
-  return { reviews, decisions, progress: deriveProgress(facts) }
+  history.progress = deriveProgress(facts)
+  return history
+}
+
+/**
+ * Carries to a PR the orchestrator of the refusals it answers and the roles that ended on them.
+ * An orchestrator in place stays: a link ends no role.
+ */
+function linkRoles(history: History, pr: number, refusals: readonly number[]) {
+  const roles = findRoles(history, pr)
+  const parents = answered(history, refusals).map((parent) => findRoles(history, parent))
+  roles.orchestrator ??= parents
+    .map(({ orchestrator }) => orchestrator)
+    .find((id) => id !== undefined && !roles.released.includes(id))
+  roles.released.push(...parents.flatMap(({ released }) => released))
+}
+
+function changeRoles(roles: Roles, event: CycleEvent & (TakeoverEvent | StopEvent | ReleaseEvent)) {
+  if (event.kind === 'takeover') {
+    roles.authors.push(event.session)
+  } else if (event.kind === 'release') {
+    if (roles.orchestrator) roles.released.push(roles.orchestrator)
+    roles.orchestrator = event.successor
+  } else {
+    roles.stopped = event.kind === 'stop' ? event.reason : undefined
+  }
 }
 
 const newDecision = (id: number, workstream: string, decision: string): Decision => ({

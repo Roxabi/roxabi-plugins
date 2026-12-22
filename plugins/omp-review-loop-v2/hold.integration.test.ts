@@ -13,10 +13,11 @@ const script = `
   const child = await bindPreparedExtensions(root.preparedExtensions, process.env.HOME)
   const sessions = [root, child].map(({ extensions }) => extensions[0])
   const results = []
-  for (const { cwd, action, toolName, input = {} } of JSON.parse(process.env.TEST_STEPS)) {
+  for (const { cwd, action, checkout, session = 'worker', toolName, input = {} } of JSON.parse(process.env.TEST_STEPS)) {
     if (action) {
       const { definition } = sessions[0].tools.get('review_loop_v2')
-      results.push(await definition.execute('id', { action }, undefined, undefined, { cwd }).then(() => null, (error) => error.message))
+      const ctx = { cwd, sessionManager: { getSessionId: () => session } }
+      results.push(await definition.execute('id', { action, checkout }, undefined, undefined, ctx).then(() => null, (error) => error.message))
     } else {
       const reasons = []
       for (const { handlers } of sessions) {
@@ -45,7 +46,7 @@ afterEach(() => rmSync(home, { recursive: true, force: true }))
 
 const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' })
 
-type Step = { cwd: string; action?: object; toolName?: string; input?: object }
+type Step = { cwd: string; action?: object; checkout?: string; session?: string; toolName?: string; input?: object }
 
 function play(...steps: Step[]) {
   const result = spawnSync('bun', ['--no-install', '-e', script], {
@@ -55,6 +56,7 @@ function play(...steps: Step[]) {
       ...process.env,
       HOME: home,
       OMP_REVIEW_LOOP: '0',
+      OMP_REVIEW_COORDINATOR_SESSION: 'lead',
       TEST_ENTRY: fileURLToPath(new URL('./index.ts', import.meta.url)),
       TEST_STEPS: JSON.stringify(steps),
     },
@@ -107,6 +109,25 @@ it('blocks the tools that can write, in the session and its subagents, until the
   expect(play(...thinking)).toEqual(thinking.map(() => free))
   const stepBack = { kind: 'step-back', review: 3, stepBack: 'diagnosis', finding: 'A', decision: 'B', check: 'C' }
   expect(play({ cwd: tree, action: stepBack }, call('edit'), call('bash'))).toEqual([null, free, free])
+})
+
+it('lets the orchestrator record its assessment from another directory while the branch is read-only', () => {
+  // The branch is that of the checkout named, not of the current directory.
+  const from = (step: Step): Step => ({ ...step, cwd: repo, checkout: tree })
+  const stepBack = (id: number, kind: string): Step => ({
+    cwd: tree,
+    action: { kind: 'step-back', review: id, stepBack: kind, finding: 'A', decision: 'B', check: 'C' },
+  })
+  expect(play(from(review(1, { answers: [] })), refusal(1, 1), from(review(2)), refusal(2, 3))).toEqual(
+    Array(4).fill(null),
+  )
+  expect(play(call('edit'), call('edit', repo))).toEqual([held, free])
+  expect(play(stepBack(3, 'diagnosis'), from(review(3)), refusal(3, 6))).toEqual(Array(3).fill(null))
+
+  const assessment = stepBack(6, 'assessment')
+  const owed = expect.stringContaining('a strategic assessment, owed by the orchestrator, session lead')
+  expect(play(call('edit'), assessment)).toEqual([[owed, owed], expect.stringContaining('Only the orchestrator')])
+  expect(play({ ...from(assessment), session: 'lead' }, call('edit'), review(4))).toEqual([null, free, null])
 })
 
 it('follows the branch when its worktree moves, and leaves the other branches free', () => {

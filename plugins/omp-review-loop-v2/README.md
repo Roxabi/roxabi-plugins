@@ -21,6 +21,9 @@ The tool `review_loop_v2` takes one action per call.
 | `step-back` | A diagnosis or a strategic assessment on a refusal: the finding, the decision and how to verify it |
 | `decision` | A decision taken outside a step back |
 | `invalidation` | Why a decision, or the decision of a step back, is no longer valid |
+| `takeover` | That this session continues a PR in place of the one that followed it |
+| `stop`, `resume` | From the orchestrator: no review of the PR opens until it resumes |
+| `release` | From the orchestrator: the end of its role on the PR |
 | `state` | Nothing. Lists pending reviews and unanswered refusals; with a workstream, its whole history and decisions |
 
 - **Refusals answered.** The first review of a PR names the refusals it corrects, or states that there are none with `[]`. Later reviews are linked to the last refusal of the PR automatically, and to nothing after an approval. The reviewer sees this statement and contests it with a refused verdict that lists the `missing` refusals. They then count as if the review had named them.
@@ -40,6 +43,21 @@ A review records the branch checked out where it is opened, so open it from the 
 - **Limits.** A detached HEAD, including during a rebase, or a renamed branch is not read-only. Neither is a branch whose label or journal cannot be used. A new review is refused all the same.
 
 An independent opinion cannot be recorded yet ([#1185](https://github.com/Roxabi/roxabi-plugins/issues/1185)). Once one is due, after three failed corrections, the next review stays refused.
+
+## Roles
+
+Roles follow the PR, not the workstream: two workers can advance side by side. The first review of a PR records its author, the session that opens it, and its orchestrator, the session that launched the author. The launcher passes its session identifier in `OMP_REVIEW_COORDINATOR_SESSION`. Nothing asks for a confirmation.
+
+- **Author.** Only this session records reviews, verdicts and diagnoses on the PR. It gives the strategic assessment when there is no orchestrator.
+- **Takeover.** Any session of the clone can read. To write on a PR another session follows, it declares a takeover. The previous session can then record nothing on that PR. The orchestrator, its stop and the step backs due stay the same. Answering a refusal from a new PR takes nothing over.
+- **Orchestrator.** It alone gives the strategic assessment, and can stop the PR. A stop also refuses a new PR that answers a refusal of the stopped one. A replacement PR already open continues: the orchestrator directs it too, and stops it by name. A pending review can still receive its verdict. The orchestrator cannot do the work of the author or waive a step back.
+- **End of the role.** Session identifiers decide, never a process or a delay: a restored session keeps its role, and silence changes nothing. The orchestrator can end its role on a PR once any stop is lifted. The operator's way to remove or replace it comes with [#1186](https://github.com/Roxabi/roxabi-plugins/issues/1186).
+- **New PR.** It keeps the orchestrator of the refusals it answers. It is refused when its author was launched by another one.
+- **Contested statement.** When a contest reveals a refusal that has an orchestrator, a PR without one receives it. A PR that already has one keeps it.
+- **Decisions.** Only the author or the orchestrator of a PR invalidates the decision of its step backs. A decision taken outside a step back belongs to the workstream.
+- **Other directory.** `checkout`, next to `action`, names the worktree concerned when it is not the current directory.
+
+A worker restored without `OMP_REVIEW_COORDINATOR_SESSION` keeps the orchestrator of its known PRs and of those that answer their refusals. An unrelated new PR then has none.
 
 ## State
 

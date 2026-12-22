@@ -15,6 +15,8 @@ export type ReviewEvent = {
   answers: number[]
   /** The decisions this commit applies. An invalid one needs evidence that is new. */
   applies: { decision: number; evidence?: string }[]
+  /** The session that directs the PR when the review opens. Absent when there is none. */
+  orchestrator?: string
 }
 
 export type VerdictEvent = {
@@ -51,4 +53,36 @@ export type InvalidationEvent = {
   reason: string
 }
 
-export type CycleEvent = ReviewEvent | VerdictEvent | StepBackEvent | DecisionEvent | InvalidationEvent
+/** The session that records it becomes the author of the PR. Nothing else changes. */
+export type TakeoverEvent = {
+  kind: 'takeover'
+  pr: number
+}
+
+/** The orchestrator stops a PR, or lifts its stop. No review of the PR, or that answers its refusals, opens meanwhile. */
+export type StopEvent = {
+  kind: 'stop' | 'resume'
+  pr: number
+  reason: string
+}
+
+/** Ends the role of the orchestrator of a PR. */
+export type ReleaseEvent = {
+  kind: 'release'
+  pr: number
+  reason: string
+  /** The session that takes the role. Only the operator can name one (#1186). */
+  successor?: string
+}
+
+/** `session` is the one that records the event: for a review, the author of the PR. */
+export type CycleEvent = { session: string } & (
+  | ReviewEvent
+  | VerdictEvent
+  | StepBackEvent
+  | DecisionEvent
+  | InvalidationEvent
+  | TakeoverEvent
+  | StopEvent
+  | ReleaseEvent
+)

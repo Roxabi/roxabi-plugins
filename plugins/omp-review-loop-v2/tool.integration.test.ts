@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 
 // Loads the plugin with the OMP loader, waits for the end of its input, then runs the actions in turn.
+// An action can name the checkout it is about.
 const script = `
   import { loadExtensions } from '@oh-my-pi/pi-coding-agent/extensibility/extensions/loader'
   const { extensions, errors } = await loadExtensions([process.env.TEST_ENTRY], process.env.HOME)
@@ -14,11 +15,12 @@ const script = `
   const { definition } = extensions[0].tools.get('review_loop_v2')
   console.log('ready')
   await Bun.stdin.text()
-  for (const action of JSON.parse(process.env.TEST_ACTIONS)) {
-    const input = { action }
+  const ctx = { cwd: process.env.TEST_CWD, sessionManager: { getSessionId: () => process.env.TEST_SESSION } }
+  for (const { checkout, ...action } of JSON.parse(process.env.TEST_ACTIONS)) {
+    const input = { action, checkout }
     const tier = definition.approval(input)
     try {
-      const { details } = await definition.execute('id', input, undefined, undefined, { cwd: process.env.TEST_CWD })
+      const { details } = await definition.execute('id', input, undefined, undefined, ctx)
       console.log(JSON.stringify({ tier, details }))
     } catch (error) {
       console.log(JSON.stringify({ tier, error: error.message }))
@@ -41,16 +43,20 @@ const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio:
 
 type Result = { tier: string; error?: string; details?: Record<string, unknown> }
 
-async function start(actions: object[], cwd = repo) {
+type Session = { cwd?: string; session?: string; orchestrator?: string }
+
+async function start(actions: object[], { cwd = repo, session = 'author', orchestrator = '' }: Session = {}) {
   const child = spawn('bun', ['--no-install', '-e', script], {
     cwd: fileURLToPath(new URL('../..', import.meta.url)),
     env: {
       ...process.env,
       HOME: home,
       OMP_REVIEW_LOOP: '0',
+      OMP_REVIEW_COORDINATOR_SESSION: orchestrator,
       TEST_ENTRY: fileURLToPath(new URL('./index.ts', import.meta.url)),
       TEST_ACTIONS: JSON.stringify(actions),
       TEST_CWD: cwd,
+      TEST_SESSION: session,
     },
     stdio: 'pipe',
   })
@@ -75,7 +81,7 @@ async function start(actions: object[], cwd = repo) {
       .map((line) => JSON.parse(line))
   }
 }
-const run = async (actions: object[], cwd?: string) => (await start(actions, cwd))()
+const run = async (actions: object[], session?: Session) => (await start(actions, session))()
 
 const commit = (n: number) => String(n).padStart(40, '0')
 const review = (n: number, pr = 1) => ({
@@ -104,17 +110,37 @@ it('holds a correction across sessions and worktrees until its step back is reco
   git('worktree', 'add', '--quiet', '-b', 'other-name', tree)
   const stepBack = { kind: 'step-back', review: 3, stepBack: 'diagnosis', finding: 'A', decision: 'B', check: 'C' }
   const next = { ...review(3, 2), answers: [3] }
-  const [held, recorded, open, state] = await run([next, stepBack, next, { kind: 'state', workstream: 'work' }], tree)
+  const [held, recorded, open, state] = await run([next, stepBack, next, { kind: 'state', workstream: 'work' }], {
+    cwd: tree,
+  })
   expect(held.error).toContain('PR 2 cannot be reviewed before these step backs')
   expect(recorded.details).toMatchObject({ unanswered: [{ id: 3, due: [] }] })
   expect(open.details).toMatchObject({ pending: [{ id: 6, statement: 'PR 2 answers refusals 3' }] })
   expect(state).toMatchObject({ tier: 'read', details: { reviews: [{ id: 1 }, { id: 3 }, { id: 6 }] } })
 })
 
+it('records the launcher of a worker, which directs it from another directory', async () => {
+  const [opened] = await run([review(1)], { session: 'worker', orchestrator: 'lead' })
+  expect(opened.details).toMatchObject({ session: 'worker', pending: [{ author: 'worker', orchestrator: 'lead' }] })
+  const stop = { kind: 'stop', pr: 1, reason: 'Wrong approach', checkout: repo }
+  const successor = { ...stop, kind: 'release', successor: 'worker' }
+  const [stopped, named, read] = await run([stop, successor, { kind: 'state', checkout: 'repo' }], {
+    cwd: home,
+    session: 'lead',
+  })
+  expect(stopped.details).toMatchObject({ session: 'lead', pending: [{ stopped: 'Wrong approach' }] })
+  expect(named.error).toContain('successor')
+  expect(read).toMatchObject({ tier: 'read', details: { pending: [{ id: 1 }] } })
+  // The same session, restored without its launcher, keeps its place.
+  const [refused, held] = await run([refusal(1, 1), { ...review(2), answers: undefined }], { session: 'worker' })
+  expect(refused.error).toBeUndefined()
+  expect(held.error).toContain('PR 1 was stopped by its orchestrator, session lead')
+})
+
 it('creates nothing when it reads, or refuses the first action', async () => {
   const blank = { ...refusal(1, 1), reason: '   ' }
   const [state, refused, invalid] = await run([{ kind: 'state' }, refusal(1, 1), blank])
-  expect(state.details).toEqual({ pending: [], unanswered: [] })
+  expect(state.details).toEqual({ session: 'author', pending: [], unanswered: [] })
   expect(refused.error).toBe('Review 1 is not awaiting a verdict')
   expect(invalid.error).toContain('was "   "')
   expect(existsSync(join(home, '.local'))).toBe(false)
