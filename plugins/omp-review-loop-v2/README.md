@@ -56,7 +56,7 @@ Every decision, in a step back, in the answer to an opinion or on its own, decla
 
 - **Technical.** It applies at once and never waits.
 - **The four others.** They wait for the operator. Meanwhile, no commit that applies the decision is reviewed or approved, nor any that answers its refusal, directly or through later refusals, on any PR.
-- **Contest.** The reviewer contests a technical decision by listing it in `contests` with a refused verdict. An independent agent lists it in `contests` with its opinion, for its objections: this gives it no other write action. The orchestrator uses `contest`. The decision then waits like the others. The author of the PR cannot contest.
+- **Contest.** The reviewer contests a technical decision by listing it in `contests` with a refused verdict. An independent agent lists it in `contests` with its opinion, for its objections: this gives it no other write action. The orchestrator of a PR that the decision concerns uses `contest`, and no other session can. Without a refusal named, the decision concerns every PR of its workstream. The decision then waits like the others.
 - **Withdrawal.** Only the session that took a waiting decision, or the one that replaced it on the PR of its refusal, withdraws it with `invalidation`. The work continues without it. Proposing it again takes a new decision.
 
 The operator answers and steps in with a command. No action of the tool does it, and subagents and sessions without an interface are refused.
