@@ -381,13 +381,10 @@ function admitDecision(history: History, { review, workstream }: DecisionEvent, 
 function admitContest(history: History, event: ContestEvent, session: string) {
   const decision = findDecision(history, event.decision)
   requireContestable(decision)
-  if (decision.by === session) {
-    throw new Error(`This session took decision ${event.decision}. Withdraw it with an invalidation instead`)
-  }
-  const own = answered(history, involved(decision)).find((pr) => history.roles.get(pr)?.authors.at(-1) === session)
-  if (own !== undefined) {
+  const prs = [...answered(history, involved(decision)), ...decisionPrs(history, decision)]
+  if (!prs.some((pr) => history.roles.get(pr)?.orchestrator === session)) {
     throw new Error(
-      `The author of PR ${own} cannot contest its decisions. The reviewer does in its verdict, an independent agent in its opinion, or the orchestrator`,
+      `Only the orchestrator of a PR that decision ${event.decision} concerns can contest it with this action. The reviewer contests in its verdict, and an independent agent in its opinion`,
     )
   }
 }

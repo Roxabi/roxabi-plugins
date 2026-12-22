@@ -139,7 +139,7 @@ export function registerReviewLoop(pi: ExtensionAPI) {
           .object({
             kind: z.literal('contest'),
             decision: id.describe(
-              'Decision declared technical, taken by another session. For a reviewer, use contests of the verdict; for an independent agent, contests of its opinion',
+              'Decision declared technical, about a PR that this session directs as its orchestrator. For a reviewer, use contests of the verdict; for an independent agent, contests of its opinion',
             ),
             reason: text.describe('Why it is not technical, or not sound'),
           })
