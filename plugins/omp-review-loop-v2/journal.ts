@@ -17,20 +17,31 @@ type Row = { id: number; at: number; event: string }
 export function readJournal(cwd: string): Entry[] | undefined {
   const id = readLabel(labelPath(cwd))
   if (!id) return
-  return withJournal(id, false, (db) =>
-    db
-      .query<Row, []>('SELECT id, at, event FROM events ORDER BY id')
-      .all()
-      .map((row) => ({ ...row, event: JSON.parse(row.event) })),
-  )
+  return withJournal(id, false, select)
 }
 
-/** Adds an event to the journal of the clone that holds `cwd`. The first one creates the journal. */
-export function appendEvent(cwd: string, event: JournalEvent): void {
+/**
+ * Adds the event that `admit` returns to the journal of the clone that holds `cwd`, and returns the whole journal.
+ * The first event creates the journal. Nothing is recorded when `admit` throws.
+ * No other write can happen between the entries `admit` receives and its event. It may run twice, so it must be pure.
+ */
+export function appendEvent(cwd: string, admit: (entries: readonly Entry[]) => JournalEvent): Entry[] {
   const label = labelPath(cwd)
   const directory = directoryIdentity(label)
-  const id = readLabel(label) ?? createJournal(label, directory, event)
-  if (id) withJournal(id, false, (db) => insert(db, event))
+  const id = readLabel(label)
+  return id ? extendJournal(id, admit) : createJournal(label, directory, admit)
+}
+
+function extendJournal(id: string, admit: (entries: readonly Entry[]) => JournalEvent): Entry[] {
+  return withJournal(id, false, (db) =>
+    db
+      .transaction(() => {
+        const entries = select(db)
+        return [...entries, insert(db, admit(entries))]
+      })
+      // Takes the write lock before reading.
+      .immediate(),
+  )
 }
 
 // The label sits in the Git directory shared by all worktrees: it follows the repository
@@ -70,8 +81,10 @@ function readLabel(label: string): string | undefined {
 
 // The journal is complete, first event included, before its label appears. So an interruption
 // leaves no label, and a label without its journal means a loss, never a first review.
-// Returns the identifier of the other journal when a simultaneous first review got there first.
-function createJournal(label: string, directory: string, event: JournalEvent): string | undefined {
+// When a simultaneous first review got there first, the event joins the other journal instead.
+function createJournal(label: string, directory: string, admit: (entries: readonly Entry[]) => JournalEvent): Entry[] {
+  const event = admit([])
+  const entries: Entry[] = []
   const id = randomUUID()
   const draft = `${label}.${id}`
   try {
@@ -85,7 +98,7 @@ function createJournal(label: string, directory: string, event: JournalEvent): s
     withJournal(id, true, (db) =>
       db.transaction(() => {
         db.run('CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, event TEXT NOT NULL)')
-        insert(db, event)
+        entries.push(insert(db, event))
       })(),
     )
     // Unlike a rename, a link never replaces an existing label.
@@ -96,17 +109,27 @@ function createJournal(label: string, directory: string, event: JournalEvent): s
     if (holder !== id) {
       if (!holder || (error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
       rmSync(journalPath(id), { force: true })
-      return holder
+      return extendJournal(holder, admit)
     }
   } finally {
     rmSync(draft, { force: true })
   }
+  return entries
 }
 
 const journalPath = (id: string) => join(stateDirectory(), `${id}.sqlite`)
 
-function insert(db: Database, event: JournalEvent) {
-  db.run('INSERT INTO events (at, event) VALUES (?, ?)', [Date.now(), JSON.stringify(event)])
+function select(db: Database): Entry[] {
+  return db
+    .query<Row, []>('SELECT id, at, event FROM events ORDER BY id')
+    .all()
+    .map((row) => ({ ...row, event: JSON.parse(row.event) }))
+}
+
+function insert(db: Database, event: JournalEvent): Entry {
+  const at = Date.now()
+  const { lastInsertRowid } = db.run('INSERT INTO events (at, event) VALUES (?, ?)', [at, JSON.stringify(event)])
+  return { id: Number(lastInsertRowid), at, event }
 }
 
 function withJournal<T>(id: string, create: boolean, use: (db: Database) => T): T {
@@ -119,6 +142,8 @@ function withJournal<T>(id: string, create: boolean, use: (db: Database) => T): 
     db.run('PRAGMA synchronous = EXTRA')
     return use(db)
   } catch (error) {
+    // A refusal by `admit` is not a failure of the journal.
+    if ((error as Error).name !== 'SQLiteError') throw error
     throw new Error(`Cannot use the review journal ${path}: ${(error as Error).message}`, { cause: error })
   } finally {
     db?.close()
