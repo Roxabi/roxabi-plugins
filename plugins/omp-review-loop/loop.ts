@@ -831,14 +831,7 @@ export function pendingReviews(
 }
 
 export type DecisionOutcome =
-  | 'pending'
-  | 'confirmed'
-  | 'kept'
-  | 'stopped'
-  | 'revised'
-  | 'analyzed'
-  | 'withdrawn'
-  | 'replaced'
+  'pending' | 'confirmed' | 'kept' | 'stopped' | 'revised' | 'analyzed' | 'withdrawn' | 'replaced'
 export type Proposal = PendingReview & {
   outcome: DecisionOutcome
   responder?: 'operator' | 'coordinator' | 'independent'

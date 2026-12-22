@@ -9,28 +9,28 @@
   "plugins": [
     {
       "name": "issue-triage",
-      "version": "0.5.1",
+      "version": "0.5.2",
       "description": "Triage/create GitHub issues \u2014 size/priority/lane/type labels, blocked-by deps, parent/child. Labels + native relations, no Projects V2.",
       "source": "./plugins/issue-triage",
       "category": "development"
     },
     {
       "name": "omp-build",
-      "version": "0.21.45",
+      "version": "0.21.46",
       "description": "OMP-only feature cycle \u2014 frame, GitHub issue, worktree, implement, bounded review/fix, land.",
       "source": "./plugins/omp-build",
       "category": "development"
     },
     {
       "name": "omp-review-loop",
-      "version": "0.20.1",
+      "version": "0.20.2",
       "description": "Delegate technical corrections by session, inspect autonomous decisions and minimize a pending decision to read the chat. No GitHub writes.",
       "source": "./plugins/omp-review-loop",
       "category": "development"
     },
     {
       "name": "omp-dev-gates",
-      "version": "0.11.0",
+      "version": "0.11.1",
       "description": "Frame a request, check a breakdown or resume an epic with design-loop. Check proposed changes against current GitHub observations without writing.",
       "source": "./plugins/omp-dev-gates",
       "category": "development"

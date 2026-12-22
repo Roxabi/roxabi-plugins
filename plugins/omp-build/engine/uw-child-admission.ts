@@ -14,8 +14,7 @@ import type { UwTier } from './uw-spec.ts'
 import type { AcceptedChildCommitment } from './workflow-mandate-schema.ts'
 
 export type NativeUwChildrenProjection =
-  | { ok: true; value: readonly UwNativeNode[] }
-  | { ok: false; diagnostics: readonly UwDiagnostic[] }
+  { ok: true; value: readonly UwNativeNode[] } | { ok: false; diagnostics: readonly UwDiagnostic[] }
 
 export function nativeUwTier(
   node: UwNativeNode,

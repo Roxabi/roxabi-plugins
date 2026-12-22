@@ -6,8 +6,7 @@ type Observation = Awaited<ReturnType<typeof inspectIssue>>
 type Slice = { id: string; match?: string; blockedBy: string[] }
 type Comparison = { epic: string; slices: Slice[]; other?: string[]; unresolved?: string[] }
 type Change =
-  | { kind: 'create' | 'attach'; id: string; parent: string }
-  | { kind: 'block'; id: string; blockedBy: string }
+  { kind: 'create' | 'attach'; id: string; parent: string } | { kind: 'block'; id: string; blockedBy: string }
 
 // The caller classifies scope, not the completeness of the read. Keep no session cache.
 async function refresh(token: string, cwd: string, includeLocal: boolean, signal?: AbortSignal) {
