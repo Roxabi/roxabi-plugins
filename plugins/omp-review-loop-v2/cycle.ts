@@ -71,8 +71,7 @@ function admitReview(history: History, request: Request & { kind: 'review' }): R
     )
   }
   if (inherit(history.progress, answers.map(String)).due.length > 0) {
-    const missing = answers.flatMap((id) => due(history, id).map((owed) => `on refusal ${id}, ${owed}`))
-    throw new Error(`PR ${pr} cannot be reviewed before these step backs. Missing: ${missing.join('; ')}`)
+    throw new Error(`PR ${pr} cannot be reviewed before these step backs. Missing: ${listDue(history, answers)}`)
   }
   for (const { decision: id, evidence } of applies) {
     const decision = findDecision(history, id)
@@ -101,10 +100,23 @@ function findDecision({ decisions }: History, id: number): Decision {
 
 const due = ({ progress }: History, id: number) => (progress.get(String(id))?.due ?? []).map((step) => OWED[step])
 
+const listDue = (history: History, refusals: readonly number[]) =>
+  refusals.flatMap((id) => due(history, id).map((owed) => `on refusal ${id}, ${owed}`)).join('; ')
+
 /** Refusals that no later review answers, whatever their workstream: what a wrong statement may have left out. */
 function unanswered({ reviews }: History): Review[] {
   const answered = new Set([...reviews.values()].flatMap(({ answers }) => answers))
   return [...reviews.values()].filter(({ id, verdict }) => verdict?.verdict === 'refused' && !answered.has(id))
+}
+
+/** The step backs due on the refusals recorded on `branch` and still without a correction. Empty when there are none. */
+export function missingStepBacks(entries: readonly Entry[], branch: string): string {
+  const history = replay(entries)
+  const refusals = unanswered(history).filter((review) => review.branch === branch)
+  return listDue(
+    history,
+    refusals.map(({ id }) => id),
+  )
 }
 
 /** Where the work stands. A workstream adds its whole history; the reviewer reads the statement to contest here. */

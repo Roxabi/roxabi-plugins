@@ -14,6 +14,8 @@
 
 **Step back**: A required pause before the next review of a correction. After one failed correction, the author writes a diagnosis. After two, the orchestrator writes a strategic assessment, or the author when there is no orchestrator. After three, an independent opinion is required. Anyone involved can ask for any of the three earlier.
 
+**Read-only branch**: A branch with a refusal that has no correction yet and lacks a step back. Tools that can write are blocked there. The refusal of the next review is the guarantee; this state only prevents accidental edits.
+
 **Journal**: The append-only record of the review events of one clone. Everything else is derived from it.
 
 **Label**: The file in the common Git directory of a clone that names its journal. Worktrees share it; another clone has its own.

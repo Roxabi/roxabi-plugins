@@ -66,10 +66,10 @@ it.each([undefined, '1'])('registers nothing and says why once when OMP_REVIEW_L
 })
 
 it.each([defaultDirectory, 'redirected'])(
-  'registers only its tool, silently, and writes nothing when the current review loop is disabled and keeps its state in %s',
+  'registers only its tool and its hold, silently, and writes nothing when the current review loop is disabled and keeps its state in %s',
   (directory) => {
     const { registered, stderr } = load('0', directory)
-    const tool = { errors: [], extensions: [['path', 'resolvedPath', 'tools']] }
+    const tool = { errors: [], extensions: [['path', 'resolvedPath', 'handlers', 'tools']] }
     expect(registered).toEqual([tool, tool])
     expect(stderr).toBe('')
   },
