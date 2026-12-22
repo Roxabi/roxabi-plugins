@@ -11,11 +11,11 @@ import {
   presentPr,
 } from './cycle.ts'
 import type { RulingEvent } from './events.ts'
-import { type Entry, extendJournal, findJournal, journalPath, openJournal } from './journal.ts'
+import { detachJournal, type Entry, extendJournal, findJournal, journalPath, openJournal } from './journal.ts'
 import { listReferences } from './registry.ts'
 
 const USAGE =
-  'Use /review-loop-v2 alone to list the decisions that wait for you, or R001 to answer one. A PR number shows its history; hold, instruct, stop, resume, remove or replace before it steps in. Add the directory of the repository when it is not this one'
+  'Use /review-loop-v2 alone to list the decisions that wait for you, or R001 to answer one. A PR number shows its history; hold, instruct, stop, resume, remove or replace before it steps in. Add the directory of the repository when it is not this one. detach separates a copied Git directory, from that copy'
 
 const ANSWERS = [
   { label: 'Accept', description: 'The agents can apply it. This approves neither a PR nor a merge' },
@@ -27,7 +27,7 @@ const ANSWERS = [
 export function registerOperator(pi: ExtensionAPI) {
   pi.registerCommand('review-loop-v2', {
     description:
-      'Operator: lists waiting decisions; R001 answers one; <PR> shows its history; hold, instruct, stop, resume, remove or replace <PR> steps in',
+      'Operator: lists waiting decisions; R001 answers one; <PR> shows its history; hold, instruct, stop, resume, remove or replace <PR> steps in; detach separates a copied Git directory',
     async handler(args, ctx) {
       if (ctx.agent.kind !== 'main' || !ctx.hasUI) throw new Error('Only the operator can use this command')
       const command = args.trim()
@@ -40,6 +40,10 @@ export function registerOperator(pi: ExtensionAPI) {
         const found = listReferences('open').find(({ number }) => number === Number(reference.slice(1)))
         if (!found) throw new Error(`${reference} is not a decision of this machine`)
         await answerDecision(ctx, reference, found)
+        return
+      }
+      if (command === 'detach') {
+        await detach(ctx)
         return
       }
       const [, act, pr, directory = '.'] =
@@ -140,6 +144,15 @@ function requireJournal(cwd: string): string {
   const journal = findJournal(cwd)
   if (!journal) throw new Error(`No review is recorded in ${cwd}`)
   return journal
+}
+
+async function detach(ctx: ExtensionCommandContext) {
+  const { cwd } = ctx
+  const journal = requireJournal(cwd)
+  const effect = `This Git directory, with all its worktrees, starts again without history. The journal stays unchanged for the other copies: ${journalPath(journal)}\nTo undo, write ${journal} in the file omp-review-loop-v2 of the common Git directory`
+  if (!(await ctx.ui.confirm(`Detach the Git directory of ${cwd}?`, effect))) return
+  detachJournal(cwd, journal)
+  ctx.ui.notify(`Detached. ${effect}`, 'info')
 }
 
 async function answerDecision(ctx: ExtensionCommandContext, reference: string, found: Source) {

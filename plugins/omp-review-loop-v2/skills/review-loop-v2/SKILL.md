@@ -64,11 +64,20 @@ The session that opens the first review of a PR becomes its author. Open it from
 
 When a recorded decision proves wrong, record an `invalidation`. This also withdraws your own decision that waits. To continue the PR of another session, record a `takeover`. When the work should end, record a `decision` of nature `dead-end` on the refusal.
 
+### PRs started in the current plugin
+
+A PR started with `review_loop` finishes there. `unfinishedInCurrentPlugin` in `state` lists those that are pending or refused.
+
+- A review of one of them is refused here. Continue it with `review_loop`, in a session where that plugin is enabled.
+- Before the first review of a new PR, read this list. If the PR corrects one of them, review it with `review_loop` too. `answers` cannot name them.
+- When the list is an `error`, no review opens in this clone. Do what the error says, and never edit or delete the journal.
+- A clone that moved, or a new one, lists none of them. If you know that such a PR was refused or pending with `review_loop`, tell the operator before opening its review here.
+
 ## Reviewer
 
 Report to the author, who records the verdict. Your only calls to the tool are `state`, which also gives your identifier in `agent`.
 
-1. **Check the statement.** Read `state` with the workstream. List as missing every refusal that this commit corrects and the statement leaves out.
+1. **Check the statement.** Read `state` with the workstream. List as missing every refusal that this commit corrects and the statement leaves out. If the PR is new and corrects one listed in `unfinishedInCurrentPlugin`, conclude `refused`: it belongs in the current plugin.
 2. **Check the decisions.** Contest one that changes scope, criteria or risk without saying so, or that is not sound.
 3. **Review.** The first review of a PR covers its whole diff. A later one covers the delta only: are the previous blockers closed, and does the correction cause a category A defect? A detail of an earlier fix does not become a new criterion.
 4. **Classify each finding.** Quote the acceptance criterion or the invariant it violates, the reachable path that triggers it, and its likelihood in normal use. A finding without a quoted rule cannot block.
@@ -116,6 +125,7 @@ You judge the strategy, not the code. Do not look for new defects.
 Trying to work around one of these is a mistake: do what the error names.
 
 - A refused commit is never reviewed again, and a PR has one pending review at a time.
+- A PR that is pending or refused in the current plugin is not reviewed here.
 - A new PR states the refusals it answers and its goal; later reviews are linked to the last refusal.
 - After one failed correction in a chain a diagnosis is due, after two an assessment, after three an opinion with its answer. The count then restarts, as it does after an approval. No correction of the refusal is reviewed before.
 - Meanwhile, the branch of the refusal is read-only: reading, questions, agents and messages remain.
@@ -143,7 +153,9 @@ Known and accepted: do not report them as defects of the engine, and do not use 
 
 - A false but consistent statement passes unless the reviewer contests it.
 - Many parallel attempts at one refusal trigger nothing.
-- A fresh clone starts without history. A copied Git directory shares it until its label is removed.
+- A fresh clone starts without history. A copied Git directory shares it until the operator runs `/review-loop-v2 detach` there.
+- A new PR that hides that it corrects an unfinished PR of the current plugin loses that history, unless the reviewer contests it. So does one of these PRs after its clone moved, or in a new clone.
+- A repository at the former path of its own template sees the PRs of the template not finished there. If `review_loop` refuses a PR with the same number too, a manual review remains.
 - A renamed branch, or a detached HEAD, is no longer read-only. The next review is still refused.
 - Work started before a step back is due, such as an isolated task or a background command, can still change the branch. The change stays visible in Git and is not reviewed before the step back.
 - When an orchestrator is gone for good, work waits until the operator reassigns it.
