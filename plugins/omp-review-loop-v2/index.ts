@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from '@oh-my-pi/pi-coding-agent'
 import { attachPast, detachClone } from './past.ts'
+import { registerReviewLoop } from './tool.ts'
 
 // OMP runs the factory again for each subagent, on the same module instance.
 let explained = false
@@ -25,6 +26,7 @@ export default function reviewLoopV2Extension(pi: ExtensionAPI) {
         }
       },
     })
+    registerReviewLoop(pi)
     return
   }
   if (explained) return

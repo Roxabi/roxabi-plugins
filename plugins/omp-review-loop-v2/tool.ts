@@ -1,0 +1,111 @@
+import type { ExtensionAPI } from '@oh-my-pi/pi-coding-agent'
+import { admit, describe } from './cycle.ts'
+import { appendEvent, readJournal } from './journal.ts'
+import { pendingInCurrentPlugin, readPast, rememberPast } from './past.ts'
+
+export function registerReviewLoop(pi: ExtensionAPI) {
+  const z = pi.zod
+  const id = z.number().int().positive()
+  const reviewRef = z
+    .union([id, z.string().regex(/^v1-\d+-\d+$/)])
+    .describe('Number of a review, or name of a review of the current plugin, such as v1-1-42')
+  const text = z.string().regex(/\S/).max(600)
+  const sha = z.string().regex(/^[0-9a-f]{40}$/)
+  const workstream = z.string().regex(/\S/).max(120)
+
+  const parameters = z
+    .object({
+      action: z.union([
+        z
+          .object({
+            kind: z.literal('review'),
+            pr: id,
+            sha: sha.describe('Full identifier of the exact commit to review'),
+            tier: z.enum(['S', 'M', 'L']),
+            workstream: workstream.describe('Name shared by the related PRs'),
+            answers: z
+              .array(reviewRef)
+              .optional()
+              .describe(
+                'Refusals this commit corrects, as named in the state. Required for the first review of a PR: [] states that there are none. Omit it later: the last refusal of the PR is linked automatically',
+              ),
+            applies: z
+              .array(
+                z
+                  .object({ decision: id, evidence: text.optional().describe('What is new, if it is invalid') })
+                  .strict(),
+              )
+              .describe('Decisions this commit applies, by the number of the decision or step back. [] when none'),
+          })
+          .strict(),
+        z
+          .object({
+            kind: z.literal('verdict'),
+            review: id,
+            sha,
+            verdict: z.enum(['approved', 'refused']),
+            reason: text,
+            missing: z
+              .array(reviewRef)
+              .optional()
+              .describe('To contest the statement of the review: refusals it also had to answer. Requires refused'),
+          })
+          .strict(),
+        z
+          .object({
+            kind: z.literal('step-back'),
+            review: reviewRef.describe('The refusal that requires it, as named in the state'),
+            stepBack: z.enum(['diagnosis', 'assessment']),
+            finding: text.describe('What the failure shows'),
+            decision: text.describe('What to do now'),
+            check: text.describe('How to verify it'),
+          })
+          .strict(),
+        z.object({ kind: z.literal('decision'), workstream, decision: text }).strict(),
+        z
+          .object({
+            kind: z.literal('invalidation'),
+            decision: id.describe('Number of the decision or step back'),
+            reason: text,
+          })
+          .strict(),
+        z
+          .object({ kind: z.literal('state'), workstream: workstream.optional().describe('Adds its whole history') })
+          .strict(),
+      ]),
+    })
+    .strict()
+
+  pi.registerTool({
+    name: 'review_loop_v2',
+    label: 'Review loop V2',
+    description:
+      'Record the reviews of a PR, their verdicts, step backs and decisions, one action per call. Open a review before asking for it and give the reviewer its statement, which the reviewer can contest. The result lists pending reviews and unanswered refusals, with the step backs due. After an error, read the state before retrying: the action may be recorded. It approves no PR and no merge. No code or secrets.',
+    loadMode: 'essential',
+    approval(input) {
+      const parsed = parameters.safeParse(input)
+      return parsed.success && parsed.data.action.kind === 'state' ? 'read' : 'write'
+    },
+    parameters,
+    async execute(_id, params, _signal, _update, ctx) {
+      const { action } = parameters.parse(params)
+      let details: object
+      if (action.kind === 'state') {
+        details = describe(readJournal(ctx.cwd) ?? [], readPast(ctx.cwd), action.workstream)
+      } else {
+        const pending = action.kind === 'review' && pendingInCurrentPlugin(ctx.cwd, action.pr)
+        if (pending) {
+          throw new Error(
+            `PR ${action.pr} has a pending review of commit ${pending.sha} in the current review loop. Record its verdict or stop it there first. Journal: ${pending.journal}`,
+          )
+        }
+        // Before the action, which may name a review of that journal.
+        rememberPast(ctx.cwd)
+        const past = readPast(ctx.cwd)
+        const entries = appendEvent(ctx.cwd, (known) => admit(known, past, action))
+        details = { recorded: entries.at(-1)?.id, ...describe(entries, past) }
+      }
+      return { content: [{ type: 'text', text: JSON.stringify(details) }], details }
+    },
+  })
+}

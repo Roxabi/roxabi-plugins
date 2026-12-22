@@ -57,7 +57,6 @@ function load(reviewLoop?: string, directory = defaultDirectory) {
 
 // An extension always carries its two paths; anything else would be a registration.
 const nothing = { errors: [], extensions: [['path', 'resolvedPath']] }
-const command = { errors: [], extensions: [['path', 'resolvedPath', 'commands']] }
 
 it.each([undefined, '1'])('registers nothing and says why once when OMP_REVIEW_LOOP is %s', (value) => {
   const { registered, stderr } = load(value)
@@ -67,10 +66,11 @@ it.each([undefined, '1'])('registers nothing and says why once when OMP_REVIEW_L
 })
 
 it.each([defaultDirectory, 'redirected'])(
-  'registers its command and writes nothing when the current review loop is disabled and keeps its state in %s',
+  'registers only its tool and its command, silently, and writes nothing when the current review loop is disabled and keeps its state in %s',
   (directory) => {
     const { registered, stderr } = load('0', directory)
-    expect(registered).toEqual([command, command])
+    const both = { errors: [], extensions: [['path', 'resolvedPath', 'tools', 'commands']] }
+    expect(registered).toEqual([both, both])
     expect(stderr).toBe('')
   },
 )
