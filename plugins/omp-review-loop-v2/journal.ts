@@ -94,7 +94,9 @@ function directoryIdentity(label: string): string {
   return `${dev}:${ino}`
 }
 
-function readLabel(label: string): string | undefined {
+const IDENTIFIER = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
+
+export function readLabel(label: string, format = IDENTIFIER): string | undefined {
   let content: string
   try {
     content = readFileSync(label, 'utf8')
@@ -103,7 +105,7 @@ function readLabel(label: string): string | undefined {
     throw new Error(`Cannot read the review label ${label}: ${(error as Error).message}`, { cause: error })
   }
   const id = content.replace(/\n$/, '')
-  if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)) {
+  if (!format.test(id)) {
     throw new Error(`Invalid review label ${label}: expected one journal identifier`)
   }
   return id

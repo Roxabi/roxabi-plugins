@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import {
   copyFileSync,
   cpSync,
@@ -20,6 +21,7 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 
 const label = join('.git', 'omp-review-loop-v2')
+const currentLabel = join('.git', 'omp-review-loop-journal')
 
 let root: string
 let current: string
@@ -123,9 +125,15 @@ const unfinished = (cwd: string, extra?: NodeJS.ProcessEnv) =>
   play([{ ...state, cwd }], extra)[0].details?.unfinishedInCurrentPlugin
 const prs = (cwd: string) => unfinished(cwd)?.map(({ pr }) => pr)
 
-/** Records events with the current plugin itself, at the path of `cwd`. Returns the path of its journal. */
-const record = (cwd: string, events: object[], extra?: NodeJS.ProcessEnv): string =>
-  bun(
+const nameOf = (cwd: string) => createHash('sha256').update(join(cwd, '.git')).digest('hex')
+
+/**
+ * Records events with the current plugin itself, in the journal named by the path of `cwd`, and returns its path.
+ * The label only makes every version of that plugin use this name: the clone is left without one.
+ */
+function record(cwd: string, events: object[], extra?: NodeJS.ProcessEnv): string {
+  writeFileSync(join(cwd, currentLabel), `${nameOf(cwd)}\n`)
+  const journal = bun(
     `
       const { module, repo, events } = JSON.parse(process.env.TEST_CALL)
       const { journalPath, openJournal } = await import(module)
@@ -141,6 +149,9 @@ const record = (cwd: string, events: object[], extra?: NodeJS.ProcessEnv): strin
     },
     extra,
   )
+  rmSync(join(cwd, currentLabel))
+  return journal
+}
 
 const begin = (pr: number, sha: string) => ({ kind: 'begin', stream: 'work', pr, sha, tier: 'M' })
 const verdict = (id: number, value: 'approve' | 'block') => ({
@@ -204,7 +215,40 @@ it('does not give a product the reviews of the template it was cloned from', () 
   expect(prs(repo)).toEqual([1])
 })
 
-it('shows only its own reviews to the clone in place, and none to the one that moved', () => {
+it('follows the label of a clone that moved, and still counts only its own reviews', () => {
+  const name = nameOf(repo)
+  record(repo, [begin(1, head(repo)), verdict(1, 'block'), begin(2, head(repo))])
+  const moved = join(root, 'moved')
+  renameSync(repo, moved)
+  renameSync(init('second'), repo)
+  record(repo, [begin(3, head(repo))])
+  // The label wins over the journal of the present path.
+  record(moved, [begin(4, head(moved))])
+  expect(prs(moved)).toEqual([4])
+  writeFileSync(join(moved, currentLabel), `${name}\n`)
+  expect(prs(moved)).toEqual([1, 2])
+  expect(prs(repo)).toEqual([3])
+  expect(play([{ ...review(1, head(moved)), cwd: moved }])[0].error).toContain('its last verdict is a refusal')
+  expect(readFileSync(join(moved, currentLabel), 'utf8')).toBe(`${name}\n`)
+  expect(existsSync(join(repo, currentLabel))).toBe(false)
+})
+
+it.each([
+  ['an empty label', '', 'Invalid review label'],
+  ['a label in another format', 'A'.repeat(64), 'Invalid review label'],
+  ['an unreadable label', undefined, 'Cannot read the review label'],
+])('opens no review with %s, and keeps the rest of the state', (_name, content, message) => {
+  record(repo, [begin(1, head(repo))])
+  const path = join(repo, currentLabel)
+  if (content === undefined) mkdirSync(path)
+  else writeFileSync(path, content)
+  const [recorded, held, read] = play([decision, review(2, head(repo)), state])
+  expect(recorded.error).toBeUndefined()
+  expect(held.error).toContain(`${message} ${path}`)
+  expect(read.details).toMatchObject({ pending: [], unfinishedInCurrentPlugin: { error: held.error } })
+})
+
+it('shows only its own reviews to the clone in place, and none to an unlabelled one that moved', () => {
   const journal = record(repo, [begin(1, head(repo)), verdict(1, 'block'), begin(2, head(repo))])
   expect(play([decision])[0].error).toBeUndefined()
   const moved = join(root, 'moved')

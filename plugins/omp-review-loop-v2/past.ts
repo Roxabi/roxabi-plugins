@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { labelPath, withDatabase } from './journal.ts'
+import { labelPath, readLabel, withDatabase } from './journal.ts'
 
 /** A PR that must finish in the current plugin. `sha` is the commit of its pending or refused review. */
 export type UnfinishedPr = { pr: number; sha: string; reason: 'pending review' | 'refused' }
@@ -23,14 +23,16 @@ const FACTS = `
   ORDER BY id`
 
 /**
- * Finds the PRs that the current plugin has not finished in the clone that holds `cwd`. Writes and remembers nothing:
- * like that plugin, it knows only the journal of the present path, so a clone that moves starts without them.
- * Several repositories may have used the path in turn, so only the reviews whose commit exists in the clone count.
+ * Finds the PRs that the current plugin has not finished in the clone that holds `cwd`. Writes and remembers nothing.
+ * The label of that plugin names the journal and follows a clone that moves. Without a label, the present path does.
+ * Several repositories may have used one path in turn, so only the reviews whose commit exists in the clone count.
  */
 export function readUnfinished(cwd: string): UnfinishedPr[] {
   const git = realpathSync(dirname(labelPath(cwd)))
   const directory = process.env.OMP_REVIEW_LOOP_DIR || join(homedir(), '.local', 'state', 'omp-review-loop')
-  const journal = join(directory, `${createHash('sha256').update(git).digest('hex')}.sqlite`)
+  const name =
+    readLabel(join(git, 'omp-review-loop-journal'), /^[0-9a-f]{64}$/) ?? createHash('sha256').update(git).digest('hex')
+  const journal = join(directory, `${name}.sqlite`)
   if (!existsSync(journal)) return []
   const rows = readFacts(journal)
   const commits = existingCommits(
