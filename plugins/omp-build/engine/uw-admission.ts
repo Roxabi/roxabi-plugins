@@ -25,8 +25,7 @@ import { effectiveTier } from './uw-spec-schema.ts'
 import type { AcceptedOwnSpec } from './workflow-accepted-spec-types.ts'
 import type { AcceptedChildCommitment } from './workflow-mandate-schema.ts'
 export type ProposedOwnSpecResult =
-  | { ok: true; snapshot: SpecSnapshot }
-  | { ok: false; diagnostics: readonly UwDiagnostic[] }
+  { ok: true; snapshot: SpecSnapshot } | { ok: false; diagnostics: readonly UwDiagnostic[] }
 export type AcceptedOwnSpecResult =
   | { status: 'accepted'; value: AcceptedOwnSpec }
   | { status: 'absent' }

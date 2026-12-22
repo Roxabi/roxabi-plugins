@@ -7,8 +7,7 @@ import { object, SHA } from './types.ts'
 type ObservedCommit = UwDeliveryFacts['commits'][number]
 type Range = { base: string; head: string }
 export type CommitRead =
-  | { ok: true; value: ObservedCommit[] }
-  | { ok: false; diagnostics: Diagnostic[]; partial: ObservedCommit[] }
+  { ok: true; value: ObservedCommit[] } | { ok: false; diagnostics: Diagnostic[]; partial: ObservedCommit[] }
 type Failure = Extract<CommitRead, { ok: false }>
 
 type Context = {
@@ -84,9 +83,7 @@ async function readHead(ctx: Context, sha: string): Promise<Failure | null> {
 }
 
 type Page =
-  | { status: 'page'; commits: unknown[]; total: number }
-  | { status: 'skip' }
-  | { status: 'failed'; failure: Failure }
+  { status: 'page'; commits: unknown[]; total: number } | { status: 'skip' } | { status: 'failed'; failure: Failure }
 
 async function readPage(ctx: Context, range: Range, page: number): Promise<Page> {
   const result = object(

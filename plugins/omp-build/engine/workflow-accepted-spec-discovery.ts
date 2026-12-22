@@ -26,8 +26,7 @@ export type Chain = StructuralOperands & { latest: AcceptedOwnSpec }
 type CompatibilityStop = Obligation & { refusal: SpecChainFailure }
 export type StoppedChain = StructuralOperands & { stop: CompatibilityStop }
 type StructuralReplay =
-  | ({ ok: true; spec: AcceptedOwnSpec } & StructuralOperands)
-  | (SpecChainFailure & { stopped?: StoppedChain })
+  ({ ok: true; spec: AcceptedOwnSpec } & StructuralOperands) | (SpecChainFailure & { stopped?: StoppedChain })
 
 export function acceptedMandateKey(record: MandateRecord): string {
   return canonicalValueDigest({

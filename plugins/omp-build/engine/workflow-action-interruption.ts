@@ -30,8 +30,7 @@ export type AttemptClassification = {
   readonly unresolved: readonly UnresolvedAttempt[]
 }
 export type InterruptionGate =
-  | { kind: 'clear'; excluded: ReadonlySet<string> }
-  | { kind: 'stop'; completion: ActionCompletion }
+  { kind: 'clear'; excluded: ReadonlySet<string> } | { kind: 'stop'; completion: ActionCompletion }
 
 function mandateRefOf(mandate: MandateRecord): ExternalRecordRef {
   return { scope: mandateScope(mandate), recordId: mandate.recordId, kind: 'mandate' }

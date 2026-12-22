@@ -17,8 +17,7 @@ import { inReviewedTree } from './workspace.ts'
 
 // The session mandate is the only delegation. A PR exclusion is its only override.
 type Request =
-  | { kind: 'revoke'; pr: number; tree?: string }
-  | { kind: 'session' | 'revoke-session' | 'resume-delegations' }
+  { kind: 'revoke'; pr: number; tree?: string } | { kind: 'session' | 'revoke-session' | 'resume-delegations' }
 type Owns = (ctx: ExtensionContext, key: ProposalKey, decision: StoredDecision) => boolean
 
 type Identity = Required<Dispatcher>

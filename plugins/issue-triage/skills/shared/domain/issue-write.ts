@@ -28,8 +28,7 @@ export type NativeIssueWritePlan = {
 
 export type ObservedNativeIssueState = { state: 'OPEN' | 'CLOSED'; stateReason: string | null }
 export type NativeIssueStateEffect =
-  | { state: 'OPEN'; stateReason: 'REOPENED' | null }
-  | { state: 'CLOSED'; stateReason: 'COMPLETED' }
+  { state: 'OPEN'; stateReason: 'REOPENED' | null } | { state: 'CLOSED'; stateReason: 'COMPLETED' }
 
 export type IssueWriteObservation = {
   issue: IssueRef

@@ -19,8 +19,7 @@ import {
 import { authenticatedAssessResult } from './workflow-spec-authentication-chain.ts'
 
 type CandidateOutcome =
-  | { status: 'candidate'; record: AssessResultRecord; classification: AssessmentClassification }
-  | { status: 'stale' }
+  { status: 'candidate'; record: AssessResultRecord; classification: AssessmentClassification } | { status: 'stale' }
 
 function materialFailure(code: string, message: string): Result<never> {
   return fail([diagnostic(code, message)])

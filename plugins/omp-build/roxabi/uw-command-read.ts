@@ -2,8 +2,7 @@ import type { Scope } from '../engine/record-values.ts'
 import type { UwOperations } from './uw-contract.ts'
 
 export type DurableUwCommand =
-  | { kind: 'evidence'; repository: string; number: number }
-  | { kind: 'verdicts'; repository: string; number: number }
+  { kind: 'evidence'; repository: string; number: number } | { kind: 'verdicts'; repository: string; number: number }
 
 function issueReference(value: string): { repository: string; number: number } | null {
   const match = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#([1-9][0-9]*)$/.exec(value)
