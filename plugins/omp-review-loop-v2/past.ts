@@ -5,6 +5,7 @@ import { realpathSync, rmSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { appendEvent, labelPath, readJournal, readLabel } from './journal.ts'
+import { awaitingOperator } from './mandate.ts'
 import type { Fact } from './progress.ts'
 
 /** What the current plugin recorded and stays in force. The reviews and verdicts are facts for `deriveProgress`. */
@@ -111,6 +112,16 @@ export function pendingInCurrentPlugin(cwd: string, pr: number): { sha: string; 
       }
     }
   }
+}
+
+/** Throws when a correction answers a refusal of the current plugin whose decision still awaits the operator. */
+export function requireOperatorAnswers(past: readonly PastEvent[], answers: readonly string[]): void {
+  const waiting = awaitingOperator(past, answers)
+  const prs = past.flatMap((event) => (event.type === 'review' && waiting.includes(event.review) ? [event.pr] : []))
+  if (!prs.length) return
+  throw new Error(
+    `The operator has not answered the last decision on ${[...new Set(prs)].map((pr) => `PR #${pr}`).join(', ')}. The answer is given in the current review loop, not here; no correction of that refusal can be reviewed before it.`,
+  )
 }
 
 function sources(cwd: string) {

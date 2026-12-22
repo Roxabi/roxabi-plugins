@@ -30,6 +30,7 @@ The reviews, verdicts, decisions and operator answers recorded by [omp-review-lo
 - With no journal at that path, nothing is attached, even when another journal holds reviews of the same commits. This is the normal case of a product cloned from a template.
 - `/review-loop-v2 attach <source>` attaches a journal. The source is the journal file, or the former path of the clone. A journal without any commit of the clone is refused.
 - `/review-loop-v2 detach` gives the clone a new journal without history. Use it on a copied Git directory. The former journal and the other clone do not change.
+- A refusal whose last decision changes the scope, the criteria or the accepted risk waits for the operator's answer in the current plugin. Until then, no correction can answer it, even from another PR. A technical decision does not wait. A decision withdrawn or sent back by the orchestrator still waits until a new one is recorded there.
 - If the current plugin was interrupted while writing, its journal cannot be read without modifying it. The error names the file, and only the clones that use it are blocked. The current plugin repairs it at its next use in that clone.
 
 One case cannot be told apart: a product cloned from a template, then placed at the former path of that template, finds the reviews of the template. Run `/review-loop-v2 detach` there.

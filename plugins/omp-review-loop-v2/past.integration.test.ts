@@ -182,6 +182,26 @@ it('continues a chain through the replacement PR, not through an approval or a p
   expect(deriveProgress(facts).get('v1-1-7')).toEqual({ verdict: 'refused', n: 2, due: ['diagnosis', 'assessment'] })
 })
 
+it('refuses a correction, also from a replacement PR, until the operator answers in the current plugin', () => {
+  const sha = head(repo)
+  record(repo, [
+    begin(1, sha),
+    verdict(1, 'block'),
+    { kind: 'decision', review: 1, decision: { kind: 'scope', problem: 'p', action: 'a', cost: 'c', check: 'k' } },
+    begin(2, sha, { from: 1 }),
+  ])
+  const events = past(repo)
+  const replacement = events.find((event) => event.type === 'review' && event.pr === 2)
+  expect(replacement).toMatchObject({ answers: ['v1-1-1'] })
+  const refused = attempt('requireOperatorAnswers', [events, ['v1-1-1']])
+  expect(refused.status).not.toBe(0)
+  expect(refused.stderr).toContain('last decision on PR #1. The answer is given in the current review loop')
+  call('requireOperatorAnswers', [events, []])
+
+  record(repo, [{ kind: 'operator', review: 1, action: 'confirm' }])
+  call('requireOperatorAnswers', [past(repo), ['v1-1-1']])
+})
+
 it('does not give a product the reviews of the template it was cloned from', () => {
   record(repo, [begin(1, head(repo)), verdict(1, 'block')])
   git(root, 'clone', '--quiet', repo, 'product')
