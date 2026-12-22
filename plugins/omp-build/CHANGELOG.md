@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.21.45 (unreleased)
+
+- Checkout preparation no longer refuses with `worktree-add-failed` when a sibling preparation holds the ref lock while the worktree is added. It now waits up to 10 seconds for that lock, as it already does when fetching. A genuine failure still refuses.
+
 ## 0.21.44 (unreleased)
 
 - Require Oh My Pi 19.8.9 peers.
