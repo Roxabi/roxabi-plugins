@@ -8,6 +8,10 @@ import ompBuildExtension from '../index.ts'
 import { GH } from './prepare-checkout-github-fixture.ts'
 
 const STACK = '{"release":{"model":"trunk"}}\n'
+// Holds the tracking ref's lock past Git's default 100 ms wait for it.
+const SLOW_BASE_UPDATE = `#!/bin/sh
+if [ "$1" = prepared ] && grep -q refs/remotes/origin/main; then sleep 1; fi
+`
 const roots = new Set<string>()
 const saved = {
   PATH: process.env.PATH,
@@ -72,6 +76,15 @@ function principal(): Fixture {
   process.env.OMP_WORKTREE_DIR = checkouts
   process.env.GH_LOG = log
   return { root, repo, checkouts, head: git(repo, ['rev-parse', 'HEAD']), log }
+}
+
+/** Publish a commit on the origin's main that the principal has not fetched. */
+function advanceOrigin(box: Fixture): string {
+  // Written in the origin itself: a push from the principal would also move its tracking ref.
+  const origin = join(box.root, 'origin.git')
+  const tip = git(origin, ['commit-tree', '-p', box.head, '-m', 'chore: advance', `${box.head}^{tree}`])
+  git(origin, ['update-ref', 'refs/heads/main', tip])
+  return tip
 }
 
 function registeredTool(messages: string[]): CheckoutTool {
@@ -253,11 +266,37 @@ describe('installed prepare-checkout entry', () => {
     const box = principal()
     const results = await Promise.all([prepare(tool, box.repo, '#11'), prepare(tool, box.repo, '#11')])
     const path = join(box.checkouts, 'app', 'feat-11-first-child')
-    expect(results.every((item) => item.status === 'move' && item.path === path)).toBe(true)
+    const moved = { status: 'move', path, instruction: `/move ${path}` }
+    expect(results).toEqual([moved, moved])
     expect(existsSync(path)).toBe(true)
     expect(git(box.repo, ['worktree', 'list', '--porcelain']).match(/feat\/11-first-child/g)).toEqual([
       'feat/11-first-child',
     ])
+  })
+
+  it.each(['files', 'reftable'])(
+    'converges concurrent preparation while a sibling fetch locks a moved base in %s refs',
+    async (format) => {
+      vi.stubEnv('GIT_DEFAULT_REF_FORMAT', format)
+      const box = principal()
+      const tip = advanceOrigin(box)
+      const hook = join(box.repo, '.git', 'hooks', 'reference-transaction')
+      writeFileSync(hook, SLOW_BASE_UPDATE)
+      chmodSync(hook, 0o755)
+      git(box.repo, ['config', 'core.hooksPath', join(box.repo, '.git', 'hooks')])
+      const results = await Promise.all([prepare(tool, box.repo, '#11'), prepare(tool, box.repo, '#11')])
+      const path = join(box.checkouts, 'app', 'feat-11-first-child')
+      const moved = { status: 'move', path, instruction: `/move ${path}` }
+      expect(results).toEqual([moved, moved])
+      expect(git(path, ['rev-parse', 'HEAD'])).toBe(tip)
+    },
+  )
+
+  it('refuses with base-not-current when the origin is unreachable', async () => {
+    const box = principal()
+    git(box.repo, ['remote', 'set-url', 'origin', join(box.root, 'missing.git')])
+    expect(await prepare(tool, box.repo, '#11')).toEqual({ status: 'blocked', reason: 'base-not-current' })
+    expect(existsSync(join(box.checkouts, 'app', 'feat-11-first-child'))).toBe(false)
   })
 
   it('checks out a pull request on its existing head instead of minting an issue branch', async () => {
