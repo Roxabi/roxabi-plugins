@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import type { Scope } from '../engine/record-values.ts'
 import { type GitResult, pushWithInheritedLock } from './feature-push-lock.ts'
-import { fetchTip } from './workflow-checkout-fetch.ts'
+import { fetchTip, REF_LOCK_WAIT } from './workflow-checkout-fetch.ts'
 import { failedGitResult } from './workflow-checkout-git-error.ts'
 import { checkoutPath, parentCheckoutPath } from './workflow-checkout-path.ts'
 export type GitRunner = (cwd: string, args: string[]) => Promise<GitResult>
@@ -157,7 +157,7 @@ async function addBranchFromBase(
     input.target.kind === 'parent'
       ? ['worktree', 'add', '--detach', path, tip]
       : ['worktree', 'add', '-b', input.target.branch, path, tip]
-  return String((await git(principal, args)).code)
+  return String((await git(principal, [...REF_LOCK_WAIT, ...args])).code)
 }
 
 async function addExistingBranch(
@@ -171,7 +171,7 @@ async function addExistingBranch(
   const local = await git(principal, ['rev-parse', '--verify', `refs/heads/${branch}`])
   if (local.code === 0 && local.stdout.trim() !== remoteTip) return { status: 'blocked', reason: 'branch-not-current' }
   const args = local.code === 0 ? ['worktree', 'add', path, branch] : ['worktree', 'add', '-b', branch, path, remoteTip]
-  return String((await git(principal, args)).code)
+  return String((await git(principal, [...REF_LOCK_WAIT, ...args])).code)
 }
 
 function findTargetCheckout(
