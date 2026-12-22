@@ -308,8 +308,8 @@ function replay(entries: readonly Entry[]): History {
       // A contested review counts as if it had named the missing refusals from the start.
       const answers = [...new Set([...review.answers, ...(contested.get(id) ?? [])])]
       if (!roles.has(event.pr)) {
-        const released = answered(history, event.answers).flatMap((pr) => roles.get(pr)?.released ?? [])
-        roles.set(event.pr, { authors: [session], orchestrator, released })
+        roles.set(event.pr, { authors: [session], orchestrator, released: [] })
+        linkRoles(history, event.pr, event.answers)
       }
       reviews.set(id, { ...review, id, answers, stepBacks: [] })
       facts.push({ type: 'review', review: String(id), answers: answers.map(String) })
@@ -317,12 +317,8 @@ function replay(entries: readonly Entry[]): History {
     } else if (event.kind === 'verdict') {
       const review = reviews.get(event.review)
       if (review) review.verdict = event
-      const current = review && roles.get(review.pr)
-      // A contest can reveal work that has an orchestrator. It gives the role when it is recorded, and only if nobody
-      // holds it: it does not end a role.
-      if (current) {
-        current.orchestrator ??= candidates(history, event.missing ?? []).find((id) => !current.released.includes(id))
-      }
+      // From the contest on, never before: what the orchestrator in place already recorded stays valid.
+      if (review) linkRoles(history, review.pr, event.missing ?? [])
       facts.push({ type: 'verdict', review: String(event.review), verdict: event.verdict })
     } else if (event.kind === 'step-back') {
       const { kind: _, session: __, review: on, ...stepBack } = event
@@ -344,6 +340,19 @@ function replay(entries: readonly Entry[]): History {
   }
   history.progress = deriveProgress(facts)
   return history
+}
+
+/**
+ * Carries to a PR the orchestrator of the refusals it answers and the roles that ended on them.
+ * An orchestrator in place stays: a link ends no role.
+ */
+function linkRoles(history: History, pr: number, refusals: readonly number[]) {
+  const roles = findRoles(history, pr)
+  const parents = answered(history, refusals).map((parent) => findRoles(history, parent))
+  roles.orchestrator ??= parents
+    .map(({ orchestrator }) => orchestrator)
+    .find((id) => id !== undefined && !roles.released.includes(id))
+  roles.released.push(...parents.flatMap(({ released }) => released))
 }
 
 function changeRoles(roles: Roles, event: CycleEvent & (TakeoverEvent | StopEvent | ReleaseEvent)) {

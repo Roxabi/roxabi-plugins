@@ -415,6 +415,18 @@ it('ends the role of the orchestrator for good, also on the PRs that follow', ()
   expect(roles(replacement)).toMatchObject({ orchestrator: undefined })
 })
 
+it.each(['stated', 'contested'])('does not bring back a released orchestrator through a %s link', (link) => {
+  const worker = <T>(act: () => T) => as('worker', act, 'lead')
+  const refusal = worker(() => refuse(1, { answers: [] }))
+  as('lead', () => direct('release', 1))
+  const middle = open(2, { answers: link === 'stated' ? [refusal] : [] })
+  close(middle, 'refused', link === 'stated' ? undefined : [refusal])
+  stepBack(middle, 'diagnosis')
+  const last = worker(() => open(3, { answers: [middle] }))
+  expect(roles(last)).toEqual({ author: 'worker', orchestrator: undefined, stopped: undefined })
+  expect(() => as('lead', () => direct('stop', 3))).toThrow('Only the orchestrator of PR 3 can do this: it has none')
+})
+
 it('gives the work of a replaced orchestrator to its successor, also on the PRs that follow', () => {
   actor = { session: 'worker', orchestrator: 'lead' }
   const refusal = refuse(1, { answers: [] })
