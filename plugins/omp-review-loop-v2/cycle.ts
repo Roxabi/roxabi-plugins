@@ -104,8 +104,7 @@ function admitReview(history: History, past: Past, request: Request & { kind: 'r
     )
   }
   if (inherit(history.progress, answers.map(String)).due.length > 0) {
-    const missing = answers.flatMap((id) => due(history, id).map((owed) => `on refusal ${id}, ${owed}`))
-    throw new Error(`PR ${pr} cannot be reviewed before these step backs. Missing: ${missing.join('; ')}`)
+    throw new Error(`PR ${pr} cannot be reviewed before these step backs. Missing: ${listDue(history, answers)}`)
   }
   for (const { decision: id, evidence } of applies) {
     const decision = findDecision(history, id)
@@ -134,6 +133,9 @@ function findDecision({ decisions }: History, id: number): Decision {
 
 const due = ({ progress }: History, id: ReviewRef) => (progress.get(String(id))?.due ?? []).map((step) => OWED[step])
 
+const listDue = (history: History, refusals: readonly ReviewRef[]) =>
+  refusals.flatMap((id) => due(history, id).map((owed) => `on refusal ${id}, ${owed}`)).join('; ')
+
 /** The journal of the current plugin that holds a review, or an empty string for a review of this plugin. */
 const journalOf = (id: ReviewRef) => (typeof id === 'string' ? id.slice(0, id.lastIndexOf('-')) : '')
 
@@ -158,6 +160,16 @@ function unanswered({ reviews }: History): Review[] {
     ),
   )
   return [...reviews.values()].filter(({ id, verdict }) => verdict?.verdict === 'refused' && !answered.has(id))
+}
+
+/** The step backs due on the refusals recorded here on `branch` and still without a correction. Empty when there are none. */
+export function missingStepBacks(entries: readonly Entry[], past: Past, branch: string): string {
+  const history = replay(entries, past)
+  const refusals = unanswered(history).filter((review) => review.branch === branch)
+  return listDue(
+    history,
+    refusals.map(({ id }) => id),
+  )
 }
 
 /** Where the work stands. A workstream adds its whole history; the reviewer reads the statement to contest here. */

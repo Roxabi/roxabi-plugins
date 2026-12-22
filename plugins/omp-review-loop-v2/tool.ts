@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from '@oh-my-pi/pi-coding-agent'
 import { admit, describe } from './cycle.ts'
+import { currentBranch } from './hold.ts'
 import { appendEvent, readJournal } from './journal.ts'
 import { loadPast } from './past.ts'
 
@@ -80,7 +81,7 @@ export function registerReviewLoop(pi: ExtensionAPI) {
     name: 'review_loop_v2',
     label: 'Review loop V2',
     description:
-      'Record the reviews of a PR, their verdicts, step backs and decisions, one action per call. Open a review before asking for it and give the reviewer its statement, which the reviewer can contest. The result lists pending reviews and unanswered refusals, with the step backs due. After an error, read the state before retrying: the action may be recorded. It approves no PR and no merge. No code or secrets.',
+      'Record the reviews of a PR, their verdicts, step backs and decisions, one action per call. Open a review before asking for it and give the reviewer its statement, which the reviewer can contest. The result lists pending reviews and unanswered refusals, with the step backs due. Open the review from the worktree of the reviewed branch: that branch is read-only while a step back is due. After an error, read the state before retrying: the action may be recorded. It approves no PR and no merge. No code or secrets.',
     loadMode: 'essential',
     approval(input) {
       const parsed = parameters.safeParse(input)
@@ -94,7 +95,8 @@ export function registerReviewLoop(pi: ExtensionAPI) {
       if (action.kind === 'state') {
         details = describe(readJournal(ctx.cwd) ?? [], past, action.workstream)
       } else {
-        const entries = appendEvent(ctx.cwd, (known) => admit(known, past, action))
+        const request = action.kind === 'review' ? { ...action, branch: currentBranch(ctx.cwd) } : action
+        const entries = appendEvent(ctx.cwd, (known) => admit(known, past, request))
         details = { recorded: entries.at(-1)?.id, ...describe(entries, past) }
       }
       return { content: [{ type: 'text', text: JSON.stringify(details) }], details }

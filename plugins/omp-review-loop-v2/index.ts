@@ -1,4 +1,5 @@
 import type { ExtensionAPI } from '@oh-my-pi/pi-coding-agent'
+import { registerHold } from './hold.ts'
 import { attachPast, detachClone } from './past.ts'
 import { registerReviewLoop } from './tool.ts'
 
@@ -27,6 +28,7 @@ export default function reviewLoopV2Extension(pi: ExtensionAPI) {
       },
     })
     registerReviewLoop(pi)
+    registerHold(pi)
     return
   }
   if (explained) return
