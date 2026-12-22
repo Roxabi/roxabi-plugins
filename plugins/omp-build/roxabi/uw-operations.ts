@@ -37,8 +37,7 @@ import {
 import { reopenUw } from './uw-reopen.ts'
 
 export type IdentityPublicationResult =
-  | { status: 'confirmed' }
-  | { status: 'refused' | 'partial' | 'uncertain'; diagnostics: readonly UwDiagnostic[] }
+  { status: 'confirmed' } | { status: 'refused' | 'partial' | 'uncertain'; diagnostics: readonly UwDiagnostic[] }
 
 export type UwOperationsPorts = {
   abandon: UwOperations['abandon']

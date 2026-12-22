@@ -5,8 +5,7 @@ import { usesLegacyBindingFormat } from './workflow-binding-format.ts'
 import { bindExternalRef, type MandateRecord, successorClaim, workflowOperationProblem } from './workflow-control.ts'
 
 export type DeliveryCoverage =
-  | { ok: true; branches: string[]; uncovered: boolean }
-  | { ok: false; diagnostics: Diagnostic[] }
+  { ok: true; branches: string[]; uncovered: boolean } | { ok: false; diagnostics: Diagnostic[] }
 
 function refused(message: string): Extract<DeliveryCoverage, { ok: false }> {
   return { ok: false, diagnostics: [{ code: 'legacy-coverage-incomplete', message }] }

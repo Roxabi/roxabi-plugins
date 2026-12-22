@@ -18,16 +18,14 @@ export type CheckoutPreparation =
   | { status: 'blocked'; reason: string }
 
 export type FeatureCheckoutTarget =
-  | { kind: 'parent'; uw: Scope }
-  | { kind: 'branch'; branch: string; attachExisting?: true }
+  { kind: 'parent'; uw: Scope } | { kind: 'branch'; branch: string; attachExisting?: true }
 
 function moveInstruction<P extends string>(path: P): `/move ${P}` {
   return `/move ${path}`
 }
 
 export type SessionWorktreeIdentity =
-  | { ok: true; sessionTop: string; principalTop: string; onPrincipal: boolean }
-  | { ok: false; reason: string }
+  { ok: true; sessionTop: string; principalTop: string; onPrincipal: boolean } | { ok: false; reason: string }
 
 type Worktree = { path: string; branch: string | null; detached: boolean }
 

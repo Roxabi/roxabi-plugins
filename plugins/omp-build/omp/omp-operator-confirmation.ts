@@ -31,14 +31,7 @@ export type CommandOperatorPort = OperatorPort & {
 }
 
 export type OperatorReopen =
-  | 'reopened'
-  | 'visible'
-  | 'none'
-  | 'other-origin'
-  | 'preparing'
-  | 'pending'
-  | 'applying'
-  | 'applying-after-stop'
+  'reopened' | 'visible' | 'none' | 'other-origin' | 'preparing' | 'pending' | 'applying' | 'applying-after-stop'
 
 function interactive(ctx: ExtensionContext): boolean {
   return ctx.agent?.kind === 'main' && ctx.agent.depth === 0 && ctx.hasUI && ctx.mode === 'tui' && ctx.ui != null

@@ -22,8 +22,7 @@ export type MaterialControl = ControlRecord & {
   payload: Extract<ControlRecord['payload'], { control: 'accept-material' }>
 }
 type MaterialContinuation =
-  | { ok: true; assessment: AssessResultRecord; state: ConcreteAcceptedState }
-  | { ok: false; result: SpecChainFailure }
+  { ok: true; assessment: AssessResultRecord; state: ConcreteAcceptedState } | { ok: false; result: SpecChainFailure }
 
 function bindingFailure(diagnostics: SpecChainFailure['evidence']): SpecChainFailure {
   const code = diagnostics[0]?.code

@@ -21,8 +21,7 @@ export type ReviewGateRecords = { spent: boolean; verdict: string | null; head: 
 export type ArmedGatePolicy = 'allow-approved' | 'unarmed'
 export type WithdrawalBarrier = { id: number; body: string; createdAt: string; record: Record<string, unknown> }
 export type ArmedGateReceipt =
-  | { allowed: true }
-  | { allowed: false; disarmed?: true; barrier?: WithdrawalBarrier | null }
+  { allowed: true } | { allowed: false; disarmed?: true; barrier?: WithdrawalBarrier | null }
 
 export declare function isCommitSha(value: string | null | undefined): boolean
 export declare function readPrFields(
