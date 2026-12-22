@@ -226,11 +226,13 @@ it('follows a PR reviewed from two worktrees, then from a third one once both ar
   expect(open.details).toMatchObject({ pending: [{ pr: 1, statement: 'PR 1 answers refusals 3' }] })
 })
 
-it('starts without history in a clone moved before its first review here, and leaves its former path to the next one', () => {
+it('starts without history in an unlabelled clone moved before its first review here, and leaves its former path to the next one', () => {
   record(repo, [
     { kind: 'begin', stream: 'work', pr: 1, sha: head(repo), tier: 'M' },
     { kind: 'verdict', review: 1, verdict: 'block', findings: [] },
   ])
+  // Some versions of the current plugin write it.
+  rmSync(join(repo, '.git', 'omp-review-loop-journal'), { force: true })
   const moved = join(root, 'moved')
   renameSync(repo, moved)
   renameSync(init('newcomer'), repo)
