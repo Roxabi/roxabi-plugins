@@ -215,9 +215,12 @@ it('follows a PR reviewed from two worktrees, then from a third one once both ar
   expect(failed.details).toMatchObject({ pending: [], unanswered: [{ id: 3, failureCount: 1 }] })
 
   for (const tree of [one, two]) git(repo, 'worktree', 'remove', tree)
-  git(repo, 'worktree', 'add', '--quiet', two, 'topic')
-  const third = [review(3), stepBack(3, 'diagnosis'), review(3)].map((step) => ({ ...step, cwd: two }))
-  const [held, recorded, open] = play(third)
+  const three = join(root, 'three')
+  git(repo, 'worktree', 'add', '--quiet', three, 'topic')
+  const third = [review(3), stepBack(3, 'diagnosis'), review(3)].map((step) => ({ ...step, cwd: three }))
+  const [read, held, recorded, open] = play([state, ...third])
+  expect([one, two].filter(existsSync)).toEqual([])
+  expect(read.details).toMatchObject({ pending: [], unanswered: [{ id: 3, pr: 1, failureCount: 1 }] })
   expect(held.error).toContain('Missing: on refusal 3, a diagnosis')
   expect(recorded.error).toBeUndefined()
   expect(open.details).toMatchObject({ pending: [{ pr: 1, statement: 'PR 1 answers refusals 3' }] })
@@ -245,18 +248,53 @@ it.each([
   ['approve', []],
   ['block', [{ pr: 1, reason: 'refused' }]],
 ])('reads the verdict (%s) after an old receipt whose decision has no recorded arbitration', (verdict, unfinished) => {
-  const next = git(repo, 'commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'correction')
-  const autonomy = { id: 7, standalone: false }
-  const decision = { kind: 'technical', problem: 'A', action: 'B', cost: 'C', check: 'D' }
-  record(repo, [
-    { kind: 'begin', stream: 'work', pr: 1, sha: head(repo), tier: 'M', autonomy },
-    { kind: 'verdict', review: 1, verdict: 'block', findings: [] },
-    { kind: 'compared', review: 1, matches: [] },
-    // A recent journal also records who arbitrated this decision. The next review is its receipt.
-    { kind: 'decision', review: 1, decision },
-    { kind: 'begin', stream: 'work', pr: 1, sha: next, tier: 'M', autonomy, appliedDecision: 4 },
-    { kind: 'verdict', review: 5, verdict, findings: [] },
-  ])
+  const [first, second, next] = ['first', 'second', 'third'].map((message) =>
+    git(repo, 'commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', message),
+  )
+  // The current plugin plays every event itself, except the two that it no longer writes this way: a decision without
+  // its arbitration, then the review that applies it, its receipt. It then reads the whole journal again.
+  const { held, settled } = bun(
+    `
+      const { loop, journal, compare, repo, shas: [first, second, next], verdict } = JSON.parse(process.env.TEST_CALL)
+      const { ReviewLoop, pendingReviews } = await import(loop)
+      const { openJournal } = await import(journal)
+      const comparison = await import(compare)
+      const entries = openJournal(repo)
+      const autonomy = { id: 5, standalone: false }
+      const launch = { pid: 7, session: 'launch' }
+      const newLoop = () => new ReviewLoop(entries, 'tree', () => ({ id: 100, target: launch, autonomy: 5 }))
+      const match = (current, history) => comparison.compare(current, history, async () => [])
+      const begin = { kind: 'begin', stream: 'work', pr: 1, tier: 'M', budget: 'bounded', launch, autonomy }
+      const findings = [{ invariant: 'One charge per purchase', surface: 'checkout', mechanism: 'duplicate insert' }]
+      const current = newLoop()
+      let review
+      for (const sha of [first, second]) {
+        ;({ review } = await current.run({ ...begin, sha }, match))
+        await current.run({ kind: 'verdict', review, sha, verdict: 'block', findings }, match)
+      }
+      const decision = { kind: 'technical', problem: 'A', action: 'B', cost: 'C', check: 'D' }
+      const { id: appliedDecision } = entries.append(entries.lastId(), 'tree', { kind: 'decision', review, decision })
+      const held = pendingReviews(entries.read())
+      const receipt = entries.append(entries.lastId(), 'tree', { ...begin, sha: next, appliedDecision })
+      const last = { kind: 'verdict', review: receipt.id, sha: next, verdict, findings: verdict === 'block' ? findings : [] }
+      await newLoop().run(last, match)
+      const settled = pendingReviews(entries.read())
+      entries.close()
+      console.log(JSON.stringify({ held, settled }))
+    `,
+    {
+      loop: join(plugin, 'loop.ts'),
+      journal: join(plugin, 'journal.ts'),
+      compare: join(plugin, 'compare.ts'),
+      repo: join(repo, '.git'),
+      shas: [first, second, next],
+      verdict,
+    },
+  )
+  // Without its arbitration, the decision would wait for the operator. The receipt proves that it was applied.
+  expect(held).toMatchObject([{ pr: 1, authority: 'operator' }])
+  expect(settled).toEqual([])
+
   const [read, opened] = play([state, review(1, { answers: [] })])
   expect(read.details).toMatchObject({ waiting: [], unfinishedInCurrentPlugin: unfinished })
   if (verdict === 'approve') expect(opened.error).toBeUndefined()
