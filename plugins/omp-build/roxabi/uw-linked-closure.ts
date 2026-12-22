@@ -17,8 +17,7 @@ type ClosePorts = {
 }
 type Binding = Extract<WorkflowBindingRead, { ok: true }>['value'] | Extract<LandingFactsRead, { ok: true }>
 type AuthorityRead =
-  | { ok: true; read: UwRead }
-  | { ok: false; kind: 'semantic' | 'unavailable'; result: UwOperationResult }
+  { ok: true; read: UwRead } | { ok: false; kind: 'semantic' | 'unavailable'; result: UwOperationResult }
 
 function sameScope(left: Scope, right: Scope): boolean {
   return left.repository === right.repository && left.target === right.target

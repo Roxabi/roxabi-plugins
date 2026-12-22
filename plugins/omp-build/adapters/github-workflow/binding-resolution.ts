@@ -45,8 +45,7 @@ export function bindingRefusal(
 }
 
 type BindingMandateHistories =
-  | { ok: true; histories: DecodedHistory[] }
-  | { ok: false; result: Extract<WorkflowBindingRead, { ok: false }> }
+  { ok: true; histories: DecodedHistory[] } | { ok: false; result: Extract<WorkflowBindingRead, { ok: false }> }
 
 function initialBindingSelection(
   prScope: Scope,

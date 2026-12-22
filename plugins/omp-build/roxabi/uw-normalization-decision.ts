@@ -5,8 +5,7 @@ import type { FramingMemberKey } from '../engine/uw-framing-schema.ts'
 import type { NormalizationDecision } from '../engine/uw-normalization-schema.ts'
 import type { SpecDraft } from '../engine/uw-spec-schema.ts'
 export type ConservationSubject =
-  | { kind: 'uw'; uw: Scope }
-  | { kind: 'framing-member'; repository: string; member: FramingMemberKey }
+  { kind: 'uw'; uw: Scope } | { kind: 'framing-member'; repository: string; member: FramingMemberKey }
 type NormalizationTarget = Exclude<NormalizationDecision, { kind: 'removed' }>['target']
 type ObligationTarget = Extract<NormalizationTarget, { kind: 'existing' | 'new' }>
 type ContentTarget = Exclude<NormalizationTarget, ObligationTarget>
