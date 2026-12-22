@@ -41,6 +41,5 @@ test.each([false, true])('a reframed Parent cannot start a successor (principal:
   expect(result).toEqual({ kind: 'blocked', reason: 'parent-delivery-suspended' })
   expect(subject.native.writes).toEqual([])
   expect(bootstrap).not.toHaveBeenCalled()
-  expect(git.mock.calls.map(([, args]) => args[0])).not.toContain('fetch')
-  expect(git.mock.calls.map(([, args]) => args.slice(0, 2))).not.toContainEqual(['worktree', 'add'])
+  expect(git.mock.calls.filter(([, args]) => args.includes('fetch') || args.includes('add'))).toEqual([])
 })
