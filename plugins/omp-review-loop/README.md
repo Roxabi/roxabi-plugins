@@ -122,6 +122,9 @@ Accepted limits:
 - Two separate clones of one repository keep separate histories.
 - Copying a Git directory copies its label: two copies at different paths, which had separate journals before 0.21.0, then share one.
 - A clone without a label yet still follows its path: move it before its next review and the history stays behind. Reviewed commits pruned by Git can then trigger the refusal or, if all are gone, a new history.
+- Restart sessions still running 0.20.x after the upgrade: they ignore the label. Where it differs from the path hash, they use another journal and neither side sees the other's pending reviews.
+- A pending review stays bound to the checkout path where it began: after a move the history is there, but the hold is not enforced at the new path.
+- Before a clone has its label, `omp-identity` can still show a review of the repository that used the path before.
 
 `omp-review-loop` maintains the operator's shared `decisions.sqlite` in the same private directory. It records the mapping from a stable number to a journal, entry and timestamp; dossiers, comments and permissions stay in their original journals. Keep this file with the journals when backing up or restoring local state. Removing it loses the numbering. The Tern widget requests presentation only; closing a dossier never grants permission.
 

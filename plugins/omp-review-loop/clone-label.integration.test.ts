@@ -265,3 +265,75 @@ it('creates neither label nor journal on read-only access', () => {
   assert.deepEqual(journals(), before)
   `)
 })
+
+// A session that already opened a review, driven as the extension drives its workspace.
+const session = `
+const workspace = reviewWorkspace()
+const begin = (cwd, pr) =>
+  workspace
+    .get(cwd, true)
+    .run({ kind: 'begin', stream: 's' + pr, pr, sha: head(cwd), tier: 'S', budget: 'strict' }, () => assert.fail())
+`
+
+it('drops the review of a clone replaced at the same path in a warm session', () => {
+  run(`${session}
+  const dir = clone('repo', 'old')
+  await begin(dir, 1)
+  assert.equal(workspace.get(dir).gate().pr, 1)
+  const old = label(dir).trim()
+  renameSync(dir, join(root, 'away'))
+  clone('repo', 'new')
+  const bytes = readFileSync(file(old))
+  assert.equal(workspace.get(dir)?.status(), undefined)
+  assert.equal(workspace.get(dir)?.gate(), undefined)
+  await begin(dir, 2)
+  assert.equal(workspace.get(dir).gate().pr, 2)
+  assert.notEqual(label(dir).trim(), old)
+  assert.equal(workspace.journalPath(dir), file(label(dir).trim()))
+  assert.deepEqual(read(dir).map((entry) => entry.event.pr), [2])
+  assert.deepEqual(readFileSync(file(old)), bytes)
+  workspace.close()
+  `)
+})
+
+it('drops the review of a worktree replaced by the checkout of another repository in a warm session', () => {
+  run(`${session}
+  const main = clone('repo')
+  const tree = join(root, 'tree')
+  git(main, 'worktree', 'add', '-q', tree)
+  await begin(tree, 1)
+  assert.equal(workspace.get(tree).gate().pr, 1)
+  const old = label(main).trim()
+  const other = clone('other')
+  git(other, 'worktree', 'add', '-q', join(root, 'foreign'))
+  renameSync(tree, join(root, 'away'))
+  renameSync(join(root, 'foreign'), tree)
+  const bytes = readFileSync(file(old))
+  assert.equal(workspace.get(tree)?.status(), undefined)
+  assert.equal(workspace.get(tree)?.gate(), undefined)
+  await begin(tree, 2)
+  assert.equal(workspace.get(tree).gate().pr, 2)
+  assert.equal(workspace.journalPath(tree), file(label(other).trim()))
+  assert.deepEqual(read(other).map((entry) => entry.event.pr), [2])
+  assert.deepEqual(readFileSync(file(old)), bytes)
+  workspace.close()
+  `)
+})
+
+it('keeps the pending review and hold of a warm session across the first labelling', () => {
+  run(`${session}
+  const dir = clone('repo')
+  await begin(dir, 1)
+  workspace.close()
+  unlabel(dir)
+  const status = workspace.get(dir).status()
+  const gate = workspace.get(dir).gate()
+  assert.equal(gate.pr, 1)
+  assert.equal(label(dir), undefined)
+  workspace.get(dir, true)
+  assert.equal(label(dir), hash(common(dir)) + '\\n')
+  assert.deepEqual(workspace.get(dir).status(), status)
+  assert.deepEqual(workspace.get(dir).gate(), gate)
+  workspace.close()
+  `)
+})

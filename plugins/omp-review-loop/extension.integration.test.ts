@@ -1352,3 +1352,66 @@ it('holds owner and child edits until the pinned review is decided, including af
     rmSync(dir, { recursive: true, force: true })
   }
 }, 90_000)
+
+it('frees a session whose worktree is gone and holds it again once recreated, failing closed on anything else', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'review-gone-'))
+  try {
+    const result = spawnSync(
+      'bun',
+      [
+        '-e',
+        `
+      import assert from 'node:assert/strict'
+      import {execFileSync} from 'node:child_process'
+      import {appendFileSync,chmodSync} from 'node:fs'
+      import * as zod from '@oh-my-pi/omptype/zod'
+      import {installLegacyPiSpecifierShim,loadLegacyPiModule} from '@oh-my-pi/pi-coding-agent/extensibility/plugins/legacy-pi-compat'
+      installLegacyPiSpecifierShim()
+      const {default:extension}=await loadLegacyPiModule(${JSON.stringify(fileURLToPath(new URL('./index.ts', import.meta.url)))})
+      const root=${JSON.stringify(dir)},repo=root+'/repo',tree=root+'/tree'
+      const git=(...args)=>execFileSync('git',args,{cwd:repo,encoding:'utf8'}).trim()
+      execFileSync('git',['init','-q',repo])
+      git('-c','user.name=t','-c','user.email=t@t','commit','-q','--allow-empty','-m','first')
+      const addTree=()=>git('worktree','add','-q','--detach',tree)
+      addTree()
+      const handlers={}
+      const ctx={cwd:tree,agent:{kind:'main'},hasUI:false,ui:{notify(){}},setInterval:fn=>fn,clearTimer(){},
+        sessionManager:{getSessionId:()=>'s',getBranch:()=>[],getHeader:()=>({id:'s',cwd:tree})}}
+      extension({zod,registerLinkScheme(){},events:{on:()=>()=>{}},on:(event,fn)=>{handlers[event]??=fn},
+        registerTool:t=>handlers[t.name]=t,registerCommand(){},appendEntry(){},sendMessage(){}})
+      const call=async ({kind,...args})=>(await handlers.review_loop.execute('test',{action:{kind,argsJson:JSON.stringify(args)}},undefined,undefined,ctx)).details
+      const check=toolName=>handlers.tool_call({toolName},ctx)
+      const begin={kind:'begin',pr:1,stream:'s',sha:git('rev-parse','HEAD'),tier:'S',budget:'strict'}
+      const {review}=await call(begin)
+      // The session cannot drop its own hold: the command that removes the worktree is held too.
+      assert.equal(check('bash').block,true)
+
+      git('worktree','remove',tree)
+      assert.equal(check('bash'),undefined)
+      assert.equal((await call({kind:'status'})).phase,'idle')
+      await assert.rejects(call(begin),/Open the reviewed Git checkout/)
+
+      addTree()
+      assert.equal(check('bash').block,true)
+      assert.equal((await call({kind:'status'})).review,review)
+
+      const path=process.env.PATH
+      process.env.PATH=root+'/nothing'
+      assert.throws(()=>check('bash'),/Executable not found/)
+      process.env.PATH=path
+      if (process.getuid()!==0) {
+        chmodSync(root,0o000)
+        assert.throws(()=>check('bash'),/EACCES/)
+        chmodSync(root,0o700)
+      }
+      appendFileSync(repo+'/.git/config','[broken')
+      assert.throws(()=>check('bash'),/Cannot resolve the review checkout/)
+    `,
+      ],
+      { encoding: 'utf8', env: { ...process.env, OMP_REVIEW_LOOP_DIR: join(dir, 'state') }, timeout: 30_000 },
+    )
+    expect(result.status, result.error?.message ?? result.stderr).toBe(0)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 35_000)
