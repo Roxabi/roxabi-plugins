@@ -4,12 +4,12 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import type { Scope } from '../engine/record-values.ts'
 import { type GitResult, pushWithInheritedLock } from './feature-push-lock.ts'
+import { fetchTip } from './workflow-checkout-fetch.ts'
 import { failedGitResult } from './workflow-checkout-git-error.ts'
 import { checkoutPath, parentCheckoutPath } from './workflow-checkout-path.ts'
 export type GitRunner = (cwd: string, args: string[]) => Promise<GitResult>
 
 const execFileAsync = promisify(execFile)
-const SHA = /^[0-9a-f]{40}$/
 const BOOTSTRAP_SCRIPT = fileURLToPath(new URL('../skills/feature/worktree-bootstrap.sh', import.meta.url))
 
 export type CheckoutPreparation =
@@ -151,18 +151,12 @@ async function addBranchFromBase(
   input: { target: FeatureCheckoutTarget; base: string },
   path: string,
 ): Promise<string | CheckoutPreparation> {
-  const fetched = await git(principal, [
-    'fetch',
-    'origin',
-    `+refs/heads/${input.base}:refs/remotes/origin/${input.base}`,
-  ])
-  if (fetched.code !== 0) return { status: 'blocked', reason: 'base-not-current' }
-  const tip = await git(principal, ['rev-parse', '--verify', `refs/remotes/origin/${input.base}`])
-  if (tip.code !== 0 || !SHA.test(tip.stdout.trim())) return { status: 'blocked', reason: 'base-not-current' }
+  const tip = await fetchTip(git, principal, input.base)
+  if (tip === null) return { status: 'blocked', reason: 'base-not-current' }
   const args =
     input.target.kind === 'parent'
-      ? ['worktree', 'add', '--detach', path, tip.stdout.trim()]
-      : ['worktree', 'add', '-b', input.target.branch, path, tip.stdout.trim()]
+      ? ['worktree', 'add', '--detach', path, tip]
+      : ['worktree', 'add', '-b', input.target.branch, path, tip]
   return String((await git(principal, args)).code)
 }
 
@@ -172,11 +166,8 @@ async function addExistingBranch(
   branch: string,
   path: string,
 ): Promise<string | CheckoutPreparation> {
-  const fetched = await git(principal, ['fetch', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`])
-  if (fetched.code !== 0) return { status: 'blocked', reason: 'branch-not-current' }
-  const tip = await git(principal, ['rev-parse', '--verify', `refs/remotes/origin/${branch}`])
-  const remoteTip = tip.stdout.trim()
-  if (tip.code !== 0 || !SHA.test(remoteTip)) return { status: 'blocked', reason: 'branch-not-current' }
+  const remoteTip = await fetchTip(git, principal, branch)
+  if (remoteTip === null) return { status: 'blocked', reason: 'branch-not-current' }
   const local = await git(principal, ['rev-parse', '--verify', `refs/heads/${branch}`])
   if (local.code === 0 && local.stdout.trim() !== remoteTip) return { status: 'blocked', reason: 'branch-not-current' }
   const args = local.code === 0 ? ['worktree', 'add', path, branch] : ['worktree', 'add', '-b', branch, path, remoteTip]
