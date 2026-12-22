@@ -155,7 +155,7 @@ it('refuses checkout mutations when the source lifetime ends during the fresh na
   }
   const mutations: string[][] = []
   const git: GitRunner = async (cwd, args) => {
-    if (args.includes('fetch') || (args[0] === 'worktree' && args[1] === 'add')) mutations.push(args)
+    if (args.includes('fetch') || args.includes('add')) mutations.push(args)
     return world.git(cwd, args)
   }
   const pending = prepareFramedFeatureHandoff({
