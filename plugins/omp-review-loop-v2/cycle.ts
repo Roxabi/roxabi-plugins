@@ -594,6 +594,88 @@ export function presentPr(entries: readonly Entry[], pr: number): string {
     .join('\n')
 }
 
+/**
+ * What happened on a PR and on the PRs whose refusals it answers, oldest first. The history of these other PRs is
+ * not followed further: their own links are named only.
+ */
+export function presentHistory(entries: readonly Entry[], pr: number): string {
+  const history = replay(entries)
+  const own = [...history.reviews.values()].filter((review) => review.pr === pr)
+  const prs = new Set([pr, ...own.flatMap(({ answers }) => answered(history, answers))])
+  const lines = entries.flatMap(({ id, at, event }) => {
+    const known = event as CycleEvent
+    if (!concerned(history, id, known).some((concernedPr) => prs.has(concernedPr))) return []
+    // Swedish dates are the ISO format, here in local time.
+    return `${new Date(at).toLocaleString('sv-SE').slice(0, 16)} · ${tell(history, id, known)}`
+  })
+  const linked = [...prs].filter((other) => other !== pr)
+  return [`Linked PRs, by the refusals answered: ${linked.join(', ') || 'none'}`, ...lines].join('\n')
+}
+
+/** The PRs an event is about, directly or through its decisions. */
+function concerned(history: History, id: number, event: CycleEvent): number[] {
+  if ('pr' in event) return [event.pr]
+  const decisions = [
+    id,
+    'decision' in event ? event.decision : undefined,
+    ...('contests' in event ? (event.contests ?? []) : []),
+  ].flatMap((known) => (typeof known === 'number' ? (history.decisions.get(known) ?? []) : []))
+  const reviews = 'review' in event && event.review !== undefined ? [event.review] : []
+  return [...answered(history, reviews), ...decisions.flatMap((decision) => decisionPrs(history, decision))]
+}
+
+/** The PRs a decision is about. One that names no refusal belongs to its workstream. */
+function decisionPrs(history: History, decision: Decision): number[] {
+  const prs = answered(history, involved(decision))
+  if (decision.review === undefined) {
+    for (const { workstream, pr } of history.reviews.values()) if (workstream === decision.workstream) prs.push(pr)
+  }
+  return [...new Set(prs)]
+}
+
+/** One event in words, for the operator. */
+function tell(history: History, id: number, event: CycleEvent): string {
+  const on = (review: number) => `${review} (PR ${history.reviews.get(review)?.pr})`
+  const named = (decision: number) => history.decisions.get(decision)?.reference ?? `decision ${decision}`
+  const contests = (decisions?: number[]) =>
+    decisions?.length ? `\n  Contests ${decisions.map(named).join(', ')}` : ''
+  const taken = (taking: { decision: string; nature: string }) => `${named(id)}, ${taking.nature}: ${taking.decision}`
+  switch (event.kind) {
+    case 'review': {
+      const answers = event.answers.length > 0 ? `refusals ${event.answers.map(on).join(', ')}` : 'no refusal'
+      const applies = event.applies.map(({ decision }) => named(decision)).join(', ')
+      return `Review ${on(id)} of commit ${event.sha.slice(0, 8)}, answers ${answers}${applies && `, applies ${applies}`}`
+    }
+    case 'verdict': {
+      const failed = event.verdict === 'refused' && history.reviews.get(event.review)?.answers.length
+      const missing = event.missing?.length ? `\n  Also had to answer refusals ${event.missing.map(on).join(', ')}` : ''
+      return `Review ${on(event.review)} ${event.verdict}${failed ? ', failed correction' : ''}: ${event.reason}${missing}${contests(event.contests)}`
+    }
+    case 'step-back':
+      return `Step back on refusal ${on(event.review)}, ${event.stepBack}: ${event.finding}\n  ${taken(event)}\n  Check: ${event.check}`
+    case 'opinion':
+      return `Opinion ${id} on refusal ${on(event.review)}: ${event.finding}\n  Recommendation: ${event.recommendation}\n  Objections: ${event.objections}${contests(event.contests)}`
+    case 'answer':
+      return `Step back, answer to opinion ${event.opinion}: ${event.answer}\n  ${taken(event)}\n  Check: ${event.check}`
+    case 'decision':
+      return `Decision ${event.review === undefined ? `in ${event.workstream}` : `on refusal ${on(event.review)}`}, ${taken(event)}`
+    case 'invalidation':
+      return `${named(event.decision)} withdrawn: ${event.reason}`
+    case 'contest':
+      return `${named(event.decision)} contested by session ${event.session}: ${event.reason}`
+    case 'ruling':
+      return `${named(event.decision)} ${event.ruling} by you${event.instruction ? `: ${event.instruction}` : ''}`
+    case 'intervention':
+      return `PR ${event.pr}, ${event.act} by you: ${event.text}`
+    case 'takeover':
+      return `PR ${event.pr} taken over by session ${event.session}`
+    case 'release':
+      return `PR ${event.pr}, role of the orchestrator ended: ${event.reason}`
+    default:
+      return `PR ${event.pr}, ${event.kind} by its orchestrator: ${event.reason}`
+  }
+}
+
 /** Where the work stands. A workstream adds its whole history; the reviewer reads the statement to contest here. */
 export function describe(entries: readonly Entry[], workstream?: string) {
   const history = replay(entries)
@@ -602,12 +684,15 @@ export function describe(entries: readonly Entry[], workstream?: string) {
   return {
     pending: all.filter(({ verdict }) => !verdict).map(view),
     unanswered: unanswered(history).map(view),
-    waiting: [...history.decisions.values()].filter(isWaiting).map(({ id, reference, nature, review, decision }) => ({
-      id,
-      nature,
-      review,
-      decision,
-      operatorCommand: `/review-loop-v2 ${reference}`,
+    waiting: [...history.decisions.values()].filter(isWaiting).map((waiting) => ({
+      id: waiting.id,
+      reference: waiting.reference,
+      nature: waiting.nature,
+      workstream: waiting.workstream,
+      prs: decisionPrs(history, waiting),
+      review: waiting.review,
+      decision: waiting.decision,
+      operatorCommand: `/review-loop-v2 ${waiting.reference}`,
     })),
     ...(workstream !== undefined && {
       reviews: all.filter((review) => review.workstream === workstream).map(view),

@@ -29,18 +29,14 @@ export function assignReference(journal: string, directory: string): string {
   )
 }
 
-/** Where a decision was recorded, from any directory. Undefined when its number was never given. */
-export function findReference(reference: string): { journal: string; directory: string } | undefined {
-  if (!existsSync(registryPath())) return
-  return withDatabase(
-    'decision registry',
-    registryPath(),
-    false,
-    (db) =>
-      db
-        .query<{ journal: string; directory: string }, [number]>(
-          'SELECT journal, directory FROM decisions WHERE number = ?',
-        )
-        .get(Number(reference.slice(1))) ?? undefined,
+/** Where each decision of the machine was recorded, oldest first. Creates nothing. */
+export function listReferences(): { number: number; journal: string; directory: string }[] {
+  if (!existsSync(registryPath())) return []
+  return withDatabase('decision registry', registryPath(), false, (db) =>
+    db
+      .query<{ number: number; journal: string; directory: string }, []>(
+        'SELECT number, journal, directory FROM decisions ORDER BY number',
+      )
+      .all(),
   )
 }

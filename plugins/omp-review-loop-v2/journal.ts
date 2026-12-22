@@ -127,7 +127,7 @@ function createJournal(label: string, directory: string, admit: Admit): Entry[] 
   return entries
 }
 
-const journalPath = (id: string) => join(stateDirectory(), `${id}.sqlite`)
+export const journalPath = (id: string) => join(stateDirectory(), `${id}.sqlite`)
 
 function select(db: Database): Entry[] {
   return db

@@ -1,12 +1,20 @@
 import { resolve } from 'node:path'
 import type { ExtensionAPI, ExtensionCommandContext } from '@oh-my-pi/pi-coding-agent'
-import { admitIntervention, admitRuling, type Intervention, presentDecision, presentPr } from './cycle.ts'
+import {
+  admitIntervention,
+  admitRuling,
+  describe,
+  type Intervention,
+  presentDecision,
+  presentHistory,
+  presentPr,
+} from './cycle.ts'
 import type { RulingEvent } from './events.ts'
-import { extendJournal, findJournal, openJournal } from './journal.ts'
-import { findReference } from './registry.ts'
+import { extendJournal, findJournal, journalPath, openJournal } from './journal.ts'
+import { listReferences } from './registry.ts'
 
 const USAGE =
-  'Use /review-loop-v2 R001 to answer a decision, or hold, instruct, stop, resume, remove or replace, then the PR number and the directory of its repository when it is not this one'
+  'Use /review-loop-v2 alone to list the decisions that wait for you, or R001 to answer one. A PR number shows its history; hold, instruct, stop, resume, remove or replace before it steps in. Add the directory of the repository when it is not this one'
 
 const ANSWERS = [
   { label: 'Accept', description: 'The agents can apply it. This approves neither a PR nor a merge' },
@@ -17,25 +25,86 @@ const ANSWERS = [
 /** The only way to answer a decision or to step in: agents cannot run a command. */
 export function registerOperator(pi: ExtensionAPI) {
   pi.registerCommand('review-loop-v2', {
-    description: 'Operator: R001 answers a decision; hold, instruct, stop, resume, remove or replace <PR> steps in',
+    description:
+      'Operator: lists waiting decisions; R001 answers one; <PR> shows its history; hold, instruct, stop, resume, remove or replace <PR> steps in',
     async handler(args, ctx) {
       if (ctx.agent.kind !== 'main' || !ctx.hasUI) throw new Error('Only the operator can use this command')
       const command = args.trim()
+      if (!command) {
+        await listWaiting(ctx)
+        return
+      }
       if (/^R\d+$/i.test(command)) {
-        await answerDecision(ctx, command.toUpperCase())
+        const reference = command.toUpperCase()
+        const found = listReferences().find(({ number }) => number === Number(reference.slice(1)))
+        if (!found) throw new Error(`${reference} is not a decision of this machine`)
+        await answerDecision(ctx, reference, found)
         return
       }
       const [, act, pr, directory = '.'] =
-        /^(hold|instruct|stop|resume|remove|replace)\s+#?([1-9]\d*)(?:\s+(.+))?$/.exec(command) ?? []
-      if (!act) throw new Error(USAGE)
-      await stepIn(ctx, act, Number(pr), resolve(ctx.cwd, directory))
+        /^(?:(hold|instruct|stop|resume|remove|replace)\s+)?#?([1-9]\d*)(?:\s+(.+))?$/.exec(command) ?? []
+      if (!pr) throw new Error(USAGE)
+      const cwd = resolve(ctx.cwd, directory)
+      if (act) await stepIn(ctx, act, Number(pr), cwd)
+      else showHistory(ctx, Number(pr), cwd)
     },
   })
 }
 
-async function answerDecision(ctx: ExtensionCommandContext, reference: string) {
-  const found = findReference(reference)
-  if (!found) throw new Error(`${reference} is not a decision of this machine`)
+/** Where a decision was recorded. */
+type Source = { journal: string; directory: string }
+
+/** The decisions that wait in every journal that holds a numbered one. An unreadable journal has its own line. */
+async function listWaiting(ctx: ExtensionCommandContext) {
+  const unreadable: { label: string; description: string }[] = []
+  const waiting: { label: string; description: string; reference: string; source: Source }[] = []
+  for (const [journal, sources] of Map.groupBy(listReferences(), (source) => source.journal)) {
+    const last = sources[sources.length - 1]
+    try {
+      for (const { reference = '', nature, workstream, prs, decision } of describe(openJournal(journal)).waiting) {
+        const { directory } = sources.find(({ number }) => number === Number(reference.slice(1))) ?? last
+        const subject = prs.length > 0 ? `PR ${prs.join(', ')}` : `no PR yet, ${workstream}`
+        waiting.push({
+          label: `${reference} · ${directory} · ${subject}`,
+          description: `${nature}: ${decision}`,
+          reference,
+          source: { journal, directory },
+        })
+      }
+    } catch (error) {
+      unreadable.push({
+        label: `Unreadable journal: ${journalPath(journal)}`,
+        description: `Its decisions are missing here. Repository: ${last.directory}. ${(error as Error).message}`,
+      })
+    }
+  }
+  if (waiting.length + unreadable.length === 0) {
+    ctx.ui.notify('No decision waits for you', 'info')
+    return
+  }
+  const missing = unreadable.length > 0 ? `\nIncomplete list. Unreadable journals: ${unreadable.length}` : ''
+  const choice = await ctx.ui.select(
+    `Decisions that wait for you: ${waiting.length}${missing}`,
+    [...unreadable, ...waiting].map(({ label, description }) => ({ label, description })),
+  )
+  const chosen = waiting.find(({ label }) => label === choice)
+  if (chosen) await answerDecision(ctx, chosen.reference, chosen.source)
+  const warning = unreadable.find(({ label }) => label === choice)
+  if (warning) ctx.ui.notify(`${warning.label}\n${warning.description}`, 'warning')
+}
+
+function showHistory(ctx: ExtensionCommandContext, pr: number, cwd: string) {
+  const entries = openJournal(requireJournal(cwd))
+  ctx.ui.notify(`PR ${pr} · ${cwd}\n${presentPr(entries, pr)}\n${presentHistory(entries, pr)}`, 'info')
+}
+
+function requireJournal(cwd: string): string {
+  const journal = findJournal(cwd)
+  if (!journal) throw new Error(`No review is recorded in ${cwd}`)
+  return journal
+}
+
+async function answerDecision(ctx: ExtensionCommandContext, reference: string, found: Source) {
   const { text, invalid } = presentDecision(openJournal(found.journal), reference)
   if (invalid !== undefined) {
     ctx.ui.notify(text, 'info')
@@ -56,8 +125,7 @@ async function answerDecision(ctx: ExtensionCommandContext, reference: string) {
 }
 
 async function stepIn(ctx: ExtensionCommandContext, act: string, pr: number, cwd: string) {
-  const journal = findJournal(cwd)
-  if (!journal) throw new Error(`No review is recorded in ${cwd}`)
+  const journal = requireJournal(cwd)
   const state = `Repository: ${cwd}\n${presentPr(openJournal(journal), pr)}`
   const session = ctx.sessionManager.getSessionId()
   let request: Intervention
