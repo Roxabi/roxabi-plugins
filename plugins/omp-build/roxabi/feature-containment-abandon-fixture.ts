@@ -58,6 +58,10 @@ runner.initialize(
       throw new Error('Unexpected compaction')
     },
     getSystemPrompt: () => [],
+    getSkills: () => [],
+    setSkillHidden: async () => {
+      throw new Error('Unexpected skill change')
+    },
   },
   undefined,
   ui,
