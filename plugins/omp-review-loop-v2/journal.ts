@@ -1,7 +1,7 @@
 import { Database } from 'bun:sqlite'
 import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { linkSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { linkSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { stateDirectory } from './state.ts'
 
@@ -64,7 +64,7 @@ function directoryIdentity(label: string): string {
   return `${dev}:${ino}`
 }
 
-export function readLabel(label: string): string | undefined {
+function readLabel(label: string): string | undefined {
   let content: string
   try {
     content = readFileSync(label, 'utf8')
@@ -88,19 +88,7 @@ function createJournal(label: string, directory: string, admit: (entries: readon
   const id = randomUUID()
   const draft = `${label}.${id}`
   try {
-    // Another repository may take this path at any time. The draft must be in the directory where
-    // the label was missing; after this check, a swap leaves no draft to link.
-    writeFileSync(draft, `${id}\n`)
-    if (directoryIdentity(label) !== directory) {
-      throw new Error(`Another repository replaced ${dirname(label)} during its first review`)
-    }
-    mkdirSync(stateDirectory(), { recursive: true, mode: 0o700 })
-    withJournal(id, true, (db) =>
-      db.transaction(() => {
-        db.run('CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, event TEXT NOT NULL)')
-        entries.push(insert(db, event))
-      })(),
-    )
+    entries.push(prepareJournal(id, label, directory, event))
     // Unlike a rename, a link never replaces an existing label.
     linkSync(draft, label)
   } catch (error) {
@@ -115,6 +103,42 @@ function createJournal(label: string, directory: string, admit: (entries: readon
     rmSync(draft, { force: true })
   }
   return entries
+}
+
+// Writes the complete journal, and the draft of its label.
+function prepareJournal(id: string, label: string, directory: string, event: JournalEvent): Entry {
+  // Another repository may take this path at any time. The draft must be in the directory where
+  // the label was read; after this check, a swap leaves no draft to publish.
+  writeFileSync(`${label}.${id}`, `${id}\n`)
+  if (directoryIdentity(label) !== directory) {
+    throw new Error(`Another repository replaced ${dirname(label)} during its first review`)
+  }
+  mkdirSync(stateDirectory(), { recursive: true, mode: 0o700 })
+  return withJournal(id, true, (db) =>
+    db.transaction(() => {
+      db.run('CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, event TEXT NOT NULL)')
+      return insert(db, event)
+    })(),
+  )
+}
+
+/**
+ * Gives the clone that holds `cwd` a new journal that starts with `event`, and returns the identifier of the former one,
+ * which is not modified. The label changes in one step: a failure leaves the clone with its former journal.
+ */
+export function replaceJournal(cwd: string, event: JournalEvent): string | undefined {
+  const label = labelPath(cwd)
+  const directory = directoryIdentity(label)
+  const former = readLabel(label)
+  const id = randomUUID()
+  const draft = `${label}.${id}`
+  try {
+    prepareJournal(id, label, directory, event)
+    renameSync(draft, label)
+  } finally {
+    rmSync(draft, { force: true })
+  }
+  return former
 }
 
 const journalPath = (id: string) => join(stateDirectory(), `${id}.sqlite`)

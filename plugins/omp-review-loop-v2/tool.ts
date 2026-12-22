@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from '@oh-my-pi/pi-coding-agent'
 import { admit, describe } from './cycle.ts'
 import { appendEvent, readJournal } from './journal.ts'
-import { pendingInCurrentPlugin, readPast, rememberPast } from './past.ts'
+import { loadPast, pendingInCurrentPlugin } from './past.ts'
 
 export function registerReviewLoop(pi: ExtensionAPI) {
   const z = pi.zod
@@ -89,19 +89,17 @@ export function registerReviewLoop(pi: ExtensionAPI) {
     parameters,
     async execute(_id, params, _signal, _update, ctx) {
       const { action } = parameters.parse(params)
+      const pending = action.kind === 'review' && pendingInCurrentPlugin(ctx.cwd, action.pr)
+      if (pending) {
+        throw new Error(
+          `PR ${pending.pr} has a pending review of commit ${pending.sha} in the current review loop. Record its verdict or stop it there first. Journal: ${pending.journal}`,
+        )
+      }
+      const past = loadPast(ctx.cwd)
       let details: object
       if (action.kind === 'state') {
-        details = describe(readJournal(ctx.cwd) ?? [], readPast(ctx.cwd), action.workstream)
+        details = describe(readJournal(ctx.cwd) ?? [], past, action.workstream)
       } else {
-        const pending = action.kind === 'review' && pendingInCurrentPlugin(ctx.cwd, action.pr)
-        if (pending) {
-          throw new Error(
-            `PR ${action.pr} has a pending review of commit ${pending.sha} in the current review loop. Record its verdict or stop it there first. Journal: ${pending.journal}`,
-          )
-        }
-        // Before the action, which may name a review of that journal.
-        rememberPast(ctx.cwd)
-        const past = readPast(ctx.cwd)
         const entries = appendEvent(ctx.cwd, (known) => admit(known, past, action))
         details = { recorded: entries.at(-1)?.id, ...describe(entries, past) }
       }

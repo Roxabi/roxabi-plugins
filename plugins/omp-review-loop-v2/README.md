@@ -21,7 +21,7 @@ The tool `review_loop_v2` takes one action per call.
 | `step-back` | A diagnosis or a strategic assessment on a refusal: the finding, the decision and how to verify it |
 | `decision` | A decision taken outside a step back |
 | `invalidation` | Why a decision, or the decision of a step back, is no longer valid |
-| `state` | Nothing. Lists pending reviews and unanswered refusals; with a workstream, its whole history and decisions |
+| `state` | Nothing, except the [history found](#history-of-the-current-plugin) the first time. Lists pending reviews and unanswered refusals; with a workstream, its whole history and decisions |
 
 - **Refusals answered.** The first review of a PR names the refusals it corrects, or states that there are none with `[]`. Later reviews are linked to the last refusal of the PR automatically, and to nothing after an approval. The reviewer sees this statement and contests it with a refused verdict that lists the `missing` refusals. They then count as if the review had named them.
 - **Step backs.** A review is refused while a refusal it answers lacks a step back. The error names the refusal, the step back and who owes it. The PR, branch, worktree or session changes nothing.
@@ -47,11 +47,12 @@ Each clone has one journal, `<identifier>.sqlite`, in that directory. The first 
 
 The reviews, verdicts, decisions and operator answers recorded by [omp-review-loop](../omp-review-loop/README.md) stay in force. They are read from its journals at each use, never copied. Those files are never modified. Budgets, extensions and session mandates are ignored.
 
-- The source is the journal recorded for the path of the clone, limited to the reviews whose commit exists in the clone, or that a review here already names. Once found, it is recorded in the journal of the clone, so a later move keeps it.
+- The source is the journal recorded for the path of the clone, limited to the reviews whose commit exists in the clone, or that a review here already names. Once found, even by `state`, its path is recorded in the journal of the clone, so a later move keeps it.
 - With no journal at that path, nothing is attached, even when another journal holds reviews of the same commits. This is the normal case of a product cloned from a template.
 - `/review-loop-v2 attach <source>` attaches a journal. The source is the journal file, or the former path of the clone. A journal without any commit of the clone is refused.
 - `/review-loop-v2 detach` gives the clone a new journal without history. Use it on a copied Git directory. The former journal and the other clone do not change.
 - Its reviews have names such as `v1-1-42`, never plain numbers: the first number is the attached journal, the second the review in it. Use them in `answers`, `missing` and `step-back`. The state lists them with the others.
+- A PR can pass from one plugin to the other and back. Its reviews are linked in the order of time.
 - They count in the progress like any other refusal, but that plugin records no step back. A long chain can owe several. The error names each one, and the refusal to record it on.
 - A PR with a pending review in the current plugin cannot start one here. Record its verdict or stop it there first.
 - A refusal whose last decision changes the scope, the criteria or the accepted risk waits for the operator's answer in the current plugin. Until then, no correction can answer it, even from another PR. A technical decision does not wait. A decision withdrawn or sent back by the orchestrator still waits until a new one is recorded there.

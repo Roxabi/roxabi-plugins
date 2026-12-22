@@ -1,5 +1,3 @@
-import type { Fact } from './progress.ts'
-
 /** What the journal records about decisions, oldest first. Only the operator writes an `operator` answer. */
 export type MandateFact =
   | { type: 'decision'; review: string; decision: Record<string, unknown> }
@@ -11,7 +9,10 @@ const RESERVED: unknown[] = ['scope', 'criteria', 'risk']
  * Returns the refusals, among those given, whose last decision is reserved to the operator and has no answer yet.
  * No correction may answer them, whatever its PR.
  */
-export function awaitingOperator(facts: Iterable<Fact | MandateFact>, refusals: readonly string[]): string[] {
+export function awaitingOperator(
+  facts: Iterable<MandateFact | { type: 'review' | 'verdict' }>,
+  refusals: readonly string[],
+): string[] {
   const waiting = new Set<string>()
   for (const fact of facts) {
     if (fact.type === 'decision' && changesMandate(fact.decision)) waiting.add(fact.review)

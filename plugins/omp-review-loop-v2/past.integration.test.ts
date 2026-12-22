@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import {
+  chmodSync,
   copyFileSync,
   cpSync,
   existsSync,
@@ -17,8 +18,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, expect, it } from 'vitest'
-import type { PastEvent } from './past.ts'
-import { deriveProgress, type Fact } from './progress.ts'
+import type { Past } from './past.ts'
 
 const label = join('.git', 'omp-review-loop-v2')
 
@@ -86,7 +86,7 @@ function call(name: string, args: unknown[], extra?: NodeJS.ProcessEnv) {
   expect(child.status, child.stderr).toBe(0)
   return JSON.parse(child.stdout)
 }
-const past = (cwd: string, extra?: NodeJS.ProcessEnv): PastEvent[] => call('readPast', [cwd], extra)
+const past = (cwd: string, extra?: NodeJS.ProcessEnv): Past['events'] => call('loadPast', [cwd], extra).events
 const reviews = (cwd: string) => past(cwd).flatMap((event) => (event.type === 'review' ? [event.pr] : []))
 const pending = (cwd: string, pr: number) => call('pendingInCurrentPlugin', [cwd, pr])
 
@@ -140,7 +140,7 @@ it('reads reviews, verdicts, decisions and operator answers, and nothing else', 
   ])
   const at = expect.any(Number)
   expect(past(repo)).toEqual([
-    { type: 'review', review: 'v1-1-1', answers: [], pr: 1, sha, tier: 'M', stream: 'work', at },
+    { type: 'review', review: 'v1-1-1', pr: 1, sha, tier: 'M', stream: 'work', at },
     {
       type: 'verdict',
       review: 'v1-1-1',
@@ -154,39 +154,10 @@ it('reads reviews, verdicts, decisions and operator answers, and nothing else', 
   ])
 })
 
-it('continues a chain through the replacement PR, not through an approval or a prerequisite', () => {
-  const sha = head(repo)
-  record(repo, [
-    begin(1, sha),
-    verdict(1, 'block'),
-    begin(1, sha),
-    verdict(3, 'block'),
-    begin(2, sha, { from: 1 }),
-    { kind: 'operator', review: 5, action: 'stop' },
-    begin(2, sha),
-    verdict(7, 'block'),
-    begin(3, sha, { from: 1, prerequisite: true }),
-    verdict(9, 'approve'),
-    begin(3, sha),
-  ])
-  const events = past(repo)
-  expect(events.flatMap((event) => (event.type === 'review' ? [[event.review, event.answers]] : []))).toEqual([
-    ['v1-1-1', []],
-    ['v1-1-3', ['v1-1-1']],
-    ['v1-1-5', ['v1-1-3']],
-    ['v1-1-7', ['v1-1-3']],
-    ['v1-1-9', []],
-    ['v1-1-11', []],
-  ])
-  const facts = events.filter((event): event is PastEvent & Fact => event.type === 'review' || event.type === 'verdict')
-  expect(deriveProgress(facts).get('v1-1-7')).toEqual({ verdict: 'refused', n: 2, due: ['diagnosis', 'assessment'] })
-})
-
 it('does not give a product the reviews of the template it was cloned from', () => {
   record(repo, [begin(1, head(repo)), verdict(1, 'block')])
   git(root, 'clone', '--quiet', repo, 'product')
   const product = join(root, 'product')
-  call('rememberPast', [product])
   expect(git(product, 'cat-file', '-t', head(repo))).toBe('commit')
   expect(past(product)).toEqual([])
   expect(pending(product, 1)).toBeNull()
@@ -196,8 +167,8 @@ it('does not give a product the reviews of the template it was cloned from', () 
 
 it('separates two repositories that used the same path in turn, and follows the one that moved', () => {
   record(repo, [begin(1, head(repo)), verdict(1, 'block')])
-  call('rememberPast', [repo])
-  call('rememberPast', [repo])
+  past(repo)
+  past(repo)
   const own = bun(script, { module: path('./journal.ts'), name: 'readJournal', args: [repo] })
   expect(JSON.parse(own.stdout)).toHaveLength(1)
   const moved = join(root, 'moved')
@@ -211,12 +182,16 @@ it('separates two repositories that used the same path in turn, and follows the 
   expect(pending(second, 2)).not.toBeNull()
   expect(pending(moved, 2)).toBeNull()
 
-  // The current plugin starts another journal at the new path. Both count, under stable names.
-  record(moved, [begin(1, head(moved))])
-  call('rememberPast', [moved])
-  expect(past(moved).flatMap((event) => (event.type === 'review' ? [[event.review, event.answers]] : []))).toEqual([
-    ['v1-1-1', []],
-    ['v1-2-1', ['v1-1-1']],
+  // The current plugin starts another journal at the new path, then the clone returns to its first path.
+  record(moved, [begin(3, head(moved))])
+  expect(reviews(moved)).toEqual([1, 3])
+  renameSync(second, join(root, 'away'))
+  renameSync(moved, repo)
+  record(repo, [begin(4, head(repo))])
+  expect(past(repo).flatMap((event) => (event.type === 'review' ? [[event.review, event.pr]] : []))).toEqual([
+    ['v1-1-1', 1],
+    ['v1-2-1', 3],
+    ['v1-1-4', 4],
   ])
 })
 
@@ -224,7 +199,6 @@ it('attaches nothing by itself without a journal at the path, then the chosen on
   const journal = record(repo, [begin(1, head(repo)), verdict(1, 'block')])
   const moved = join(root, 'moved')
   renameSync(repo, moved)
-  call('rememberPast', [moved])
   expect(past(moved)).toEqual([])
   expect(existsSync(join(moved, label))).toBe(false)
 
@@ -242,7 +216,7 @@ it('attaches nothing by itself without a journal at the path, then the chosen on
 
 it('detaches a copied Git directory without changing the original', () => {
   record(repo, [begin(1, head(repo)), verdict(1, 'block')])
-  call('rememberPast', [repo])
+  past(repo)
   const copy = join(root, 'copy')
   cpSync(repo, copy, { recursive: true })
   expect(reviews(copy)).toEqual([1])
@@ -253,10 +227,23 @@ it('detaches a copied Git directory without changing the original', () => {
   expect(readFileSync(join(repo, label), 'utf8').trim()).toBe(former)
 })
 
+it('stays attached when detaching fails', () => {
+  record(repo, [begin(1, head(repo)), verdict(1, 'block')])
+  past(repo)
+  const former = readFileSync(join(repo, label), 'utf8')
+  const files = readdirSync(join(repo, '.git'))
+  const state = join(root, '.local', 'state', 'omp-review-loop-v2')
+  chmodSync(state, 0o500)
+  expect(attempt('detachClone', [repo]).status).not.toBe(0)
+  chmodSync(state, 0o700)
+  expect(readFileSync(join(repo, label), 'utf8')).toBe(former)
+  expect(readdirSync(join(repo, '.git'))).toEqual(files)
+  expect(reviews(repo)).toEqual([1])
+})
+
 it('stays detached at a path that has a journal, but still sees a review in progress there', () => {
   record(repo, [begin(1, head(repo)), verdict(1, 'block'), begin(2, head(repo))])
   expect(call('detachClone', [repo])).toBeNull()
-  call('rememberPast', [repo])
   expect(past(repo)).toEqual([])
   expect(pending(repo, 1)).toBeNull()
   expect(pending(repo, 2)).toMatchObject({ sha: head(repo) })
@@ -274,10 +261,10 @@ it('reads the directory chosen for the current plugin, from a worktree and with 
   const other = init('other')
   const extra = { OMP_REVIEW_LOOP_DIR: join(root, 'redirected') }
   record(repo, [begin(1, head(repo))], extra)
+  expect(past(repo)).toEqual([])
   git(repo, 'worktree', 'add', '--quiet', join(root, 'tree'))
   const inherited = { ...extra, GIT_DIR: join(other, '.git'), GIT_COMMON_DIR: join(other, '.git') }
   expect(past(join(root, 'tree'), inherited)).toHaveLength(1)
-  expect(past(repo)).toEqual([])
 })
 
 it('reports an interrupted write instead of repairing it, and blocks only that clone', () => {
@@ -304,7 +291,7 @@ it('reports an interrupted write instead of repairing it, and blocks only that c
   copyFileSync(join(root, 'crashed'), journal)
   copyFileSync(join(root, 'crashed-journal'), `${journal}-journal`)
 
-  for (const [name, ...args] of [['readPast'], ['rememberPast'], ['pendingInCurrentPlugin', 1]]) {
+  for (const [name, ...args] of [['loadPast'], ['pendingInCurrentPlugin', 1]]) {
     const failed = attempt(String(name), [repo, ...args])
     expect(failed.status).not.toBe(0)
     expect(failed.stderr).toContain(`Cannot read the journal of the current review loop ${journal}`)

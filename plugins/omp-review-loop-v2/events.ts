@@ -1,3 +1,4 @@
+import type { Entry } from './journal.ts'
 import type { StepBack } from './progress.ts'
 
 /** Reviews, step backs and decisions are named by the journal identifier of the event that records them. */
@@ -53,3 +54,19 @@ export type InvalidationEvent = {
 }
 
 export type CycleEvent = ReviewEvent | VerdictEvent | StepBackEvent | DecisionEvent | InvalidationEvent
+
+/** Which journals of the current plugin belong to the history of the clone. Detaching is always the first event. */
+export type HistoryEvent = { kind: 'attach'; journal: string } | { kind: 'detach' }
+
+/** The attached journals, in a stable order: they are only ever added. */
+export function attachedJournals(entries: readonly Entry[]): string[] {
+  const events = entries.map(({ event }) => event as HistoryEvent)
+  return [...new Set(events.flatMap((event) => (event.kind === 'attach' ? [event.journal] : [])))]
+}
+
+/** The reviews that an event names. */
+export function namedReviews(event: CycleEvent): ReviewRef[] {
+  if (event.kind === 'review') return event.answers
+  if (event.kind === 'verdict') return [event.review, ...(event.missing ?? [])]
+  return event.kind === 'step-back' ? [event.review] : []
+}

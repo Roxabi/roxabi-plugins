@@ -1,6 +1,15 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -191,4 +200,14 @@ it('keeps a refusal of the current plugin that a review answers once Git deleted
   git('gc', '--quiet', '--prune=now')
   const [state] = await run([{ kind: 'state', workstream: 'work' }])
   expect(state.details).toMatchObject({ reviews: [{ id: 'v1-1-1' }, { pr: 2 }], unanswered: [] })
+})
+
+it('keeps the history of the current plugin once the state showed it, even if the clone moves before any action', async () => {
+  recordInCurrentPlugin([begin(1, newCommit()), block(1)])
+  const [before] = await run([{ kind: 'state' }])
+  const moved = join(home, 'moved')
+  renameSync(repo, moved)
+  const [after] = await run([{ kind: 'state' }], moved)
+  expect(after.details).toMatchObject({ unanswered: [{ id: 'v1-1-1' }] })
+  expect(after.details).toEqual(before.details)
 })
