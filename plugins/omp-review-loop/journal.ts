@@ -102,12 +102,13 @@ function reviewedCommits(path: string): string[] {
 }
 
 // Journals written before labels are named by the path, where several repositories may have lived in turn.
-// Returns undefined when the one found there records another repository.
+// Returns a name only to take over a history: the journal at this path must record reviews of this clone.
+// An empty one is left behind, or any later repository at the path would share it.
 function unlabelledName(repo: string, directory: string): string | undefined {
   const name = createHash('sha256').update(repo).digest('hex')
   const path = join(directory, `${name}.sqlite`)
   const shas = existsSync(path) ? reviewedCommits(path) : []
-  if (!shas.length) return name
+  if (!shas.length) return
   const present = presentCommits(repo, shas)
   if (present === shas.length) return name
   if (!present) return
@@ -116,8 +117,8 @@ function unlabelledName(repo: string, directory: string): string | undefined {
   )
 }
 
-// Where the clone's journal is, without writing anything. A clone whose path holds the journal
-// of another repository gets a name nothing is filed under.
+// Where the clone's journal is, without writing anything. A clone with no label and no history to
+// take over gets a name nothing is filed under.
 export function journalPath(repo: string, directory = journalDirectory()): string {
   const name = readLabel(join(repo, LABEL)) ?? unlabelledName(repo, directory) ?? randomName()
   return join(directory, `${name}.sqlite`)

@@ -13,6 +13,7 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { decisionNumber, findDecision } from ${src('./decisions.ts')}
 import { existingJournal, journalPath, openJournal } from ${src('./journal.ts')}
 import { projectPaneDecisions } from ${src('./pane.ts')}
 import { reviewWorkspace } from ${src('./workspace.ts')}
@@ -47,8 +48,12 @@ function read(dir) {
     journal?.close()
   }
 }
-// What a version without labels leaves behind.
-const unlabel = (dir) => rmSync(labelFile(dir), { force: true })
+// What a version without labels leaves behind: a journal named by the path, and no label.
+const unlabel = (dir) => {
+  const name = label(dir).trim()
+  if (name !== hash(common(dir))) renameSync(file(name), file(hash(common(dir))))
+  rmSync(labelFile(dir))
+}
 `
 
 function run(source: string) {
@@ -87,12 +92,14 @@ it('shares one journal between the worktrees of a new clone', () => {
   const tree = join(root, 'tree')
   git(dir, 'worktree', 'add', '-q', tree)
   record(dir, 1)
-  assert.equal(label(dir), hash(common(dir)) + '\\n')
+  const name = label(dir).trim()
+  assert.match(name, /^[0-9a-f]{64}$/)
+  assert.notEqual(name, hash(common(dir)))
   const workspace = reviewWorkspace()
-  assert.equal(workspace.journalPath(tree), file(hash(common(dir))))
-  assert.equal(workspace.journalPath(dir), file(hash(common(dir))))
+  assert.equal(workspace.journalPath(tree), file(name))
+  assert.equal(workspace.journalPath(dir), file(name))
   workspace.close()
-  assert.equal(journals().length, 1)
+  assert.deepEqual(journals(), [name + '.sqlite'])
   `)
 })
 
@@ -131,11 +138,37 @@ it('adopts an existing journal whose commits are all present, labelling it at th
   assert.deepEqual(read(dir), before)
   assert.deepEqual(journals(), [hash(common(dir)) + '.sqlite'])
 
+  // A journal at the path without any review is no history: it is left behind.
   const empty = clone('empty')
   openJournal(common(empty)).close()
   unlabel(empty)
   openJournal(common(empty)).close()
-  assert.equal(label(empty), hash(common(empty)) + '\\n')
+  assert.match(label(empty), /^[0-9a-f]{64}\\n$/)
+  assert.notEqual(label(empty), hash(common(empty)) + '\\n')
+  `)
+})
+
+it('keeps the decision number of an adopted journal resolvable', () => {
+  run(`
+  const dir = clone('repo')
+  const journal = openJournal(common(dir))
+  const review = journal.append(0, dir, { kind: 'begin', stream: 's', pr: 1, sha: head(dir), tier: 'S' }).id
+  const finding = { invariant: 'i', surface: 's', mechanism: 'm' }
+  journal.append(journal.lastId(), dir, { kind: 'verdict', review, verdict: 'block', findings: [finding] })
+  journal.append(journal.lastId(), dir, { kind: 'compared', review, matches: [] })
+  const entry = journal.append(journal.lastId(), dir, { kind: 'decision', review, decision: { action: 'Fix' } })
+  journal.close()
+  unlabel(dir)
+  const path = file(hash(common(dir)))
+  const reference = decisionNumber(path, entry.id, entry.at)
+  assert.equal(reference, 'D001')
+
+  openJournal(common(dir)).close()
+  assert.equal(label(dir), hash(common(dir)) + '\\n')
+  assert.equal(journalPath(common(dir)), path)
+  const found = findDecision(reference)
+  assert.deepEqual([found.path, found.decisionId, found.at], [path, entry.id, entry.at])
+  assert.equal(decisionNumber(path, entry.id, entry.at), reference)
   `)
 })
 
@@ -198,6 +231,7 @@ it('ends concurrent first openings with one label and one journal', () => {
   run(`
   const dir = clone('repo', 'old')
   record(dir, 1)
+  unlabel(dir)
   rmSync(dir, { recursive: true })
   // A foreign journal at the path makes every opener draw its own random name.
   clone('repo', 'new')

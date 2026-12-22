@@ -29,7 +29,7 @@ import {execFileSync} from 'node:child_process'
 import {createInterface} from 'node:readline'
 import {existsSync, readFileSync, realpathSync} from 'node:fs'
 import {Database} from 'bun:sqlite'
-import {journalPath, prepareJournal} from ${JSON.stringify(join(plugin, 'journal.ts'))}
+import {prepareJournal} from ${JSON.stringify(join(plugin, 'journal.ts'))}
 const plugin=${JSON.stringify(plugin)}
 const repos=${JSON.stringify(repos)}
 const runner=${JSON.stringify(join(plugin, '..', 'scenario.ts'))}
@@ -246,8 +246,10 @@ if (process.env.TEST_ROLE==='instance') {
     db.close()
     const [common,root]=execFileSync('git',['rev-parse','--path-format=absolute','--git-common-dir','--show-toplevel'],{cwd:repo.cwd,encoding:'utf8'}).trimEnd().split('\\n')
     const tree=realpathSync(root)
-    prepareJournal(journalPath(realpathSync(common)))
-    const journal=new Database(journalPath(realpathSync(common)))
+    // A journal written before labels is named by the path.
+    const history=process.env.OMP_REVIEW_LOOP_DIR+'/'+createHash('sha256').update(realpathSync(common)).digest('hex')+'.sqlite'
+    prepareJournal(history)
+    const journal=new Database(history)
     journal.run('CREATE TABLE entries (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, tree TEXT NOT NULL, payload TEXT NOT NULL)')
     const add=event=>journal.run('INSERT INTO entries (at,tree,payload) VALUES (?,?,?)',[base,tree,JSON.stringify(event)])
     const launch={pid:4242,session:'legacy-session',owner:'legacy-owner'}

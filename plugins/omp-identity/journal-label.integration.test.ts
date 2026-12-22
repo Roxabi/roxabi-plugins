@@ -17,6 +17,7 @@ it('finds the review journal through the clone label, and through the path hash 
         `
         import assert from 'node:assert/strict'
         import { execFileSync } from 'node:child_process'
+        import { createHash } from 'node:crypto'
         import { readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
         import { join } from 'node:path'
         import { openJournal } from ${src('../omp-review-loop/journal.ts')}
@@ -38,9 +39,10 @@ it('finds the review journal through the clone label, and through the path hash 
         assert.equal(detectReviewLoopPr(common, tree), 7)
         assert.deepEqual(detectPendingOperatorDecisionIds([common]), ['b'.repeat(12) + ':' + labelled])
 
-        rmSync(label)
+        // A journal written before labels is named by the path.
+        const name = createHash('sha256').update(common).digest('hex')
+        writeFileSync(label, name + '\\n')
         const legacy = record(8)
-        const name = readFileSync(label, 'utf8').trim()
         rmSync(label)
         assert.equal(detectReviewLoopPr(common, tree), 8)
         assert.deepEqual(detectPendingOperatorDecisionIds([common]), [name.slice(0, 12) + ':' + legacy])

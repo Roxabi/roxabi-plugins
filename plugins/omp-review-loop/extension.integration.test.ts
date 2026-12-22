@@ -1363,17 +1363,19 @@ function onRepository(source: string) {
         '-e',
         `
       import assert from 'node:assert/strict'
+      import {Database} from 'bun:sqlite'
       import {execFileSync} from 'node:child_process'
-      import {appendFileSync,chmodSync,existsSync,mkdirSync,readFileSync,readdirSync,renameSync} from 'node:fs'
+      import {createHash} from 'node:crypto'
+      import {appendFileSync,chmodSync,existsSync,mkdirSync,readFileSync,readdirSync,renameSync,writeFileSync} from 'node:fs'
       import * as zod from '@oh-my-pi/omptype/zod'
       import {installLegacyPiSpecifierShim,loadLegacyPiModule} from '@oh-my-pi/pi-coding-agent/extensibility/plugins/legacy-pi-compat'
       installLegacyPiSpecifierShim()
       const {default:extension}=await loadLegacyPiModule(${JSON.stringify(fileURLToPath(new URL('./index.ts', import.meta.url)))})
       const root=${JSON.stringify(dir)},repo=root+'/repo',tree=root+'/tree'
       const git=(...args)=>execFileSync('git',args,{cwd:repo,encoding:'utf8'}).trim()
-      function init(message){
-        execFileSync('git',['init','-q',repo])
-        git('-c','user.name=t','-c','user.email=t@t','commit','-q','--allow-empty','-m',message)
+      function init(message,dir=repo){
+        execFileSync('git',['init','-q',dir])
+        execFileSync('git',['-c','user.name=t','-c','user.email=t@t','commit','-q','--allow-empty','-m',message],{cwd:dir})
       }
       let sessions=0
       function session(cwd,confirm=async()=>false){
@@ -1460,26 +1462,67 @@ it('refuses a begin whose repository is replaced while the consent dialog is ope
       const state=process.env.OMP_REVIEW_LOOP_DIR
       const journals=()=>readdirSync(state).filter(file=>/^[0-9a-f]{64}\\.sqlite$/.test(file))
         .map(file=>[file,readFileSync(state+'/'+file,'base64')])
-      // Without a budget, a standalone begin offers the session mandate before it records anything.
-      // The first round replaces a clone whose journal is still empty, the second one with a review.
-      for (const [round,refusal] of [[1,/bad object/],[2,/checkout changed during confirmation/]]) {
+      const label=repo+'/.git/omp-review-loop-journal'
+      let away=0
+      // A begin whose checkout is swapped for \`other\` while the session mandate is offered: without a
+      // budget, a standalone begin offers it before it records anything.
+      async function swapped(other,next,refusal) {
         let before
         const owner=session(repo,async()=>{
           before=journals()
-          renameSync(repo,root+'/away'+round)
-          init('repository '+round)
+          renameSync(repo,root+'/away'+(++away))
+          renameSync(other,repo)
           return true
         })
-        const next={pr:round+1,stream:'s'+round,sha:git('rev-parse','HEAD'),budget:undefined}
-        await assert.rejects(owner.call({...begin,...next}),refusal)
+        await assert.rejects(owner.call({...begin,...next,budget:undefined}),refusal)
         assert.ok(before.length)
         assert.deepEqual(journals(),before)
-        assert.equal(existsSync(repo+'/.git/omp-review-loop-journal'),false)
-        if (round===1) {
-          const sha=git('rev-parse','HEAD')
-          const {review}=await session(repo).call({...begin,sha})
-          await session(repo).call({kind:'verdict',review,sha,verdict:'approve',findings:[]})
-        }
+        assert.equal(existsSync(label),false)
       }
+      const sha=()=>git('rev-parse','HEAD')
+      async function review(next) {
+        const {review}=await session(repo).call({...begin,sha:sha(),...next})
+        await session(repo).call({kind:'verdict',review,sha:sha(),verdict:'approve',findings:[]})
+      }
+      // A first review, its journal still empty: a fork holding the pinned commit, then another repository.
+      execFileSync('git',['clone','-q',repo,root+'/fork'])
+      await swapped(root+'/fork',{},/checkout changed during confirmation/)
+      init('unrelated',root+'/other')
+      await swapped(root+'/other',{sha:sha()},/checkout changed during confirmation/)
+      // A journal that already holds a review.
+      await review({})
+      init('third',root+'/third')
+      await swapped(root+'/third',{pr:2,stream:'t',sha:sha()},/checkout changed during confirmation/)
+      // A journal from before labels, taken over by an older copy that lacks the pinned commit.
+      writeFileSync(label,createHash('sha256').update(repo+'/.git').digest('hex')+'\\n')
+      await review({})
+      execFileSync('git',['clone','-q',repo,root+'/stale'])
+      git('-c','user.name=t','-c','user.email=t@t','commit','-q','--allow-empty','-m','next')
+      await swapped(root+'/stale',{pr:2,stream:'t',sha:sha()},/bad object/)
+  `)
+}, 35_000)
+
+it('keeps apart a clone whose first begin was refused and the repository that takes its path', () => {
+  onRepository(`
+      // Refused once the clone is labelled: it leaves an empty journal behind.
+      await assert.rejects(session(repo).call({...begin,sha:'f'.repeat(40)}))
+      assert.equal(readdirSync(process.env.OMP_REVIEW_LOOP_DIR).filter(file=>/^[0-9a-f]{64}\\.sqlite$/.test(file)).length,1)
+      assert.ok(existsSync(repo+'/.git/omp-review-loop-journal'))
+      const moved=root+'/moved'
+      renameSync(repo,moved)
+      init('unrelated')
+      const sha=git('rev-parse','HEAD')
+      await session(repo).call({...begin,sha})
+      await session(moved).call(begin)
+
+      const state=process.env.OMP_REVIEW_LOOP_DIR
+      const label=dir=>readFileSync(dir+'/.git/omp-review-loop-journal','utf8').trim()
+      const reviewed=dir=>new Database(state+'/'+label(dir)+'.sqlite',{readonly:true})
+        .query("SELECT payload ->> '$.sha' AS sha FROM entries WHERE payload ->> '$.kind'='begin'").all().map(row=>row.sha)
+      assert.notEqual(label(repo),label(moved))
+      assert.deepEqual(reviewed(repo),[sha])
+      assert.deepEqual(reviewed(moved),[begin.sha])
+      assert.equal((await session(repo).call({kind:'status'})).sha,sha)
+      assert.equal((await session(moved).call({kind:'status'})).sha,begin.sha)
   `)
 }, 35_000)

@@ -333,7 +333,7 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
               : undefined
             if (signal?.aborted || sessionId !== ctx.sessionManager.getSessionId() || workspace.get(ctx.cwd) !== loop)
               throw new Error('Review session or checkout changed during confirmation; check status before starting')
-            // An empty journal passes to whatever repository takes the path: the commit must still be here.
+            // A repository that takes over the journal at this path may still lack the reviewed commit.
             workspace.requireCommit(ctx.cwd, action.sha)
             if (!offer || offer.state === 'active' || offer.state === 'delegated' || offer.state === 'resumed')
               holder = dispatcher(sessionId)
