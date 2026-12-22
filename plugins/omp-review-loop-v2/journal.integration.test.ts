@@ -23,7 +23,7 @@ let repo: string
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'review-loop-v2-journal-'))
-  state = join(root, 'state')
+  state = join(root, '.local', 'state', 'omp-review-loop-v2')
   repo = init('repo')
 })
 afterEach(() => rmSync(root, { recursive: true, force: true }))
@@ -40,13 +40,14 @@ function init(name: string) {
   return path
 }
 
-// bun:sqlite exists only in Bun, so every access runs in a Bun process. `setup` runs before the module loads.
+// bun:sqlite exists only in Bun, so every access runs in a Bun process, with a temporary home for its state.
+// `setup` runs before the module loads.
 const command = (code: string, setup = '') => [
   '--no-install',
   '-e',
   `${setup}\nconst { appendEvent, readJournal } = await import(${module})\n${code}`,
 ]
-const options = () => ({ cwd: root, env: { ...process.env, OMP_REVIEW_LOOP_V2_DIR: state } })
+const options = () => ({ cwd: root, env: { ...process.env, HOME: root } })
 const bun = (code: string, setup?: string) => spawnSync('bun', command(code, setup), { ...options(), encoding: 'utf8' })
 
 function run(code: string) {

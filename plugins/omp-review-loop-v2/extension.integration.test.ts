@@ -38,8 +38,7 @@ function load(reviewLoop?: string, directory = defaultDirectory) {
     writeFileSync(journal, 'current plugin')
     const before = files(home)
     const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' }
-    for (const name of ['OMP_REVIEW_LOOP', 'OMP_REVIEW_LOOP_DIR', 'OMP_REVIEW_LOOP_V2_DIR', 'XDG_STATE_HOME'])
-      delete env[name]
+    for (const name of ['OMP_REVIEW_LOOP', 'OMP_REVIEW_LOOP_DIR', 'XDG_STATE_HOME']) delete env[name]
     if (reviewLoop !== undefined) env.OMP_REVIEW_LOOP = reviewLoop
     if (directory !== defaultDirectory) env.OMP_REVIEW_LOOP_DIR = join(home, directory)
     const result = spawnSync('bun', ['--no-install', '-e', script], {
