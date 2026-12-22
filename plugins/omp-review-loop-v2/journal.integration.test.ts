@@ -183,16 +183,21 @@ it('uses the repository that holds the directory, whatever Git variables the ses
   expect(names(repo)).toEqual(['mine'])
 })
 
-it.each([false, true])(
-  'records nothing in a repository that takes the path during a first review (already reviewed: %s)',
-  (reviewed) => {
+it.each([
+  ['before the draft', 'writeFileSync', 'Another repository replaced', false],
+  ['before the draft', 'writeFileSync', 'Another repository replaced', true],
+  ['after the draft', 'mkdirSync', 'ENOENT', false],
+  ['after the draft', 'mkdirSync', 'ENOENT', true],
+])(
+  'records nothing in a repository that takes the path %s of a first review (%s, %s, already reviewed: %s)',
+  (_moment, step, message, reviewed) => {
     const moved = join(root, 'moved')
     const newcomer = init('newcomer')
     if (reviewed) review(newcomer, 'its own')
     const swap = `fs.renameSync(${JSON.stringify(repo)}, ${JSON.stringify(moved)}); fs.renameSync(${JSON.stringify(newcomer)}, ${JSON.stringify(repo)}); real(...args)`
-    const child = bun(append(repo, 'for the moved one'), replace('mkdirSync', swap))
+    const child = bun(append(repo, 'for the moved one'), replace(step, swap))
     expect(child.status).not.toBe(0)
-    expect(child.stderr).toContain('ENOENT')
+    expect(child.stderr).toContain(message)
     expect(names(repo)).toEqual(reviewed ? ['its own'] : null)
     expect(names(moved)).toBeNull()
   },
@@ -202,31 +207,6 @@ it('keeps the journal when the link is created but reported as failed', () => {
   const child = bun(append(repo, 'one'), replace('linkSync', `real(...args); throw new Error('server lost')`))
   expect(child.status, child.stderr).toBe(0)
   expect(names(repo)).toEqual(['one'])
-})
-
-it('synchronizes the parents of a new state directory before the label appears', () => {
-  const setup = `
-    import { mock } from 'bun:test'
-    import * as fs from 'node:fs'
-    const { openSync, fsyncSync, linkSync } = fs
-    const paths = new Map()
-    process.env.OMP_REVIEW_LOOP_V2_DIR = ${JSON.stringify(`${join(root, 'a', 'b', 'state')}/`)}
-    mock.module('node:fs', () => ({
-      ...fs,
-      openSync: (path, ...args) => { const fd = openSync(path, ...args); paths.set(fd, path); return fd },
-      fsyncSync: (fd) => { fsyncSync(fd); console.log(paths.get(fd)) },
-      linkSync: (...args) => { linkSync(...args); console.log('label') },
-    }))
-  `
-  const child = bun(append(repo, 'one'), setup)
-  expect(child.status, child.stderr).toBe(0)
-  expect(child.stdout.trimEnd().split('\n')).toEqual([
-    join(root, 'a', 'b'),
-    join(root, 'a'),
-    root,
-    'label',
-    join(repo, '.git'),
-  ])
 })
 
 it('reads the label again when it changes in place during a session', () => {

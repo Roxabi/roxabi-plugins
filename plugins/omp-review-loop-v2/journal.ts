@@ -1,7 +1,7 @@
 import { Database } from 'bun:sqlite'
 import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { closeSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { linkSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { stateDirectory } from './state.ts'
 
@@ -28,7 +28,8 @@ export function readJournal(cwd: string): Entry[] | undefined {
 /** Adds an event to the journal of the clone that holds `cwd`. The first one creates the journal. */
 export function appendEvent(cwd: string, event: JournalEvent): void {
   const label = labelPath(cwd)
-  const id = readLabel(label) ?? createJournal(label, event)
+  const directory = directoryIdentity(label)
+  const id = readLabel(label) ?? createJournal(label, directory, event)
   if (id) withJournal(id, false, (db) => insert(db, event))
 }
 
@@ -45,6 +46,11 @@ function labelPath(cwd: string): string {
     throw new Error(`Cannot find the Git directory of ${cwd}: ${git.error?.message ?? git.stderr.trim()}`)
   }
   return join(git.stdout.replace(/\n$/, ''), 'omp-review-loop-v2')
+}
+
+function directoryIdentity(label: string): string {
+  const { dev, ino } = statSync(dirname(label))
+  return `${dev}:${ino}`
 }
 
 function readLabel(label: string): string | undefined {
@@ -65,13 +71,17 @@ function readLabel(label: string): string | undefined {
 // The journal is complete, first event included, before its label appears. So an interruption
 // leaves no label, and a label without its journal means a loss, never a first review.
 // Returns the identifier of the other journal when a simultaneous first review got there first.
-function createJournal(label: string, event: JournalEvent): string | undefined {
+function createJournal(label: string, directory: string, event: JournalEvent): string | undefined {
   const id = randomUUID()
   const draft = `${label}.${id}`
   try {
-    // Written first: if another repository takes this path meanwhile, the draft is not there to link.
-    writeFileSync(draft, `${id}\n`, { flush: true })
-    createStateDirectory()
+    // Another repository may take this path at any time. The draft must be in the directory where
+    // the label was missing; after this check, a swap leaves no draft to link.
+    writeFileSync(draft, `${id}\n`)
+    if (directoryIdentity(label) !== directory) {
+      throw new Error(`Another repository replaced ${dirname(label)} during its first review`)
+    }
+    mkdirSync(stateDirectory(), { recursive: true, mode: 0o700 })
     withJournal(id, true, (db) =>
       db.transaction(() => {
         db.run('CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, event TEXT NOT NULL)')
@@ -90,28 +100,6 @@ function createJournal(label: string, event: JournalEvent): string | undefined {
     }
   } finally {
     rmSync(draft, { force: true })
-  }
-  syncDirectory(dirname(label))
-}
-
-function createStateDirectory() {
-  let path = stateDirectory()
-  const first = mkdirSync(path, { recursive: true, mode: 0o700 })
-  if (!first) return
-  // The label must not outlive the directories that lead to its journal.
-  while (path !== dirname(first)) {
-    path = dirname(path)
-    syncDirectory(path)
-  }
-}
-
-// Makes the names in a directory survive a power loss.
-function syncDirectory(path: string) {
-  const directory = openSync(path, 'r')
-  try {
-    fsyncSync(directory)
-  } finally {
-    closeSync(directory)
   }
 }
 
