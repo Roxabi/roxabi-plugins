@@ -1,5 +1,4 @@
-import { execFileSync, spawn, spawnSync } from 'node:child_process'
-import { once } from 'node:events'
+import { execFileSync, spawnSync } from 'node:child_process'
 import {
   copyFileSync,
   cpSync,
@@ -91,7 +90,7 @@ function play(steps: Step[], extra: NodeJS.ProcessEnv = {}): Result[] {
       if (errors.length > 0) throw new Error(JSON.stringify(errors))
       const results = []
       for (const { cwd, action, command } of steps) {
-        const ui = { confirm: () => true, select: () => 'Accept', editor: () => 'Because', notify() {} }
+        const ui = { confirm: () => true, notify() {} }
         const sessionManager = { getSessionId: () => command ? 'operator' : 'author' }
         const ctx = { cwd, hasUI: true, ui, agent: { id: 'Main', kind: 'main' }, sessionManager }
         try {
@@ -191,8 +190,6 @@ it('keeps pending and refused PRs in the current plugin, and starts a new chain 
     unanswered: [],
     unfinishedInCurrentPlugin: listed,
   })
-  // Nothing of the current plugin enters the history, not even the path of its journal.
-  expect(JSON.stringify(play([{ action: { kind: 'state', workstream: 'work' } }]))).not.toContain('currentJournals')
 })
 
 it('does not give a product the reviews of the template it was cloned from', () => {
@@ -205,93 +202,30 @@ it('does not give a product the reviews of the template it was cloned from', () 
   expect(prs(repo)).toEqual([1])
 })
 
-it('separates two repositories that used the same path in turn, and follows the one that moved', () => {
-  record(repo, [begin(1, head(repo)), verdict(1, 'block'), begin(2, head(repo))])
+it('shows only its own reviews to the clone in place, and none to the one that moved', () => {
+  const journal = record(repo, [begin(1, head(repo)), verdict(1, 'block'), begin(2, head(repo))])
   expect(play([decision])[0].error).toBeUndefined()
   const moved = join(root, 'moved')
   renameSync(repo, moved)
-  renameSync(init('second'), repo)
+  const second = init('second')
+  renameSync(second, repo)
   // The same number in both repositories, with opposite verdicts.
   record(repo, [begin(1, head(repo)), verdict(4, 'approve'), begin(3, head(repo))])
   expect(prs(repo)).toEqual([3])
-  expect(prs(moved)).toEqual([1, 2])
-  const [opened, held] = play([review(1, head(repo)), { ...review(1, head(moved)), cwd: moved }])
-  expect(opened.error).toBeUndefined()
-  expect(held.error).toContain(`its last verdict is a refusal, of commit ${head(moved)}`)
+  expect(prs(moved)).toEqual([])
+  const [opened, forgotten] = play([review(1, head(repo)), { ...review(1, head(moved)), cwd: moved }])
+  expect([opened.error, forgotten.error]).toEqual([undefined, undefined])
 
-  // A stopped review at the new path, in another journal, does not hide the refusal at the former one.
-  record(moved, [begin(1, head(moved)), stop(1), begin(4, head(moved))])
-  expect(prs(moved)).toEqual([1, 2, 4])
-  // No order tells whether an approval came later: the operator does.
-  record(moved, [begin(1, head(moved)), verdict(4, 'approve')])
-  const inMoved = [{ ...review(1, head(moved)), cwd: moved }]
-  expect(play(inMoved)[0].error).toContain('its last verdict is a refusal')
-  const [attached, open] = play([{ command: 'attach .', cwd: moved }, ...inMoved])
-  expect([attached.error, open.error]).toEqual([undefined, undefined])
-  expect(prs(moved)).toEqual([4])
-})
+  // Nothing about the current plugin was written here.
+  const files = join(root, '.local', 'state', 'omp-review-loop-v2')
+  expect(readdirSync(files).length).toBeGreaterThan(1)
+  for (const file of readdirSync(files)) expect(readFileSync(join(files, file), 'latin1')).not.toContain(journal)
 
-it.each([
-  ['an intervention', 'hold 9'],
-  ['an answer to a decision', 'R001'],
-])('remembers the journal at a new path with %s', (_name, command) => {
-  const scope = { action: { ...decision.action, nature: 'scope' } }
-  expect(play([review(9, head(repo)), scope]).map(({ error }) => error)).toEqual([undefined, undefined])
-  const moved = join(root, 'moved')
-  renameSync(repo, moved)
-  record(moved, [begin(1, head(moved)), verdict(1, 'block')])
-  expect(play([{ command, cwd: moved }])[0].error).toBeUndefined()
-  const again = join(root, 'again')
-  renameSync(moved, again)
-  expect(prs(again)).toEqual([1])
-  // Back at a former path, the journal there is still read once and remembered.
-  renameSync(again, repo)
-  record(repo, [begin(2, head(repo))])
-  expect(play([{ command: 'hold 9' }])[0].error).toBeUndefined()
-  renameSync(repo, again)
-  expect(prs(again)).toEqual([1, 2])
-})
-
-it('sees a journal attached while the review was opening', async () => {
-  const journal = record(repo, [begin(1, head(repo)), verdict(1, 'block')])
-  const moved = join(root, 'moved')
-  renameSync(repo, moved)
-  expect(play([{ ...decision, cwd: moved }])[0].error).toBeUndefined()
-  // Holds the write lock while the review starts, as a slow attachment would. The delay is real: nothing outside
-  // SQLite tells when another process waits for its lock. If it is too short, the test passes without the race.
-  const holder = spawn(
-    'bun',
-    [
-      '-e',
-      `
-        import { Database } from 'bun:sqlite'
-        const db = new Database(process.env.TEST_JOURNAL)
-        db.run('BEGIN IMMEDIATE')
-        console.log('locked')
-        await Bun.sleep(3000)
-        const event = { kind: 'attach', currentJournals: [process.env.TEST_ATTACHED], session: 'operator' }
-        db.run('INSERT INTO events (at, event) VALUES (1, ?)', [JSON.stringify(event)])
-        db.run('COMMIT')
-      `,
-    ],
-    {
-      cwd: root,
-      env: {
-        ...process.env,
-        TEST_JOURNAL: join(
-          root,
-          '.local/state/omp-review-loop-v2',
-          `${readFileSync(join(moved, label), 'utf8').trim()}.sqlite`,
-        ),
-        TEST_ATTACHED: journal,
-      },
-      stdio: 'pipe',
-    },
-  )
-  const closed = once(holder, 'close')
-  await once(holder.stdout, 'data')
-  expect(play([{ ...review(1, head(moved)), cwd: moved }])[0].error).toContain('its last verdict is a refusal')
-  expect((await closed)[0]).toBe(0)
+  // Back at its former path, the clone finds its reviews again, and only them.
+  renameSync(repo, second)
+  renameSync(moved, repo)
+  expect(prs(repo)).toEqual([1, 2])
+  expect(play([review(2, head(repo))])[0].error).toContain('it has a pending review')
 })
 
 it('shares the reviews of a template with a product at its former path, an accepted limit', () => {
@@ -304,41 +238,6 @@ it('shares the reviews of a template with a product at its former path, an accep
   expect(play([review(1, head(repo))])[0].error).toBeUndefined()
 })
 
-it('attaches nothing by itself without a journal at the path, then the chosen one', () => {
-  const journal = record(repo, [begin(1, head(repo)), verdict(1, 'block')])
-  const moved = join(root, 'moved')
-  renameSync(repo, moved)
-  const stranger = init('stranger')
-  const [none, foreign, unknown] = play([
-    { ...state, cwd: moved },
-    { command: `attach ${journal}`, cwd: stranger },
-    { command: 'attach elsewhere', cwd: moved },
-  ])
-  expect(none.details?.unfinishedInCurrentPlugin).toEqual([])
-  expect(foreign.error).toContain('has no review of a commit of this clone')
-  expect(unknown.error).toContain('has no review of a commit of this clone')
-  expect(existsSync(join(stranger, label)) || existsSync(join(moved, label))).toBe(false)
-  expect(play([{ ...review(1, head(stranger)), cwd: stranger }])[0].error).toBeUndefined()
-
-  // By the former path of the clone, or by the file. The journal at the path is remembered with it.
-  const own = record(moved, [begin(2, head(moved))])
-  const [attached, read, history] = play([
-    { command: 'attach ~/repo', cwd: moved },
-    { ...state, cwd: moved },
-    { ...review(3, head(moved)), cwd: moved },
-  ])
-  expect([attached.error, history.error]).toEqual([undefined, undefined])
-  expect(read.details?.unfinishedInCurrentPlugin.map(({ pr }) => pr)).toEqual([1, 2])
-  const again = join(root, 'again')
-  renameSync(moved, again)
-  expect(existsSync(own)).toBe(true)
-  expect(prs(again)).toEqual([1, 2])
-  git(root, 'clone', '--quiet', again, 'fresh')
-  const fresh = join(root, 'fresh')
-  expect(play([{ command: `attach ${journal}`, cwd: fresh }])[0].error).toBeUndefined()
-  expect(prs(fresh)).toEqual([1])
-})
-
 it('detaches a copied Git directory without changing the original', () => {
   record(repo, [begin(1, head(repo)), verdict(1, 'block')])
   expect(play([{ command: 'detach' }, review(2, head(repo))]).map(({ error }) => error)).toEqual([
@@ -347,12 +246,16 @@ it('detaches a copied Git directory without changing the original', () => {
   ])
   const copy = join(root, 'copy')
   cpSync(repo, copy, { recursive: true })
-  expect(prs(copy)).toEqual([1])
   const files = contents(join(root, '.local', 'state', 'omp-review-loop-v2'))
-  const [detached, read] = play([
+  const [shared, removed, detached, read] = play([
+    { ...state, cwd: copy },
+    { command: 'attach .', cwd: copy },
     { command: 'detach', cwd: copy },
     { ...state, cwd: copy },
   ])
+  // The copy shares the reviews recorded here, never those of the current plugin at the path of the original.
+  expect(shared.details).toMatchObject({ pending: [{ pr: 2 }], unfinishedInCurrentPlugin: [] })
+  expect(removed.error).toContain('Use /review-loop-v2 alone')
   expect(detached.error).toBeUndefined()
   expect(read.details).toMatchObject({ pending: [], unfinishedInCurrentPlugin: [] })
   expect(contents(join(root, '.local', 'state', 'omp-review-loop-v2'))).toEqual(files)

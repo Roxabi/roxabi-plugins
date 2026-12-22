@@ -2,17 +2,11 @@ import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
-import { appendEvent, type Entry, type JournalEvent, labelPath, withDatabase } from './journal.ts'
+import { dirname, join } from 'node:path'
+import { labelPath, withDatabase } from './journal.ts'
 
 /** A PR that must finish in the current plugin. `sha` is the commit of its pending or refused review. */
 export type UnfinishedPr = { pr: number; sha: string; reason: 'pending review' | 'refused' }
-
-/**
- * With an error, the unfinished PRs are unknown, and no review can open. `own` is the journal at the path of the clone,
- * when it holds one of its reviews.
- */
-type Past = { unfinished: UnfinishedPr[]; own?: string; error?: string }
 
 /** The only facts read from a journal of the current plugin. */
 type Row =
@@ -29,93 +23,23 @@ const FACTS = `
   ORDER BY id`
 
 /**
- * Finds the PRs that the current plugin has not finished in the clone that holds `cwd`, whose journal here holds
- * `entries`. Writes nothing.
+ * Finds the PRs that the current plugin has not finished in the clone that holds `cwd`. Writes and remembers nothing:
+ * like that plugin, it knows only the journal of the present path, so a clone that moves starts without them.
+ * Several repositories may have used the path in turn, so only the reviews whose commit exists in the clone count.
  */
-export function readPast(cwd: string, entries: readonly Entry[]): Past {
+export function readUnfinished(cwd: string): UnfinishedPr[] {
   const git = realpathSync(dirname(labelPath(cwd)))
-  const own = recordedPath(git)
-  // The journals remembered follow the clone when it moves. The operator replaces them by attaching one.
-  const attached = entries.findLastIndex(({ event }) => event.kind === 'attach')
-  const remembered = entries
-    .slice(Math.max(attached, 0))
-    .flatMap(({ event }) => (event.currentJournals as string[] | undefined) ?? [])
-  try {
-    const found = new Map([...new Set([...remembered, own])].map((journal) => [journal, readPrs(git, journal)]))
-    // Journals share no order, so none prevails: a PR is unfinished as soon as one of them says so.
-    const unfinished = new Map([...found.values()].flatMap((prs) => [...(prs ?? [])]))
-    return {
-      unfinished: [...unfinished.values()].sort((a, b) => a.pr - b.pr),
-      own: found.get(own) && own,
-    }
-  } catch (error) {
-    return {
-      unfinished: [],
-      error: `No review can open in this clone, because the PRs not finished in the current plugin are unknown. ${(error as Error).message}. If a write was interrupted, read the status with the current plugin, review_loop, in the clone that uses this journal: it repairs its own file`,
-    }
-  }
-}
-
-/**
- * Like `appendEvent`, for every action in a clone: `admit` also receives what the current plugin has not finished, read
- * under the write lock. The event remembers the journal at the path of the clone.
- */
-export function recordEvent(
-  cwd: string,
-  admit: (entries: readonly Entry[], journal: string, past: Past) => JournalEvent,
-): Entry[] {
-  return appendEvent(cwd, (entries, journal) => {
-    const past = readPast(cwd, entries)
-    const event = admit(entries, journal, past)
-    return past.own ? { currentJournals: [past.own], ...event } : event
-  })
-}
-
-/**
- * Attaches a journal of the current plugin, named by its file or by the former path of the clone, in place of those
- * remembered. Returns the path of the journal.
- */
-export function attachPast(cwd: string, source: string, session: string): string {
-  const path = resolve(cwd, source.replace(/^~(?=\/|$)/, homedir()))
-  const journal = path.endsWith('.sqlite') ? path : recordedPath(join(path, '.git'))
-  if (!readPrs(realpathSync(dirname(labelPath(cwd))), journal)) {
-    throw new Error(`The current plugin has no review of a commit of this clone in ${journal}`)
-  }
-  recordEvent(cwd, (_entries, _journal, { own = journal }) => ({
-    kind: 'attach',
-    currentJournals: [journal, own],
-    session,
-  }))
-  return journal
-}
-
-/** Where the current plugin keeps the journal of a common Git directory. */
-function recordedPath(git: string): string {
   const directory = process.env.OMP_REVIEW_LOOP_DIR || join(homedir(), '.local', 'state', 'omp-review-loop')
-  return resolve(directory, `${createHash('sha256').update(git).digest('hex')}.sqlite`)
-}
-
-/**
- * The unfinished PRs of a journal, by number, or undefined when it holds no review of the clone. Several repositories
- * may have used its path in turn, so only the reviews whose commit exists in the clone count.
- */
-function readPrs(git: string, journal: string): Map<number, UnfinishedPr> | undefined {
-  // Without its journal, the current plugin knows no unfinished PR either.
-  if (!existsSync(journal)) return
-  // Never open for writing, even to roll back an interrupted write: only the current plugin changes its files.
-  const rows = withDatabase('journal of the current plugin', journal, 'view', (db) =>
-    // The current plugin creates the file before its table.
-    db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'entries'").get()
-      ? db.query<Row, []>(FACTS).all()
-      : [],
-  )
+  const journal = join(directory, `${createHash('sha256').update(git).digest('hex')}.sqlite`)
+  if (!existsSync(journal)) return []
+  const rows = readFacts(journal)
   const commits = existingCommits(
     git,
     rows.flatMap((row) => (row.kind === 'begin' ? [row.sha] : [])),
   )
-  const unfinished = new Map<number, UnfinishedPr>()
   const reviews = new Map<number, { pr: number; sha: string }>()
   const pending = new Set<number>()
+  const unfinished = new Map<number, UnfinishedPr>()
   for (const row of rows) {
     if (row.kind === 'begin') {
       if (!commits.has(row.sha)) continue
@@ -134,7 +58,24 @@ function readPrs(git: string, journal: string): Map<number, UnfinishedPr> | unde
   for (const [id, review] of reviews) {
     if (pending.has(id)) unfinished.set(review.pr, { ...review, reason: 'pending review' })
   }
-  return reviews.size > 0 ? unfinished : undefined
+  return [...unfinished.values()].sort((a, b) => a.pr - b.pr)
+}
+
+function readFacts(journal: string): Row[] {
+  try {
+    // Never open for writing, even to roll back an interrupted write: only the current plugin changes its files.
+    return withDatabase('journal of the current plugin', journal, 'view', (db) =>
+      // The current plugin creates the file before its table.
+      db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'entries'").get()
+        ? db.query<Row, []>(FACTS).all()
+        : [],
+    )
+  } catch (error) {
+    throw new Error(
+      `No review can open in this clone, because the PRs not finished in the current plugin are unknown. ${(error as Error).message}. If a write was interrupted, read the status with the current plugin, review_loop, in this clone: it repairs its own file`,
+      { cause: error },
+    )
+  }
 }
 
 function existingCommits(git: string, shas: string[]): Set<string> {

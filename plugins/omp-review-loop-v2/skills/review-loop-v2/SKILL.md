@@ -71,7 +71,7 @@ A PR started with `review_loop` finishes there. `unfinishedInCurrentPlugin` in `
 - A review of one of them is refused here. Continue it with `review_loop`, in a session where that plugin is enabled.
 - Before the first review of a new PR, read this list. If the PR corrects one of them, review it with `review_loop` too. `answers` cannot name them.
 - When the list is an `error`, no review opens in this clone. Do what the error says, and never edit or delete the journal.
-- After the clone moved, the list can miss a PR, or keep one that `review_loop` approved since. Tell the operator, who alone can run `/review-loop-v2 attach`.
+- A clone that moved, or a new one, lists none of them. If you know that such a PR was refused or pending with `review_loop`, tell the operator before opening its review here.
 
 ## Reviewer
 
@@ -154,7 +154,7 @@ Known and accepted: do not report them as defects of the engine, and do not use 
 - A false but consistent statement passes unless the reviewer contests it.
 - Many parallel attempts at one refusal trigger nothing.
 - A fresh clone starts without history. A copied Git directory shares it until the operator runs `/review-loop-v2 detach` there.
-- A new PR that hides that it corrects an unfinished PR of the current plugin loses that history, unless the reviewer contests it.
+- A new PR that hides that it corrects an unfinished PR of the current plugin loses that history, unless the reviewer contests it. So does one of these PRs after its clone moved, or in a new clone.
 - A repository at the former path of its own template sees the PRs of the template not finished there. If `review_loop` refuses a PR with the same number too, a manual review remains.
 - A renamed branch, or a detached HEAD, is no longer read-only. The next review is still refused.
 - Work started before a step back is due, such as an isolated task or a background command, can still change the branch. The change stays visible in Git and is not reviewed before the step back.

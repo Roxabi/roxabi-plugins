@@ -116,7 +116,7 @@ const OPINION_REQUEST =
 
 /**
  * Turns a request into the event to record, or throws the reason to refuse it.
- * Pass it to `recordEvent`: the journal must not change between this check and the write.
+ * Pass it to `appendEvent`: the journal must not change between this check and the write.
  * `unfinished` lists the PRs that must finish in the current plugin. Only a review needs it.
  */
 export function admit(
@@ -762,10 +762,7 @@ function describeReview(history: History, { answers, verdict, ...review }: Revie
 }
 
 function replay(entries: readonly Entry[]): History {
-  // The journals of the current plugin, attached or carried by another event, say nothing about the cycle.
-  const events = entries
-    .filter(({ event }) => event.kind !== 'attach')
-    .map(({ id, event: { currentJournals: _, ...event } }) => ({ id, event: event as CycleEvent }))
+  const events = entries.map(({ id, event }) => ({ id, event: event as CycleEvent }))
   const contested = new Map(
     events.flatMap(({ event }) => (event.kind === 'verdict' ? [[event.review, event.missing ?? []] as const] : [])),
   )

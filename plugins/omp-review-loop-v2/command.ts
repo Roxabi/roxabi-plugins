@@ -12,11 +12,10 @@ import {
 } from './cycle.ts'
 import type { RulingEvent } from './events.ts'
 import { detachJournal, type Entry, extendJournal, findJournal, journalPath, openJournal } from './journal.ts'
-import { attachPast, recordEvent } from './past.ts'
 import { listReferences } from './registry.ts'
 
 const USAGE =
-  'Use /review-loop-v2 alone to list the decisions that wait for you, or R001 to answer one. A PR number shows its history; hold, instruct, stop, resume, remove or replace before it steps in. Add the directory of the repository when it is not this one. In the clone concerned, attach <journal or former path of the clone> replaces the journals of the current plugin that it remembers, and detach separates a copied Git directory'
+  'Use /review-loop-v2 alone to list the decisions that wait for you, or R001 to answer one. A PR number shows its history; hold, instruct, stop, resume, remove or replace before it steps in. Add the directory of the repository when it is not this one. detach separates a copied Git directory, from that copy'
 
 const ANSWERS = [
   { label: 'Accept', description: 'The agents can apply it. This approves neither a PR nor a merge' },
@@ -28,7 +27,7 @@ const ANSWERS = [
 export function registerOperator(pi: ExtensionAPI) {
   pi.registerCommand('review-loop-v2', {
     description:
-      'Operator: lists waiting decisions; R001 answers one; <PR> shows its history; hold, instruct, stop, resume, remove or replace <PR> steps in; attach <journal or former path> and detach manage the history of this clone',
+      'Operator: lists waiting decisions; R001 answers one; <PR> shows its history; hold, instruct, stop, resume, remove or replace <PR> steps in; detach separates a copied Git directory',
     async handler(args, ctx) {
       if (ctx.agent.kind !== 'main' || !ctx.hasUI) throw new Error('Only the operator can use this command')
       const command = args.trim()
@@ -41,12 +40,6 @@ export function registerOperator(pi: ExtensionAPI) {
         const found = listReferences('open').find(({ number }) => number === Number(reference.slice(1)))
         if (!found) throw new Error(`${reference} is not a decision of this machine`)
         await answerDecision(ctx, reference, found)
-        return
-      }
-      const source = /^attach\s+(.+)$/.exec(command)?.[1]
-      if (source) {
-        const journal = attachPast(ctx.cwd, source, ctx.sessionManager.getSessionId())
-        ctx.ui.notify(`Attached: ${journal}. The state of the review loop lists its unfinished PRs`, 'info')
         return
       }
       if (command === 'detach') {
@@ -153,15 +146,6 @@ function requireJournal(cwd: string): string {
   return journal
 }
 
-/** Whether the clone at `directory`, which may be gone, uses `journal`. */
-function holds(directory: string, journal: string): boolean {
-  try {
-    return findJournal(directory) === journal
-  } catch {
-    return false
-  }
-}
-
 async function detach(ctx: ExtensionCommandContext) {
   const { cwd } = ctx
   const journal = requireJournal(cwd)
@@ -187,11 +171,7 @@ async function answerDecision(ctx: ExtensionCommandContext, reference: string, f
     ruling = { ruling: 'returned', instruction }
   } else return
   const session = ctx.sessionManager.getSessionId()
-  const admit = (entries: readonly Entry[]) => admitRuling(entries, reference, text, ruling, session)
-  const clone = [ctx.cwd, found.directory].find((directory) => holds(directory, found.journal))
-  // The journal can be answered without its clone, which then remembers nothing more.
-  if (clone) recordEvent(clone, admit)
-  else extendJournal(found.journal, admit)
+  extendJournal(found.journal, (entries) => admitRuling(entries, reference, text, ruling, session))
   ctx.ui.notify(`${reference} ${ruling.ruling}. The agents read it in the state of the review loop`, 'info')
 }
 
@@ -222,12 +202,10 @@ async function stepIn(ctx: ExtensionCommandContext, act: string, pr: number, cwd
         ? { kind: 'intervention', pr, act, text: effect }
         : { kind: 'release', pr, reason: `${effect}, by the operator`, successor }
   }
-  recordEvent(cwd, (entries, current) => {
-    if (current !== journal) {
-      throw new Error(`Another repository took ${cwd} while the PR was shown. Nothing was recorded`)
-    }
-    return admitIntervention(entries, request, session)
-  })
+  if (findJournal(cwd) !== journal) {
+    throw new Error(`Another repository took ${cwd} while the PR was shown. Nothing was recorded`)
+  }
+  extendJournal(journal, (entries) => admitIntervention(entries, request, session))
   ctx.ui.notify(`PR ${pr}: ${act} recorded. The agents read it in the state of the review loop`, 'info')
 }
 

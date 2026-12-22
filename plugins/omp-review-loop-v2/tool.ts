@@ -3,8 +3,8 @@ import type { ExtensionAPI } from '@oh-my-pi/pi-coding-agent'
 import { admit, buildCase, describe } from './cycle.ts'
 import { NATURES } from './events.ts'
 import { currentBranch } from './hold.ts'
-import { readJournal } from './journal.ts'
-import { readPast, recordEvent } from './past.ts'
+import { appendEvent, readJournal } from './journal.ts'
+import { readUnfinished, type UnfinishedPr } from './past.ts'
 import { assignReference } from './registry.ts'
 
 export function registerReviewLoop(pi: ExtensionAPI) {
@@ -189,22 +189,23 @@ export function registerReviewLoop(pi: ExtensionAPI) {
       const agent = ctx.agent.id
       let details: object
       if (action.kind === 'state') {
-        const entries = readJournal(cwd) ?? []
-        const { unfinished, error } = readPast(cwd, entries)
-        details = {
-          session,
-          agent,
-          ...describe(entries, action.workstream),
-          unfinishedInCurrentPlugin: error ? { error } : unfinished,
+        let unfinishedInCurrentPlugin: UnfinishedPr[] | { error: string }
+        try {
+          unfinishedInCurrentPlugin = readUnfinished(cwd)
+        } catch (error) {
+          // The rest of the state stays useful.
+          unfinishedInCurrentPlugin = { error: (error as Error).message }
         }
+        const known = describe(readJournal(cwd) ?? [], action.workstream)
+        details = { session, agent, ...known, unfinishedInCurrentPlugin }
       } else if (action.kind === 'case') {
         details = buildCase(readJournal(cwd) ?? [], action.review)
       } else {
         // Set by the launcher of a worker. The identifier outlives the process of the orchestrator.
         const orchestrator = process.env.OMP_REVIEW_COORDINATOR_SESSION || undefined
         const request = action.kind === 'review' ? { ...action, branch: currentBranch(cwd) } : action
-        const entries = recordEvent(cwd, (known, journal, { unfinished, error }) => {
-          if (error && action.kind === 'review') throw new Error(error)
+        const unfinished = action.kind === 'review' ? readUnfinished(cwd) : []
+        const entries = appendEvent(cwd, (known, journal) => {
           const event = admit(known, request, { session, agent, orchestrator }, unfinished)
           if (event.kind !== 'decision' && event.kind !== 'step-back' && event.kind !== 'answer') return event
           return { ...event, reference: assignReference(journal, cwd) }

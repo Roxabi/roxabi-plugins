@@ -89,11 +89,10 @@ A PR started in [omp-review-loop](../omp-review-loop/README.md) finishes there. 
 - **Refused here.** No review opens for a PR that has a pending review in the current plugin, or whose last verdict there is a refusal, even if it was then stopped. Continue in the current plugin, in a session where it is enabled.
 - **Accepted here.** A PR whose last verdict there is an approval starts here with a new chain.
 - **New PRs.** The error of a first review without `answers` lists the unfinished PRs, and so does `unfinishedInCurrentPlugin` in the state. If the new PR corrects one of them, continue in the current plugin instead.
-- **Source.** The journal that the current plugin keeps for the path of the clone, limited to the reviews whose commit exists in the clone. The next action recorded in the clone remembers it, so it follows the clone when it moves. A clone that moved can have several journals. They share no order, so none prevails: a PR is unfinished as soon as one says so.
-- **Attaching.** Without a journal at its path, a clone gets none. `/review-loop-v2 attach <journal or former path>`, from the clone, attaches one, for example when the clone moved before its first action here. It replaces the journals remembered before. After a refusal at a former path and an approval at the present one, attach the present path, `/review-loop-v2 attach .`, from the root of the clone, to start the PR here.
-- **Detaching.** `/review-loop-v2 detach`, from a copied Git directory, separates it from the journals it was copied with. The original keeps them. A journal that the current plugin has at the path of the copy still counts.
+- **Source.** The journal that the current plugin keeps for the path of the clone, limited to the reviews whose commit exists in the clone. It is read each time and never remembered.
+- **Moved or new clone.** It no longer sees these PRs, as in the current plugin, and they can start here as new ones. Finish them before moving the clone, or put it back at its former path.
 - **Unreadable journal.** After an interrupted write in the current plugin, no review opens in this clone. The state shows the error. Read the status with the current plugin to repair its journal.
-- **Limits.** A review whose commit Git has deleted, or a journal that was deleted, is forgotten. A review that opens in the current plugin at the very moment one is recorded here is not seen. A repository placed at the former path of its own template sees the PRs of the template there, as in the current plugin: a PR with the same number is refused here. The current plugin may refuse it too. A manual review then remains. A new PR that hides that it corrects one of these PRs loses their history, unless the reviewer contests it.
+- **Limits.** A review whose commit Git has deleted is forgotten. A review that opens in the current plugin at the very moment one is recorded here is not seen. A repository placed at the former path of its own template sees the PRs of the template there, as in the current plugin: a PR with the same number is refused here. The current plugin may refuse it too. A manual review then remains. A new PR that hides that it corrects one of these PRs loses their history, unless the reviewer contests it.
 
 ## Read-only branch
 The operator can also make it read-only by holding or stopping a PR. The rest of this section is about step backs.
@@ -130,7 +129,7 @@ Each clone has one journal, `<identifier>.sqlite`, in that directory. The first 
 One registry, `decisions.sqlite`, gives the numbers of decisions for the whole machine. It is separate from the registry of the current plugin, and holds the journal and directory of each decision, not its text. Deleting it restarts the numbers.
 
 - All worktrees of a clone share its journal. Moving the repository or a worktree changes nothing.
-- A new clone starts without history. Copying a Git directory shares the journal, until the copy is [detached](#prs-started-in-the-current-plugin).
+- A new clone starts without history. Copying a Git directory shares the journal, until the operator runs `/review-loop-v2 detach` from the copy. The original keeps the journal, unchanged.
 - An invalid label, or a label whose journal is missing, blocks the reviews of that clone only. The error names the file. Restore it to keep the history. Deleting the label starts a new, empty journal.
 - A power loss just after the first review of a clone can lose that review, or leave a label without a usable journal. The clone then stays blocked, with an error that names the file, until the label is deleted.
 - An interrupted or failed first review can leave an unused file in either directory. No clone reads it.
