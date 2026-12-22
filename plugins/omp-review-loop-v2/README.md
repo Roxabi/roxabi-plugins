@@ -1,6 +1,6 @@
 # omp-review-loop-v2
 
-**Experimental.** This is the second version of the review loop, in progress and specified in [#1177](https://github.com/Roxabi/roxabi-plugins/issues/1177). It records the review cycle and refuses a review while a step back is missing. Use [omp-review-loop](../omp-review-loop/README.md) for real work.
+**Experimental.** This is the second version of the review loop, in progress and specified in [#1177](https://github.com/Roxabi/roxabi-plugins/issues/1177). It records the review cycle, refuses a review while a step back is missing and makes the branch read-only until then. Use [omp-review-loop](../omp-review-loop/README.md) for real work.
 
 The plugin is in no marketplace catalog. It runs only when loaded by path, in a session where the current review loop is disabled:
 
@@ -28,6 +28,16 @@ The tool `review_loop_v2` takes one action per call.
 - **Refused commits.** A refused commit cannot be reviewed again: a correction is a new commit.
 - **Invalid decisions.** A review that applies one is refused unless it gives new evidence.
 - **Errors.** Read the state before retrying: a failure can follow a recorded action.
+
+## Read-only branch
+
+A review records the branch checked out where it is opened, so open it from the worktree of the reviewed branch. While a refusal recorded on a branch has no correction and lacks a step back, that branch is read-only in every session, subagents included. The error names the missing step back.
+
+- **Available.** Reading, search, questions, agents, `review_loop_v2` and messages to `agent://`.
+- **Blocked.** Every other tool, because it can write: edits, the shell, `eval`, language servers and MCP tools. So is a task with `isolated: true`, because OMP applies its changes to the branch.
+- **Scope.** The branch checked out in the session's directory decides, not the path. The read-only state follows a worktree that moves. Other branches are free, and so is an edit made from one of them to a file of the read-only branch.
+- **Work already running.** Only calls made after the refusal are blocked. An isolated task or a command launched before it can still change the branch. The change stays visible in Git, and unreviewed until the step back is recorded. [#1177](https://github.com/Roxabi/roxabi-plugins/issues/1177) accepts this limit.
+- **Limits.** A detached HEAD, including during a rebase, or a renamed branch is not read-only. Neither is a branch whose label or journal cannot be used. A new review is refused all the same.
 
 An independent opinion cannot be recorded yet ([#1185](https://github.com/Roxabi/roxabi-plugins/issues/1185)). Once one is due, after three failed corrections, the next review stays refused.
 
