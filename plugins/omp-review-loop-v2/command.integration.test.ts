@@ -281,12 +281,13 @@ it('lists the decisions that wait in every clone, and opens the one chosen', () 
 })
 
 it('reports each unreadable journal with its path and still lists the others', () => {
-  const [first, second, third] = ['first', 'second', 'third'].map(newRepository)
+  const [first, second, third, interrupted] = ['first', 'second', 'third', 'interrupted'].map(newRepository)
   play(
     decision('scope'),
     { ...decision('scope'), cwd: first },
     { ...decision('scope'), cwd: second },
     { ...decision('scope'), cwd: third },
+    { ...decision('scope'), cwd: interrupted },
   )
   const journal = (cwd: string) =>
     join(
@@ -296,6 +297,9 @@ it('reports each unreadable journal with its path and still lists the others', (
     )
   writeFileSync(journal(first), 'not a database '.repeat(100))
   rmSync(journal(second))
+  // What an interrupted first action leaves: its number, without a journal or a label.
+  rmSync(journal(interrupted))
+  rmSync(join(interrupted, '.git/omp-review-loop-v2'))
   const before = stateFiles()
   const [listed] = play({ command: '', answers: [0] })
   expect(listed.shown).toEqual([

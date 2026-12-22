@@ -612,25 +612,21 @@ export function presentHistory(entries: readonly Entry[], pr: number): string {
   return [`Linked PRs, by the refusals answered: ${linked.join(', ') || 'none'}`, ...lines].join('\n')
 }
 
-/** The PRs an event is about, directly or through its decisions. */
+/** The PRs an event is about: its own, or those of the decision it takes or answers. */
 function concerned(history: History, id: number, event: CycleEvent): number[] {
   if ('pr' in event) return [event.pr]
-  const decisions = [
-    id,
-    'decision' in event ? event.decision : undefined,
-    ...('contests' in event ? (event.contests ?? []) : []),
-  ].flatMap((known) => (typeof known === 'number' ? (history.decisions.get(known) ?? []) : []))
-  const reviews = 'review' in event && event.review !== undefined ? [event.review] : []
-  return [...answered(history, reviews), ...decisions.flatMap((decision) => decisionPrs(history, decision))]
+  if ('review' in event && event.review !== undefined) return answered(history, [event.review])
+  const decision = history.decisions.get(
+    'decision' in event && typeof event.decision === 'number' ? event.decision : id,
+  )
+  return decision ? decisionPrs(history, decision) : []
 }
 
-/** The PRs a decision is about. One that names no refusal belongs to its workstream. */
+/** The PR of the refusal a decision names. Without one, the PRs of its workstream and those that apply or contest it. */
 function decisionPrs(history: History, decision: Decision): number[] {
-  const prs = answered(history, involved(decision))
-  if (decision.review === undefined) {
-    for (const { workstream, pr } of history.reviews.values()) if (workstream === decision.workstream) prs.push(pr)
-  }
-  return [...new Set(prs)]
+  if (decision.review !== undefined) return answered(history, [decision.review])
+  const shared = [...history.reviews.values()].filter(({ workstream }) => workstream === decision.workstream)
+  return [...new Set([...answered(history, involved(decision)), ...shared.map(({ pr }) => pr)])]
 }
 
 /** One event in words, for the operator. */

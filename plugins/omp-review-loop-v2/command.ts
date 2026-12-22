@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type { ExtensionAPI, ExtensionCommandContext } from '@oh-my-pi/pi-coding-agent'
 import {
@@ -72,6 +73,7 @@ async function listWaiting(ctx: ExtensionCommandContext) {
         })
       }
     } catch (error) {
+      if (isUnpublished(last)) continue
       unreadable.push({
         label: `Unreadable journal: ${journalPath(journal)}`,
         description: `Its decisions are missing here. Repository: ${last.directory}. ${(error as Error).message}`,
@@ -91,6 +93,20 @@ async function listWaiting(ctx: ExtensionCommandContext) {
   if (chosen) await answerDecision(ctx, chosen.reference, chosen.source)
   const warning = unreadable.find(({ label }) => label === choice)
   if (warning) ctx.ui.notify(`${warning.label}\n${warning.description}`, 'warning')
+}
+
+/**
+ * Whether a first action was interrupted, or lost a race, after its number was given: it left no journal, and its
+ * clone does not name one. A journal that the clone still names is lost instead.
+ */
+function isUnpublished({ journal, directory }: Source): boolean {
+  if (existsSync(journalPath(journal))) return false
+  try {
+    return findJournal(directory) !== journal
+  } catch {
+    // Without the clone, nothing tells it from a loss.
+    return false
+  }
 }
 
 function showHistory(ctx: ExtensionCommandContext, pr: number, cwd: string) {

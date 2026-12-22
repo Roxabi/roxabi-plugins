@@ -1007,6 +1007,8 @@ it('tells the history of a PR and of the PRs it answers directly, oldest first',
     '- PR 3, hold by you: To hold',
   ])
   expect(presentHistory(entries, 3)).not.toContain(`R${elsewhere}`)
-  // The PR that is replaced does not name its successor.
-  expect(presentHistory(entries, 1)).toContain('Linked PRs, by the refusals answered: none')
+  // The PR that is replaced shows nothing of its successor, even when an opinion there contests its decision.
+  expect(presentHistory(entries, 2)).toContain('Linked PRs, by the refusals answered: 1')
+  expect(presentHistory(entries, 2)).toContain(`R${diagnosis}, technical`)
+  expect(presentHistory(entries, 2)).not.toContain('PR 3')
 })
