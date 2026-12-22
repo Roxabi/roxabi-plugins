@@ -1352,3 +1352,177 @@ it('holds owner and child edits until the pinned review is decided, including af
     rmSync(dir, { recursive: true, force: true })
   }
 }, 90_000)
+
+// Extension sessions on one real repository, for what happens to their checkout between two calls.
+function onRepository(source: string) {
+  const dir = mkdtempSync(join(tmpdir(), 'review-checkout-'))
+  try {
+    const result = spawnSync(
+      'bun',
+      [
+        '-e',
+        `
+      import assert from 'node:assert/strict'
+      import {Database} from 'bun:sqlite'
+      import {execFileSync} from 'node:child_process'
+      import {createHash} from 'node:crypto'
+      import {appendFileSync,chmodSync,existsSync,mkdirSync,readFileSync,readdirSync,renameSync,writeFileSync} from 'node:fs'
+      import * as zod from '@oh-my-pi/omptype/zod'
+      import {installLegacyPiSpecifierShim,loadLegacyPiModule} from '@oh-my-pi/pi-coding-agent/extensibility/plugins/legacy-pi-compat'
+      installLegacyPiSpecifierShim()
+      const {default:extension}=await loadLegacyPiModule(${JSON.stringify(fileURLToPath(new URL('./index.ts', import.meta.url)))})
+      const root=${JSON.stringify(dir)},repo=root+'/repo',tree=root+'/tree'
+      const git=(...args)=>execFileSync('git',args,{cwd:repo,encoding:'utf8'}).trim()
+      function init(message,dir=repo){
+        execFileSync('git',['init','-q',dir])
+        execFileSync('git',['-c','user.name=t','-c','user.email=t@t','commit','-q','--allow-empty','-m',message],{cwd:dir})
+      }
+      let sessions=0
+      function session(cwd,confirm=async()=>false){
+        const id='s'+(++sessions)
+        const handlers={}
+        const ctx={cwd,agent:{kind:'main'},hasUI:true,ui:{confirm,notify(){}},setInterval:fn=>fn,clearTimer(){},
+          sessionManager:{getSessionId:()=>id,getBranch:()=>[],getHeader:()=>({id,cwd})}}
+        extension({zod,registerLinkScheme(){},events:{on:()=>()=>{}},on:(event,fn)=>{handlers[event]??=fn},
+          registerTool:t=>handlers[t.name]=t,registerCommand(){},appendEntry(){},sendMessage(){}})
+        return {
+          call:async ({kind,...args})=>(await handlers.review_loop.execute('test',{action:{kind,argsJson:JSON.stringify(args)}},undefined,undefined,ctx)).details,
+          check:toolName=>handlers.tool_call({toolName},ctx),
+        }
+      }
+      init('first')
+      const addTree=()=>git('worktree','add','-q','--detach',tree)
+      const begin={kind:'begin',pr:1,stream:'s',sha:git('rev-parse','HEAD'),tier:'S',budget:'strict'}
+      ${source}
+    `,
+      ],
+      { encoding: 'utf8', env: { ...process.env, OMP_REVIEW_LOOP_DIR: join(dir, 'state') }, timeout: 30_000 },
+    )
+    expect(result.status, result.error?.message ?? result.stderr).toBe(0)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+it('frees a session whose worktree is gone and holds it again once recreated, failing closed on anything else', () => {
+  onRepository(`
+      addTree()
+      const {call,check}=session(tree)
+      const {review}=await call(begin)
+      // The session cannot drop its own hold: the command that removes the worktree is held too.
+      assert.equal(check('bash').block,true)
+
+      git('worktree','remove',tree)
+      assert.equal(check('bash'),undefined)
+      assert.equal((await call({kind:'status'})).phase,'idle')
+      await assert.rejects(call(begin),/Open the reviewed Git checkout/)
+
+      addTree()
+      assert.equal(check('bash').block,true)
+      assert.equal((await call({kind:'status'})).review,review)
+
+      process.env.GIT_DIR=root+'/nothing'
+      assert.throws(()=>check('bash'),/Cannot resolve the review checkout/)
+      delete process.env.GIT_DIR
+      const path=process.env.PATH
+      process.env.PATH=root+'/nothing'
+      assert.throws(()=>check('bash'),/Executable not found/)
+      process.env.PATH=path
+      if (process.getuid()!==0) {
+        chmodSync(root,0o000)
+        assert.throws(()=>check('bash'),/EACCES/)
+        chmodSync(root,0o700)
+      }
+      appendFileSync(repo+'/.git/config','[broken')
+      assert.throws(()=>check('bash'),/Cannot resolve the review checkout/)
+  `)
+}, 35_000)
+
+it('keeps a linked worktree held when its main checkout moves, until the pointer is repaired', () => {
+  onRepository(`
+      addTree()
+      const owner=session(tree)
+      const {review}=await owner.call(begin)
+      const moved=root+'/moved'
+      renameSync(repo,moved)
+      assert.throws(()=>owner.check('edit'),/Cannot resolve the review checkout/)
+      assert.throws(()=>session(tree).check('edit'),/Cannot resolve the review checkout/)
+
+      execFileSync('git',['-C',moved,'worktree','repair',tree])
+      assert.equal(owner.check('edit').block,true)
+      assert.equal((await owner.call({kind:'status'})).review,review)
+
+      mkdirSync(root+'/none')
+      assert.equal(session(root+'/none').check('edit'),undefined)
+  `)
+}, 35_000)
+
+it('refuses a begin whose repository is replaced while the consent dialog is open', () => {
+  onRepository(`
+      const state=process.env.OMP_REVIEW_LOOP_DIR
+      const journals=()=>readdirSync(state).filter(file=>/^[0-9a-f]{64}\\.sqlite$/.test(file))
+        .map(file=>[file,readFileSync(state+'/'+file,'base64')])
+      const label=repo+'/.git/omp-review-loop-journal'
+      let away=0
+      // A begin whose checkout is swapped for \`other\` while the session mandate is offered: without a
+      // budget, a standalone begin offers it before it records anything.
+      async function swapped(other,next,refusal) {
+        let before
+        const owner=session(repo,async()=>{
+          before=journals()
+          renameSync(repo,root+'/away'+(++away))
+          renameSync(other,repo)
+          return true
+        })
+        await assert.rejects(owner.call({...begin,...next,budget:undefined}),refusal)
+        assert.ok(before.length)
+        assert.deepEqual(journals(),before)
+        assert.equal(existsSync(label),false)
+      }
+      const sha=()=>git('rev-parse','HEAD')
+      async function review(next) {
+        const {review}=await session(repo).call({...begin,sha:sha(),...next})
+        await session(repo).call({kind:'verdict',review,sha:sha(),verdict:'approve',findings:[]})
+      }
+      // A first review, its journal still empty: a fork holding the pinned commit, then another repository.
+      execFileSync('git',['clone','-q',repo,root+'/fork'])
+      await swapped(root+'/fork',{},/checkout changed during confirmation/)
+      init('unrelated',root+'/other')
+      await swapped(root+'/other',{sha:sha()},/checkout changed during confirmation/)
+      // A journal that already holds a review.
+      await review({})
+      init('third',root+'/third')
+      await swapped(root+'/third',{pr:2,stream:'t',sha:sha()},/checkout changed during confirmation/)
+      // A journal from before labels, taken over by an older copy that lacks the pinned commit.
+      writeFileSync(label,createHash('sha256').update(repo+'/.git').digest('hex')+'\\n')
+      await review({})
+      execFileSync('git',['clone','-q',repo,root+'/stale'])
+      git('-c','user.name=t','-c','user.email=t@t','commit','-q','--allow-empty','-m','next')
+      await swapped(root+'/stale',{pr:2,stream:'t',sha:sha()},/bad object/)
+  `)
+}, 35_000)
+
+it('keeps apart a clone whose first begin was refused and the repository that takes its path', () => {
+  onRepository(`
+      // Refused once the clone is labelled: it leaves an empty journal behind.
+      await assert.rejects(session(repo).call({...begin,sha:'f'.repeat(40)}))
+      assert.equal(readdirSync(process.env.OMP_REVIEW_LOOP_DIR).filter(file=>/^[0-9a-f]{64}\\.sqlite$/.test(file)).length,1)
+      assert.ok(existsSync(repo+'/.git/omp-review-loop-journal'))
+      const moved=root+'/moved'
+      renameSync(repo,moved)
+      init('unrelated')
+      const sha=git('rev-parse','HEAD')
+      await session(repo).call({...begin,sha})
+      await session(moved).call(begin)
+
+      const state=process.env.OMP_REVIEW_LOOP_DIR
+      const label=dir=>readFileSync(dir+'/.git/omp-review-loop-journal','utf8').trim()
+      const reviewed=dir=>new Database(state+'/'+label(dir)+'.sqlite',{readonly:true})
+        .query("SELECT payload ->> '$.sha' AS sha FROM entries WHERE payload ->> '$.kind'='begin'").all().map(row=>row.sha)
+      assert.notEqual(label(repo),label(moved))
+      assert.deepEqual(reviewed(repo),[sha])
+      assert.deepEqual(reviewed(moved),[begin.sha])
+      assert.equal((await session(repo).call({kind:'status'})).sha,sha)
+      assert.equal((await session(moved).call({kind:'status'})).sha,begin.sha)
+  `)
+}, 35_000)

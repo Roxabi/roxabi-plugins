@@ -12,6 +12,7 @@ const src = (name: string) => JSON.stringify(fileURLToPath(new URL(name, import.
 const prelude = `
 import assert from 'node:assert/strict'
 import { Database } from 'bun:sqlite'
+import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { journalPath, openJournal, journalDirectory } from ${src('./journal.ts')}
 import * as d from ${src('./decisions.ts')}
@@ -20,6 +21,8 @@ const sha = 'a'.repeat(40)
 const brief = { goal: 'g', cause: 'confirmed', basis: 'b', evidence: 'e', level: 'l', check: 'c', risk: 'r', likelihood: 'low' }
 const plan = (kind, text) => ({ invariant: 'i', assumption: 'a', choice: 'redesign', plan: text, brief, impact: { kind, criterion: 'c', before: 'b', after: 'a', why: 'w' } })
 function propose(repo, at, kind = 'scope', pr = 1) {
+  // A repository is a directory: its journal label is written there.
+  mkdirSync(repo, { recursive: true })
   const j = openJournal(repo, dir)
   const tree = '/tree/' + repo
   const events = [
@@ -41,6 +44,7 @@ function propose(repo, at, kind = 'scope', pr = 1) {
 
 function run(source: string, root: string, timeout = 30_000) {
   const child = spawnSync('bun', ['-e', prelude + source], {
+    cwd: root,
     env: { ...process.env, OMP_REVIEW_LOOP_DIR: join(root, 'state') },
     encoding: 'utf8',
     timeout,

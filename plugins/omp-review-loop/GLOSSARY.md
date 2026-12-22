@@ -40,6 +40,8 @@
 
 **Decision registry**: The shared index of references, outside every repository, mapping each reference to its journal and proposal. It holds no notes and never authorizes an answer. A reference whose journal entry no longer matches is stale and designates nothing.
 
+**Journal label**: The file in a clone's Git common directory that names its journal. All worktrees share it, it follows the clone when it moves, and a new clone has none. A review that begins writes it; reading never does. Two clones of one repository have two journals, while a copied Git directory carries its label and shares the original's journal.
+
 **Decision history**: Every proposal with its outcome, newest first: pending, confirmed, kept, stopped, revised, analyzed, withdrawn or replaced. A reply answers only the proposal current on its review when it arrives; a later reply never rewrites an answered one. An exit choice replaces the generic confirmed or stopped label: ship, simplify or stop.
 
 **Blocking floor**: What may block a review. Cat A always blocks, on any round: data loss or corruption, silent disk mutation, security/ACL/isolation failure, unintended write, crash, or broken normal flow. Cat B blocks on round 1 only: a direct violation of an explicit issue criterion on a normal path. Cat C never blocks: fail-closed error ergonomics, extreme widths, short races with no bad write or corruption, and out-of-criteria or intermediate-patch edge cases. Cat C goes to Known limits and a follow-up issue; the verdict is approve.

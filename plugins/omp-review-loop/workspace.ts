@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { realpathSync } from 'node:fs'
-import { existingJournal, journalPath, openJournal } from './journal.ts'
+import { realpathSync, statSync } from 'node:fs'
+import { claimJournal, existingJournal, journalPath, openJournal } from './journal.ts'
 import { ReviewLoop } from './loop.ts'
 import { type Registry, registry } from './orchestrators.ts'
 import type { Journal } from './types.ts'
@@ -15,7 +15,9 @@ function probe(cwd: string) {
   })
   if (git.error) return git.error
   if (git.status !== 0) {
-    if (git.stderr.includes('not a git repository')) return undefined
+    // Only this message means no repository at all. A broken pointer (moved main checkout) or a bad
+    // GIT_DIR must not release a hold.
+    if (git.stderr.includes('not a git repository (or any ')) return undefined
     return new Error('Cannot resolve the review checkout')
   }
   const [common, root] = git.stdout.trimEnd().split('\n')
@@ -48,26 +50,18 @@ export function inReviewedTree<T>(tree: string, path: string, run: (loop: Review
 }
 
 export function reviewWorkspace() {
-  let directory: string | undefined
-  let checkout: { repo: string; tree: string } | undefined
-  let journal: Journal | undefined
-  let loop: ReviewLoop | undefined
+  let opened: { path: string; tree: string; journal: Journal; loop: ReviewLoop } | undefined
   function close() {
-    journal?.close()
-    directory = undefined
-    journal = undefined
-    loop = undefined
-    checkout = undefined
+    opened?.journal.close()
+    opened = undefined
   }
+  // Never remembered: another repository can take the place of this one between two calls.
   function local(cwd: string) {
-    if (cwd !== directory) {
-      close()
-      const result = probe(cwd)
-      if (result instanceof Error) throw result
-      checkout = result
-      directory = cwd
-    }
-    return checkout
+    const result = probe(cwd)
+    if (!(result instanceof Error)) return result
+    // A session may remove its own worktree once merged. Anything else wrong still fails closed.
+    if (statSync(cwd, { throwIfNoEntry: false })) throw result
+    return undefined
   }
   return {
     close,
@@ -85,17 +79,21 @@ export function reviewWorkspace() {
         if (create) throw new Error('Open the reviewed Git checkout before starting a review')
         return undefined
       }
-      if (!loop) {
-        journal = create ? openJournal(location.repo) : existingJournal(location.repo)
-        if (journal)
-          loop = new ReviewLoop(
+      const path = create ? claimJournal(location.repo) : journalPath(location.repo)
+      if (opened && (opened.path !== path || opened.tree !== location.tree)) close()
+      if (!opened) {
+        const journal = create ? openJournal(location.repo) : existingJournal(location.repo)
+        if (journal) {
+          const loop = new ReviewLoop(
             journal,
             location.tree,
             (launch) => registry().resolve(launch),
             (target) => registry().reachable(target),
           )
+          opened = { path, tree: location.tree, journal, loop }
+        }
       }
-      return loop
+      return opened?.loop
     },
     requireCommit(cwd: string, sha: string) {
       const commit = execFileSync('git', ['--no-replace-objects', 'rev-list', '--parents', '-1', sha, '--'], {

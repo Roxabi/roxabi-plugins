@@ -13,7 +13,7 @@ const script = `
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { Database } from 'bun:sqlite'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { journalDirectory, journalPath, openJournal } from ${src('./journal.ts')}
 import { decisionHistoryReport } from ${src('./decisions.ts')}
@@ -33,6 +33,8 @@ const epoch = registry().resolve(who)?.autonomy
 assert.equal(typeof epoch, 'number')
 
 function writeJournal(repo, events, base) {
+  // A repository is a directory: its journal label is written there.
+  mkdirSync(repo, { recursive: true })
   const journal = openJournal(repo, dir)
   const tree = '/tree/' + repo
   const written = []
@@ -257,6 +259,7 @@ describe('resolved outcomes', () => {
     const root = mkdtempSync(join(tmpdir(), 'resolved-outcomes-'))
     try {
       const child = spawnSync('bun', ['-e', script], {
+        cwd: root,
         env: { ...process.env, OMP_REVIEW_LOOP_DIR: join(root, 'state') },
         encoding: 'utf8',
         timeout: 30_000,

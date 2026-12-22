@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -7,8 +7,13 @@ import { expect, it } from 'vitest'
 
 const journal = fileURLToPath(new URL('./journal.ts', import.meta.url))
 
+// The repositories below are bare directories: a journal label is written there.
 function run(source: string, root: string): void {
+  for (const repo of ['repo/.git', 'other/.git', 'checkout', 'truncated/.git']) {
+    mkdirSync(join(root, repo), { recursive: true })
+  }
   const child = spawnSync('bun', ['-e', source], {
+    cwd: root,
     env: { ...process.env, TEST_ROOT: root },
     encoding: 'utf8',
     timeout: 20_000,
@@ -82,8 +87,8 @@ it('invalidates an open proposal for legacy relays without confusing a revision 
       import { journalPath, openJournal, readEntries } from ${JSON.stringify(journal)}
       const dir = process.env.TEST_ROOT
       const repo = 'checkout'
-      const path = journalPath(repo, dir)
       const writer = openJournal(repo, dir)
+      const path = journalPath(repo, dir)
       const relay = new Database(path, { readonly: true })
       const keep = { kind: 'operator', review: 1, action: 'keep', feedback: 'Try a different design' }
       const revise = { ...keep, review: 2, action: 'revise' }
@@ -224,9 +229,16 @@ it('fails closed without mutating truncated, schema-less, or corrupted existing 
       assert.throws(() => existingJournal(truncatedRepo, dir), /Unable to open journal/)
       assert.equal(statSync(truncatedPath).size, 0)
 
+      // Only a labelled clone keeps one journal name before it records a review.
+      const labelled = (repo, name) => {
+        mkdirSync(repo, { recursive: true })
+        writeFileSync(join(repo, 'omp-review-loop-journal'), name.repeat(64) + '\\n')
+        return journalPath(repo, dir)
+      }
+
       // 2. Valid SQLite file missing the entries table stays untouched and throws
       const schemaLessRepo = join(root, 'schemaless', '.git')
-      const schemaLessPath = journalPath(schemaLessRepo, dir)
+      const schemaLessPath = labelled(schemaLessRepo, 'c')
       const seed = new Database(schemaLessPath, { create: true })
       seed.run('CREATE TABLE other (x INTEGER)')
       seed.close()
@@ -236,7 +248,7 @@ it('fails closed without mutating truncated, schema-less, or corrupted existing 
 
       // 3. Corrupted non-SQLite file stays untouched and throws
       const corruptRepo = join(root, 'corrupt', '.git')
-      const corruptPath = journalPath(corruptRepo, dir)
+      const corruptPath = labelled(corruptRepo, 'd')
       const garbage = Buffer.from('not a sqlite journal')
       writeFileSync(corruptPath, garbage)
       assert.throws(() => existingJournal(corruptRepo, dir), /Unable to open journal/)
