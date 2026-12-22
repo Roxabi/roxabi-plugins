@@ -15,7 +15,11 @@ const script = `
   const { definition } = extensions[0].tools.get('review_loop_v2')
   console.log('ready')
   await Bun.stdin.text()
-  const ctx = { cwd: process.env.TEST_CWD, sessionManager: { getSessionId: () => process.env.TEST_SESSION } }
+  const ctx = {
+    cwd: process.env.TEST_CWD,
+    agent: { id: process.env.TEST_AGENT },
+    sessionManager: { getSessionId: () => process.env.TEST_SESSION },
+  }
   for (const { checkout, ...action } of JSON.parse(process.env.TEST_ACTIONS)) {
     const input = { action, checkout }
     const tier = definition.approval(input)
@@ -43,9 +47,12 @@ const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio:
 
 type Result = { tier: string; error?: string; details?: Record<string, unknown> }
 
-type Session = { cwd?: string; session?: string; orchestrator?: string }
+type Session = { cwd?: string; session?: string; agent?: string; orchestrator?: string }
 
-async function start(actions: object[], { cwd = repo, session = 'author', orchestrator = '' }: Session = {}) {
+async function start(
+  actions: object[],
+  { cwd = repo, session = 'author', agent = 'Main', orchestrator = '' }: Session = {},
+) {
   const child = spawn('bun', ['--no-install', '-e', script], {
     cwd: fileURLToPath(new URL('../..', import.meta.url)),
     env: {
@@ -57,6 +64,7 @@ async function start(actions: object[], { cwd = repo, session = 'author', orches
       TEST_ACTIONS: JSON.stringify(actions),
       TEST_CWD: cwd,
       TEST_SESSION: session,
+      TEST_AGENT: agent,
     },
     stdio: 'pipe',
   })
@@ -90,6 +98,7 @@ const review = (n: number, pr = 1) => ({
   sha: commit(n),
   tier: 'M',
   workstream: 'work',
+  goal: 'Goal',
   answers: [],
   applies: [],
 })
@@ -99,6 +108,7 @@ const refusal = (n: number, id: number) => ({
   sha: commit(n),
   verdict: 'refused',
   reason: 'Because',
+  reviewers: ['Critic'],
 })
 
 it('holds a correction across sessions and worktrees until its step back is recorded', async () => {
@@ -137,10 +147,29 @@ it('records the launcher of a worker, which directs it from another directory', 
   expect(held.error).toContain('PR 1 was stopped by its orchestrator, session lead')
 })
 
+it('gives the case to an independent agent, which files its opinion under its own identity', async () => {
+  await run([review(1), refusal(1, 1)])
+  const opinion = { kind: 'opinion', review: 1, finding: 'A', recommendation: 'B', objections: 'C' }
+  const [reviewer] = await run([opinion], { session: 'sub 1', agent: 'Critic' })
+  expect(reviewer.error).toContain('Agent Critic reviewed the commit')
+  const [read, filed] = await run([{ kind: 'case', review: 1 }, opinion], { session: 'sub 2', agent: 'Outsider' })
+  expect(read).toMatchObject({ tier: 'read', details: { refusal: 1, goals: [{ goal: 'Goal' }] } })
+  expect(filed).toMatchObject({
+    tier: 'write',
+    details: { unanswered: [{ id: 1, opinions: [{ id: 3, agent: 'Outsider', session: 'sub 2' }] }] },
+  })
+  const answer = { kind: 'answer', opinion: 3, answer: 'D', decision: 'E', check: 'F' }
+  const next = { ...review(2), answers: undefined }
+  const [held, answered, opened] = await run([next, answer, next])
+  expect(held.error).toContain('an answer to opinion 3, owed by the author, session author')
+  expect(answered.error).toBeUndefined()
+  expect(opened.error).toBeUndefined()
+})
+
 it('creates nothing when it reads, or refuses the first action', async () => {
   const blank = { ...refusal(1, 1), reason: '   ' }
   const [state, refused, invalid] = await run([{ kind: 'state' }, refusal(1, 1), blank])
-  expect(state.details).toEqual({ session: 'author', pending: [], unanswered: [] })
+  expect(state.details).toEqual({ session: 'author', agent: 'Main', pending: [], unanswered: [] })
   expect(refused.error).toBe('Review 1 is not awaiting a verdict')
   expect(invalid.error).toContain('was "   "')
   expect(existsSync(join(home, '.local'))).toBe(false)

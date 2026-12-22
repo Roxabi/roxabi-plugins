@@ -30,4 +30,4 @@
 
 **Stop**: The order of an orchestrator to open no further review of a PR, nor a new PR that answers its refusals. A replacement already open needs its own. Only the orchestrator of that PR lifts it.
 
-**Independent opinion**: The step back required after three failed corrections, given by someone other than the author and the orchestrator. The count of failed corrections then restarts at zero. It approves neither a PR nor a merge.
+**Independent opinion**: The step back required after three failed corrections, filed by an agent with no other role in the work, on the strategy rather than the code. It is complete, and the count of failed corrections restarts at zero, once the orchestrator, or the author when there is none, has answered it. It approves neither a PR nor a merge.

@@ -9,6 +9,8 @@ export type ReviewEvent = {
   sha: string
   tier: 'S' | 'M' | 'L'
   workstream: string
+  /** What the PR must achieve, for an outside reader. Required on its first review. */
+  goal?: string
   /** The branch checked out where the review was opened. Absent on a detached HEAD. */
   branch?: string
   /** The refusals this commit corrects, as stated when the review opened. Empty when the author states that there are none. */
@@ -26,6 +28,8 @@ export type VerdictEvent = {
   verdict: 'approved' | 'refused'
   /** Why, in one short sentence. */
   reason: string
+  /** The agents that reviewed the commit, by agent identifier, or by session identifier for a top-level one. */
+  reviewers: string[]
   /** Contests the statement of the review: refusals its commit also had to answer. */
   missing?: number[]
 }
@@ -34,8 +38,31 @@ export type StepBackEvent = {
   kind: 'step-back'
   /** The refusal it is completed on. */
   review: number
-  stepBack: StepBack
+  /** An opinion takes two events instead: the opinion, then its answer. */
+  stepBack: Exclude<StepBack, 'opinion'>
   finding: string
+  /** Can be applied or invalidated like any decision, under the identifier of this event. */
+  decision: string
+  check: string
+}
+
+/** Advice on the strategy, from an agent that records nothing else. It completes nothing until it is answered. */
+export type OpinionEvent = {
+  kind: 'opinion'
+  /** The refusal it is about. */
+  review: number
+  /** The identifier of the agent that files it. */
+  agent: string
+  finding: string
+  recommendation: string
+  objections: string
+}
+
+/** Completes the step back, once no opinion on the refusal lacks its answer. */
+export type AnswerEvent = {
+  kind: 'answer'
+  opinion: number
+  answer: string
   /** Can be applied or invalidated like any decision, under the identifier of this event. */
   decision: string
   check: string
@@ -80,6 +107,8 @@ export type CycleEvent = { session: string } & (
   | ReviewEvent
   | VerdictEvent
   | StepBackEvent
+  | OpinionEvent
+  | AnswerEvent
   | DecisionEvent
   | InvalidationEvent
   | TakeoverEvent
