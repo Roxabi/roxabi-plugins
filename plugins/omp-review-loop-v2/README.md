@@ -71,8 +71,8 @@ The operator answers and steps in with a command. No action of the tool does it,
 | `/review-loop-v2 remove 12` | Ends the role of the orchestrator |
 | `/review-loop-v2 replace 12` | Gives the role to this session, or to the one named |
 
-- **Viewing.** The list and the history record nothing and create no file. As in any read, SQLite can finish undoing a write that was interrupted: the recorded events stay the same.
-- **Unreadable journal.** The list shows its path on a warning line and says that it is incomplete. The other clones stay listed. A number whose first action was interrupted before its journal existed gives no warning.
+- **Viewing.** The list and the history record nothing and create no file. They open every file read-only.
+- **Unreadable journal.** The list shows its path on a warning line and says that it is incomplete. The other clones stay listed. A number whose first action was interrupted before its journal existed gives no warning. An interrupted write also makes a journal unreadable here, until an agent reads the `state` in that clone. The history gives the same message. If the registry of numbers is unreadable, the list says so: open any decision by its number, then the list again.
 - **Linked PRs.** The history covers the direct parents only. It names their own parents: open those by number.
 - **Shown proposal.** An answer applies to the text shown. If the decision was withdrawn, contested or answered meanwhile, nothing is recorded.
 - **Effect of an answer.** An accepted decision can be applied. A refused or returned one cannot, even with new evidence, and the work continues without it. An accepted dead end ends the work on its refusal. The operator can open a decision again and change the answer. No answer approves a PR or a merge.

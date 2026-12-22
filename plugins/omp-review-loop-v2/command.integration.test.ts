@@ -255,6 +255,69 @@ const stateFiles = () => {
   return readdirSync(directory).map((name) => [name, readFileSync(join(directory, name), 'hex')])
 }
 
+const journal = (cwd: string) =>
+  join(
+    home,
+    '.local/state/omp-review-loop-v2',
+    `${readFileSync(join(cwd, '.git/omp-review-loop-v2'), 'utf8').trim()}.sqlite`,
+  )
+
+/** Kills a writer in the middle of a transaction, once SQLite has already changed the file. */
+function interruptWrite(file: string) {
+  const writer = `
+    import { Database } from 'bun:sqlite'
+    const db = new Database(process.env.TEST_FILE)
+    db.run('PRAGMA cache_size = 2')
+    db.run('BEGIN IMMEDIATE')
+    db.run('CREATE TABLE unfinished (text TEXT)')
+    for (let i = 0; i < 200; i++) db.run('INSERT INTO unfinished VALUES (?)', ['x'.repeat(3000)])
+    process.kill(process.pid, 'SIGKILL')
+  `
+  const { signal } = spawnSync('bun', ['-e', writer], { cwd: home, env: { ...process.env, TEST_FILE: file } })
+  expect(signal).toBe('SIGKILL')
+  expect(existsSync(`${file}-journal`)).toBe(true)
+}
+
+it('writes nothing in a view after an interrupted write, and says how to repair the journal', () => {
+  const other = newRepository('other')
+  play(review(1, []), decision('scope'), { ...decision('risk'), cwd: other })
+  interruptWrite(journal(repo))
+  const before = stateFiles()
+  const [listed, past] = play({ command: '', answers: [-1] }, { command: '1' })
+  const advice = /If a write was interrupted, have an agent read the state with review_loop_v2 in this clone/
+  expect(listed.shown).toEqual([
+    'Decisions that wait for you: 1\nIncomplete list. Unreadable journals: 1',
+    expect.stringMatching(advice),
+    expect.stringContaining(`R002 · ${other}`),
+  ])
+  expect(listed.shown?.[1]).toContain(`Unreadable journal: ${journal(repo)}\nRepository: ${repo}`)
+  expect(past.error).toMatch(advice)
+  expect(past.error).toContain(journal(repo))
+  expect(stateFiles()).toEqual(before)
+
+  const [, repaired, history] = play(state, { command: '', answers: [-1] }, { command: '1' })
+  expect(repaired.shown).toEqual([
+    'Decisions that wait for you: 2',
+    expect.stringContaining('R001'),
+    expect.stringContaining('R002'),
+  ])
+  expect(history.shown?.[0]).toContain('R001, scope: Drop the export')
+})
+
+it('says that nothing can be listed when the registry of numbers is unreadable', () => {
+  play(decision('scope'))
+  interruptWrite(join(home, '.local/state/omp-review-loop-v2/decisions.sqlite'))
+  const before = stateFiles()
+  const [listed] = play({ command: '' })
+  expect(listed.error).toMatch(/^The waiting decisions cannot be listed\. .*decisions\.sqlite.*by its number/)
+  expect(listed.shown).toEqual([])
+  expect(stateFiles()).toEqual(before)
+
+  const [opened, repaired] = play({ command: 'R001' }, { command: '', answers: [-1] })
+  expect(opened.shown?.[0]).toContain('Decision: Drop the export')
+  expect(repaired.shown?.[0]).toBe('Decisions that wait for you: 1')
+})
+
 it('lists the decisions that wait in every clone, and opens the one chosen', () => {
   const other = newRepository('other')
   play(
@@ -289,12 +352,6 @@ it('reports each unreadable journal with its path and still lists the others', (
     { ...decision('scope'), cwd: third },
     { ...decision('scope'), cwd: interrupted },
   )
-  const journal = (cwd: string) =>
-    join(
-      home,
-      '.local/state/omp-review-loop-v2',
-      `${readFileSync(join(cwd, '.git/omp-review-loop-v2'), 'utf8').trim()}.sqlite`,
-    )
   writeFileSync(journal(first), 'not a database '.repeat(100))
   rmSync(journal(second))
   // What an interrupted first action leaves: its number, without a journal or a label.

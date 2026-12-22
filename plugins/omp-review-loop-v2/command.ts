@@ -11,7 +11,7 @@ import {
   presentPr,
 } from './cycle.ts'
 import type { RulingEvent } from './events.ts'
-import { extendJournal, findJournal, journalPath, openJournal } from './journal.ts'
+import { type Entry, extendJournal, findJournal, journalPath, openJournal } from './journal.ts'
 import { listReferences } from './registry.ts'
 
 const USAGE =
@@ -37,7 +37,7 @@ export function registerOperator(pi: ExtensionAPI) {
       }
       if (/^R\d+$/i.test(command)) {
         const reference = command.toUpperCase()
-        const found = listReferences().find(({ number }) => number === Number(reference.slice(1)))
+        const found = listReferences('open').find(({ number }) => number === Number(reference.slice(1)))
         if (!found) throw new Error(`${reference} is not a decision of this machine`)
         await answerDecision(ctx, reference, found)
         return
@@ -55,14 +55,21 @@ export function registerOperator(pi: ExtensionAPI) {
 /** Where a decision was recorded. */
 type Source = { journal: string; directory: string }
 
+/** What the operator reads when a view cannot use a journal. A view repairs nothing. */
+const describeUnreadable = ({ journal, directory }: Source, error: unknown) => ({
+  label: `Unreadable journal: ${journalPath(journal)}`,
+  description: `Repository: ${directory}. ${(error as Error).message}. If a write was interrupted, have an agent read the state with review_loop_v2 in this clone, then open this view again`,
+})
+
 /** The decisions that wait in every journal that holds a numbered one. An unreadable journal has its own line. */
 async function listWaiting(ctx: ExtensionCommandContext) {
   const unreadable: { label: string; description: string }[] = []
   const waiting: { label: string; description: string; reference: string; source: Source }[] = []
-  for (const [journal, sources] of Map.groupBy(listReferences(), (source) => source.journal)) {
+  for (const [journal, sources] of Map.groupBy(viewReferences(), (source) => source.journal)) {
     const last = sources[sources.length - 1]
     try {
-      for (const { reference = '', nature, workstream, prs, decision } of describe(openJournal(journal)).waiting) {
+      for (const { reference = '', nature, workstream, prs, decision } of describe(openJournal(journal, 'view'))
+        .waiting) {
         const { directory } = sources.find(({ number }) => number === Number(reference.slice(1))) ?? last
         const subject = prs.length > 0 ? `PR ${prs.join(', ')}` : `no PR yet, ${workstream}`
         waiting.push({
@@ -74,10 +81,7 @@ async function listWaiting(ctx: ExtensionCommandContext) {
       }
     } catch (error) {
       if (isUnpublished(last)) continue
-      unreadable.push({
-        label: `Unreadable journal: ${journalPath(journal)}`,
-        description: `Its decisions are missing here. Repository: ${last.directory}. ${(error as Error).message}`,
-      })
+      unreadable.push(describeUnreadable(last, error))
     }
   }
   if (waiting.length + unreadable.length === 0) {
@@ -95,6 +99,17 @@ async function listWaiting(ctx: ExtensionCommandContext) {
   if (warning) ctx.ui.notify(`${warning.label}\n${warning.description}`, 'warning')
 }
 
+function viewReferences() {
+  try {
+    return listReferences('view')
+  } catch (error) {
+    throw new Error(
+      `The waiting decisions cannot be listed. ${(error as Error).message}. If a write was interrupted, open any decision by its number, such as /review-loop-v2 R001, then the list again`,
+      { cause: error },
+    )
+  }
+}
+
 /**
  * Whether a first action was interrupted, or lost a race, after its number was given: it left no journal, and its
  * clone does not name one. A journal that the clone still names is lost instead.
@@ -110,7 +125,14 @@ function isUnpublished({ journal, directory }: Source): boolean {
 }
 
 function showHistory(ctx: ExtensionCommandContext, pr: number, cwd: string) {
-  const entries = openJournal(requireJournal(cwd))
+  const journal = requireJournal(cwd)
+  let entries: Entry[]
+  try {
+    entries = openJournal(journal, 'view')
+  } catch (error) {
+    const { label, description } = describeUnreadable({ journal, directory: cwd }, error)
+    throw new Error(`${label}\n${description}`, { cause: error })
+  }
   ctx.ui.notify(`PR ${pr} · ${cwd}\n${presentPr(entries, pr)}\n${presentHistory(entries, pr)}`, 'info')
 }
 
