@@ -84,7 +84,7 @@
       }
     },
     {
-      "includes": ["plugins/omp-build/vendor/kit-head-authorization/index.cjs"],
+      "includes": ["plugins/omp-build/vendor/kit-head-authorization/index.ts"],
       "formatter": {
         "lineWidth": 100
       }

@@ -120,6 +120,19 @@ describe('omp-build physical quality limits', () => {
     expect(run(root)).toEqual({ code: 0, output: '' })
   })
 
+  it('waives the line limit for the vendored Kit core only, not for its neighbours', () => {
+    const root = fixture()
+    write(root, 'plugins/omp-build/vendor/kit-head-authorization/index.ts', sourceLines(301, '\n'))
+    expect(run(root)).toEqual({ code: 0, output: '' })
+
+    write(root, 'plugins/omp-build/vendor/kit-head-authorization/other.ts', sourceLines(301, '\n'))
+    const result = run(root)
+
+    expect(result.code).toBe(1)
+    expect(result.output).toContain('vendor/kit-head-authorization/other.ts: 301 physical lines; source limit 300')
+    expect(result.output).not.toContain('kit-head-authorization/index.ts')
+  })
+
   it('refuses 301-line sources even when test-shaped names, comments, templates, or test tokens try to disguise source or support code', () => {
     const root = fixture()
     write(root, 'plugins/omp-build/__fixtures__/source.test.ts', sourceLines(301, '\n'))

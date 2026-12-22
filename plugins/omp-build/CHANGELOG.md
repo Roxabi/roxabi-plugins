@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.21.47 (unreleased)
+
+- Head authorization now follows the current Kit rule for event withdrawals: when the Kit App withdraws an older authorization after a merge or push event, a newer authorization on the same pull request stays valid instead of being reported as `withdrawn`. Operator withdrawals and withdrawals of the current authorization still stop it.
+
 ## 0.21.45 (unreleased)
 
 - Checkout preparation no longer refuses with `worktree-add-failed` when a sibling preparation holds the ref lock while the worktree is added. It now waits up to 10 seconds for that lock, as it already does when fetching. A genuine failure still refuses.

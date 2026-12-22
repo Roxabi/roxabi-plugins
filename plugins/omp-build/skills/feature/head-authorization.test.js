@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 
 const require = createRequire(import.meta.url)
 const auth = require('./head-authorization.cjs')
-const core = require('../../vendor/kit-head-authorization/index.cjs')
+const core = require('../../vendor/kit-head-authorization/index.ts')
 const policy = { repositoryId: 1, operatorIds: [9], appId: 10, botUserId: 11 }
 const repo = { owner: 'acme', repo: 'app' }
 const head = 'a'.repeat(40)
@@ -17,7 +17,7 @@ function commentProof(state, args) {
       node: {
         id,
         fullDatabaseId: String(comment.id),
-        lastEditedAt: state.edited ? '2026-01-01T00:00:00Z' : null,
+        lastEditedAt: state.edited || comment.edited ? '2026-01-01T00:00:00Z' : null,
         repository: { fullDatabaseId: '1' },
         pullRequest: { fullDatabaseId: '2', number: 7 },
       },
@@ -95,6 +95,32 @@ function fixture() {
 
 const issue = (f, snapshot, operationId = 'grant-1') =>
   auth.issueAuthorization({ ...f, snapshot, lane: 'reviewed', source: 'native', evidence: 'review', operationId })
+
+const app = { user: { id: 11, type: 'Bot' }, performed_via_github_app: { id: 10 } }
+const operator = { user: { id: 9, type: 'User' }, performed_via_github_app: null }
+
+/** Appends a withdrawal whose `previous` names the comment `target`, as the Kit App writes on a merge or push event. */
+function withdrawalOf(f, target, { operationId = `merge-revoke:event:${f.state.comments.length}`, author = app } = {}) {
+  const id = f.state.comments.at(-1).id + 1
+  const body = core.render({
+    ...core.decode(f.state.comments[0].body),
+    kind: 'withdraw',
+    operationId,
+    lane: 'all',
+    source: 'revoke',
+    previous: target,
+    evidence: 'event',
+  })
+  f.state.comments.push({ id, node_id: `node${id}`, body, ...author })
+}
+
+/** An older grant (comment 1) superseded by a newer one (comment 2). */
+async function regranted() {
+  const f = fixture()
+  await issue(f, await auth.captureAuthorization(f))
+  await issue(f, await auth.captureAuthorization(f), 'grant-2')
+  return f
+}
 
 describe('GitHub authorization adapter', () => {
   it('captures, reconciles a lost POST exactly once, and withdraws', async () => {
@@ -180,6 +206,46 @@ describe('GitHub authorization adapter', () => {
       operationId: 'manual',
     })
     expect((await auth.readAuthorization(f)).allowed).toBe(true)
+  })
+
+  it('keeps the newer grant when Kit event withdrawals target an older one', async () => {
+    const f = await regranted()
+    withdrawalOf(f, 1)
+    expect(await auth.readAuthorization(f)).toMatchObject({ allowed: true, receipt: { id: 2 } })
+    withdrawalOf(f, 1, { operationId: 'deps-revoke:publication:1' })
+    withdrawalOf(f, 1)
+    expect(await auth.readAuthorization(f)).toMatchObject({ allowed: true, receipt: { id: 2 } })
+  })
+
+  it.each([
+    ['an event withdrawal of the current grant', 2, {}],
+    ['an operator withdrawal', 1, { author: operator }],
+    ['an App withdrawal with another operation ID', 1, { operationId: 'merge-revoke:manual:1' }],
+  ])('denies %s', async (_name, target, options) => {
+    const f = await regranted()
+    withdrawalOf(f, target, options)
+    expect(await auth.readAuthorization(f)).toMatchObject({ allowed: false, reason: 'withdrawn' })
+  })
+
+  it('denies an edited grant behind event withdrawals of an older one', async () => {
+    const f = await regranted()
+    withdrawalOf(f, 1)
+    withdrawalOf(f, 1)
+    f.state.comments[1].edited = true
+    expect(await auth.readAuthorization(f)).toMatchObject({
+      allowed: false,
+      reason: 'unproven authorization association or edit',
+    })
+  })
+
+  it.each([
+    ['older', 1],
+    ['current', 2],
+  ])('confirms a new grant after an event withdrawal of the %s grant', async (_name, target) => {
+    const f = await regranted()
+    withdrawalOf(f, target)
+    const receipt = await issue(f, await auth.captureAuthorization(f), 'grant-3')
+    expect(await auth.readAuthorization(f)).toMatchObject({ allowed: true, receipt: { id: receipt.id } })
   })
 
   it('denies edited records and malformed trusted markers', async () => {

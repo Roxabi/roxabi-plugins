@@ -21,7 +21,7 @@ export function verifyCleanPlugin(checkout: string, owned: string): void {
   // The extension's runtime imports the vendored Kit core from the installed
   // plugin, not from the producing checkout. Keep its license beside it.
   for (const path of [
-    'vendor/kit-head-authorization/index.cjs',
+    'vendor/kit-head-authorization/index.ts',
     'vendor/kit-head-authorization/LICENSE',
     'skills/dev-fix/SKILL.md',
     'skills/dev-review/SKILL.md',
