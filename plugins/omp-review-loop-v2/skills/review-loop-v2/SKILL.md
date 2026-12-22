@@ -58,7 +58,7 @@ The session that opens the first review of a PR becomes its author. Open it from
 3. **Ask.** Choose the reviewers that the repository requires for the tier. Give each one the exact commit, the acceptance criteria, the known limits, the `statement` of the review, the decisions it applies and the number of the review. Tell it to follow the reviewer part of `skill://review-loop-v2`. On a later review, use the same reviewers and give them the previous findings.
 4. **Record.** Wait for every reviewer, then record one `verdict` with the identifier of each. Copy their conclusion, `missing` and `contests` as they gave them. One blocking finding makes it `refused`.
 5. **After a refusal**, pause the edits. Resume them, commit and go back to step 2 only when both lists are clear in `state`:
-   - `due` of the refusal is empty. Record the step backs you owe with `step-back`: `diagnosis` is always yours, `assessment` only without an orchestrator. Tell the others what they owe. Without an orchestrator, [ask for the independent opinion](#ask-for-an-independent-opinion) and answer it yourself.
+   - `due` of the refusal is empty. Record the step backs you owe with `step-back`: `diagnosis` is always yours, `assessment` only without an orchestrator. Send your recorded diagnosis to your orchestrator, if you have one, then continue without waiting for its reply. Tell the others what they owe. Without an orchestrator, [ask for the independent opinion](#ask-for-an-independent-opinion) and answer it yourself.
    - `waiting` holds no decision of this work, including the one you just recorded, and you have read the answers.
 6. **After an approval**, follow the delivery rules of the repository. They decide whether a clean merge of the base needs a new review. Without such a rule, the approval covers that exact commit only.
 
@@ -102,10 +102,11 @@ You direct the PRs whose author you launched. You can restrict the author, not w
    ```sh
    OMP_REVIEW_LOOP=0 OMP_REVIEW_COORDINATOR_SESSION=<session> omp -e <path>/omp-review-loop-v2
    ```
-2. **Assess.** When a refusal owes a strategic assessment, read the whole workstream, not only the last finding. Answer the [step back](#step-back) questions about the strategy, record `step-back` with `assessment`, then tell the author.
-3. **Get an opinion.** When a refusal owes one, [ask for it](#ask-for-an-independent-opinion), answer it, then tell the author.
-4. **Contest** a decision of the author that is not technical, or is not sound. The operator then answers, unless its author withdraws it.
-5. **Stop** a PR to prevent its next reviews, and `resume` it to continue. Stop by name a replacement that is already open. Use `release` to end your role, once any stop is lifted.
+2. **Read each diagnosis** that an author sends you. When its approach is wrong, or heavier than the goal needs, say so at once.
+3. **Assess.** When a refusal owes a strategic assessment, read the whole workstream, not only the last finding. Answer the [step back](#step-back) questions about the strategy, record `step-back` with `assessment`, then tell the author.
+4. **Get an opinion.** When a refusal owes one, [ask for it](#ask-for-an-independent-opinion), answer it, then tell the author.
+5. **Contest** a decision of the author that is not technical, or is not sound. The operator then answers, unless its author withdraws it.
+6. **Stop** a PR to prevent its next reviews, and `resume` it to continue. Stop by name a replacement that is already open. Use `release` to end your role, once any stop is lifted.
 
 ### Ask for an independent opinion
 
