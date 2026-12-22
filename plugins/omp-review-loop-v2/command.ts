@@ -1,7 +1,7 @@
 import { resolve } from 'node:path'
 import type { ExtensionAPI, ExtensionCommandContext } from '@oh-my-pi/pi-coding-agent'
-import { admitAnswer, admitIntervention, type Intervention, presentDecision, presentPr } from './cycle.ts'
-import type { AnswerEvent } from './events.ts'
+import { admitIntervention, admitRuling, type Intervention, presentDecision, presentPr } from './cycle.ts'
+import type { RulingEvent } from './events.ts'
 import { extendJournal, findJournal, openJournal } from './journal.ts'
 import { findReference } from './registry.ts'
 
@@ -42,21 +42,20 @@ async function answerDecision(ctx: ExtensionCommandContext, reference: string) {
     return
   }
   const choice = await ctx.ui.select(`${text}\nRecorded from: ${found.directory}`, ANSWERS)
-  let answer: Omit<AnswerEvent, 'kind' | 'decision'>
-  if (choice === 'Accept') answer = { answer: 'accepted' }
-  else if (choice === 'Refuse') answer = { answer: 'refused' }
+  let ruling: Omit<RulingEvent, 'kind' | 'decision'>
+  if (choice === 'Accept') ruling = { ruling: 'accepted' }
+  else if (choice === 'Refuse') ruling = { ruling: 'refused' }
   else if (choice === 'Send back') {
     const instruction = await askText(ctx, `Instruction for ${reference}`)
     if (!instruction) return
-    answer = { answer: 'returned', instruction }
+    ruling = { ruling: 'returned', instruction }
   } else return
   const session = ctx.sessionManager.getSessionId()
-  extendJournal(found.journal, (entries) => admitAnswer(entries, reference, text, answer, session))
-  ctx.ui.notify(`${reference} ${answer.answer}. The agents read it in the state of the review loop`, 'info')
+  extendJournal(found.journal, (entries) => admitRuling(entries, reference, text, ruling, session))
+  ctx.ui.notify(`${reference} ${ruling.ruling}. The agents read it in the state of the review loop`, 'info')
 }
 
 async function stepIn(ctx: ExtensionCommandContext, act: string, pr: number, cwd: string) {
-  // Another repository may take the path while a dialog is open: the event goes to the journal shown.
   const journal = findJournal(cwd)
   if (!journal) throw new Error(`No review is recorded in ${cwd}`)
   const state = `Repository: ${cwd}\n${presentPr(openJournal(journal), pr)}`
@@ -83,6 +82,9 @@ async function stepIn(ctx: ExtensionCommandContext, act: string, pr: number, cwd
       act === 'resume'
         ? { kind: 'intervention', pr, act, text: effect }
         : { kind: 'release', pr, reason: `${effect}, by the operator`, successor }
+  }
+  if (findJournal(cwd) !== journal) {
+    throw new Error(`Another repository took ${cwd} while the PR was shown. Nothing was recorded`)
   }
   extendJournal(journal, (entries) => admitIntervention(entries, request, session))
   ctx.ui.notify(`PR ${pr}: ${act} recorded. The agents read it in the state of the review loop`, 'info')

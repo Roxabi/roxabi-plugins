@@ -13,6 +13,8 @@ export type ReviewEvent = {
   sha: string
   tier: 'S' | 'M' | 'L'
   workstream: string
+  /** What the PR must achieve, for an outside reader. Required on its first review. */
+  goal?: string
   /** The branch checked out where the review was opened. Absent on a detached HEAD. */
   branch?: string
   /** The refusals this commit corrects, as stated when the review opened. Empty when the author states that there are none. */
@@ -30,6 +32,8 @@ export type VerdictEvent = {
   verdict: 'approved' | 'refused'
   /** Why, in one short sentence. */
   reason: string
+  /** The agents that reviewed the commit, by agent identifier, or by session identifier for a top-level one. */
+  reviewers: string[]
   /** Contests the statement of the review: refusals its commit also had to answer. */
   missing?: number[]
   /** Decisions declared technical that the reviewer contests, for the same reason. */
@@ -40,13 +44,41 @@ export type StepBackEvent = {
   kind: 'step-back'
   /** The refusal it is completed on. */
   review: number
-  stepBack: StepBack
+  /** An opinion takes two events instead: the opinion, then its answer. */
+  stepBack: Exclude<StepBack, 'opinion'>
   finding: string
   /** Can be applied or invalidated like any decision, under the identifier of this event. */
   decision: string
   nature: Nature
   check: string
   /** The number that the operator uses, such as `R001`. Given when the event is recorded. */
+  reference?: string
+}
+
+/** Advice on the strategy, from an agent that records nothing else. It completes nothing until it is answered. */
+export type OpinionEvent = {
+  kind: 'opinion'
+  /** The refusal it is about. */
+  review: number
+  /** The identifier of the agent that files it. */
+  agent: string
+  finding: string
+  recommendation: string
+  objections: string
+  /** Decisions declared technical that the agent contests, for its objections. */
+  contests?: number[]
+}
+
+/** Completes the step back, once no opinion on the refusal lacks its answer. */
+export type AnswerEvent = {
+  kind: 'answer'
+  opinion: number
+  answer: string
+  /** Can be applied or invalidated like any decision, under the identifier of this event. */
+  decision: string
+  nature: Nature
+  check: string
+  /** As in a step back. */
   reference?: string
 }
 
@@ -96,11 +128,11 @@ export type ReleaseEvent = {
   successor?: string
 }
 
-/** The operator answers a decision. The last answer counts. It approves neither a PR nor a merge. */
-export type AnswerEvent = {
-  kind: 'answer'
+/** The operator rules on a decision. The last ruling counts. It approves neither a PR nor a merge. */
+export type RulingEvent = {
+  kind: 'ruling'
   decision: number
-  answer: 'accepted' | 'refused' | 'returned'
+  ruling: 'accepted' | 'refused' | 'returned'
   /** What to propose instead of a returned decision. */
   instruction?: string
 }
@@ -119,12 +151,14 @@ export type CycleEvent = { session: string } & (
   | ReviewEvent
   | VerdictEvent
   | StepBackEvent
+  | OpinionEvent
+  | AnswerEvent
   | DecisionEvent
   | InvalidationEvent
   | ContestEvent
   | TakeoverEvent
   | StopEvent
   | ReleaseEvent
-  | AnswerEvent
+  | RulingEvent
   | InterventionEvent
 )

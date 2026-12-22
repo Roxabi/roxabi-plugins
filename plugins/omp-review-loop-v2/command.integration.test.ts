@@ -15,7 +15,7 @@ const script = `
   if (errors.length > 0) throw new Error(JSON.stringify(errors))
   const [{ tools, commands, handlers }] = extensions
   const act = (action, session, cwd) =>
-    tools.get('review_loop_v2').definition.execute('id', { action }, undefined, undefined, { cwd, sessionManager: { getSessionId: () => session } })
+    tools.get('review_loop_v2').definition.execute('id', { action }, undefined, undefined, { cwd, agent: { id: 'Main' }, sessionManager: { getSessionId: () => session } })
   const results = []
   for (const { cwd, session = 'worker', action, command, answers = [], agent = 'main', hasUI = true } of JSON.parse(process.env.TEST_STEPS)) {
     const shown = []
@@ -84,10 +84,26 @@ function play(...steps: Step[]): Result[] {
 
 const commit = (n: number) => String(n).padStart(40, '0')
 const review = (n: number, answers?: number[]) => ({
-  action: { kind: 'review', pr: 1, sha: commit(n), tier: 'M', workstream: 'work', answers, applies: [] },
+  action: {
+    kind: 'review',
+    pr: 1,
+    sha: commit(n),
+    tier: 'M',
+    workstream: 'work',
+    goal: 'Export',
+    answers,
+    applies: [],
+  },
 })
 const refusal = (n: number, id: number) => ({
-  action: { kind: 'verdict', review: id, sha: commit(n), verdict: 'refused', reason: 'Too slow' },
+  action: {
+    kind: 'verdict',
+    review: id,
+    sha: commit(n),
+    verdict: 'refused',
+    reason: 'Too slow',
+    reviewers: ['Reviewer'],
+  },
 })
 const decision = (nature: string, options = {}) => ({
   action: { kind: 'decision', workstream: 'work', decision: 'Drop the export', nature, ...options },
@@ -113,7 +129,7 @@ it('holds the correction until the operator answers, from any directory', () => 
   expect(answered.shown?.[0]).toContain(`Decision: Drop the export\nRecorded from: ${repo}`)
   expect(read.details).toMatchObject({
     waiting: [],
-    decisions: [{ id: 3, answer: { answer: 'returned', instruction: 'Keep the CSV export' } }],
+    decisions: [{ id: 3, ruling: { ruling: 'returned', instruction: 'Keep the CSV export' } }],
   })
   // The answer opens the next review; it gives no verdict.
   expect(open.details).toMatchObject({ pending: [{ pr: 1, failureCount: 0 }] })
@@ -129,7 +145,7 @@ it('records nothing when the decision changes while it is shown', () => {
   )
   expect(raced.error).toBe('R001 changed while it was shown. Nothing was recorded. Open it again')
   expect(read.details).toMatchObject({ decisions: [{ id: 1, invalid: 'Better idea' }] })
-  expect(read.details?.decisions).not.toMatchObject([{ answer: expect.anything() }])
+  expect(read.details?.decisions).not.toMatchObject([{ ruling: expect.anything() }])
   expect(reopened.shown).toEqual([expect.stringContaining('Withdrawn: Better idea')])
 })
 
@@ -172,7 +188,7 @@ it('lets the operator hold a PR, read-only branch included, instruct it and resu
   expect(open.details).toMatchObject({ pending: [{ operatorInstructions: ['Reuse the parser'] }] })
 })
 
-it('steps in on the repository shown, even when another one takes its path meanwhile', () => {
+it('records nothing when another repository takes the path of the one shown', () => {
   const other = newRepository('other')
   const away = join(home, 'away')
   const moves = [
@@ -187,8 +203,11 @@ it('steps in on the repository shown, even when another one takes its path meanw
     { ...state, cwd: away },
   )
   expect(held.shown?.[0]).toContain(`Repository: ${repo}`)
-  expect(taken.details?.pending).not.toMatchObject([{ heldByOperator: expect.anything() }])
-  expect(shown.details).toMatchObject({ pending: [{ heldByOperator: { act: 'hold', reason: 'Wait' } }] })
+  expect(held.error).toBe(`Another repository took ${repo} while the PR was shown. Nothing was recorded`)
+  for (const { details } of [taken, shown]) {
+    expect(details).toMatchObject({ pending: [{ pr: 1 }] })
+    expect(details?.pending).not.toMatchObject([{ heldByOperator: expect.anything() }])
+  }
 })
 
 it('lets the operator replace or remove the orchestrator', () => {
@@ -214,7 +233,7 @@ it('takes nothing from an agent, a session without interface, a cancelled dialog
     decision('scope'),
     { command: 'R001', agent: 'sub', answers: ['Accept'] },
     { command: 'R001', hasUI: false, answers: ['Accept'] },
-    { action: { kind: 'answer', decision: 1, answer: 'accepted' } },
+    { action: { kind: 'ruling', decision: 1, ruling: 'accepted' } },
     { action: { kind: 'intervention', pr: 1, act: 'resume', text: 'Go' } },
     { command: 'R001', answers: ['Send back', '  '] },
     { command: 'approve 1' },

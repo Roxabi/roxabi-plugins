@@ -16,7 +16,7 @@ const script = `
   for (const { cwd, action, checkout, session = 'worker', toolName, input = {} } of JSON.parse(process.env.TEST_STEPS)) {
     if (action) {
       const { definition } = sessions[0].tools.get('review_loop_v2')
-      const ctx = { cwd, sessionManager: { getSessionId: () => session } }
+      const ctx = { cwd, agent: { id: 'Main' }, sessionManager: { getSessionId: () => session } }
       results.push(await definition.execute('id', { action, checkout }, undefined, undefined, ctx).then(() => null, (error) => error.message))
     } else {
       const reasons = []
@@ -69,11 +69,11 @@ const call = (toolName: string, cwd = tree, input = {}): Step => ({ cwd, toolNam
 const sha = (n: number) => String(n).padStart(40, '0')
 const review = (n: number, options = {}): Step => ({
   cwd: tree,
-  action: { kind: 'review', pr: 1, sha: sha(n), tier: 'S', workstream: 'work', applies: [], ...options },
+  action: { kind: 'review', pr: 1, sha: sha(n), tier: 'S', workstream: 'work', goal: 'Goal', applies: [], ...options },
 })
 const refusal = (n: number, id: number): Step => ({
   cwd: tree,
-  action: { kind: 'verdict', review: id, sha: sha(n), verdict: 'refused', reason: 'Because' },
+  action: { kind: 'verdict', review: id, sha: sha(n), verdict: 'refused', reason: 'Because', reviewers: ['Reviewer'] },
 })
 // The second refusal, number 3, requires a diagnosis.
 const failCorrection = () =>
