@@ -1,6 +1,7 @@
 import { resolve } from 'node:path'
 import type { ExtensionAPI } from '@oh-my-pi/pi-coding-agent'
 import { admit, describe } from './cycle.ts'
+import { currentBranch } from './hold.ts'
 import { appendEvent, readJournal } from './journal.ts'
 
 export function registerReviewLoop(pi: ExtensionAPI) {
@@ -99,7 +100,7 @@ export function registerReviewLoop(pi: ExtensionAPI) {
     name: 'review_loop_v2',
     label: 'Review loop V2',
     description:
-      'Record the reviews of a PR, their verdicts, step backs and decisions, one action per call. Open a review before asking for it and give the reviewer its statement, which the reviewer can contest. One session writes on a PR; another declares a takeover first. The orchestrator that launched the author gives its strategic assessments and can stop the PR. The result names this session and lists pending reviews and unanswered refusals, with the step backs due. After an error, read the state before retrying: the action may be recorded. It approves no PR and no merge. No code or secrets.',
+      'Record the reviews of a PR, their verdicts, step backs and decisions, one action per call. Open a review before asking for it and give the reviewer its statement, which the reviewer can contest. One session writes on a PR; another declares a takeover first. The orchestrator that launched the author gives its strategic assessments and can stop the PR. The result names this session and lists pending reviews and unanswered refusals, with the step backs due. Open the review from the worktree of the reviewed branch, or name it in checkout: that branch is read-only while a step back is due. After an error, read the state before retrying: the action may be recorded. It approves no PR and no merge. No code or secrets.',
     loadMode: 'essential',
     approval(input) {
       const parsed = parameters.safeParse(input)
@@ -116,7 +117,8 @@ export function registerReviewLoop(pi: ExtensionAPI) {
       } else {
         // Set by the launcher of a worker. The identifier outlives the process of the orchestrator.
         const orchestrator = process.env.OMP_REVIEW_COORDINATOR_SESSION || undefined
-        const entries = appendEvent(cwd, (known) => admit(known, action, { session, orchestrator }))
+        const request = action.kind === 'review' ? { ...action, branch: currentBranch(cwd) } : action
+        const entries = appendEvent(cwd, (known) => admit(known, request, { session, orchestrator }))
         details = { session, recorded: entries.at(-1)?.id, ...describe(entries) }
       }
       return { content: [{ type: 'text', text: JSON.stringify(details) }], details }

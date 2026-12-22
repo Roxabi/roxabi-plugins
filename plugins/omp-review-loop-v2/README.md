@@ -1,6 +1,6 @@
 # omp-review-loop-v2
 
-**Experimental.** This is the second version of the review loop, in progress and specified in [#1177](https://github.com/Roxabi/roxabi-plugins/issues/1177). It records the review cycle and refuses a review while a step back is missing. Use [omp-review-loop](../omp-review-loop/README.md) for real work.
+**Experimental.** This is the second version of the review loop, in progress and specified in [#1177](https://github.com/Roxabi/roxabi-plugins/issues/1177). It records the review cycle, refuses a review while a step back is missing and makes the branch read-only until then. Use [omp-review-loop](../omp-review-loop/README.md) for real work.
 
 The plugin is in no marketplace catalog. It runs only when loaded by path, in a session where the current review loop is disabled:
 
@@ -32,6 +32,16 @@ The tool `review_loop_v2` takes one action per call.
 - **Invalid decisions.** A review that applies one is refused unless it gives new evidence.
 - **Errors.** Read the state before retrying: a failure can follow a recorded action.
 
+## Read-only branch
+
+A review records the branch checked out where it is opened, so open it from the worktree of the reviewed branch. While a refusal recorded on a branch has no correction and lacks a step back, that branch is read-only in every session, subagents included. The error names the missing step back.
+
+- **Available.** Reading, search, questions, agents, `review_loop_v2` and messages to `agent://`.
+- **Blocked.** Every other tool, because it can write: edits, the shell, `eval`, language servers and MCP tools. So is a task with `isolated: true`, because OMP applies its changes to the branch.
+- **Scope.** The branch checked out in the session's directory decides, not the path. The read-only state follows a worktree that moves. Other branches are free, and so is an edit made from one of them to a file of the read-only branch.
+- **Work already running.** Only calls made after the refusal are blocked. An isolated task or a command launched before it can still change the branch. The change stays visible in Git, and unreviewed until the step back is recorded. [#1177](https://github.com/Roxabi/roxabi-plugins/issues/1177) accepts this limit.
+- **Limits.** A detached HEAD, including during a rebase, or a renamed branch is not read-only. Neither is a branch whose label or journal cannot be used. A new review is refused all the same.
+
 An independent opinion cannot be recorded yet ([#1185](https://github.com/Roxabi/roxabi-plugins/issues/1185)). Once one is due, after three failed corrections, the next review stays refused.
 
 ## Roles
@@ -40,7 +50,7 @@ Roles follow the PR, not the workstream: two workers can advance side by side. T
 
 - **Author.** Only this session records reviews, verdicts and diagnoses on the PR. It gives the strategic assessment when there is no orchestrator.
 - **Takeover.** Any session of the clone can read. To write on a PR another session follows, it declares a takeover. The previous session can then record nothing on that PR. The orchestrator, its stop and the step backs due stay the same. Answering a refusal from a new PR takes nothing over.
-- **Orchestrator.** It alone gives the strategic assessment, and can stop the PR. A stop also covers the PRs that answer its refusals, directly or not. A pending review can still receive its verdict. The orchestrator cannot do the work of the author or lift a step back that is due.
+- **Orchestrator.** It alone gives the strategic assessment, and can stop the PR. A stop also covers the PRs that answer its refusals, directly or not. A pending review can still receive its verdict. The orchestrator cannot do the work of the author or waive a step back.
 - **End of the role.** Session identifiers decide, never a process or a delay: a restored session keeps its role, and silence changes nothing. The orchestrator can end its role on a PR once any stop is lifted. The operator's way to remove or replace it comes with [#1186](https://github.com/Roxabi/roxabi-plugins/issues/1186).
 - **New PR.** It keeps the orchestrator of the refusals it answers. It is refused when its author was launched by another one.
 - **Other directory.** `checkout`, next to `action`, names the worktree concerned when it is not the current directory.

@@ -1,5 +1,5 @@
 import { beforeEach, expect, it } from 'vitest'
-import { type Actor, admit, describe, type Request } from './cycle.ts'
+import { type Actor, admit, describe, missingStepBacks, type Request } from './cycle.ts'
 import type { Entry } from './journal.ts'
 
 let entries: Entry[]
@@ -141,6 +141,24 @@ it('refuses a correction until the step back due is recorded, on the same PR or 
   stepBack(failed, 'diagnosis')
   expect(reviewed(failed)?.stepBacks).toMatchObject([{ finding: 'Seen', decision: `Do ${failed}`, check: 'Test' }])
   open(1)
+})
+
+it('holds the branch of the last refusal only, until each step back due on it is recorded', () => {
+  refuse(1, { answers: [], branch: 'one' })
+  expect(missingStepBacks(entries, 'one')).toBe('')
+  const failed = refuse(1, { branch: 'one' })
+  expect(missingStepBacks(entries, 'one')).toBe(`on refusal ${failed}, a diagnosis, owed by the author, session author`)
+  expect(missingStepBacks(entries, 'two')).toBe('')
+
+  // Contesting the statement moves the obligation to the refusal that inherits it.
+  const hidden = open(2, { answers: [], branch: 'two' })
+  close(hidden, 'refused', [failed])
+  expect(missingStepBacks(entries, 'one')).toBe('')
+  expect(missingStepBacks(entries, 'two')).toMatch(/a diagnosis.*; .*a strategic assessment/)
+  stepBack(hidden, 'diagnosis')
+  expect(missingStepBacks(entries, 'two')).not.toContain('a diagnosis')
+  stepBack(hidden, 'assessment')
+  expect(missingStepBacks(entries, 'two')).toBe('')
 })
 
 it('names each refusal that lacks its step back', () => {

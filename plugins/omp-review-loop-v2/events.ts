@@ -9,6 +9,8 @@ export type ReviewEvent = {
   sha: string
   tier: 'S' | 'M' | 'L'
   workstream: string
+  /** The branch checked out where the review was opened. Absent on a detached HEAD. */
+  branch?: string
   /** The refusals this commit corrects, as stated when the review opened. Empty when the author states that there are none. */
   answers: number[]
   /** The decisions this commit applies. An invalid one needs evidence that is new. */
