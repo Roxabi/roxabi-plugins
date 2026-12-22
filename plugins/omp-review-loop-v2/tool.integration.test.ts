@@ -59,6 +59,7 @@ async function start(
       ...process.env,
       HOME: home,
       OMP_REVIEW_LOOP: '0',
+      OMP_REVIEW_LOOP_DIR: '',
       OMP_REVIEW_COORDINATOR_SESSION: orchestrator,
       TEST_ENTRY: fileURLToPath(new URL('./index.ts', import.meta.url)),
       TEST_ACTIONS: JSON.stringify(actions),
@@ -177,7 +178,14 @@ it('gives the case to an independent agent, which files its opinion under its ow
 it('creates nothing when it reads, or refuses the first action', async () => {
   const blank = { ...refusal(1, 1), reason: '   ' }
   const [state, refused, invalid] = await run([{ kind: 'state' }, refusal(1, 1), blank])
-  expect(state.details).toEqual({ session: 'author', agent: 'Main', pending: [], unanswered: [], waiting: [] })
+  expect(state.details).toEqual({
+    session: 'author',
+    agent: 'Main',
+    pending: [],
+    unanswered: [],
+    waiting: [],
+    unfinishedInCurrentPlugin: [],
+  })
   expect(refused.error).toBe('Review 1 is not awaiting a verdict')
   expect(invalid.error).toContain('was "   "')
   expect(existsSync(join(home, '.local'))).toBe(false)

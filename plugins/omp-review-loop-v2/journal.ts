@@ -54,9 +54,16 @@ export function extendJournal(id: string, admit: Admit): Entry[] {
   )
 }
 
+/** Separates the clone that holds `cwd` from the journal `id`, which is not modified. Its next action starts another. */
+export function detachJournal(cwd: string, id: string) {
+  const label = labelPath(cwd)
+  if (readLabel(label) !== id) throw new Error(`${label} no longer names journal ${id}. Nothing was detached`)
+  rmSync(label)
+}
+
 // The label sits in the Git directory shared by all worktrees: it follows the repository
 // when it moves, and is absent from a new clone.
-function labelPath(cwd: string): string {
+export function labelPath(cwd: string): string {
   const git = spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], {
     cwd,
     encoding: 'utf8',
