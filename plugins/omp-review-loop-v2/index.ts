@@ -1,4 +1,5 @@
 import type { ExtensionAPI } from '@oh-my-pi/pi-coding-agent'
+import { registerOperator } from './command.ts'
 import { registerHold } from './hold.ts'
 import { registerReviewLoop } from './tool.ts'
 
@@ -9,6 +10,7 @@ export default function reviewLoopV2Extension(pi: ExtensionAPI) {
   if (process.env.OMP_REVIEW_LOOP === '0') {
     registerReviewLoop(pi)
     registerHold(pi)
+    registerOperator(pi)
     return
   }
   if (explained) return

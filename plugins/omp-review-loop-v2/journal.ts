@@ -16,28 +16,35 @@ type Row = { id: number; at: number; event: string }
  */
 export function readJournal(cwd: string): Entry[] | undefined {
   const id = readLabel(labelPath(cwd))
-  if (!id) return
-  return withJournal(id, false, select)
+  return id ? openJournal(id) : undefined
 }
+
+/** Returns the events of a journal named by its identifier. */
+export const openJournal = (id: string): Entry[] => withJournal(id, false, select)
+
+/** Turns the known entries, and the identifier of their journal, into the event to add. */
+type Admit = (entries: readonly Entry[], journal: string) => JournalEvent
 
 /**
  * Adds the event that `admit` returns to the journal of the clone that holds `cwd`, and returns the whole journal.
  * The first event creates the journal. Nothing is recorded when `admit` throws.
- * No other write can happen between the entries `admit` receives and its event. It may run twice, so it must be pure.
+ * No other write can happen between the entries `admit` receives and its event. It may run twice, and only the last
+ * event counts.
  */
-export function appendEvent(cwd: string, admit: (entries: readonly Entry[]) => JournalEvent): Entry[] {
+export function appendEvent(cwd: string, admit: Admit): Entry[] {
   const label = labelPath(cwd)
   const directory = directoryIdentity(label)
   const id = readLabel(label)
   return id ? extendJournal(id, admit) : createJournal(label, directory, admit)
 }
 
-function extendJournal(id: string, admit: (entries: readonly Entry[]) => JournalEvent): Entry[] {
+/** Like `appendEvent`, on an existing journal named by its identifier. */
+export function extendJournal(id: string, admit: Admit): Entry[] {
   return withJournal(id, false, (db) =>
     db
       .transaction(() => {
         const entries = select(db)
-        return [...entries, insert(db, admit(entries))]
+        return [...entries, insert(db, admit(entries, id))]
       })
       // Takes the write lock before reading.
       .immediate(),
@@ -82,10 +89,10 @@ function readLabel(label: string): string | undefined {
 // The journal is complete, first event included, before its label appears. So an interruption
 // leaves no label, and a label without its journal means a loss, never a first review.
 // When a simultaneous first review got there first, the event joins the other journal instead.
-function createJournal(label: string, directory: string, admit: (entries: readonly Entry[]) => JournalEvent): Entry[] {
-  const event = admit([])
-  const entries: Entry[] = []
+function createJournal(label: string, directory: string, admit: Admit): Entry[] {
   const id = randomUUID()
+  const event = admit([], id)
+  const entries: Entry[] = []
   const draft = `${label}.${id}`
   try {
     // Another repository may take this path at any time. The draft must be in the directory where
@@ -132,8 +139,10 @@ function insert(db: Database, event: JournalEvent): Entry {
   return { id: Number(lastInsertRowid), at, event }
 }
 
-function withJournal<T>(id: string, create: boolean, use: (db: Database) => T): T {
-  const path = journalPath(id)
+const withJournal = <T>(id: string, create: boolean, use: (db: Database) => T): T =>
+  withDatabase('review journal', journalPath(id), create, use)
+
+export function withDatabase<T>(name: string, path: string, create: boolean, use: (db: Database) => T): T {
   let db: Database | undefined
   try {
     // Reads also open for writing: SQLite may have to roll back an interrupted append.
@@ -144,7 +153,7 @@ function withJournal<T>(id: string, create: boolean, use: (db: Database) => T): 
   } catch (error) {
     // A refusal by `admit` is not a failure of the journal.
     if ((error as Error).name !== 'SQLiteError') throw error
-    throw new Error(`Cannot use the review journal ${path}: ${(error as Error).message}`, { cause: error })
+    throw new Error(`Cannot use the ${name} ${path}: ${(error as Error).message}`, { cause: error })
   } finally {
     db?.close()
   }

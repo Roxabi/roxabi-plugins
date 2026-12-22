@@ -12,6 +12,14 @@
 
 **Decision**: What to do next, recorded on its own or in a step back. It becomes a correction only when a reviewed commit applies it. Once recorded as invalid, it can be applied again only with new evidence.
 
+**Reserved decision**: A decision about the scope, the acceptance criteria, the accepted risk or a dead end. It waits for the operator, whose answer no agent can give. A technical decision does not wait, unless it is contested.
+
+**Contest**: The statement, by the reviewer, the orchestrator or an independent agent, that a decision declared technical is not, or is not sound. It holds the decision until its author withdraws it or the operator answers.
+
+**Decision number**: The name of a decision for the operator, such as `R001`. It is unique on the machine and never reused.
+
+**Hold**: The order of the operator to pause a PR. Its branch is read-only and no review opens until the operator resumes it. A stop of the operator has the same effect, but means that the work ends.
+
 **Step back**: A required pause before the next review of a correction. After one failed correction, the author writes a diagnosis. After two, the orchestrator writes a strategic assessment, or the author when there is no orchestrator. After three, an independent opinion is required. Anyone involved can ask for any of the three earlier.
 
 **Read-only branch**: A branch with a refusal that has no correction yet and lacks a step back. Tools that can write are blocked there. The refusal of the next review is the guarantee; this state only prevents accidental edits.
@@ -28,6 +36,6 @@
 
 **Orchestrator**: The session that launched the author of a PR. It can restrict the author, never widen its rights. Only that orchestrator or the operator ends the role. A PR that answers a refusal keeps its orchestrator.
 
-**Stop**: The order of an orchestrator to open no further review of a PR, nor a new PR that answers its refusals. A replacement already open needs its own. Only the orchestrator of that PR lifts it.
+**Stop**: The order of an orchestrator to open no further review of a PR, nor a new PR that answers its refusals. A replacement already open needs its own. Only the orchestrator of that PR or the operator lifts it.
 
 **Independent opinion**: The step back required after three failed corrections, given by someone other than the author and the orchestrator. The count of failed corrections then restarts at zero. It approves neither a PR nor a merge.

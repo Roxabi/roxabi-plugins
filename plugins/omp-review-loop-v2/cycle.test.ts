@@ -1,5 +1,17 @@
 import { beforeEach, expect, it } from 'vitest'
-import { type Actor, admit, describe, missingStepBacks, type Request } from './cycle.ts'
+import {
+  type Actor,
+  admit,
+  admitAnswer,
+  admitIntervention,
+  describe,
+  type Intervention,
+  missingStepBacks,
+  operatorHold,
+  presentDecision,
+  type Request,
+} from './cycle.ts'
+import type { AnswerEvent, InterventionEvent, Nature } from './events.ts'
 import type { Entry } from './journal.ts'
 
 let entries: Entry[]
@@ -23,7 +35,9 @@ function as<T>(session: string, act: () => T, orchestrator?: string): T {
 // Records like the journal does, and returns the number of the event.
 function record(request: Request) {
   const id = entries.length + 1
-  entries.push({ id, at: id, event: admit(entries, request, actor) })
+  const event = admit(entries, request, actor)
+  const numbered = event.kind === 'decision' || event.kind === 'step-back'
+  entries.push({ id, at: id, event: numbered ? { ...event, reference: `R${id}` } : event })
   return id
 }
 
@@ -48,7 +62,15 @@ const refuse = (pr: number, options?: Opening) => {
   return review
 }
 const stepBack = (review: number, step: 'diagnosis' | 'assessment') =>
-  record({ kind: 'step-back', review, stepBack: step, finding: 'Seen', decision: `Do ${review}`, check: 'Test' })
+  record({
+    kind: 'step-back',
+    review,
+    stepBack: step,
+    finding: 'Seen',
+    decision: `Do ${review}`,
+    nature: 'technical',
+    check: 'Test',
+  })
 const reviewed = (id: number) => describe(entries, 'work').reviews?.find((review) => review.id === id)
 
 it('records the PR, commit, tier, workstream and stated refusals of a review', () => {
@@ -185,14 +207,14 @@ it('rejects a step back on anything but a refusal', () => {
 
 it('does not count a decision that was never applied as a failed correction', () => {
   const refusal = refuse(1, { answers: [] })
-  const decision = record({ kind: 'decision', workstream: 'work', decision: 'Rewrite' })
+  const decision = record({ kind: 'decision', workstream: 'work', decision: 'Rewrite', nature: 'technical' })
   record({ kind: 'invalidation', decision, reason: 'Too large' })
   expect(reviewed(refusal)).toMatchObject({ failureCount: 0, due: [] })
   expect(describe(entries, 'work').decisions).toMatchObject([{ id: decision, invalid: 'Too large', appliedBy: [] }])
 })
 
 it('requires evidence that is new each time an invalid decision is applied', () => {
-  const decision = record({ kind: 'decision', workstream: 'work', decision: 'Rewrite' })
+  const decision = record({ kind: 'decision', workstream: 'work', decision: 'Rewrite', nature: 'technical' })
   const apply = (pr: number, evidence?: string) => open(pr, { answers: [], applies: [{ decision, evidence }] })
   const invalidate = (reason: string) => record({ kind: 'invalidation', decision, reason })
   apply(1)
@@ -290,7 +312,7 @@ it('answers a refusal from a new PR without taking over the old one', () => {
 })
 
 it('keeps the decisions of the work from a replaced session only', () => {
-  const decide = () => record({ kind: 'decision', workstream: 'work', decision: 'Rewrite' })
+  const decide = () => record({ kind: 'decision', workstream: 'work', decision: 'Rewrite', nature: 'technical' })
   const decision = as('newcomer', decide)
   refuse(1, { answers: [] })
   const diagnosis = stepBack(refuse(1), 'diagnosis')
@@ -376,7 +398,9 @@ it('stops a PR and the new ones that answer it, until its orchestrator resumes i
   })
   as('other', () => takeOver(1))
   for (const act of [() => as('other', () => open(1)), () => open(2, { answers: [refusal] })]) {
-    expect(act).toThrow('PR 1 was stopped by its orchestrator, session lead, which alone can resume it. Reason: Wrong')
+    expect(act).toThrow(
+      'PR 1 was stopped by its orchestrator, session lead. Only it or the operator can resume it. Reason: Wrong',
+    )
   }
   expect(() => direct('resume', 1)).toThrow('Only the orchestrator')
   open(4, { answers: [] })
@@ -430,9 +454,7 @@ it.each(['stated', 'contested'])('does not bring back a released orchestrator th
 it('gives the work of a replaced orchestrator to its successor, also on the PRs that follow', () => {
   actor = { session: 'worker', orchestrator: 'lead' }
   const refusal = refuse(1, { answers: [] })
-  // The operator records it; no agent can ask for it.
-  const event = { kind: 'release', pr: 1, reason: 'Gone', successor: 'lead 2', session: 'operator' }
-  entries.push({ id: entries.length + 1, at: 0, event })
+  intervene({ kind: 'release', pr: 1, reason: 'Gone', successor: 'lead 2' })
   expect(roles(refusal)).toMatchObject({ orchestrator: 'lead 2' })
   expect(roles(open(2, { answers: [refusal] }))).toMatchObject({ orchestrator: 'lead 2' })
 })
@@ -441,4 +463,201 @@ it('rejects a number that names no decision', () => {
   const review = open(1, { answers: [] })
   expect(() => record({ kind: 'invalidation', decision: review, reason: 'Wrong' })).toThrow('not a recorded decision')
   expect(() => open(2, { answers: [], applies: [{ decision: 99 }] })).toThrow('99 is not a recorded decision')
+})
+
+const decide = (nature: Nature, review?: number) =>
+  record({ kind: 'decision', workstream: 'work', decision: 'Drop it', nature, review })
+const contest = (decision: number) => record({ kind: 'contest', decision, reason: 'Changes the scope' })
+const withdraw = (decision: number) => record({ kind: 'invalidation', decision, reason: 'Another way' })
+const answer = (decision: number, given: AnswerEvent['answer'], instruction?: string) => {
+  const reference = `R${decision}`
+  const { text } = presentDecision(entries, reference)
+  const event = admitAnswer(entries, reference, text, { answer: given, instruction }, 'operator')
+  entries.push({ id: entries.length + 1, at: 0, event })
+}
+const intervene = (request: Intervention) =>
+  entries.push({ id: entries.length + 1, at: 0, event: admitIntervention(entries, request, 'operator') })
+const act = (kind: InterventionEvent['act'], pr: number) =>
+  intervene({ kind: 'intervention', pr, act: kind, text: `To ${kind}` })
+const waiting = () => describe(entries).waiting.map(({ id }) => id)
+
+it.each(['scope', 'criteria', 'risk', 'dead-end'] as const)(
+  'waits for the operator on a decision about %s, whatever the PR that answers its refusal',
+  (nature) => {
+    const refusal = refuse(1, { answers: [] })
+    const decision = decide(nature, refusal)
+    const message = `Decision ${decision} (R${decision}) waits for the operator, as it is about: ${nature}`
+    expect(() => open(1)).toThrow(message)
+    expect(() => open(2, { answers: [refusal], workstream: 'renamed' })).toThrow(message)
+    // A technical decision recorded next does not answer the question.
+    decide('technical', refusal)
+    expect(() => open(1)).toThrow(message)
+    open(3, { answers: [] })
+    expect(waiting()).toEqual([decision])
+    answer(decision, 'refused')
+    expect(waiting()).toEqual([])
+    open(1)
+  },
+)
+
+it('never waits for the operator on a technical decision', () => {
+  const decision = decide('technical', refuse(1, { answers: [] }))
+  expect(waiting()).toEqual([])
+  close(open(1, { applies: [{ decision }] }), 'approved')
+})
+
+it('waits on the decision of a step back like on any other', () => {
+  refuse(1, { answers: [] })
+  const failed = refuse(1)
+  const step = { kind: 'step-back', review: failed, stepBack: 'diagnosis', finding: 'Seen', check: 'Test' } as const
+  const decision = record({ ...step, decision: 'Narrow it', nature: 'scope' })
+  expect(() => open(1)).toThrow(`Decision ${decision} (R${decision}) waits for the operator`)
+  expect(presentDecision(entries, `R${decision}`).text).toBe(
+    `R${decision} · scope · work\nPR 1, refusal ${failed}: Because\nFinding: Seen\nDecision: Narrow it\nCheck: Test`,
+  )
+  answer(decision, 'accepted')
+  open(1, { applies: [{ decision }] })
+})
+
+it.each([
+  ['refused', undefined, 'The operator refused'],
+  ['returned', 'Keep the export', 'Keep the export. It cannot be applied'],
+] as const)(
+  'does not apply a decision that the operator has %s, even with new evidence',
+  (given, instruction, message) => {
+    const decision = decide('risk')
+    expect(() => open(1, { answers: [], applies: [{ decision }] })).toThrow('waits for the operator')
+    answer(decision, given, instruction)
+    withdraw(decision)
+    expect(() => open(1, { answers: [], applies: [{ decision, evidence: 'New' }] })).toThrow(message)
+  },
+)
+
+it('does not get around the operator by withdrawing a decision, then applying it with evidence', () => {
+  const decision = decide('scope')
+  withdraw(decision)
+  expect(() => open(1, { answers: [], applies: [{ decision, evidence: 'New' }] })).toThrow('record a new decision')
+})
+
+it('ends the work that an accepted dead end is about, until the operator answers otherwise', () => {
+  const refusal = refuse(1, { answers: [] })
+  const decision = decide('dead-end', refusal)
+  answer(decision, 'accepted')
+  expect(() => open(2, { answers: [refusal] })).toThrow('a dead end: this work stops')
+  answer(decision, 'refused')
+  open(2, { answers: [refusal] })
+})
+
+it('holds a technical decision contested by the reviewer, also on the next correction', () => {
+  const decision = decide('technical', refuse(1, { answers: [] }))
+  const review = open(1, { applies: [{ decision }] })
+  const verdict = { kind: 'verdict', review, sha: commit(review), reason: 'Changes the scope' } as const
+  expect(() => record({ ...verdict, verdict: 'approved', contests: [decision] })).toThrow('cannot be approved')
+  record({ ...verdict, verdict: 'refused', contests: [decision] })
+  stepBack(review, 'diagnosis')
+  expect(() => open(1)).toThrow(`Decision ${decision} (R${decision}) waits for the operator, as it is contested`)
+  expect(presentDecision(entries, `R${decision}`).text).toContain(`Contested by review ${review}: Changes the scope`)
+  answer(decision, 'accepted')
+  open(1, { applies: [{ decision }] })
+  expect(() => as('lead', () => contest(decision))).toThrow('The operator already answered')
+})
+
+it('does not approve a commit that applies a decision contested since its review opened', () => {
+  actor = { session: 'worker', orchestrator: 'lead' }
+  const decision = decide('technical')
+  const review = open(1, { answers: [], applies: [{ decision }] })
+  as('lead', () => contest(decision))
+  expect(() => close(review, 'approved')).toThrow('waits for the operator, as it is contested')
+  answer(decision, 'accepted')
+  close(review, 'approved')
+})
+
+it('leaves the withdrawal of a held decision to its author, or to the session that replaced it', () => {
+  actor = { session: 'worker', orchestrator: 'lead' }
+  const refusal = refuse(1, { answers: [] })
+  const first = decide('technical', refusal)
+  const second = decide('technical', refusal)
+  expect(() => contest(first)).toThrow('Withdraw it with an invalidation instead')
+  as('independent', () => contest(first))
+  as('lead', () => {
+    contest(second)
+    expect(() => withdraw(second)).toThrow('Only session worker, which took it, can withdraw it')
+  })
+  withdraw(first)
+  expect(waiting()).toEqual([second])
+  as('next', () => {
+    takeOver(1)
+    withdraw(second)
+    open(1)
+  })
+})
+
+it('does not let the author of a PR contest the decision of its orchestrator', () => {
+  actor = { session: 'worker', orchestrator: 'lead' }
+  const refusal = refuse(1, { answers: [] })
+  const decision = as('lead', () => decide('technical', refusal))
+  expect(() => contest(decision)).toThrow('The author of PR 1 cannot contest its decisions')
+})
+
+it('takes a decision about a refusal from the author or the orchestrator of its PR only', () => {
+  const refusal = refuse(1, { answers: [] })
+  expect(() => as('other', () => decide('scope', refusal))).toThrow('PR 1 is followed by session author')
+  expect(() => decide('scope', refusal + 1)).toThrow(`Review ${refusal + 1} is not a recorded refusal`)
+})
+
+it('answers only the decision shown', () => {
+  const decision = decide('technical')
+  const { text } = presentDecision(entries, `R${decision}`)
+  as('lead', () => contest(decision))
+  const before = entries.length
+  expect(() => admitAnswer(entries, `R${decision}`, text, { answer: 'accepted' }, 'operator')).toThrow('Open it again')
+  expect(entries).toHaveLength(before)
+})
+
+it.each([
+  ['hold', 'the operator holds PR 1'],
+  ['stop', 'the operator stopped PR 1'],
+] as const)('keeps a PR and the new ones that answer it closed after a %s of the operator', (kind, message) => {
+  actor = { session: 'worker', orchestrator: 'lead' }
+  const refusal = refuse(1, { answers: [], branch: 'one' })
+  act(kind, 1)
+  expect(() => open(1)).toThrow(message)
+  expect(() => open(2, { answers: [refusal] })).toThrow(message)
+  expect(operatorHold(entries, 'one')).toContain(message)
+  expect(operatorHold(entries, 'two')).toBe('')
+  // The orchestrator lifts its own stop only.
+  as('lead', () => {
+    expect(() => direct('resume', 1)).toThrow('PR 1 is not stopped')
+    direct('stop', 1)
+    direct('resume', 1)
+  })
+  expect(() => open(1)).toThrow(message)
+  act('resume', 1)
+  expect(operatorHold(entries, 'one')).toBe('')
+  open(1)
+  expect(() => act('resume', 1)).toThrow('PR 1 is neither held nor stopped')
+})
+
+it('lets the operator lift the stop of an orchestrator that it removed', () => {
+  actor = { session: 'worker', orchestrator: 'lead' }
+  refuse(1, { answers: [] })
+  as('lead', () => direct('stop', 1))
+  intervene({ kind: 'release', pr: 1, reason: 'Gone' })
+  expect(() => open(1)).toThrow('PR 1 was stopped by its orchestrator. Only the operator can resume it')
+  act('resume', 1)
+  expect(roles(open(1))).toMatchObject({ orchestrator: undefined, stopped: undefined })
+})
+
+it('gives the role back to an orchestrator that the operator had replaced', () => {
+  actor = { session: 'worker', orchestrator: 'lead' }
+  const refusal = refuse(1, { answers: [] })
+  for (const successor of ['lead 2', 'lead']) intervene({ kind: 'release', pr: 1, reason: 'Changed', successor })
+  expect(roles(open(2, { answers: [refusal] }))).toMatchObject({ orchestrator: 'lead' })
+})
+
+it('carries the instructions of the operator to the PRs that answer the refusals', () => {
+  const refusal = refuse(1, { answers: [] })
+  act('instruct', 1)
+  const next = open(2, { answers: [refusal] })
+  expect(reviewed(next)).toMatchObject({ operatorInstructions: ['To instruct'] })
 })
