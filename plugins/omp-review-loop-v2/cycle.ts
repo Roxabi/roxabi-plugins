@@ -85,7 +85,7 @@ export function admit(entries: readonly Entry[], request: Request, actor: Actor)
   }
   if (event.kind === 'verdict') admitVerdict(history, event, session)
   if (event.kind === 'step-back') admitStepBack(history, event, session)
-  if (event.kind === 'decision') requireNotReplaced(history, pullRequests(history, event.workstream), session)
+  if (event.kind === 'decision') requireNotReplaced(history, event.workstream, session)
   if (event.kind === 'invalidation') admitInvalidation(history, event, session)
   if (event.kind === 'takeover' && findRoles(history, event.pr).authors.at(-1) === session) {
     throw new Error(`This session already follows PR ${event.pr}`)
@@ -163,9 +163,6 @@ function candidates(history: History, answers: readonly number[], launcher?: str
 /** The PRs of the given reviews. */
 const answered = ({ reviews }: History, ids: readonly number[]) => ids.flatMap((id) => reviews.get(id)?.pr ?? [])
 
-const pullRequests = ({ reviews }: History, workstream: string) =>
-  [...reviews.values()].filter((review) => review.workstream === workstream).map(({ pr }) => pr)
-
 function findRoles({ roles }: History, pr: number): Roles {
   const found = roles.get(pr)
   if (!found) throw new Error(`PR ${pr} has no recorded review`)
@@ -188,9 +185,11 @@ function requireOrchestrator(history: History, pr: number, session: string): Rol
   return roles
 }
 
-/** Decisions belong to the workstream, not to one PR: only a session replaced on this work loses them. */
-function requireNotReplaced({ roles }: History, prs: readonly number[], session: string) {
-  const known = prs.flatMap((pr) => roles.get(pr) ?? [])
+/** A decision taken outside a step back belongs to no PR: only a session replaced in the workstream loses it. */
+function requireNotReplaced({ reviews, roles }: History, workstream: string, session: string) {
+  const known = [...reviews.values()].flatMap((review) =>
+    review.workstream === workstream ? (roles.get(review.pr) ?? []) : [],
+  )
   const active = known.some(({ authors, orchestrator }) => authors.at(-1) === session || orchestrator === session)
   if (!active && known.some(({ authors }) => authors.includes(session))) {
     throw new Error('Another session took over this work. To continue it from this session, declare a takeover')
@@ -210,7 +209,8 @@ function admitInvalidation(history: History, event: InvalidationEvent, session: 
   const source = [...history.reviews.values()].find(({ stepBacks }) =>
     stepBacks.some(({ id }) => id === event.decision),
   )
-  requireNotReplaced(history, source ? [source.pr] : pullRequests(history, workstream), session)
+  if (!source) requireNotReplaced(history, workstream, session)
+  else if (history.roles.get(source.pr)?.orchestrator !== session) requireAuthor(history, source.pr, session)
 }
 
 function admitDirection(history: History, { kind, pr }: StopEvent | ReleaseEvent, session: string) {
@@ -307,17 +307,9 @@ function replay(entries: readonly Entry[]): History {
       const { kind: _, session, orchestrator, ...review } = event
       // A contested review counts as if it had named the missing refusals from the start.
       const answers = [...new Set([...review.answers, ...(contested.get(id) ?? [])])]
-      const directors = candidates(history, answers, orchestrator)
-      const current = roles.get(event.pr)
-      if (!current) {
-        roles.set(event.pr, {
-          authors: [session],
-          orchestrator: directors[0],
-          released: answered(history, answers).flatMap((pr) => roles.get(pr)?.released ?? []),
-        })
-      } else {
-        // A later contest can still reveal work that has an orchestrator.
-        current.orchestrator ??= directors.find((id) => !current.released.includes(id))
+      if (!roles.has(event.pr)) {
+        const released = answered(history, event.answers).flatMap((pr) => roles.get(pr)?.released ?? [])
+        roles.set(event.pr, { authors: [session], orchestrator, released })
       }
       reviews.set(id, { ...review, id, answers, stepBacks: [] })
       facts.push({ type: 'review', review: String(id), answers: answers.map(String) })
@@ -325,6 +317,12 @@ function replay(entries: readonly Entry[]): History {
     } else if (event.kind === 'verdict') {
       const review = reviews.get(event.review)
       if (review) review.verdict = event
+      const current = review && roles.get(review.pr)
+      // A contest can reveal work that has an orchestrator. It gives the role when it is recorded, and only if nobody
+      // holds it: it does not end a role.
+      if (current) {
+        current.orchestrator ??= candidates(history, event.missing ?? []).find((id) => !current.released.includes(id))
+      }
       facts.push({ type: 'verdict', review: String(event.review), verdict: event.verdict })
     } else if (event.kind === 'step-back') {
       const { kind: _, session: __, review: on, ...stepBack } = event

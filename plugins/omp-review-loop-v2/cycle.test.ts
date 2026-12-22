@@ -300,13 +300,29 @@ it('keeps the decisions of the work from a replaced session only', () => {
   })
   const message = 'Another session took over this work'
   expect(decide).toThrow(message)
-  for (const id of [decision, diagnosis]) {
-    expect(() => record({ kind: 'invalidation', decision: id, reason: 'Wrong' })).toThrow(message)
-  }
+  const invalidate = (id: number) => record({ kind: 'invalidation', decision: id, reason: 'Wrong' })
+  expect(() => invalidate(decision)).toThrow(message)
   // Following another PR gives back the shared decisions, not those of the PR that was taken over.
   open(2, { answers: [] })
   decide()
-  expect(() => record({ kind: 'invalidation', decision: diagnosis, reason: 'Wrong' })).toThrow(message)
+  invalidate(decision)
+  expect(() => invalidate(diagnosis)).toThrow('PR 1 is followed by session newcomer')
+})
+
+it('leaves the decision of a step back to the author and the orchestrator of its PR', () => {
+  actor = { session: 'worker', orchestrator: 'lead' }
+  refuse(1, { answers: [] })
+  const diagnosis = stepBack(refuse(1), 'diagnosis')
+  const invalidate = () => record({ kind: 'invalidation', decision: diagnosis, reason: 'Wrong' })
+  as('worker 2', () => {
+    open(2, { answers: [] })
+    expect(invalidate).toThrow(
+      'PR 1 is followed by session worker. To continue it from this session, declare a takeover',
+    )
+  })
+  open(1, { applies: [{ decision: diagnosis }] })
+  invalidate()
+  as('lead', invalidate)
 })
 
 it('keeps the orchestrator of the refusals a new PR answers', () => {
@@ -329,6 +345,24 @@ it.each([1, 2])('gives the orchestrator back to a PR that hid the refusal it ans
   expect(roles(hidden)).toMatchObject({ orchestrator: 'lead' })
   as('lead', () => direct('stop', 2))
   expect(() => open(2)).toThrow('PR 2 was stopped by its orchestrator, session lead')
+})
+
+it.each([
+  ['stopped', 'stop'],
+  ['released', 'release'],
+] as const)('does not let a contest give away the role on a PR that its own orchestrator has %s', (_name, kind) => {
+  const refusal = as('worker', () => refuse(1, { answers: [] }), 'lead')
+  actor = { session: 'worker 2', orchestrator: 'lead 2' }
+  const hidden = open(2, { answers: [] })
+  as('lead 2', () => direct(kind, 2))
+  close(hidden, 'refused', [refusal])
+  // Once its role has ended, nobody holds it any more: the orchestrator of the refusal answered gets it.
+  expect(roles(hidden)).toMatchObject({ orchestrator: kind === 'stop' ? 'lead 2' : 'lead' })
+  if (kind === 'release') return
+  expect(() => as('lead', () => direct('resume', 2))).toThrow('Only the orchestrator of PR 2 can do this')
+  as('lead 2', () => direct('resume', 2))
+  stepBack(hidden, 'diagnosis')
+  open(2)
 })
 
 it('stops a PR and the new ones that answer it, until its orchestrator resumes it', () => {

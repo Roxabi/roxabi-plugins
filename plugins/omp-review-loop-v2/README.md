@@ -53,6 +53,8 @@ Roles follow the PR, not the workstream: two workers can advance side by side. T
 - **Orchestrator.** It alone gives the strategic assessment, and can stop the PR. A stop also refuses a new PR that answers a refusal of the stopped one. A replacement PR already open continues: the orchestrator directs it too, and stops it by name. A pending review can still receive its verdict. The orchestrator cannot do the work of the author or waive a step back.
 - **End of the role.** Session identifiers decide, never a process or a delay: a restored session keeps its role, and silence changes nothing. The orchestrator can end its role on a PR once any stop is lifted. The operator's way to remove or replace it comes with [#1186](https://github.com/Roxabi/roxabi-plugins/issues/1186).
 - **New PR.** It keeps the orchestrator of the refusals it answers. It is refused when its author was launched by another one.
+- **Contested statement.** When a contest reveals a refusal that has an orchestrator, a PR without one receives it. A PR that already has one keeps it.
+- **Decisions.** Only the author or the orchestrator of a PR invalidates the decision of its step backs. A decision taken outside a step back belongs to the workstream.
 - **Other directory.** `checkout`, next to `action`, names the worktree concerned when it is not the current directory.
 
 A worker restored without `OMP_REVIEW_COORDINATOR_SESSION` keeps the orchestrator of its known PRs and of those that answer their refusals. An unrelated new PR then has none.
