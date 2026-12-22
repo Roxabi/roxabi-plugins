@@ -103,7 +103,7 @@ export function declaredNativeGit(
   const fetchBase = (key: string) => {
     if (
       key !==
-        `-c core.filesRefLockTimeout=10000 fetch origin +refs/heads/${current.base}:refs/remotes/origin/${current.base}` ||
+        `-c core.filesRefLockTimeout=10000 -c reftable.lockTimeout=10000 fetch origin +refs/heads/${current.base}:refs/remotes/origin/${current.base}` ||
       current.branch !== null
     )
       return undefined

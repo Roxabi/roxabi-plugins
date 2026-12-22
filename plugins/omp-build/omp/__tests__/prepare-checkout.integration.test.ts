@@ -274,19 +274,23 @@ describe('installed prepare-checkout entry', () => {
     ])
   })
 
-  it('converges concurrent preparation while a sibling fetch holds the lock of a moved base', async () => {
-    const box = principal()
-    const tip = advanceOrigin(box)
-    const hook = join(box.repo, '.git', 'hooks', 'reference-transaction')
-    writeFileSync(hook, SLOW_BASE_UPDATE)
-    chmodSync(hook, 0o755)
-    git(box.repo, ['config', 'core.hooksPath', join(box.repo, '.git', 'hooks')])
-    const results = await Promise.all([prepare(tool, box.repo, '#11'), prepare(tool, box.repo, '#11')])
-    const path = join(box.checkouts, 'app', 'feat-11-first-child')
-    const moved = { status: 'move', path, instruction: `/move ${path}` }
-    expect(results).toEqual([moved, moved])
-    expect(git(path, ['rev-parse', 'HEAD'])).toBe(tip)
-  })
+  it.each(['files', 'reftable'])(
+    'converges concurrent preparation while a sibling fetch locks a moved base in %s refs',
+    async (format) => {
+      vi.stubEnv('GIT_DEFAULT_REF_FORMAT', format)
+      const box = principal()
+      const tip = advanceOrigin(box)
+      const hook = join(box.repo, '.git', 'hooks', 'reference-transaction')
+      writeFileSync(hook, SLOW_BASE_UPDATE)
+      chmodSync(hook, 0o755)
+      git(box.repo, ['config', 'core.hooksPath', join(box.repo, '.git', 'hooks')])
+      const results = await Promise.all([prepare(tool, box.repo, '#11'), prepare(tool, box.repo, '#11')])
+      const path = join(box.checkouts, 'app', 'feat-11-first-child')
+      const moved = { status: 'move', path, instruction: `/move ${path}` }
+      expect(results).toEqual([moved, moved])
+      expect(git(path, ['rev-parse', 'HEAD'])).toBe(tip)
+    },
+  )
 
   it('refuses with base-not-current when the origin is unreachable', async () => {
     const box = principal()
