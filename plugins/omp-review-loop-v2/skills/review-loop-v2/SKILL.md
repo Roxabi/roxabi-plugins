@@ -148,4 +148,3 @@ Known and accepted: do not report them as defects of the engine, and do not use 
 - Work started before a step back is due, such as an isolated task or a background command, can still change the branch. The change stays visible in Git and is not reviewed before the step back.
 - When an orchestrator is gone for good, work waits until the operator reassigns it.
 - A power loss just after the first review of a clone can lose that review, or block the clone with a clear error until its label is removed.
-- An approval in `omp-review-loop` does not close a refusal here, nor the reverse. Follow a PR with one plugin at a time.
