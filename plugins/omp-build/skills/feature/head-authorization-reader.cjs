@@ -1,7 +1,7 @@
 'use strict'
 const { execFile } = require('node:child_process')
 const { promisify } = require('node:util')
-const core = require('../../vendor/kit-head-authorization/index.cjs')
+const core = require('../../vendor/kit-head-authorization/index.ts')
 const { AUTH_COMMENT_QUERY } = require('../../host/preparation-graphql.cjs')
 const { variablesNext, commentsNext } = require('./head-authorization-pagination.cjs')
 const execFileAsync = promisify(execFile)
@@ -175,24 +175,9 @@ async function readComments({ cwd, gh, root, prNumber }) {
   }
   return comments
 }
-function authorizationStream(comments, policy) {
-  let last = 0
-  const stream = []
-  for (const comment of comments) {
-    if (!positive(comment?.id) || comment.id <= last) throw new Error('invalid comment ordering')
-    last = comment.id
-    if (
-      core.classifyIssuer(comment, policy) &&
-      typeof comment.body === 'string' &&
-      comment.body.startsWith(core.PREFIX)
-    )
-      stream.push(comment)
-  }
-  return stream
-}
-async function commentProofs({ cwd, gh, stream, scope, prNumber }) {
+async function commentProofs({ cwd, gh, targets, scope, prNumber }) {
   const proofs = {}
-  for (const comment of stream.slice(-2)) {
+  for (const comment of targets) {
     if (typeof comment.node_id !== 'string' || !comment.node_id) throw new Error('missing comment node ID')
     const result = await json(cwd, gh, [
       'api',
@@ -230,8 +215,8 @@ async function inspect({ cwd, gh, repo, prNumber, policy }) {
   const root = route(repo)
   const scope = await readScope({ cwd, gh, root, prNumber, policy })
   const comments = await readComments({ cwd, gh, root, prNumber })
-  const stream = authorizationStream(comments, policy)
-  const proofs = await commentProofs({ cwd, gh, stream, scope, prNumber })
+  const targets = core.authorizationProofTargets(comments, policy)
+  const proofs = await commentProofs({ cwd, gh, targets, scope, prNumber })
   return { repo, scope, comments, ...core.project({ comments, policy, scope, proofs }) }
 }
 async function readAuthorization(args) {

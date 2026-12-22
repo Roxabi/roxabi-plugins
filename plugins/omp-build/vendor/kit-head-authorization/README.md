@@ -1,7 +1,7 @@
 # Kit head authorization core
 
-`index.cjs` is an unmodified copy of [`scripts/kit/lib/head-authorization-core.cjs`](https://github.com/Roxabi/roxabi-boilerplate-cf/blob/f3d421e6ed31636895d28ca9edfd80b96e42d6a6/scripts/kit/lib/head-authorization-core.cjs) from `Roxabi/roxabi-boilerplate-cf` at commit `f3d421e6ed31636895d28ca9edfd80b96e42d6a6`, protocol version 1. The source is committed in the current private repository; it is not a public release.
+`index.ts` is an unmodified copy of [`scripts/kit/lib/head-authorization-core.ts`](https://github.com/go-silex/unkillable-kit/blob/162fc229c20cccf8fe62461a54d0a528c123c1d6/scripts/kit/lib/head-authorization-core.ts) from the public repository `go-silex/unkillable-kit` at commit `162fc229c20cccf8fe62461a54d0a528c123c1d6`, protocol version 1.
 
-SHA-256: `dbea2850ebdcf6914e2b4f3efcc59ff47455a5b73399e0c935374b7862c9eff8`
+SHA-256: `d1388cfc79e73edfb4c1259a5d9a8deecb579b64185744105ffb4f6a21580e18`
 
-Copyright UnkillableCompanies; licensed under the MIT License in `LICENSE`.
+Copyright UnkillableCompanies; licensed under the MIT License in `LICENSE`, copied from the same commit.

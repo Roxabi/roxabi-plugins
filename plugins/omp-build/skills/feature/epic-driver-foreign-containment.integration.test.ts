@@ -63,7 +63,7 @@ test.each(['legacy', 'framed'] as const)(
       fixtures.framedBodies([binding], ME, [childHistory, parentHistory]).map((body) => ({ body, author: ME })),
     )
     servePr(11, { state: 'OPEN', labels: ['reviewed'], autoMerge: false })
-    const authorization = createRequire(import.meta.url)('../../vendor/kit-head-authorization/index.cjs') as {
+    const authorization = createRequire(import.meta.url)('../../vendor/kit-head-authorization/index.ts') as {
       render: (record: Record<string, unknown>) => string
     }
     const prComments = path.join(box.state, 'comments-11.json')

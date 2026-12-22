@@ -1,6 +1,6 @@
 'use strict'
 
-const core = require('../../vendor/kit-head-authorization/index.cjs')
+const core = require('../../vendor/kit-head-authorization/index.ts')
 const {
   policyFromEnv,
   policyFromRepository,

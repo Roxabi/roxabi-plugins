@@ -14,6 +14,8 @@ type DirectoryVisitor = (directory: string) => void
 
 const sourceLimit = 300
 const scenarioLimit = 600
+// Unmodified copy of upstream source (see its README): splitting it would fork it, so it has no line limit.
+const vendoredCopy = 'plugins/omp-build/vendor/kit-head-authorization/index.ts'
 const codeExtensions: Record<string, true> = {
   '.ts': true,
   '.tsx': true,
@@ -174,8 +176,9 @@ function collectExclusiveTools(root: string): Candidate[] {
 
 function diagnostic(root: string, candidate: Candidate): string | null {
   const limit = candidate.classification === 'scenario' ? scenarioLimit : sourceLimit
-  if (candidate.lines <= limit) return null
-  return `${relative(root, candidate.path)}: ${candidate.lines} physical lines; ${candidate.classification} limit ${limit}`
+  const path = relative(root, candidate.path)
+  if (candidate.lines <= limit || path === vendoredCopy) return null
+  return `${path}: ${candidate.lines} physical lines; ${candidate.classification} limit ${limit}`
 }
 
 function checkBiome(root: string, candidates: Candidate[]): void {

@@ -1,6 +1,6 @@
 import { fixtureCatalogueGhResponse } from '../../testing/action-input-fixtures.ts'
 import { toolingGh } from '../../testing/review-record-pin.js'
-import core from '../../vendor/kit-head-authorization/index.cjs'
+import * as core from '../../vendor/kit-head-authorization/index.ts'
 import { nativeGraphResponse } from './review-record-native-fixture.js'
 
 const TIME = '2026-01-01T00:03:00Z'
