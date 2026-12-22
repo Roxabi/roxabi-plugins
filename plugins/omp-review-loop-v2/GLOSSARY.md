@@ -2,9 +2,15 @@
 
 ## Language
 
-**Correction**: A new commit that answers one or more refusals.
+**Refusal**: A review whose verdict asks for changes. It is named by the number of its review.
+
+**Correction**: A new commit that answers one or more refusals. The review that examines it records which ones.
 
 **Failed correction**: A correction whose next review also refuses, even for a different defect.
+
+**Failure count**: The number of failed corrections since the last independent opinion, `n` in the rules. Each review has its own, derived from the refusals it answers. An approval restarts it at zero.
+
+**Decision**: What to do next, recorded on its own or in a step back. It becomes a correction only when a reviewed commit applies it. Once recorded as invalid, it can be applied again only with new evidence.
 
 **Step back**: A required pause before the next review of a correction. After one failed correction, the author writes a diagnosis. After two, the orchestrator writes a strategic assessment, or the author when there is no orchestrator. After three, an independent opinion is required. Anyone involved can ask for any of the three earlier.
 

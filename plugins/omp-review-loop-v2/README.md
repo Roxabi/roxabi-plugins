@@ -1,6 +1,6 @@
 # omp-review-loop-v2
 
-**Experimental and inactive.** This is the groundwork for the second version of the review loop, specified in [#1177](https://github.com/Roxabi/roxabi-plugins/issues/1177). It has no review behavior yet. Use [omp-review-loop](../omp-review-loop/README.md) for real work.
+**Experimental.** This is the second version of the review loop, in progress and specified in [#1177](https://github.com/Roxabi/roxabi-plugins/issues/1177). It records the review cycle and refuses a review while a step back is missing. Use [omp-review-loop](../omp-review-loop/README.md) for real work.
 
 The plugin is in no marketplace catalog. It runs only when loaded by path, in a session where the current review loop is disabled:
 
@@ -10,11 +10,32 @@ OMP_REVIEW_LOOP=0 omp -e ./plugins/omp-review-loop-v2/index.ts
 
 Without `OMP_REVIEW_LOOP=0`, it registers nothing and prints the reason once.
 
+## Cycle
+
+The tool `review_loop_v2` takes one action per call.
+
+| Action | Records |
+| --- | --- |
+| `review` | The PR, exact commit, tier, workstream, refusals answered and decisions applied |
+| `verdict` | `approved` or `refused`, on the exact commit of a pending review |
+| `step-back` | A diagnosis or a strategic assessment on a refusal: the finding, the decision and how to verify it |
+| `decision` | A decision taken outside a step back |
+| `invalidation` | Why a decision, or the decision of a step back, is no longer valid |
+| `state` | Nothing. Lists pending reviews and unanswered refusals; with a workstream, its whole history and decisions |
+
+- **Refusals answered.** A PR is linked to its last refusal automatically. The first review of a PR names the refusals it corrects, or states that there are none with `[]`. The reviewer sees this statement and contests it with a refused verdict that lists the `missing` refusals. They then count as if the review had named them.
+- **Step backs.** A review is refused while a refusal it answers lacks a step back. The error names the refusal, the step back and who owes it. The PR, branch, worktree or session changes nothing.
+- **Refused commits.** A refused commit cannot be reviewed again: a correction is a new commit.
+- **Invalid decisions.** A review that applies one is refused unless it gives new evidence.
+- **Errors.** Read the state before retrying: a failure can follow a recorded action.
+
+An independent opinion cannot be recorded yet ([#1185](https://github.com/Roxabi/roxabi-plugins/issues/1185)). Once one is due, after three failed corrections, the next review stays refused.
+
 ## State
 
 Its private directory is `~/.local/state/omp-review-loop-v2`. Loading the plugin creates no file and leaves the files of the current plugin alone.
 
-Each clone has one journal, `<identifier>.sqlite`, in that directory. The first review creates it, then writes its identifier in the label `omp-review-loop-v2` of the common Git directory. No command uses the journal yet.
+Each clone has one journal, `<identifier>.sqlite`, in that directory. The first recorded action creates it, then writes its identifier in the label `omp-review-loop-v2` of the common Git directory.
 
 - All worktrees of a clone share its journal. Moving the repository or a worktree changes nothing.
 - A new clone starts without history. Copying a Git directory shares the journal.

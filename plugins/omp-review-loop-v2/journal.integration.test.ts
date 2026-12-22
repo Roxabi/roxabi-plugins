@@ -57,7 +57,7 @@ function run(code: string) {
 }
 
 const append = (cwd: string, name: string) =>
-  `appendEvent(${JSON.stringify(cwd)}, { kind: 'test', name: ${JSON.stringify(name)} })`
+  `appendEvent(${JSON.stringify(cwd)}, () => ({ kind: 'test', name: ${JSON.stringify(name)} }))`
 const review = (cwd: string, name: string) => run(append(cwd, name))
 const names = (cwd: string): string[] | null =>
   JSON.parse(
@@ -203,6 +203,48 @@ it.each([
     expect(names(moved)).toBeNull()
   },
 )
+
+it('shows the event of a simultaneous first review to the check of the other one', () => {
+  const other = JSON.stringify(command(append(repo, 'first')))
+  const setup = replace(
+    'linkSync',
+    `const child = Bun.spawnSync(['bun', ...${other}]); if (!child.success) throw new Error(String(child.stderr)); real(...args)`,
+  )
+  const child = bun(
+    `appendEvent(${JSON.stringify(repo)}, (entries) => {
+      if (entries.length > 0) throw new Error('refused after ' + entries[0].event.name)
+      return { kind: 'test', name: 'second' }
+    })`,
+    setup,
+  )
+  expect(child.status).not.toBe(0)
+  expect(child.stderr).toContain('error: refused after first')
+  expect(names(repo)).toEqual(['first'])
+  expect(journals()).toHaveLength(1)
+})
+
+it('lets no other write in between the check and its event', () => {
+  review(repo, 'one')
+  const other = JSON.stringify(command(append(repo, 'intruder')))
+  // The other process gives up only after its whole wait for the lock.
+  const output = run(`
+    let intruder
+    appendEvent(${JSON.stringify(repo)}, () => {
+      intruder = Bun.spawnSync(['bun', ...${other}])
+      return { kind: 'test', name: 'two' }
+    })
+    console.log(intruder.success, String(intruder.stderr))
+  `)
+  expect(output).toMatch(/^false .*database is locked/s)
+  expect(names(repo)).toEqual(['one', 'two'])
+})
+
+it('creates nothing when the first event is refused', () => {
+  const child = bun(`appendEvent(${JSON.stringify(repo)}, () => { throw new Error('refused') })`)
+  expect(child.stderr).toContain('error: refused')
+  expect(existsSync(join(repo, label))).toBe(false)
+  expect(existsSync(state)).toBe(false)
+})
 
 it('keeps the journal when the link is created but reported as failed', () => {
   const child = bun(append(repo, 'one'), replace('linkSync', `real(...args); throw new Error('server lost')`))
