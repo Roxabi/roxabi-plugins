@@ -78,6 +78,7 @@ function play(...steps: Step[]): Result[] {
       ...process.env,
       HOME: home,
       OMP_REVIEW_LOOP: '0',
+      OMP_REVIEW_LOOP_DIR: '',
       OMP_REVIEW_COORDINATOR_SESSION: 'lead',
       TEST_ENTRY: fileURLToPath(new URL('./index.ts', import.meta.url)),
       TEST_STEPS: JSON.stringify(steps.map((step) => ({ cwd: repo, ...step }))),

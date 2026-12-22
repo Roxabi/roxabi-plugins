@@ -15,6 +15,7 @@ import type {
   VerdictEvent,
 } from './events.ts'
 import type { Entry } from './journal.ts'
+import type { UnfinishedPr } from './past.ts'
 import { deriveProgress, type Fact, inherit, type Progress, type StepBack } from './progress.ts'
 
 /** What an agent asks to record. On a PR already reviewed, `answers` is omitted: its last refusal is linked. */
@@ -116,8 +117,14 @@ const OPINION_REQUEST =
 /**
  * Turns a request into the event to record, or throws the reason to refuse it.
  * Pass it to `appendEvent`: the journal must not change between this check and the write.
+ * `unfinished` lists the PRs that must finish in the current plugin. Only a review needs it.
  */
-export function admit(entries: readonly Entry[], request: Request, actor: Actor): CycleEvent {
+export function admit(
+  entries: readonly Entry[],
+  request: Request,
+  actor: Actor,
+  unfinished: readonly UnfinishedPr[] = [],
+): CycleEvent {
   const history = replay(entries)
   const { session } = actor
   if (request.kind === 'opinion') admitOpinion(entries, history, request, actor)
@@ -126,7 +133,7 @@ export function admit(entries: readonly Entry[], request: Request, actor: Actor)
   }
   const event: CycleEvent = {
     ...(request.kind === 'review'
-      ? admitReview(history, request, actor)
+      ? admitReview(history, request, actor, unfinished)
       : request.kind === 'opinion'
         ? { ...request, agent: actor.agent }
         : request),
@@ -188,8 +195,19 @@ export function admitIntervention(entries: readonly Entry[], request: Interventi
   return { ...request, session }
 }
 
-function admitReview(history: History, request: Request & { kind: 'review' }, actor: Actor): ReviewEvent {
+function admitReview(
+  history: History,
+  request: Request & { kind: 'review' },
+  actor: Actor,
+  unfinished: readonly UnfinishedPr[],
+): ReviewEvent {
   const { pr, sha, applies } = request
+  const elsewhere = unfinished.find((other) => other.pr === pr)
+  if (elsewhere) {
+    throw new Error(
+      `PR ${pr} cannot be reviewed here: in the current plugin, ${elsewhere.reason === 'refused' ? 'its last verdict is a refusal' : 'it has a pending review'}, of commit ${elsewhere.sha}. Continue in the current plugin, review_loop, in a session where it is enabled: it keeps enforcing its own refusals, counts and decisions`,
+    )
+  }
   requireAuthor(history, pr, actor.session)
   const reviews = [...history.reviews.values()]
   const last = reviews.findLast((review) => review.pr === pr)
@@ -202,8 +220,9 @@ function admitReview(history: History, request: Request & { kind: 'review' }, ac
   }
   if (!last && !request.answers) {
     const known = unanswered(history).map((review) => `${review.id} (PR ${review.pr}, ${review.workstream})`)
+    const others = unfinished.map((other) => `${other.pr} (${other.reason})`)
     throw new Error(
-      `This is the first review of PR ${pr}: name in answers the refusals it corrects, or pass [] to state that there are none. Unanswered refusals: ${known.join(', ') || 'none'}`,
+      `This is the first review of PR ${pr}: name in answers the refusals it corrects, or pass [] to state that there are none. Unanswered refusals: ${known.join(', ') || 'none'}${others.length > 0 ? `. PRs not finished in the current plugin: ${others.join(', ')}. If PR ${pr} corrects one of them, continue in the current plugin, review_loop, instead` : ''}`,
     )
   }
   if (!last && !request.goal) {
@@ -362,13 +381,10 @@ function admitDecision(history: History, { review, workstream }: DecisionEvent, 
 function admitContest(history: History, event: ContestEvent, session: string) {
   const decision = findDecision(history, event.decision)
   requireContestable(decision)
-  if (decision.by === session) {
-    throw new Error(`This session took decision ${event.decision}. Withdraw it with an invalidation instead`)
-  }
-  const own = answered(history, involved(decision)).find((pr) => history.roles.get(pr)?.authors.at(-1) === session)
-  if (own !== undefined) {
+  const prs = [...answered(history, involved(decision)), ...decisionPrs(history, decision)]
+  if (!prs.some((pr) => history.roles.get(pr)?.orchestrator === session)) {
     throw new Error(
-      `The author of PR ${own} cannot contest its decisions. The reviewer does in its verdict, an independent agent in its opinion, or the orchestrator`,
+      `Only the orchestrator of a PR that decision ${event.decision} concerns can contest it with this action. The reviewer contests in its verdict, and an independent agent in its opinion`,
     )
   }
 }

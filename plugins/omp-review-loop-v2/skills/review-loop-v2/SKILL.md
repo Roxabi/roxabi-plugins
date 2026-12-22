@@ -19,7 +19,7 @@ Read [Everyone](#everyone), then the part of your role. The schema of `review_lo
 
 ## Everyone
 
-- A **refusal** is named by the number of its review. A decision has two names: `recorded` is the number that the tool takes, `reference` (`R001`) is the one the operator uses.
+- Every recorded event has its own number: reviews, verdicts, step backs and decisions share one sequence. The number to use later is that of the review: `recorded` in the result of `review`, or its `id` in `state`. It also names a **refusal**, not the number returned after the verdict. A decision has two names: `recorded` is the number that the tool takes, `reference` (`R001`) is the one the operator uses.
 - Pass `checkout` when the worktree concerned is not your current directory.
 - After an error, read `state` before retrying: the action may be recorded.
 - Scope, acceptance criteria, accepted risk and dead ends belong to the operator. Declare such a decision with its real `nature`, give the operator its `operatorCommand` from `waiting`, and leave the answer to them.
@@ -60,24 +60,35 @@ The session that opens the first review of a PR becomes its author. Open it from
 5. **After a refusal**, pause the edits. Resume them, commit and go back to step 2 only when both lists are clear in `state`:
    - `due` of the refusal is empty. Record the step backs you owe with `step-back`: `diagnosis` is always yours, `assessment` only without an orchestrator. Tell the others what they owe. Without an orchestrator, [ask for the independent opinion](#ask-for-an-independent-opinion) and answer it yourself.
    - `waiting` holds no decision of this work, including the one you just recorded, and you have read the answers.
-6. **After an approval**, follow the delivery rules of the repository. The approval covers that exact commit only.
+6. **After an approval**, follow the delivery rules of the repository. They decide whether a clean merge of the base needs a new review. Without such a rule, the approval covers that exact commit only.
 
 When a recorded decision proves wrong, record an `invalidation`. This also withdraws your own decision that waits. To continue the PR of another session, record a `takeover`. When the work should end, record a `decision` of nature `dead-end` on the refusal.
+
+### PRs started in the current plugin
+
+A PR started with `review_loop` finishes there. `unfinishedInCurrentPlugin` in `state` lists those that are pending or refused.
+
+- A review of one of them is refused here. Continue it with `review_loop`, in a session where that plugin is enabled.
+- Before the first review of a new PR, read this list. If the PR corrects one of them, review it with `review_loop` too. `answers` cannot name them.
+- When the list is an `error`, no review opens in this clone. Do what the error says, and never edit or delete the journal.
+- A clone that moved, or a new one, lists none of them. If you know that such a PR was refused or pending with `review_loop`, tell the operator before opening its review here.
 
 ## Reviewer
 
 Report to the author, who records the verdict. Your only calls to the tool are `state`, which also gives your identifier in `agent`.
 
-1. **Check the statement.** Read `state` with the workstream. List as missing every refusal that this commit corrects and the statement leaves out.
+1. **Check the statement.** Read `state` with the workstream. List as missing every refusal that this commit corrects and the statement leaves out. If the PR is new and corrects one listed in `unfinishedInCurrentPlugin`, conclude `refused`: it belongs in the current plugin.
 2. **Check the decisions.** Contest one that changes scope, criteria or risk without saying so, or that is not sound.
 3. **Review.** The first review of a PR covers its whole diff. A later one covers the delta only: are the previous blockers closed, and does the correction cause a category A defect? A detail of an earlier fix does not become a new criterion.
-4. **Classify each finding.** Quote the acceptance criterion or the invariant it violates, the reachable path that triggers it, and its likelihood in normal use. A finding without a quoted rule cannot block.
+4. **Classify each finding.** Quote the acceptance criterion or the invariant it violates, the reachable path that triggers it, and its likelihood in normal use. A finding without a quoted rule cannot block. Compare with the base first: a finding blocks only if the PR introduces it or leaves an acceptance criterion unmet. Report any other one for its own issue.
 
    | Category | Finding | Blocks |
    | --- | --- | --- |
    | **A** | Loss, corruption or silent change of data; security, access or isolation; unintended write; crash; broken normal path | Always, however rare |
    | **B** | Direct violation of an explicit criterion of the issue, on a normal path in normal use | When found on the first review of the PR, until it is closed |
    | **C** | Everything else: the comfort of an error that already fails safely, extreme sizes, short races without a wrong write, cases outside the criteria or born from an earlier fix | Never: known limit and follow-up issue |
+
+   For a category B finding, say why its path belongs to normal use. A measured frequency is not required, but without that reason it is a known limit.
 
    A suggestion that supposes a future feature or caller is not a finding.
 5. **Conclude** on the exact commit: `approved` or `refused`, a one-sentence reason, the findings with their category, and the missing refusals and contested decisions by number. Either of these two requires `refused`. Say when a family of findings returns: it questions the strategy.
@@ -116,6 +127,7 @@ You judge the strategy, not the code. Do not look for new defects.
 Trying to work around one of these is a mistake: do what the error names.
 
 - A refused commit is never reviewed again, and a PR has one pending review at a time.
+- A PR that is pending or refused in the current plugin is not reviewed here.
 - A new PR states the refusals it answers and its goal; later reviews are linked to the last refusal.
 - After one failed correction in a chain a diagnosis is due, after two an assessment, after three an opinion with its answer. The count then restarts, as it does after an approval. No correction of the refusal is reviewed before.
 - Meanwhile, the branch of the refusal is read-only: reading, questions, agents and messages remain.
@@ -143,7 +155,9 @@ Known and accepted: do not report them as defects of the engine, and do not use 
 
 - A false but consistent statement passes unless the reviewer contests it.
 - Many parallel attempts at one refusal trigger nothing.
-- A fresh clone starts without history. A copied Git directory shares it until its label is removed.
+- A fresh clone starts without history. A copied Git directory shares it until the operator runs `/review-loop-v2 detach` there.
+- A new PR that hides that it corrects an unfinished PR of the current plugin loses that history, unless the reviewer contests it. So does one of these PRs after its clone moved, or in a new clone.
+- A repository at the former path of its own template sees the PRs of the template not finished there. If `review_loop` refuses a PR with the same number too, a manual review remains.
 - A renamed branch, or a detached HEAD, is no longer read-only. The next review is still refused.
 - Work started before a step back is due, such as an isolated task or a background command, can still change the branch. The change stays visible in Git and is not reviewed before the step back.
 - When an orchestrator is gone for good, work waits until the operator reassigns it.

@@ -810,9 +810,8 @@ it('leaves the withdrawal of a held decision to its author, or to the session th
   const refusal = refuse(1, { answers: [] })
   const first = decide('technical', refusal)
   const second = decide('technical', refusal)
-  expect(() => contest(first)).toThrow('Withdraw it with an invalidation instead')
-  as('independent', () => contest(first))
   as('lead', () => {
+    contest(first)
     contest(second)
     expect(() => withdraw(second)).toThrow('Only session worker, which took it, can withdraw it')
   })
@@ -861,11 +860,38 @@ it('does not tie a decision already reserved to another PR through a contest', (
   open(2)
 })
 
-it('does not let the author of a PR contest the decision of its orchestrator', () => {
-  actor = { session: 'worker', agent: 'Main', orchestrator: 'lead' }
-  const refusal = refuse(1, { answers: [] })
-  const decision = as('lead', () => decide('technical', refusal))
-  expect(() => contest(decision)).toThrow('The author of PR 1 cannot contest its decisions')
+it.each(['about a refusal', 'of the workstream'])(
+  'takes the contest of a decision %s from the orchestrator in place only',
+  (about) => {
+    actor = { session: 'worker', agent: 'Main', orchestrator: 'lead' }
+    const refusal = refuse(1, { answers: [] })
+    const decision = decide('technical', about === 'about a refusal' ? refusal : undefined)
+    as('other lead', () => open(9, { answers: [], workstream: 'other' }), 'other lead')
+    as('next', () => takeOver(1))
+    intervene({ kind: 'release', pr: 1, reason: 'Changed', successor: 'lead 2' })
+    // The replaced author, the present one, the replaced orchestrator, that of another workstream, and a stranger.
+    for (const session of ['worker', 'next', 'lead', 'other lead', 'stranger']) {
+      expect(() => as(session, () => contest(decision))).toThrow(
+        `Only the orchestrator of a PR that decision ${decision} concerns can contest it with this action. The reviewer contests in its verdict, and an independent agent in its opinion`,
+      )
+    }
+    expect(waiting()).toEqual([])
+    as('lead 2', () => contest(decision))
+    expect(waiting()).toEqual([decision])
+  },
+)
+
+it('takes the contest from the orchestrator of a PR that applies a decision about the refusal of another', () => {
+  const decision = decide('technical', refuse(1, { answers: [] }))
+  as('worker', () => open(2, { answers: [], applies: [{ decision }] }), 'lead')
+  as('lead', () => contest(decision))
+  expect(waiting()).toEqual([decision])
+
+  const next = as('worker', () => decide('technical'))
+  as('lead', () => {
+    direct('release', 2)
+    expect(() => contest(next)).toThrow(`Only the orchestrator of a PR that decision ${next} concerns`)
+  })
 })
 
 it('takes a decision about a refusal from the author or the orchestrator of its PR only', () => {
@@ -875,6 +901,7 @@ it('takes a decision about a refusal from the author or the orchestrator of its 
 })
 
 it('answers only the decision shown', () => {
+  as('worker', () => open(1, { answers: [] }), 'lead')
   const decision = decide('technical')
   const { text } = presentDecision(entries, `R${decision}`)
   as('lead', () => contest(decision))

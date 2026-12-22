@@ -54,9 +54,29 @@ export function extendJournal(id: string, admit: Admit): Entry[] {
   )
 }
 
+/**
+ * Remembers which clone holds `cwd`. The returned check throws once another one has taken its place. Get it before the
+ * first fact read from the path, and call it in `admit`: the facts and the event then belong to the same clone.
+ */
+export function pinClone(cwd: string): () => void {
+  const pinned = directoryIdentity(labelPath(cwd))
+  return () => {
+    if (directoryIdentity(labelPath(cwd)) !== pinned) {
+      throw new Error(`Another repository took ${cwd} during this action. Nothing was recorded`)
+    }
+  }
+}
+
+/** Separates the clone that holds `cwd` from the journal `id`, which is not modified. Its next action starts another. */
+export function detachJournal(cwd: string, id: string) {
+  const label = labelPath(cwd)
+  if (readLabel(label) !== id) throw new Error(`${label} no longer names journal ${id}. Nothing was detached`)
+  rmSync(label)
+}
+
 // The label sits in the Git directory shared by all worktrees: it follows the repository
 // when it moves, and is absent from a new clone.
-function labelPath(cwd: string): string {
+export function labelPath(cwd: string): string {
   const git = spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], {
     cwd,
     encoding: 'utf8',

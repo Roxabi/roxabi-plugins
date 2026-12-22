@@ -3,7 +3,8 @@ import type { ExtensionAPI } from '@oh-my-pi/pi-coding-agent'
 import { admit, buildCase, describe } from './cycle.ts'
 import { NATURES } from './events.ts'
 import { currentBranch } from './hold.ts'
-import { appendEvent, readJournal } from './journal.ts'
+import { appendEvent, pinClone, readJournal } from './journal.ts'
+import { readUnfinished, type UnfinishedPr } from './past.ts'
 import { assignReference } from './registry.ts'
 
 export function registerReviewLoop(pi: ExtensionAPI) {
@@ -138,7 +139,7 @@ export function registerReviewLoop(pi: ExtensionAPI) {
           .object({
             kind: z.literal('contest'),
             decision: id.describe(
-              'Decision declared technical, taken by another session. For a reviewer, use contests of the verdict; for an independent agent, contests of its opinion',
+              'Decision declared technical, about a PR that this session directs as its orchestrator. For a reviewer, use contests of the verdict; for an independent agent, contests of its opinion',
             ),
             reason: text.describe('Why it is not technical, or not sound'),
           })
@@ -188,15 +189,26 @@ export function registerReviewLoop(pi: ExtensionAPI) {
       const agent = ctx.agent.id
       let details: object
       if (action.kind === 'state') {
-        details = { session, agent, ...describe(readJournal(cwd) ?? [], action.workstream) }
+        let unfinishedInCurrentPlugin: UnfinishedPr[] | { error: string }
+        try {
+          unfinishedInCurrentPlugin = readUnfinished(cwd)
+        } catch (error) {
+          // The rest of the state stays useful.
+          unfinishedInCurrentPlugin = { error: (error as Error).message }
+        }
+        const known = describe(readJournal(cwd) ?? [], action.workstream)
+        details = { session, agent, ...known, unfinishedInCurrentPlugin }
       } else if (action.kind === 'case') {
         details = buildCase(readJournal(cwd) ?? [], action.review)
       } else {
         // Set by the launcher of a worker. The identifier outlives the process of the orchestrator.
         const orchestrator = process.env.OMP_REVIEW_COORDINATOR_SESSION || undefined
+        const checkClone = pinClone(cwd)
         const request = action.kind === 'review' ? { ...action, branch: currentBranch(cwd) } : action
+        const unfinished = action.kind === 'review' ? readUnfinished(cwd) : []
         const entries = appendEvent(cwd, (known, journal) => {
-          const event = admit(known, request, { session, agent, orchestrator })
+          checkClone()
+          const event = admit(known, request, { session, agent, orchestrator }, unfinished)
           if (event.kind !== 'decision' && event.kind !== 'step-back' && event.kind !== 'answer') return event
           return { ...event, reference: assignReference(journal, cwd) }
         })
