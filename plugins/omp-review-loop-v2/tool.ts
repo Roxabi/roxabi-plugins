@@ -23,7 +23,7 @@ export function registerReviewLoop(pi: ExtensionAPI) {
               .array(id)
               .optional()
               .describe(
-                'Refusals this commit corrects, by review number. Required for the first review of a PR: [] states that there are none. Later, the last refusal of the PR is added automatically',
+                'Refusals this commit corrects, by review number. Required for the first review of a PR: [] states that there are none. Omit it later: the last refusal of the PR is linked automatically',
               ),
             applies: z
               .array(

@@ -56,10 +56,17 @@ it('records the PR, commit, tier, workstream and stated refusals of a review', (
 it('links a PR to its last refusal, and to nothing after an approval', () => {
   const other = refuse(9, { answers: [] })
   const first = refuse(1, { answers: [] })
-  const second = open(1, { answers: [other] })
-  expect(reviewed(second)?.statement).toBe(`PR 1 answers refusals ${first}, ${other}`)
+  expect(() => open(1, { answers: [other] })).toThrow(`its next one answers refusal ${first}. Omit answers`)
+  const second = open(1)
+  expect(reviewed(second)?.statement).toBe(`PR 1 answers refusals ${first}`)
   close(second, 'approved')
-  expect(reviewed(open(1))?.statement).toBe('PR 1 answers no refusal')
+
+  // Naming the closed refusal again would carry its failures into a new chain.
+  expect(() => open(1, { answers: [first] })).toThrow('its next one answers no refusal. Omit answers')
+  const third = open(1)
+  expect(reviewed(third)?.statement).toBe('PR 1 answers no refusal')
+  close(third, 'refused')
+  expect(reviewed(third)).toMatchObject({ failureCount: 0, due: [] })
 })
 
 it('requires a new PR to name its refusals or state that there are none, and lists those it may have missed', () => {

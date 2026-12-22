@@ -23,7 +23,7 @@ The tool `review_loop_v2` takes one action per call.
 | `invalidation` | Why a decision, or the decision of a step back, is no longer valid |
 | `state` | Nothing. Lists pending reviews and unanswered refusals; with a workstream, its whole history and decisions |
 
-- **Refusals answered.** A PR is linked to its last refusal automatically. The first review of a PR names the refusals it corrects, or states that there are none with `[]`. The reviewer sees this statement and contests it with a refused verdict that lists the `missing` refusals. They then count as if the review had named them.
+- **Refusals answered.** The first review of a PR names the refusals it corrects, or states that there are none with `[]`. Later reviews are linked to the last refusal of the PR automatically, and to nothing after an approval. The reviewer sees this statement and contests it with a refused verdict that lists the `missing` refusals. They then count as if the review had named them.
 - **Step backs.** A review is refused while a refusal it answers lacks a step back. The error names the refusal, the step back and who owes it. The PR, branch, worktree or session changes nothing.
 - **Refused commits.** A refused commit cannot be reviewed again: a correction is a new commit.
 - **Invalid decisions.** A review that applies one is refused unless it gives new evidence.

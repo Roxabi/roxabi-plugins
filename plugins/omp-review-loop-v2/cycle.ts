@@ -2,7 +2,7 @@ import type { CycleEvent, DecisionEvent, ReviewEvent, StepBackEvent, VerdictEven
 import type { Entry } from './journal.ts'
 import { deriveProgress, type Fact, inherit, type Progress, type StepBack } from './progress.ts'
 
-/** What an agent asks to record. On a PR already reviewed, `answers` is optional: its last refusal is linked. */
+/** What an agent asks to record. On a PR already reviewed, `answers` is omitted: its last refusal is linked. */
 export type Request = Exclude<CycleEvent, ReviewEvent> | (Omit<ReviewEvent, 'answers'> & { answers?: number[] })
 
 interface Review extends Omit<ReviewEvent, 'kind'> {
@@ -64,7 +64,12 @@ function admitReview(history: History, request: Request & { kind: 'review' }): R
     )
   }
   const linked = last?.verdict?.verdict === 'refused' ? [last.id] : []
-  const answers = [...new Set([...linked, ...(request.answers ?? [])])]
+  const answers = last ? linked : [...new Set(request.answers)]
+  if (request.answers?.some((id) => !answers.includes(id))) {
+    throw new Error(
+      `PR ${pr} already has reviews, so its next one answers ${linked.length > 0 ? `refusal ${linked[0]}` : 'no refusal'}. Omit answers`,
+    )
+  }
   if (inherit(history.progress, answers.map(String)).due.length > 0) {
     const missing = answers.flatMap((id) => due(history, id).map((owed) => `on refusal ${id}, ${owed}`))
     throw new Error(`PR ${pr} cannot be reviewed before these step backs. Missing: ${missing.join('; ')}`)
