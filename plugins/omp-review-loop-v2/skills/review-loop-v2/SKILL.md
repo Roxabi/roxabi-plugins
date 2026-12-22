@@ -23,7 +23,9 @@ Read [Everyone](#everyone), then the part of your role. The schema of `review_lo
 - Pass `checkout` when the worktree concerned is not your current directory.
 - After an error, read `state` before retrying: the action may be recorded.
 - Scope, acceptance criteria, accepted risk and dead ends belong to the operator. Declare such a decision with its real `nature`, give the operator its `operatorCommand` from `waiting`, and leave the answer to them.
-- Instructions of the operator appear in `state` as `operatorInstructions`. Follow them.
+- Read the answer in `state` with the workstream: the decision gets a `ruling`. `accepted`: apply it, or end the work if it is a dead end. `refused`: work without it. `returned`: follow its `instruction` and record a new decision.
+- Contest only a decision declared technical that is neither invalid nor ruled on. The engine rejects the whole record otherwise. A defect that such a decision causes is still a finding: report it as one.
+- Instructions of the operator on a PR appear in `state` as `operatorInstructions`. Follow them.
 - Nobody is woken by the tool. Send a message to the agent who owes the next action.
 - Anyone can ask for a step back before it is due. Ask as soon as the same family of findings returns.
 
@@ -31,10 +33,7 @@ Read [Everyone](#everyone), then the part of your role. The schema of `review_lo
 
 Every step back answers these questions, in this order.
 
-1. **What does the failure show?** State the observed facts, then name the kind of mistake.
-   - **Execution**: the strategy holds, and the code does not do what it says. Correct the code.
-   - **Design**: the code does what the strategy says, and the result still fails. Change the strategy. The same family of findings twice points here, not at the last fix.
-2. **What is the simplest way out?** Take the first that meets the acceptance criteria, and say why each earlier one does not:
+1. **What can go?** This is the deletion test. Take the first way out that meets the acceptance criteria, and say why each earlier one does not:
    1. **Remove** the feature, setting or path that fails.
    2. **Reduce** what it covers.
    3. **Reuse** what already owns the rule.
@@ -42,6 +41,9 @@ Every step back answers these questions, in this order.
    5. **Add** a mechanism, only against a real, current counterexample.
 
    A setting or mechanism that exists for tests or for a supposed case is removed before it is repaired.
+2. **What kind of mistake is it?** State the observed facts, then choose.
+   - **Execution**: the strategy holds, and the code does not do what it says. Correct the code.
+   - **Design**: the code does what the strategy says, and the result still fails. Change the strategy. The same family of findings twice points here, not at the last fix.
 3. **What does a new attempt change?** Name the difference from every failed attempt. Without one, propose a dead end.
 4. **How will we know?** Name a case that fails now and passes afterwards.
 
@@ -54,22 +56,20 @@ The session that opens the first review of a PR becomes its author. Open it from
 1. **Look.** Read `state` with the workstream. Resume a pending review before anything else.
 2. **Open.** Commit, then record `review` from the worktree of the reviewed branch. On the first review of a PR, name in `answers` every refusal it corrects, also from an abandoned or replaced PR. In `applies`, list the decisions the commit implements, step backs included.
 3. **Ask.** Choose the reviewers that the repository requires for the tier. Give each one the exact commit, the acceptance criteria, the known limits, the `statement` of the review, the decisions it applies and the number of the review. Tell it to follow the reviewer part of `skill://review-loop-v2`. On a later review, use the same reviewers and give them the previous findings.
-4. **Record.** Wait for every reviewer, then record one `verdict` with the identifier of each. Copy their conclusion, `missing` and `contests` as they gave them. One blocking finding makes it `refused`.
-5. **After a refusal**, read `due` in the result.
-   - Empty: correct, commit and go back to step 2.
-   - A step back you owe: record it with `step-back`, then correct. `diagnosis` is always yours; `assessment` is yours only without an orchestrator.
-   - A step back someone else owes: tell them, and pause the edits until it is recorded.
-   - An independent opinion, without an orchestrator: [ask for it](#ask-for-an-independent-opinion) and answer it yourself.
+4. **Record.** Wait for every reviewer, then record one `verdict` with the identifier of each. Copy their conclusion, `missing` and `contests` as they gave them. One blocking finding makes it `refused`. An approval is rejected while a decision of this work waits for the operator: leave the review pending until the answer.
+5. **After a refusal**, pause the edits. Resume them, commit and go back to step 2 only when both lists are clear in `state`:
+   - `due` of the refusal is empty. Record the step backs you owe with `step-back`: `diagnosis` is always yours, `assessment` only without an orchestrator. Tell the others what they owe. Without an orchestrator, [ask for the independent opinion](#ask-for-an-independent-opinion) and answer it yourself.
+   - `waiting` holds no decision of this work, including the one you just recorded, and you have read the answers.
 6. **After an approval**, follow the delivery rules of the repository. The approval covers that exact commit only.
 
-When a recorded decision proves wrong, record an `invalidation`. To continue the PR of another session, record a `takeover`. When the work should end, record a `decision` of nature `dead-end` on the refusal.
+When a recorded decision proves wrong, record an `invalidation`. This also withdraws your own decision that waits. To continue the PR of another session, record a `takeover`. When the work should end, record a `decision` of nature `dead-end` on the refusal.
 
 ## Reviewer
 
 Report to the author, who records the verdict. Your only calls to the tool are `state`, which also gives your identifier in `agent`.
 
 1. **Check the statement.** Read `state` with the workstream. List as missing every refusal that this commit corrects and the statement leaves out.
-2. **Check the decisions.** Contest one declared technical that changes scope, criteria or risk, or that is not sound.
+2. **Check the decisions.** Contest one that changes scope, criteria or risk without saying so, or that is not sound.
 3. **Review.** The first review of a PR covers its whole diff. A later one covers the delta only: are the previous blockers closed, and does the correction cause a category A defect? A detail of an earlier fix does not become a new criterion.
 4. **Classify each finding.** Quote the acceptance criterion or the invariant it violates, the reachable path that triggers it, and its likelihood in normal use. A finding without a quoted rule cannot block.
 
@@ -86,15 +86,19 @@ Report to the author, who records the verdict. Your only calls to the tool are `
 
 You direct the PRs whose author you launched. You can restrict the author, not widen its rights, do its work or waive a step back.
 
-1. **Launch.** Read `session` in `state`. Start the author as a separate OMP session, with that value in `OMP_REVIEW_COORDINATOR_SESSION`.
+1. **Launch.** Read `session` in `state`. Start the author as a separate OMP session that loads this plugin by its directory, two levels above this skill:
+
+   ```sh
+   OMP_REVIEW_LOOP=0 OMP_REVIEW_COORDINATOR_SESSION=<session> omp -e <path>/omp-review-loop-v2
+   ```
 2. **Assess.** When a refusal owes a strategic assessment, read the whole workstream, not only the last finding. Answer the [step back](#step-back) questions about the strategy, record `step-back` with `assessment`, then tell the author.
 3. **Get an opinion.** When a refusal owes one, [ask for it](#ask-for-an-independent-opinion), answer it, then tell the author.
-4. **Contest** a decision declared technical that is not, or is not sound. The operator then answers, unless its author withdraws it.
+4. **Contest** a decision of the author that is not technical, or is not sound. The operator then answers, unless its author withdraws it.
 5. **Stop** a PR to prevent its next reviews, and `resume` it to continue. Stop by name a replacement that is already open. Use `release` to end your role, once any stop is lifted.
 
 ### Ask for an independent opinion
 
-1. Launch a new agent that has no other part in the work, under a name that no reviewer of the refused commit has. The model is your choice.
+1. Check that the refusal is the last review of its PR. Launch a new agent that has no other part in the work, under a name that no reviewer of the refused commit has. The model is your choice.
 2. Give it only the number of the refusal, the `checkout`, and the instruction to follow the independent agent part of `skill://review-loop-v2`. The `case` holds the need and the history. If you add options, list them without a preference.
 3. When its opinion is filed, record an `answer`: for each objection, accepted or not and why, then the decision and its check. The opinion is advice, so you can reject it with a reason. Every opinion filed needs its own answer.
 
@@ -117,8 +121,8 @@ Trying to work around one of these is a mistake: do what the error names.
 - Meanwhile, the branch of the refusal is read-only: reading, questions, agents and messages remain.
 - Only the author records reviews, verdicts and diagnoses. Only the orchestrator, or the author without one, records assessments and answers.
 - An agent named as a reviewer of the refused commit, or whose session recorded or directs other work, cannot file an opinion.
-- A decision that waits for the operator, or that they refused or returned, is not applied. While it waits, its refusal gets no new correction reviewed.
-- An invalid decision is applied again only with new evidence.
+- No commit that applies a decision is reviewed while it waits for the operator, or once they refused or returned it. While it waits, or once a dead end is accepted, no correction of its refusal is reviewed either.
+- An invalid decision is applied again only with an evidence text that it has not already received.
 - While a PR is held or stopped, no review of it opens, nor of a new PR that answers its refusals.
 
 ## What relies on you
@@ -127,7 +131,8 @@ The engine cannot check these. Everything else in this procedure is an instructi
 
 - The statement names every refusal that the commit answers.
 - The verdict says what the reviewers said, and names all of them.
-- The nature of a decision is the real one.
+- The nature of a decision is the real one, and the evidence for an invalid one is new, not reworded.
+- No edit is made while a decision waits: the branch is read-only for a step back or a hold only.
 - Findings respect the categories and the delta.
 - A step back follows the deletion test, and the next attempt really differs.
 - The independent agent read the case and received no preference.
