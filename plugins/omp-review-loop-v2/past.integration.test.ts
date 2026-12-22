@@ -214,6 +214,9 @@ it('separates two repositories that used the same path in turn, and follows the 
   record(repo, [begin(1, head(repo)), verdict(4, 'approve'), begin(3, head(repo))])
   expect(prs(repo)).toEqual([3])
   expect(prs(moved)).toEqual([1, 2])
+  const [opened, held] = play([review(1, head(repo)), { ...review(1, head(moved)), cwd: moved }])
+  expect(opened.error).toBeUndefined()
+  expect(held.error).toContain(`its last verdict is a refusal, of commit ${head(moved)}`)
 
   // The current plugin finishes a PR at the new path, in another journal, then opens one.
   record(moved, [begin(1, head(moved)), verdict(1, 'approve'), begin(4, head(moved))])
@@ -307,14 +310,19 @@ it('reports an interrupted write instead of repairing it, and blocks the reviews
   copyFileSync(crashed, journal)
   copyFileSync(`${crashed}-journal`, `${journal}-journal`)
 
-  const [read, held, recorded, elsewhere] = play([
-    state,
+  const [held, recorded, read, elsewhere] = play([
     review(2, head(repo)),
-    decision,
+    { action: { ...decision.action, nature: 'scope' } },
+    state,
     { ...review(2, head(other)), cwd: other },
   ])
   const message = `Cannot use the journal of the current plugin ${journal}`
-  expect(read.details?.unfinishedInCurrentPlugin).toEqual({ error: expect.stringContaining(message) })
+  expect(held.error).toMatch(/^No review can open in this clone/)
   expect(held.error).toContain(message)
+  // The rest of the state stays readable, and gives the reason of the refusal.
+  expect(read.details).toMatchObject({
+    waiting: [{ decision: 'Any', nature: 'scope' }],
+    unfinishedInCurrentPlugin: { error: held.error },
+  })
   expect([recorded.error, elsewhere.error]).toEqual([undefined, undefined])
 })
