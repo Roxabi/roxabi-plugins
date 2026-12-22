@@ -118,7 +118,15 @@ it('holds a correction across sessions and worktrees until its step back is reco
 
   const tree = join(home, 'tree')
   git('worktree', 'add', '--quiet', '-b', 'other-name', tree)
-  const stepBack = { kind: 'step-back', review: 3, stepBack: 'diagnosis', finding: 'A', decision: 'B', check: 'C' }
+  const stepBack = {
+    kind: 'step-back',
+    review: 3,
+    stepBack: 'diagnosis',
+    finding: 'A',
+    decision: 'B',
+    nature: 'technical',
+    check: 'C',
+  }
   const next = { ...review(3, 2), answers: [3] }
   const [held, recorded, open, state] = await run([next, stepBack, next, { kind: 'state', workstream: 'work' }], {
     cwd: tree,
@@ -158,7 +166,7 @@ it('gives the case to an independent agent, which files its opinion under its ow
     tier: 'write',
     details: { unanswered: [{ id: 1, opinions: [{ id: 3, agent: 'Outsider', session: 'sub 2' }] }] },
   })
-  const answer = { kind: 'answer', opinion: 3, answer: 'D', decision: 'E', check: 'F' }
+  const answer = { kind: 'answer', opinion: 3, answer: 'D', decision: 'E', nature: 'technical', check: 'F' }
   const next = { ...review(2), answers: undefined }
   const [held, answered, opened] = await run([next, answer, next])
   expect(held.error).toContain('an answer to opinion 3, owed by the author, session author')
@@ -169,7 +177,7 @@ it('gives the case to an independent agent, which files its opinion under its ow
 it('creates nothing when it reads, or refuses the first action', async () => {
   const blank = { ...refusal(1, 1), reason: '   ' }
   const [state, refused, invalid] = await run([{ kind: 'state' }, refusal(1, 1), blank])
-  expect(state.details).toEqual({ session: 'author', agent: 'Main', pending: [], unanswered: [] })
+  expect(state.details).toEqual({ session: 'author', agent: 'Main', pending: [], unanswered: [], waiting: [] })
   expect(refused.error).toBe('Review 1 is not awaiting a verdict')
   expect(invalid.error).toContain('was "   "')
   expect(existsSync(join(home, '.local'))).toBe(false)

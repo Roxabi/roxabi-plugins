@@ -1,0 +1,94 @@
+import { resolve } from 'node:path'
+import type { ExtensionAPI, ExtensionCommandContext } from '@oh-my-pi/pi-coding-agent'
+import { admitIntervention, admitRuling, type Intervention, presentDecision, presentPr } from './cycle.ts'
+import type { RulingEvent } from './events.ts'
+import { extendJournal, findJournal, openJournal } from './journal.ts'
+import { findReference } from './registry.ts'
+
+const USAGE =
+  'Use /review-loop-v2 R001 to answer a decision, or hold, instruct, stop, resume, remove or replace, then the PR number and the directory of its repository when it is not this one'
+
+const ANSWERS = [
+  { label: 'Accept', description: 'The agents can apply it. This approves neither a PR nor a merge' },
+  { label: 'Refuse', description: 'It cannot be applied. The work continues without it' },
+  { label: 'Send back', description: 'It cannot be applied. You write an instruction for the agents' },
+]
+
+/** The only way to answer a decision or to step in: agents cannot run a command. */
+export function registerOperator(pi: ExtensionAPI) {
+  pi.registerCommand('review-loop-v2', {
+    description: 'Operator: R001 answers a decision; hold, instruct, stop, resume, remove or replace <PR> steps in',
+    async handler(args, ctx) {
+      if (ctx.agent.kind !== 'main' || !ctx.hasUI) throw new Error('Only the operator can use this command')
+      const command = args.trim()
+      if (/^R\d+$/i.test(command)) {
+        await answerDecision(ctx, command.toUpperCase())
+        return
+      }
+      const [, act, pr, directory = '.'] =
+        /^(hold|instruct|stop|resume|remove|replace)\s+#?([1-9]\d*)(?:\s+(.+))?$/.exec(command) ?? []
+      if (!act) throw new Error(USAGE)
+      await stepIn(ctx, act, Number(pr), resolve(ctx.cwd, directory))
+    },
+  })
+}
+
+async function answerDecision(ctx: ExtensionCommandContext, reference: string) {
+  const found = findReference(reference)
+  if (!found) throw new Error(`${reference} is not a decision of this machine`)
+  const { text, invalid } = presentDecision(openJournal(found.journal), reference)
+  if (invalid !== undefined) {
+    ctx.ui.notify(text, 'info')
+    return
+  }
+  const choice = await ctx.ui.select(`${text}\nRecorded from: ${found.directory}`, ANSWERS)
+  let ruling: Omit<RulingEvent, 'kind' | 'decision'>
+  if (choice === 'Accept') ruling = { ruling: 'accepted' }
+  else if (choice === 'Refuse') ruling = { ruling: 'refused' }
+  else if (choice === 'Send back') {
+    const instruction = await askText(ctx, `Instruction for ${reference}`)
+    if (!instruction) return
+    ruling = { ruling: 'returned', instruction }
+  } else return
+  const session = ctx.sessionManager.getSessionId()
+  extendJournal(found.journal, (entries) => admitRuling(entries, reference, text, ruling, session))
+  ctx.ui.notify(`${reference} ${ruling.ruling}. The agents read it in the state of the review loop`, 'info')
+}
+
+async function stepIn(ctx: ExtensionCommandContext, act: string, pr: number, cwd: string) {
+  const journal = findJournal(cwd)
+  if (!journal) throw new Error(`No review is recorded in ${cwd}`)
+  const state = `Repository: ${cwd}\n${presentPr(openJournal(journal), pr)}`
+  const session = ctx.sessionManager.getSessionId()
+  let request: Intervention
+  if (act === 'hold' || act === 'stop' || act === 'instruct') {
+    const text = await askText(ctx, `${act === 'instruct' ? 'Instruction for' : `Reason to ${act}`} PR ${pr}\n${state}`)
+    if (!text) return
+    request = { kind: 'intervention', pr, act, text }
+  } else {
+    let successor: string | undefined
+    if (act === 'replace') {
+      const named = await ctx.ui.input(`New orchestrator of PR ${pr}, by session. Leave empty for this one`, session)
+      if (named === undefined) return
+      successor = named.trim() || session
+    }
+    const effect = {
+      resume: 'Lift every hold and stop, also from the orchestrator',
+      remove: 'End the role of the orchestrator',
+      replace: `Give the role to session ${successor}`,
+    }[act as 'resume' | 'remove' | 'replace']
+    if (!(await ctx.ui.confirm(`PR ${pr}: ${effect}?`, state))) return
+    request =
+      act === 'resume'
+        ? { kind: 'intervention', pr, act, text: effect }
+        : { kind: 'release', pr, reason: `${effect}, by the operator`, successor }
+  }
+  if (findJournal(cwd) !== journal) {
+    throw new Error(`Another repository took ${cwd} while the PR was shown. Nothing was recorded`)
+  }
+  extendJournal(journal, (entries) => admitIntervention(entries, request, session))
+  ctx.ui.notify(`PR ${pr}: ${act} recorded. The agents read it in the state of the review loop`, 'info')
+}
+
+const askText = async (ctx: ExtensionCommandContext, title: string) =>
+  (await ctx.ui.editor(title, undefined, undefined, { promptStyle: true }))?.trim()

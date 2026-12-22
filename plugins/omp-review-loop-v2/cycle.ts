@@ -1,11 +1,14 @@
 import type {
   AnswerEvent,
+  ContestEvent,
   CycleEvent,
   DecisionEvent,
+  InterventionEvent,
   InvalidationEvent,
   OpinionEvent,
   ReleaseEvent,
   ReviewEvent,
+  RulingEvent,
   StepBackEvent,
   StopEvent,
   TakeoverEvent,
@@ -23,9 +26,13 @@ export type Request =
   | AnswerEvent
   | DecisionEvent
   | InvalidationEvent
+  | ContestEvent
   | TakeoverEvent
   | StopEvent
   | Omit<ReleaseEvent, 'successor'>
+
+/** How the operator steps in on a PR. Only the human command records it, through `admitIntervention`. */
+export type Intervention = InterventionEvent | ReleaseEvent
 
 /** The session that asks, its agent identifier, and the session that launched it, if any. */
 export interface Actor {
@@ -43,6 +50,10 @@ interface Roles {
   released: string[]
   /** Why the orchestrator stopped the PR. */
   stopped?: string
+  /** Why the operator holds or stopped the PR. */
+  held?: { act: 'hold' | 'stop'; reason: string }
+  /** From the operator, oldest first, with those of the refusals the PR answers. */
+  instructions: string[]
 }
 
 interface Review extends Omit<ReviewEvent, 'kind' | 'orchestrator'> {
@@ -66,6 +77,12 @@ interface Opinion extends Omit<OpinionEvent, 'kind' | 'review'> {
 
 interface Decision extends Omit<DecisionEvent, 'kind'> {
   id: number
+  /** The session that took it. */
+  by: string
+  /** `by` names the review, opinion or session. */
+  contests: { by: string; reason: string; review?: number }[]
+  /** The last ruling of the operator. */
+  ruling?: Omit<RulingEvent, 'kind' | 'decision'>
   /** Why it is invalid. Absent while it can be applied. */
   invalid?: string
   evidence: string[]
@@ -103,7 +120,7 @@ const OPINION_REQUEST =
 export function admit(entries: readonly Entry[], request: Request, actor: Actor): CycleEvent {
   const history = replay(entries)
   const { session } = actor
-  if (request.kind === 'opinion') admitOpinion(entries, history, request.review, actor)
+  if (request.kind === 'opinion') admitOpinion(entries, history, request, actor)
   else if (entries.some(({ event }) => event.session === session && event.kind === 'opinion')) {
     throw new Error('This session filed an independent opinion, so it can record nothing else. Use another session')
   }
@@ -118,8 +135,9 @@ export function admit(entries: readonly Entry[], request: Request, actor: Actor)
   if (event.kind === 'verdict') admitVerdict(history, event, session)
   if (event.kind === 'step-back') admitStepBack(history, event, session)
   if (event.kind === 'answer') admitAnswer(history, event, session)
-  if (event.kind === 'decision') requireNotReplaced(history, event.workstream, session)
+  if (event.kind === 'decision') admitDecision(history, event, session)
   if (event.kind === 'invalidation') admitInvalidation(history, event, session)
+  if (event.kind === 'contest') admitContest(history, event, session)
   if (event.kind === 'takeover' && findRoles(history, event.pr).authors.at(-1) === session) {
     throw new Error(`This session already follows PR ${event.pr}`)
   }
@@ -129,6 +147,45 @@ export function admit(entries: readonly Entry[], request: Request, actor: Actor)
   // The progress rules reject the rest, such as a second verdict or a step back on an approval.
   replay([...entries, { id: (entries.at(-1)?.id ?? 0) + 1, at: 0, event }])
   return event
+}
+
+/**
+ * Turns the ruling of the operator into the event to record. `shown` is what `presentDecision` returned: when the
+ * decision has changed since, nothing is recorded.
+ */
+export function admitRuling(
+  entries: readonly Entry[],
+  reference: string,
+  shown: string,
+  ruling: Omit<RulingEvent, 'kind' | 'decision'>,
+  session: string,
+): CycleEvent {
+  const { id, text, invalid } = presentDecision(entries, reference)
+  if (text !== shown) {
+    throw new Error(`${reference} changed while it was shown. Nothing was recorded. Open it again`)
+  }
+  if (invalid !== undefined) throw new Error(`${reference} is no longer proposed: ${invalid}`)
+  return { kind: 'ruling', decision: id, ...ruling, session }
+}
+
+/** Turns an intervention of the operator into the event to record, or throws when it would change nothing. */
+export function admitIntervention(entries: readonly Entry[], request: Intervention, session: string): CycleEvent {
+  const history = replay(entries)
+  const { orchestrator, stopped, held } = findRoles(history, request.pr)
+  if (request.kind === 'release' && orchestrator === request.successor) {
+    throw new Error(
+      `PR ${request.pr} ${orchestrator ? `already has session ${orchestrator} as orchestrator` : 'has no orchestrator'}`,
+    )
+  }
+  if (request.kind === 'release' && filedOpinion(history, request.successor)) {
+    throw new Error(
+      `PR ${request.pr} cannot be directed by session ${request.successor}, which filed an independent opinion and can record nothing else`,
+    )
+  }
+  if (request.kind === 'intervention' && request.act === 'resume' && stopped === undefined && !held) {
+    throw new Error(`PR ${request.pr} is neither held nor stopped`)
+  }
+  return { ...request, session }
 }
 
 function admitReview(history: History, request: Request & { kind: 'review' }, actor: Actor): ReviewEvent {
@@ -160,16 +217,18 @@ function admitReview(history: History, request: Request & { kind: 'review' }, ac
     )
   }
   for (const from of [pr, ...answered(history, answers)]) {
-    const { stopped, orchestrator } = history.roles.get(from) ?? {}
+    const { stopped, held, orchestrator } = history.roles.get(from) ?? {}
+    if (held) throw new Error(`PR ${pr} cannot be reviewed: ${describeHeld(from, held)}`)
     if (stopped === undefined) continue
     throw new Error(
-      `PR ${pr} cannot be reviewed: PR ${from} was stopped by its orchestrator${orchestrator ? `, session ${orchestrator}, which alone can resume it` : ''}. Reason: ${stopped}`,
+      `PR ${pr} cannot be reviewed: PR ${from} was stopped by its orchestrator${orchestrator ? `, session ${orchestrator}` : ''}. Only ${orchestrator ? 'it or ' : ''}the operator can resume it. Reason: ${stopped}`,
     )
   }
   // Rejects an answer that is not a refusal.
   inherit(history.progress, answers.map(String))
   const missing = listDue(history, answers)
   if (missing) throw new Error(`PR ${pr} cannot be reviewed before these step backs. Missing: ${missing}`)
+  requireOperator(history, answers, applies)
   for (const { decision: id, evidence } of applies) {
     const decision = findDecision(history, id)
     if (decision.invalid && (!evidence || decision.evidence.includes(evidence))) {
@@ -184,7 +243,7 @@ function admitReview(history: History, request: Request & { kind: 'review' }, ac
       `PR ${pr} cannot have two orchestrators: sessions ${orchestrator} and ${other}. A PR keeps the orchestrator of the refusals it answers. Only that orchestrator or the operator can end its role`,
     )
   }
-  if (reviews.some(({ opinions }) => opinions.some((opinion) => opinion.session === orchestrator))) {
+  if (filedOpinion(history, orchestrator)) {
     throw new Error(
       `PR ${pr} cannot be directed by session ${orchestrator}, which filed an independent opinion and can record nothing else. Launch its author from another session`,
     )
@@ -201,6 +260,50 @@ function candidates(history: History, answers: readonly number[], launcher?: str
   const launched = parents.some(({ released }) => launcher && released.includes(launcher)) ? undefined : launcher
   return [...new Set([...parents.map(({ orchestrator }) => orchestrator), launched])].filter((id) => id !== undefined)
 }
+
+/** A decision that is not technical, or that is contested, needs the operator until its author withdraws it. */
+const needsOperator = ({ nature, contests, ruling }: Decision) =>
+  !ruling && (nature !== 'technical' || contests.length > 0)
+const isWaiting = (decision: Decision) => needsOperator(decision) && decision.invalid === undefined
+
+/** The reviews a decision is about: its refusal, those of the commits that apply it, those that contest it. */
+const involved = ({ review, appliedBy, contests }: Decision) =>
+  [review, ...appliedBy, ...contests.map((contest) => contest.review)].filter((id) => id !== undefined)
+
+/**
+ * Refuses work that depends on a decision the operator has not accepted: a commit that applies it, or one that
+ * answers, even through other refusals, a review it is about.
+ */
+function requireOperator(history: History, answers: readonly number[], applies: ReviewEvent['applies']) {
+  const chain = new Set(answers.flatMap((id) => [...findLineage(history, id)].map((review) => review.id)))
+  for (const decision of history.decisions.values()) {
+    const { id, reference, nature, ruling } = decision
+    const applied = applies.some((application) => application.decision === id)
+    const linked = involved(decision).some((review) => chain.has(review))
+    if (!applied && !linked) continue
+    const name = `Decision ${id} (${reference})`
+    if (isWaiting(decision)) {
+      throw new Error(
+        `${name} waits for the operator, ${nature === 'technical' ? 'as it is contested' : `as it is about: ${nature}`}. The operator answers with /review-loop-v2 ${reference}. Its author can withdraw it with an invalidation`,
+      )
+    }
+    if (linked && nature === 'dead-end' && ruling?.ruling === 'accepted') {
+      throw new Error(`The operator accepted ${name}, a dead end: this work stops. ${decision.decision}`)
+    }
+    if (!applied) continue
+    if (needsOperator(decision)) {
+      throw new Error(`${name} was withdrawn before the operator answered. To propose it again, record a new decision`)
+    }
+    if (ruling && ruling.ruling !== 'accepted') {
+      throw new Error(
+        `The operator ${ruling.ruling} ${name}${ruling.instruction ? `: ${ruling.instruction}` : ''}. It cannot be applied`,
+      )
+    }
+  }
+}
+
+const describeHeld = (pr: number, { act, reason }: NonNullable<Roles['held']>) =>
+  `the operator ${act === 'hold' ? 'holds' : 'stopped'} PR ${pr}, and alone can lift this, with /review-loop-v2 resume ${pr}. Reason: ${reason}`
 
 /** The PRs of the given reviews. */
 const answered = ({ reviews }: History, ids: readonly number[]) => ids.flatMap((id) => reviews.get(id)?.pr ?? [])
@@ -246,6 +349,30 @@ function admitStepBack(history: History, event: StepBackEvent, session: string) 
   else requireAuthor(history, pr, session)
 }
 
+function admitDecision(history: History, { review, workstream }: DecisionEvent, session: string) {
+  if (review === undefined) {
+    requireNotReplaced(history, workstream, session)
+    return
+  }
+  const refusal = history.reviews.get(review)
+  if (refusal?.verdict?.verdict !== 'refused') throw new Error(`Review ${review} is not a recorded refusal`)
+  if (history.roles.get(refusal.pr)?.orchestrator !== session) requireAuthor(history, refusal.pr, session)
+}
+
+function admitContest(history: History, event: ContestEvent, session: string) {
+  const decision = findDecision(history, event.decision)
+  requireContestable(decision)
+  if (decision.by === session) {
+    throw new Error(`This session took decision ${event.decision}. Withdraw it with an invalidation instead`)
+  }
+  const own = answered(history, involved(decision)).find((pr) => history.roles.get(pr)?.authors.at(-1) === session)
+  if (own !== undefined) {
+    throw new Error(
+      `The author of PR ${own} cannot contest its decisions. The reviewer does in its verdict, an independent agent in its opinion, or the orchestrator`,
+    )
+  }
+}
+
 /** The orchestrator, or the author when there is none. */
 function requireDirector(history: History, pr: number, session: string) {
   if (history.roles.get(pr)?.orchestrator) requireOrchestrator(history, pr, session)
@@ -263,9 +390,18 @@ function findOpinionTarget({ reviews }: History, id: number): Review {
   return review
 }
 
+const filedOpinion = ({ reviews }: History, session?: string) =>
+  [...reviews.values()].some(({ opinions }) => opinions.some((opinion) => opinion.session === session))
+
 /** Whoever files an opinion has no other part in the work, before or after: `admit` refuses the rest of its actions. */
-function admitOpinion(entries: readonly Entry[], history: History, id: number, { session, agent }: Actor) {
+function admitOpinion(
+  entries: readonly Entry[],
+  history: History,
+  { review: id, contests }: Omit<OpinionEvent, 'agent'>,
+  { session, agent }: Actor,
+) {
   const { verdict } = findOpinionTarget(history, id)
+  for (const contested of contests ?? []) requireContestable(findDecision(history, contested))
   const directs = [...history.roles.values()].some(
     ({ orchestrator, released }) => orchestrator === session || released.includes(session),
   )
@@ -292,13 +428,40 @@ function admitAnswer(history: History, event: AnswerEvent, session: string) {
 const findOpinionReview = ({ reviews }: History, opinion: number) =>
   [...reviews.values()].find(({ opinions }) => opinions.some(({ id }) => id === opinion))
 
-function admitInvalidation(history: History, event: InvalidationEvent, session: string) {
-  const { workstream } = findDecision(history, event.decision)
-  const source = [...history.reviews.values()].find(({ stepBacks }) =>
-    stepBacks.some(({ id }) => id === event.decision),
+function requireContestable({ id, nature, invalid, ruling }: Decision) {
+  if (ruling) throw new Error(`The operator already answered decision ${id}: ${ruling.ruling}`)
+  if (invalid !== undefined) throw new Error(`Decision ${id} is already invalid: ${invalid}`)
+  if (nature !== 'technical')
+    throw new Error(`Decision ${id} already waits for the operator, as it is about: ${nature}`)
+}
+
+/**
+ * Only its author withdraws a question to the operator, or the session that took its place. When the question is about
+ * a refusal, the roles of that PR decide, whatever the sessions do on the others.
+ */
+function requireWithdrawal(history: History, decision: Decision, session: string) {
+  const { id, by, review } = decision
+  const reviews = review === undefined ? involved(decision) : [review]
+  const roles = answered(history, reviews).map((pr) => findRoles(history, pr))
+  const succeeds = roles.some(
+    ({ authors, orchestrator, released }) =>
+      (authors.includes(by) && authors.at(-1) === session) ||
+      ((orchestrator === by || released.includes(by)) && orchestrator === session),
   )
-  if (!source) requireNotReplaced(history, workstream, session)
-  else if (history.roles.get(source.pr)?.orchestrator !== session) requireAuthor(history, source.pr, session)
+  const replaced = review !== undefined && roles.some((held) => held.authors.includes(by) || held.released.includes(by))
+  if (!succeeds && (by !== session || replaced)) {
+    throw new Error(
+      `Decision ${id} waits for the operator. Only session ${by}, which took it, can withdraw it, or the one that replaced it on the PR`,
+    )
+  }
+}
+
+function admitInvalidation(history: History, event: InvalidationEvent, session: string) {
+  const decision = findDecision(history, event.decision)
+  const [pr] = answered(history, decision.review === undefined ? [] : [decision.review])
+  if (pr === undefined) requireNotReplaced(history, decision.workstream, session)
+  if (isWaiting(decision)) requireWithdrawal(history, decision, session)
+  else if (pr !== undefined && history.roles.get(pr)?.orchestrator !== session) requireAuthor(history, pr, session)
 }
 
 function admitDirection(history: History, { kind, pr }: StopEvent | ReleaseEvent, session: string) {
@@ -317,6 +480,12 @@ function admitVerdict(history: History, event: VerdictEvent, session: string) {
   if (event.missing?.length && event.verdict === 'approved') {
     throw new Error('A review whose stated refusals are contested cannot be approved')
   }
+  if (event.contests?.length && event.verdict === 'approved') {
+    throw new Error('A review that contests a decision cannot be approved')
+  }
+  for (const id of event.contests ?? []) requireContestable(findDecision(history, id))
+  // The question may have come after the review opened.
+  if (review && event.verdict === 'approved') requireOperator(history, review.answers, review.applies)
 }
 
 function findDecision({ decisions }: History, id: number): Decision {
@@ -380,6 +549,51 @@ export function missingStepBacks(entries: readonly Entry[], branch: string): str
   )
 }
 
+/** Why the operator holds the last branch reviewed for a PR. Empty when nothing holds `branch`. */
+export function operatorHold(entries: readonly Entry[], branch: string): string {
+  const { reviews, roles } = replay(entries)
+  const all = [...reviews.values()]
+  for (const [pr, { held }] of roles) {
+    if (held && all.findLast((review) => review.pr === pr)?.branch === branch) return describeHeld(pr, held)
+  }
+  return ''
+}
+
+/** A decision as the operator reads it. Its text changes with anything that could change the answer. */
+export function presentDecision(entries: readonly Entry[], reference: string) {
+  const history = replay(entries)
+  const decision = [...history.decisions.values()].find((known) => known.reference === reference)
+  if (!decision) throw new Error(`${reference} was numbered but never recorded, after an interruption`)
+  const { id, nature, workstream, invalid, contests, ruling, evidence } = decision
+  const review = decision.review === undefined ? undefined : history.reviews.get(decision.review)
+  const stepBack = review?.stepBacks.find((known) => known.id === id)
+  const lines = [
+    `${reference} · ${nature} · ${workstream}`,
+    review && `PR ${review.pr}, refusal ${review.id}: ${review.verdict?.reason}`,
+    stepBack && `Finding: ${stepBack.finding}`,
+    `Decision: ${decision.decision}`,
+    stepBack && `Check: ${stepBack.check}`,
+    ...evidence.map((text) => `Evidence: ${text}`),
+    ...contests.map(({ by, reason }) => `Contested by ${by}: ${reason}`),
+    ruling && `Your last answer: ${ruling.ruling}${ruling.instruction ? `, ${ruling.instruction}` : ''}`,
+    invalid !== undefined && `Withdrawn: ${invalid}`,
+  ]
+  return { id, invalid, text: lines.filter(Boolean).join('\n') }
+}
+
+/** What the operator reads before an intervention. */
+export function presentPr(entries: readonly Entry[], pr: number): string {
+  const { authors, orchestrator, stopped, held } = findRoles(replay(entries), pr)
+  return [
+    `Author: session ${authors.at(-1)}`,
+    `Orchestrator: ${orchestrator ? `session ${orchestrator}` : 'none'}`,
+    stopped !== undefined && `Stopped by its orchestrator: ${stopped}`,
+    held && `${held.act === 'hold' ? 'Held' : 'Stopped'} by you: ${held.reason}`,
+  ]
+    .filter(Boolean)
+    .join('\n')
+}
+
 /** Where the work stands. A workstream adds its whole history; the reviewer reads the statement to contest here. */
 export function describe(entries: readonly Entry[], workstream?: string) {
   const history = replay(entries)
@@ -388,6 +602,13 @@ export function describe(entries: readonly Entry[], workstream?: string) {
   return {
     pending: all.filter(({ verdict }) => !verdict).map(view),
     unanswered: unanswered(history).map(view),
+    waiting: [...history.decisions.values()].filter(isWaiting).map(({ id, reference, nature, review, decision }) => ({
+      id,
+      nature,
+      review,
+      decision,
+      operatorCommand: `/review-loop-v2 ${reference}`,
+    })),
     ...(workstream !== undefined && {
       reviews: all.filter((review) => review.workstream === workstream).map(view),
       decisions: [...history.decisions.values()].filter((decision) => decision.workstream === workstream),
@@ -420,12 +641,14 @@ export function buildCase(entries: readonly Entry[], refusal: number) {
 
 function describeReview(history: History, { answers, verdict, ...review }: Review) {
   const { id, pr } = review
-  const { authors, orchestrator, stopped } = findRoles(history, pr)
+  const { authors, orchestrator, stopped, held, instructions } = findRoles(history, pr)
   return {
     ...review,
     author: authors.at(-1),
     orchestrator,
     stopped,
+    ...(held && { heldByOperator: held }),
+    ...(instructions.length > 0 && { operatorInstructions: instructions }),
     statement: `PR ${pr} answers ${answers.length > 0 ? `refusals ${answers.join(', ')}` : 'no refusal'}`,
     ...(verdict && {
       verdict: verdict.verdict,
@@ -456,7 +679,7 @@ function replay(entries: readonly Entry[]): History {
       // A contested review counts as if it had named the missing refusals from the start.
       const answers = [...new Set([...review.answers, ...(contested.get(id) ?? [])])]
       if (!roles.has(event.pr)) {
-        roles.set(event.pr, { authors: [session], orchestrator, released: [] })
+        roles.set(event.pr, { authors: [session], orchestrator, released: [], instructions: [] })
         linkRoles(history, event.pr, event.answers)
       }
       reviews.set(id, { ...review, id, answers, stepBacks: [], opinions: [] })
@@ -467,32 +690,48 @@ function replay(entries: readonly Entry[]): History {
       if (review) review.verdict = event
       // From the contest on, never before: what the orchestrator in place already recorded stays valid.
       if (review) linkRoles(history, review.pr, event.missing ?? [])
+      for (const contested of event.contests ?? []) {
+        decisions
+          .get(contested)
+          ?.contests.push({ by: `review ${event.review}`, reason: event.reason, review: event.review })
+      }
       facts.push({ type: 'verdict', review: String(event.review), verdict: event.verdict })
     } else if (event.kind === 'step-back') {
       const { kind: _, session: __, review: on, ...stepBack } = event
       const review = reviews.get(on)
       if (review) {
         review.stepBacks.push({ id, ...stepBack })
-        decisions.set(id, newDecision(id, review.workstream, event.decision))
+        decisions.set(id, newDecision(id, { ...event, workstream: review.workstream }))
       }
       facts.push({ type: 'step-back', review: String(on), stepBack: event.stepBack })
     } else if (event.kind === 'opinion') {
       const { kind: _, review, ...opinion } = event
       reviews.get(review)?.opinions.push({ id, ...opinion })
+      for (const contested of event.contests ?? []) {
+        decisions.get(contested)?.contests.push({ by: `opinion ${id}`, reason: event.objections, review })
+      }
       // Counts only once answered, but from its filing: a refusal recorded in between inherits it as completed.
       if (answered.has(id)) facts.push({ type: 'step-back', review: String(review), stepBack: 'opinion' })
     } else if (event.kind === 'answer') {
-      const { opinion, answer, decision, check } = event
+      const { opinion, answer, decision, nature, check, reference } = event
       const review = findOpinionReview(history, opinion)
       if (!review) continue
       for (const filed of review.opinions) if (filed.id === opinion) filed.answeredBy = id
-      review.stepBacks.push({ id, stepBack: 'opinion', opinion, finding: answer, decision, check })
-      decisions.set(id, newDecision(id, review.workstream, decision))
+      review.stepBacks.push({ id, stepBack: 'opinion', opinion, finding: answer, decision, nature, check, reference })
+      decisions.set(id, newDecision(id, { ...event, workstream: review.workstream, review: review.id }))
     } else if (event.kind === 'decision') {
-      decisions.set(id, newDecision(id, event.workstream, event.decision))
+      decisions.set(id, newDecision(id, event))
     } else if (event.kind === 'invalidation') {
       const decision = decisions.get(event.decision)
       if (decision) decision.invalid = event.reason
+    } else if (event.kind === 'contest') {
+      decisions.get(event.decision)?.contests.push({ by: `session ${event.session}`, reason: event.reason })
+    } else if (event.kind === 'ruling') {
+      const decision = decisions.get(event.decision)
+      if (decision) decision.ruling = { ruling: event.ruling, instruction: event.instruction }
+    } else if (event.kind === 'intervention') {
+      const current = roles.get(event.pr)
+      if (current) intervene(current, event)
     } else {
       const current = roles.get(event.pr)
       if (current) changeRoles(current, event)
@@ -503,7 +742,8 @@ function replay(entries: readonly Entry[]): History {
 }
 
 /**
- * Carries to a PR the orchestrator of the refusals it answers and the roles that ended on them.
+ * Carries to a PR the orchestrator of the refusals it answers, the roles that ended on them and the instructions of
+ * the operator.
  * An orchestrator in place stays: a link ends no role.
  */
 function linkRoles(history: History, pr: number, refusals: readonly number[]) {
@@ -513,6 +753,15 @@ function linkRoles(history: History, pr: number, refusals: readonly number[]) {
     .map(({ orchestrator }) => orchestrator)
     .find((id) => id !== undefined && !roles.released.includes(id))
   roles.released.push(...parents.flatMap(({ released }) => released))
+  roles.instructions = [...new Set([...parents.flatMap(({ instructions }) => instructions), ...roles.instructions])]
+}
+
+function intervene(roles: Roles, { act, text }: InterventionEvent) {
+  if (act === 'instruct') roles.instructions.push(text)
+  else if (act === 'resume') {
+    roles.held = undefined
+    roles.stopped = undefined
+  } else roles.held = { act, reason: text }
 }
 
 function changeRoles(roles: Roles, event: CycleEvent & (TakeoverEvent | StopEvent | ReleaseEvent)) {
@@ -521,15 +770,25 @@ function changeRoles(roles: Roles, event: CycleEvent & (TakeoverEvent | StopEven
   } else if (event.kind === 'release') {
     if (roles.orchestrator) roles.released.push(roles.orchestrator)
     roles.orchestrator = event.successor
+    // The operator can give the role back.
+    roles.released = roles.released.filter((id) => id !== event.successor)
   } else {
     roles.stopped = event.kind === 'stop' ? event.reason : undefined
   }
 }
 
-const newDecision = (id: number, workstream: string, decision: string): Decision => ({
+const newDecision = (
+  id: number,
+  { workstream, decision, nature, review, reference, session }: Omit<DecisionEvent, 'kind'> & { session: string },
+): Decision => ({
   id,
+  reference,
+  nature,
   workstream,
   decision,
+  review,
+  by: session,
+  contests: [],
   evidence: [],
   appliedBy: [],
 })

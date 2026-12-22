@@ -107,7 +107,15 @@ it('blocks the tools that can write, in the session and its subagents, until the
     call('task', tree, { tasks: [{ task: 'Read', isolated: false }] }),
   ]
   expect(play(...thinking)).toEqual(thinking.map(() => free))
-  const stepBack = { kind: 'step-back', review: 3, stepBack: 'diagnosis', finding: 'A', decision: 'B', check: 'C' }
+  const stepBack = {
+    kind: 'step-back',
+    review: 3,
+    stepBack: 'diagnosis',
+    finding: 'A',
+    decision: 'B',
+    nature: 'technical',
+    check: 'C',
+  }
   expect(play({ cwd: tree, action: stepBack }, call('edit'), call('bash'))).toEqual([null, free, free])
 })
 
@@ -116,7 +124,15 @@ it('lets the orchestrator record its assessment from another directory while the
   const from = (step: Step): Step => ({ ...step, cwd: repo, checkout: tree })
   const stepBack = (id: number, kind: string): Step => ({
     cwd: tree,
-    action: { kind: 'step-back', review: id, stepBack: kind, finding: 'A', decision: 'B', check: 'C' },
+    action: {
+      kind: 'step-back',
+      review: id,
+      stepBack: kind,
+      finding: 'A',
+      decision: 'B',
+      nature: 'technical',
+      check: 'C',
+    },
   })
   expect(play(from(review(1, { answers: [] })), refusal(1, 1), from(review(2)), refusal(2, 3))).toEqual(
     Array(4).fill(null),

@@ -1,6 +1,6 @@
 # omp-review-loop-v2
 
-**Experimental.** This is the second version of the review loop, in progress and specified in [#1177](https://github.com/Roxabi/roxabi-plugins/issues/1177). It records the review cycle, refuses a review while a step back is missing and makes the branch read-only until then. Use [omp-review-loop](../omp-review-loop/README.md) for real work.
+**Experimental.** This is the second version of the review loop, in progress and specified in [#1177](https://github.com/Roxabi/roxabi-plugins/issues/1177). It records the review cycle, refuses a review while a step back or an answer of the operator is missing, and makes the branch read-only while a step back is due. Use [omp-review-loop](../omp-review-loop/README.md) for real work.
 
 The plugin is in no marketplace catalog. It runs only when loaded by path, in a session where the current review loop is disabled:
 
@@ -22,12 +22,13 @@ The tool `review_loop_v2` takes one action per call.
 | `case` | Nothing. Gives an independent agent the case of a refusal |
 | `opinion` | From an independent agent: its opinion on the strategy, after a refusal |
 | `answer` | The answer to an opinion: which objections are accepted, the decision and how to verify it |
-| `decision` | A decision taken outside a step back |
+| `decision` | A decision taken outside a step back, about one refusal if named |
 | `invalidation` | Why a decision, or the decision of a step back, is no longer valid |
+| `contest` | Why a decision declared technical is not, or is not sound |
 | `takeover` | That this session continues a PR in place of the one that followed it |
 | `stop`, `resume` | From the orchestrator: no review of the PR opens until it resumes |
 | `release` | From the orchestrator: the end of its role on the PR |
-| `state` | Nothing. Lists pending reviews and unanswered refusals; with a workstream, its whole history and decisions |
+| `state` | Nothing. Lists pending reviews, unanswered refusals and decisions that wait for the operator; with a workstream, its whole history and decisions |
 
 - **Refusals answered.** The first review of a PR names the refusals it corrects, or states that there are none with `[]`. Later reviews are linked to the last refusal of the PR automatically, and to nothing after an approval. The reviewer sees this statement and contests it with a refused verdict that lists the `missing` refusals. They then count as if the review had named them.
 - **Step backs.** A review is refused while a refusal it answers lacks a step back. The error names the refusal, the step back and who owes it. The PR, branch, worktree or session changes nothing.
@@ -47,7 +48,35 @@ An opinion is advice: the answer can reject it. Its decision can be applied or i
 
 The agent that files an opinion has no other part in the recorded work. A session that recorded anything else, or directs or directed a PR, is refused. So are the reviewers of the refused commit, which the verdict names. After its opinion, a session can record only opinions, and cannot direct a new PR. This relies on what the verdict states, and on agent identifiers: a new agent with the name of a reviewer is refused, so give it another one.
 
+## Decisions of the operator
+
+Every decision, in a step back, in the answer to an opinion or on its own, declares what it changes: `technical`, `scope`, `criteria`, `risk` or `dead-end`. It gets a number such as `R001`, unique on the machine and never reused. An interruption can lose a number.
+
+- **Technical.** It applies at once and never waits.
+- **The four others.** They wait for the operator. Meanwhile, no commit that applies the decision is reviewed or approved, nor any that answers its refusal, directly or through later refusals, on any PR.
+- **Contest.** The reviewer contests a technical decision by listing it in `contests` with a refused verdict. An independent agent lists it in `contests` with its opinion, for its objections: this gives it no other write action. The orchestrator uses `contest`. The decision then waits like the others. The author of the PR cannot contest.
+- **Withdrawal.** Only the session that took a waiting decision, or the one that replaced it on the PR of its refusal, withdraws it with `invalidation`. The work continues without it. Proposing it again takes a new decision.
+
+The operator answers and steps in with a command. No action of the tool does it, and subagents and sessions without an interface are refused.
+
+| Command | Effect |
+| --- | --- |
+| `/review-loop-v2 R001` | Shows the decision, from any directory. Accept it, refuse it or send it back with an instruction |
+| `/review-loop-v2 hold 12` | No review of PR 12 opens, nor of a new PR that answers its refusals, and the branch of its last review is read-only |
+| `/review-loop-v2 stop 12` | Same effect, but tells the agents that the work ends |
+| `/review-loop-v2 instruct 12` | Adds an instruction to the PR. New PRs that answer its refusals receive it too |
+| `/review-loop-v2 resume 12` | Lifts the hold or stop, and the stop of the orchestrator |
+| `/review-loop-v2 remove 12` | Ends the role of the orchestrator |
+| `/review-loop-v2 replace 12` | Gives the role to this session, or to the one named |
+
+- **Shown proposal.** An answer applies to the text shown. If the decision was withdrawn, contested or answered meanwhile, nothing is recorded.
+- **Effect of an answer.** An accepted decision can be applied. A refused or returned one cannot, even with new evidence, and the work continues without it. An accepted dead end ends the work on its refusal. The operator can open a decision again and change the answer. No answer approves a PR or a merge.
+- **Another repository.** The last six commands act on the repository of the current directory. Add a directory after the PR number to name another one. If another repository takes the directory while the PR is shown, nothing is recorded.
+- **New orchestrator.** A session that filed an independent opinion cannot be one.
+- **Limits.** A PR is known from its first recorded review. Agents are not woken: they read answers and instructions in the results of `review_loop_v2`. A pending review can still receive its verdict during a hold or a stop.
+
 ## Read-only branch
+The operator can also make it read-only by holding or stopping a PR. The rest of this section is about step backs.
 
 A review records the branch checked out where it is opened, so open it from the worktree of the reviewed branch. While a refusal recorded on a branch has no correction and lacks a step back, that branch is read-only in every session, subagents included. The error names the missing step back.
 
@@ -64,10 +93,10 @@ Roles follow the PR, not the workstream: two workers can advance side by side. T
 - **Author.** Only this session records reviews, verdicts and diagnoses on the PR. It also gives the strategic assessment and answers the opinions when there is no orchestrator.
 - **Takeover.** Any session of the clone can read. To write on a PR another session follows, it declares a takeover. The previous session can then record nothing on that PR. The orchestrator, its stop and the step backs due stay the same. Answering a refusal from a new PR takes nothing over.
 - **Orchestrator.** It alone gives the strategic assessment and answers the independent opinions, and can stop the PR. A stop also refuses a new PR that answers a refusal of the stopped one. A replacement PR already open continues: the orchestrator directs it too, and stops it by name. A pending review can still receive its verdict. The orchestrator cannot do the work of the author or waive a step back.
-- **End of the role.** Session identifiers decide, never a process or a delay: a restored session keeps its role, and silence changes nothing. The orchestrator can end its role on a PR once any stop is lifted. The operator's way to remove or replace it comes with [#1186](https://github.com/Roxabi/roxabi-plugins/issues/1186).
+- **End of the role.** Session identifiers decide, never a process or a delay: a restored session keeps its role, and silence changes nothing. The orchestrator can end its role on a PR once any stop is lifted. The operator can remove or replace it at any time, and lift its stop.
 - **New PR.** It keeps the orchestrator of the refusals it answers. It is refused when its author was launched by another one.
 - **Contested statement.** When a contest reveals a refusal that has an orchestrator, a PR without one receives it. A PR that already has one keeps it.
-- **Decisions.** Only the author or the orchestrator of a PR invalidates the decision of its step backs. A decision taken outside a step back belongs to the workstream.
+- **Decisions.** Only the author or the orchestrator of a PR invalidates the decisions about its refusals, step backs included. A decision that names no refusal belongs to the workstream.
 - **Other directory.** `checkout`, next to `action`, names the worktree concerned when it is not the current directory.
 
 A worker restored without `OMP_REVIEW_COORDINATOR_SESSION` keeps the orchestrator of its known PRs and of those that answer their refusals. An unrelated new PR then has none.
@@ -77,6 +106,8 @@ A worker restored without `OMP_REVIEW_COORDINATOR_SESSION` keeps the orchestrato
 Its private directory is `~/.local/state/omp-review-loop-v2`. Loading the plugin creates no file and leaves the files of the current plugin alone.
 
 Each clone has one journal, `<identifier>.sqlite`, in that directory. The first recorded action creates it, then writes its identifier in the label `omp-review-loop-v2` of the common Git directory.
+
+One registry, `decisions.sqlite`, gives the numbers of decisions for the whole machine. It is separate from the registry of the current plugin, and holds the journal and directory of each decision, not its text. Deleting it restarts the numbers.
 
 - All worktrees of a clone share its journal. Moving the repository or a worktree changes nothing.
 - A new clone starts without history. Copying a Git directory shares the journal.

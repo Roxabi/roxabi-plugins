@@ -1,8 +1,10 @@
 import { resolve } from 'node:path'
 import type { ExtensionAPI } from '@oh-my-pi/pi-coding-agent'
 import { admit, buildCase, describe } from './cycle.ts'
+import { NATURES } from './events.ts'
 import { currentBranch } from './hold.ts'
 import { appendEvent, readJournal } from './journal.ts'
+import { assignReference } from './registry.ts'
 
 export function registerReviewLoop(pi: ExtensionAPI) {
   const z = pi.zod
@@ -11,6 +13,11 @@ export function registerReviewLoop(pi: ExtensionAPI) {
   const long = z.string().regex(/\S/).max(2000)
   const sha = z.string().regex(/^[0-9a-f]{40}$/)
   const name = z.string().regex(/\S/).max(120)
+  const nature = z
+    .enum(NATURES)
+    .describe(
+      'What the decision changes. technical: nothing the operator decided, so it applies at once. Otherwise the operator must answer first: scope, acceptance criteria, accepted risk, or dead-end to give up. State the change and its consequence',
+    )
 
   const parameters = z
     .object({
@@ -59,6 +66,12 @@ export function registerReviewLoop(pi: ExtensionAPI) {
               .array(id)
               .optional()
               .describe('To contest the statement of the review: refusals it also had to answer. Requires refused'),
+            contests: z
+              .array(id)
+              .optional()
+              .describe(
+                'Decisions declared technical that the reviewer contests, for the same reason. The operator must then answer them. Requires refused',
+              ),
           })
           .strict(),
         z
@@ -68,6 +81,7 @@ export function registerReviewLoop(pi: ExtensionAPI) {
             stepBack: z.enum(['diagnosis', 'assessment']),
             finding: text.describe('What the failure shows'),
             decision: text.describe('What to do now'),
+            nature,
             check: text.describe('How to verify it'),
           })
           .strict(),
@@ -84,6 +98,12 @@ export function registerReviewLoop(pi: ExtensionAPI) {
             finding: long.describe('Why the corrections keep failing'),
             recommendation: long.describe('The strategy to follow, simplest first'),
             objections: long.describe('What must be answered before the correction resumes, with counterexamples'),
+            contests: z
+              .array(id)
+              .optional()
+              .describe(
+                'Decisions declared technical that these objections contest. The operator must then answer them',
+              ),
           })
           .strict(),
         z
@@ -92,15 +112,35 @@ export function registerReviewLoop(pi: ExtensionAPI) {
             opinion: id,
             answer: long.describe('For each objection, whether it is accepted, and why'),
             decision: text.describe('What to do now'),
+            nature,
             check: text.describe('How to verify it'),
           })
           .strict(),
-        z.object({ kind: z.literal('decision'), workstream: name, decision: text }).strict(),
+        z
+          .object({
+            kind: z.literal('decision'),
+            workstream: name,
+            decision: text,
+            nature,
+            review: id
+              .optional()
+              .describe('The refusal it is about. No correction of it is reviewed while the operator must answer'),
+          })
+          .strict(),
         z
           .object({
             kind: z.literal('invalidation'),
             decision: id.describe('Number of the decision or step back'),
             reason: text,
+          })
+          .strict(),
+        z
+          .object({
+            kind: z.literal('contest'),
+            decision: id.describe(
+              'Decision declared technical, taken by another session. For a reviewer, use contests of the verdict; for an independent agent, contests of its opinion',
+            ),
+            reason: text.describe('Why it is not technical, or not sound'),
           })
           .strict(),
         z
@@ -134,7 +174,7 @@ export function registerReviewLoop(pi: ExtensionAPI) {
     name: 'review_loop_v2',
     label: 'Review loop V2',
     description:
-      'Record the reviews of a PR, their verdicts, step backs and decisions, one action per call. Open a review before asking for it and give the reviewer its statement, which the reviewer can contest. One session writes on a PR; another declares a takeover first. The orchestrator that launched the author gives its strategic assessments and can stop the PR. An independent opinion comes from a new agent with no other role: it reads the case, which the plugin builds, then files its opinion itself, its only write action. The orchestrator, or the author when there is none, records the answer. The result names this session and lists pending reviews and unanswered refusals, with the step backs due. Open the review from the worktree of the reviewed branch, or name it in checkout: that branch is read-only while a step back is due. After an error, read the state before retrying: the action may be recorded. It approves no PR and no merge. No code or secrets.',
+      'Record the reviews of a PR, their verdicts, step backs and decisions, one action per call. Open a review before asking for it and give the reviewer its statement, which the reviewer can contest. One session writes on a PR; another declares a takeover first. The orchestrator that launched the author gives its strategic assessments and can stop the PR. An independent opinion comes from a new agent with no other role: it reads the case, which the plugin builds, then files its opinion itself, its only write action. The orchestrator, or the author when there is none, records the answer. The result names this session and lists pending reviews and unanswered refusals, with the step backs due. Open the review from the worktree of the reviewed branch, or name it in checkout: that branch is read-only while a step back is due. Decisions listed in waiting need the operator: give them the operatorCommand, and never answer in their place. The answer appears in the state of the workstream. After an error, read the state before retrying: the action may be recorded. It approves no PR and no merge. No code or secrets.',
     loadMode: 'essential',
     approval(input) {
       const parsed = parameters.safeParse(input)
@@ -155,8 +195,13 @@ export function registerReviewLoop(pi: ExtensionAPI) {
         // Set by the launcher of a worker. The identifier outlives the process of the orchestrator.
         const orchestrator = process.env.OMP_REVIEW_COORDINATOR_SESSION || undefined
         const request = action.kind === 'review' ? { ...action, branch: currentBranch(cwd) } : action
-        const entries = appendEvent(cwd, (known) => admit(known, request, { session, agent, orchestrator }))
-        details = { session, recorded: entries.at(-1)?.id, ...describe(entries) }
+        const entries = appendEvent(cwd, (known, journal) => {
+          const event = admit(known, request, { session, agent, orchestrator })
+          if (event.kind !== 'decision' && event.kind !== 'step-back' && event.kind !== 'answer') return event
+          return { ...event, reference: assignReference(journal, cwd) }
+        })
+        const recorded = entries.at(-1)
+        details = { session, recorded: recorded?.id, reference: recorded?.event.reference, ...describe(entries) }
       }
       return { content: [{ type: 'text', text: JSON.stringify(details) }], details }
     },
