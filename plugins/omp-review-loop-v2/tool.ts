@@ -1,10 +1,11 @@
 import { resolve } from 'node:path'
 import type { ExtensionAPI } from '@oh-my-pi/pi-coding-agent'
+import { relayAnswer } from './command.ts'
 import { admit, buildCase, describe } from './cycle.ts'
 import { NATURES } from './events.ts'
 import { currentBranch } from './hold.ts'
 import { appendEvent, pinClone, readJournal } from './journal.ts'
-import { readUnfinished, type UnfinishedPr } from './past.ts'
+import { readUnfinished, requireCommit, type UnfinishedPr } from './past.ts'
 import { assignReference } from './registry.ts'
 
 export function registerReviewLoop(pi: ExtensionAPI) {
@@ -62,6 +63,12 @@ export function registerReviewLoop(pi: ExtensionAPI) {
               .min(1)
               .describe(
                 'Every agent that reviewed this commit, by its identifier, such as its task name. For a separate top-level session, its session identifier. None of them can file the independent opinion',
+              ),
+            findings: z
+              .array(z.object({ category: z.enum(['A', 'B']), finding: text }).strict())
+              .optional()
+              .describe(
+                'The blocking findings, with their category. Required for refused: [] states that there are none, and the reason says why it is refused',
               ),
             missing: z
               .array(id)
@@ -161,6 +168,23 @@ export function registerReviewLoop(pi: ExtensionAPI) {
             reason: text,
           })
           .strict(),
+        z
+          .object({
+            kind: z.literal('relay'),
+            reference: z
+              .string()
+              .regex(/^R\d+$/)
+              .describe('The waiting decision, such as R001'),
+            answer: z
+              .union([
+                z.object({ ruling: z.enum(['accepted', 'refused']) }).strict(),
+                z.object({ ruling: z.literal('returned'), instruction: text }).strict(),
+              ])
+              .describe(
+                'What the operator wrote to you, never your own opinion. returned: the decision cannot be applied as it is, and the instruction says what to propose instead, also when they accept under a condition',
+              ),
+          })
+          .strict(),
         z.object({ kind: z.literal('state'), workstream: name.optional().describe('Adds its whole history') }).strict(),
       ]),
       checkout: z
@@ -175,14 +199,14 @@ export function registerReviewLoop(pi: ExtensionAPI) {
     name: 'review_loop_v2',
     label: 'Review loop V2',
     description:
-      'Record the reviews of a PR, their verdicts, step backs and decisions, one action per call. Open a review before asking for it and give the reviewer its statement, which the reviewer can contest. One session writes on a PR; another declares a takeover first. The orchestrator that launched the author gives its strategic assessments and can stop the PR. An independent opinion comes from a new agent with no other role: it reads the case, which the plugin builds, then files its opinion itself, its only write action. The orchestrator, or the author when there is none, records the answer. The result names this session and lists pending reviews and unanswered refusals, with the step backs due. Open the review from the worktree of the reviewed branch, or name it in checkout: that branch is read-only while a step back is due. Decisions listed in waiting need the operator: give them the operatorCommand, and never answer in their place. The answer appears in the state of the workstream. After an error, read the state before retrying: the action may be recorded. It approves no PR and no merge. No code or secrets.',
+      'Record the reviews of a PR, their verdicts, step backs and decisions, one action per call. Open a review before asking for it and give the reviewer its statement, which the reviewer can contest. One session writes on a PR; another declares a takeover first. The orchestrator that launched the author gives its strategic assessments and can stop the PR. An independent opinion comes from a new agent with no other role: it reads the case, which the plugin builds, then files its opinion itself, its only write action. The orchestrator, or the author when there is none, records the answer. The result names this session and lists pending reviews and unanswered refusals, with the step backs due. Open the review from the worktree of the reviewed branch, or name it in checkout: that branch is read-only while a step back is due. Decisions listed in waiting need the operator: give them the operatorCommand, and never answer in their place. When they answer you in words instead, relay it: they confirm it in a dialog. The answer appears in the state of the workstream. After an error, read the state before retrying: the action may be recorded. It approves no PR and no merge. No code or secrets.',
     loadMode: 'essential',
     approval(input) {
       const parsed = parameters.safeParse(input)
       return parsed.success && ['state', 'case'].includes(parsed.data.action.kind) ? 'read' : 'write'
     },
     parameters,
-    async execute(_id, params, _signal, _update, ctx) {
+    async execute(_id, params, signal, _update, ctx) {
       const { action, checkout = '.' } = parameters.parse(params)
       const cwd = resolve(ctx.cwd, checkout)
       const session = ctx.sessionManager.getSessionId()
@@ -200,10 +224,14 @@ export function registerReviewLoop(pi: ExtensionAPI) {
         details = { session, agent, ...known, unfinishedInCurrentPlugin }
       } else if (action.kind === 'case') {
         details = buildCase(readJournal(cwd) ?? [], action.review)
+      } else if (action.kind === 'relay') {
+        await relayAnswer(ctx, action.reference, action.answer, signal)
+        details = { session, reference: action.reference, ...action.answer }
       } else {
         // Set by the launcher of a worker. The identifier outlives the process of the orchestrator.
         const orchestrator = process.env.OMP_REVIEW_COORDINATOR_SESSION || undefined
         const checkClone = pinClone(cwd)
+        if (action.kind === 'review') requireCommit(cwd, action.sha)
         const request = action.kind === 'review' ? { ...action, branch: currentBranch(cwd) } : action
         const unfinished = action.kind === 'review' ? readUnfinished(cwd) : []
         const entries = appendEvent(cwd, (known, journal) => {

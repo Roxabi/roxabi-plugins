@@ -19,7 +19,7 @@ The tool `review_loop_v2` takes one action per call.
 | Action | Records |
 | --- | --- |
 | `review` | The PR, its goal, exact commit, tier, workstream, refusals answered and decisions applied |
-| `verdict` | `approved` or `refused`, on the exact commit of a pending review, with the agents that reviewed it |
+| `verdict` | `approved` or `refused`, on the exact commit of a pending review, with the agents that reviewed it and the findings that block |
 | `step-back` | A diagnosis or a strategic assessment on a refusal: the finding, the decision and how to verify it |
 | `case` | Nothing. Gives an independent agent the case of a refusal |
 | `opinion` | From an independent agent: its opinion on the strategy, after a refusal |
@@ -30,11 +30,14 @@ The tool `review_loop_v2` takes one action per call.
 | `takeover` | That this session continues a PR in place of the one that followed it |
 | `stop`, `resume` | From the orchestrator: no review of the PR opens until it resumes |
 | `release` | From the orchestrator: the end of its role on the PR |
+| `relay` | The answer that the operator wrote to the agent about a waiting decision, once they confirm it |
 | `state` | Nothing. Lists pending reviews, unanswered refusals and decisions that wait for the operator; with a workstream, its whole history and decisions |
 
 - **Refusals answered.** The first review of a PR names the refusals it corrects, or states that there are none with `[]`. Later reviews are linked to the last refusal of the PR automatically, and to nothing after an approval. The reviewer sees this statement and contests it with a refused verdict that lists the `missing` refusals. They then count as if the review had named them.
 - **Step backs.** A review is refused while a refusal it answers lacks a step back. The error names the refusal, the step back and who owes it. The PR, branch, worktree or session changes nothing.
+- **Reviewed commits.** The clone must hold the commit. The remote is not asked: fetch it first, or name in `checkout` a directory of the right clone. Another worktree of the same clone holds it too, so the plugin cannot tell that the review is opened from the wrong one.
 - **Refused commits.** A refused commit cannot be reviewed again: a correction is a new commit.
+- **Blocking findings.** A refusal lists them in `findings` with their category, A or B, or states with `[]` that there are none. The case and the history show them. The plugin refuses nothing because of a category.
 - **Invalid decisions.** A review that applies one is refused unless it gives new evidence.
 - **Errors.** Read the state before retrying: a failure can follow a recorded action.
 
@@ -59,7 +62,7 @@ Every decision, in a step back, in the answer to an opinion or on its own, decla
 - **Contest.** The reviewer contests a technical decision by listing it in `contests` with a refused verdict. An independent agent lists it in `contests` with its opinion, for its objections: this gives it no other write action. The orchestrator of a PR that the decision concerns uses `contest`, and no other session can. Without a refusal named, the decision concerns every PR of its workstream. The decision then waits like the others.
 - **Withdrawal.** Only the session that took a waiting decision, or the one that replaced it on the PR of its refusal, withdraws it with `invalidation`. The work continues without it. Proposing it again takes a new decision.
 
-The operator answers and steps in with a command. No action of the tool does it, and subagents and sessions without an interface are refused.
+The operator answers and steps in with a command. They can also answer in words, such as "accept R001", to the orchestrator or to any other main session: the agent calls `relay`, and a dialog shows the decision with the answer as the agent understood it. Nothing is recorded until the operator confirms, and Enter alone cancels. Subagents and sessions without an interface are refused.
 
 | Command | Effect |
 | --- | --- |
@@ -106,6 +109,16 @@ A review records the branch checked out where it is opened, so open it from the 
 - **Scope.** The branch checked out in the session's directory decides, not the path. The read-only state follows a worktree that moves. Other branches are free, and so is an edit made from one of them to a file of the read-only branch.
 - **Work already running.** Only calls made after the refusal are blocked. An isolated task or a command launched before it can still change the branch. The change stays visible in Git, and unreviewed until the step back is recorded. [#1177](https://github.com/Roxabi/roxabi-plugins/issues/1177) accepts this limit.
 - **Limits.** A detached HEAD, including during a rebase, or a renamed branch is not read-only. Neither is a branch whose label or journal cannot be used. A new review is refused all the same.
+
+## What is not locked
+
+The current plugin enforces these protections. This one leaves them to the procedure, by decision of the operator in [#1221](https://github.com/Roxabi/roxabi-plugins/issues/1221): the locks mostly stopped harmless work.
+
+- **During a review.** The shell, file changes and messages stay available, to the author and to the reviewers. The branch can change while a reviewer reads it, and a reviewer with a shell can push or write on GitHub. Only its instructions forbid it.
+- **MCP servers.** Reviewers keep those of the session that launches them.
+- **Tier.** Each review declares it again. An author can lower it and ask for fewer reviewers, but the journal keeps the tier of each review.
+- **While the operator decides.** Files can change, so an agent may write code that the answer makes useless. Its review is refused until then.
+- **Before a review is open.** A reviewer can be launched. If the author never opens the review, a refusal is not recorded and no step back becomes due.
 
 ## Roles
 
