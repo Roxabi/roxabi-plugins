@@ -241,7 +241,15 @@ export function registerReviewLoop(pi: ExtensionAPI) {
           return { ...event, reference: assignReference(journal, cwd) }
         })
         const recorded = entries.at(-1)
-        details = { session, recorded: recorded?.id, reference: recorded?.event.reference, ...describe(entries) }
+        const known = describe(entries)
+        details = { session, recorded: recorded?.id, reference: recorded?.event.reference, ...known }
+        if (ctx.hasUI) {
+          // Any action can make a decision wait: a verdict or an opinion that contests one does too.
+          const before = new Set(describe(entries.slice(0, -1)).waiting.map(({ reference }) => reference))
+          for (const { reference, operatorCommand } of known.waiting) {
+            if (!before.has(reference)) ctx.ui.notify(`${reference} waits for your answer: ${operatorCommand}`, 'info')
+          }
+        }
       }
       return { content: [{ type: 'text', text: JSON.stringify(details) }], details }
     },
