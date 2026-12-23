@@ -20,7 +20,7 @@ def workload(rows, reserve):
         demand = cpu / duration if duration and number(cpu) else 1
         low = row.get('min_mem_available_gib')
         peak = row.get('peak_anon_mib')
-        yield dict(pid=index, repository=row.get('repository'), repo=row.get('repo'), command=row.get('command'), row=row,
+        yield dict(pid=index, clone=row.get('clone'), repo=row.get('repo'), command=row.get('command'), row=row,
                    arrival=begin - row['wait_ms'], begin=begin, end=end, demand=demand,
                    measured=peak if type(peak) is int and 0 < peak <= 2**30 else None,
                    risk=low < reserve if number(low) else None)

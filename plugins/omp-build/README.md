@@ -36,9 +36,8 @@ On Linux with Python 3.9 or newer, install the wrapper from the `roxabi-plugins`
 checkout and opt in to one shared queue across OMP sessions and worktrees. For an
 upgrade, first wait until `omp-heavy status` shows nothing running or waiting, and
 launch nothing until the copy ends: older wrappers do not see the added slots, and a
-command launched halfway through the copy can fail. Journal records without a `repository`
-field, written before 0.21.48, are not used: each command starts from the default
-estimate.
+command launched halfway through the copy can fail. Journal records without a `clone` field,
+written before 0.21.48, are not used: each command starts from the default estimate.
 
 ```bash
 # Stage next to the destination and atomically replace dependencies first.
@@ -139,15 +138,14 @@ There are four slots. The fourth needs an estimate from history. A fifth lane
 takes one tiny command at a time: estimated from history at 256 MiB or less. A
 tiny command that grows past 256 MiB counts as heavy.
 
-**The estimate** comes from the timing journal, by repository, command label and
-number of CPUs the command can use. The URL of the `origin` remote, read from the
-repository's own Git configuration file, identifies the repository, so its worktrees
-and clones share their history. Without that URL, or when it is a relative path, a
-command always uses the default. Runs that saw another number of CPUs do not count.
+**The estimate** comes from the timing journal, by Git clone (all its worktrees
+together), command label and number of CPUs the command can use. Runs that saw another
+number of CPUs do not count. Outside a Git clone, a command always uses the default.
 
 - From five complete runs, it is the 95th percentile of the last 64 complete
   runs (source `history`). A complete run succeeds, is not cancelled and lasts at
-  least a second.
+  least five seconds. A shorter run is ignored: it ends before memory can be sampled
+  often enough.
 - Before that, the source is `default`: 768 MiB per CPU, at least 4 GiB and at
   most 10 GiB. Each complete run closes a fifth of the gap to the measured peak.
 - A higher peak raises the estimate at once, even from a failed run or from the
@@ -155,7 +153,7 @@ command always uses the default. Runs that saw another number of CPUs do not cou
   an eighth of the gap to a lower peak. A failed run never lowers it.
 
 The peak of a run is the highest sampled total of its processes' anonymous
-memory. Samples are taken every two seconds, and more often during the first two.
+memory. Samples are taken every two seconds.
 
 The waiter reads new journal records at every check, so a run that ends while it
 waits already counts.
@@ -163,8 +161,9 @@ waits already counts.
 **Known limits.** Even the first command waits when memory is short. If its
 estimate plus 6 GiB exceeds what the machine can ever free, it waits until
 cancelled: use `--wait-timeout` to bound the wait. The estimate is a forecast,
-not a memory cap; a command can exceed it before the next admission reacts. A spike
-between two samples is missed. Running commands are read one after the other: if one
+not a memory cap; a command can exceed it before the next admission reacts. A memory phase
+of less than two seconds can be missed; the reserve covers it. A clone deleted and
+created again may inherit the history of the old one. Running commands are read one after the other: if one
 releases memory while another takes as much, the sum can be too low for one admission.
 
 #### Evidence for the thresholds
@@ -173,14 +172,14 @@ Source: the timing journal of one 24-thread, 60 GiB workstation from 15 to 23
 December 2026, with 2,814 measured heavy commands. Of these, 1,290 ran under
 learned admission, then with an 8 GiB reserve, and saw all 24 CPUs. The first three
 rows replay each run through the current estimate, learned from the runs before it. That
-journal did not record repositories, so directory names stand in for them, and 88 runs whose
+journal did not record clones, so directory names stand in for them, and 88 runs whose
 CPU count changed while running are left out. Copies running at the time are ignored.
 
 | Setting | Value | What the data shows |
 |---|---|---|
-| Percentile | 95th | Of 1,964 runs with an estimate from history, runs above it: 8.4% at the 90th, 6.3% at the 95th, 4.4% at the 99th. The 99th leaves 2.2 GiB unused on average when it holds, against 1.6 GiB at the 95th |
-| Runs before `history` | 5 | Runs above the estimate: 9.3% after 1 run, 7.0% after 3, 6.3% after 5, 5.1% after 10. Waiting for 10 leaves 13% fewer runs with an estimate |
-| Window | 64 runs | 9.2% above the estimate with 8 runs, then 6.0% to 6.3% from 16 runs to no limit. The exact size matters little |
+| Percentile | 95th | Of 1,952 runs with an estimate from history, runs above it: 8.2% at the 90th, 6.2% at the 95th, 4.4% at the 99th. The 99th leaves 2.2 GiB unused on average when it holds, against 1.6 GiB at the 95th |
+| Runs before `history` | 5 | Runs above the estimate: 9.1% after 1 run, 7.0% after 3, 6.2% after 5, 5.1% after 10. Waiting for 10 leaves 13% fewer runs with an estimate |
+| Window | 64 runs | 9.1% above the estimate with 8 runs, then 5.9% to 6.2% from 16 runs to no limit. The exact size matters little |
 | Default | 4 to 10 GiB, 768 MiB per CPU | No run that saw 24 CPUs exceeded 10 GiB (highest: 9.5 GiB). The default is weaker for narrower callers: exceeded by 67 of 1,199 runs with 9 to 12 CPUs, and by 55 of 231 runs with 8 or fewer |
 | Reserve | 6 GiB | See the replay below. With two or more commands running, the policy held back 8.2 GiB for growth in the median case; commands really grew by 1.4 GiB (99th percentile: 7.6 GiB) |
 | Pressure | 1% | A sample at or above 1% was followed by another one in 44% of cases, against 7% below it |
@@ -290,7 +289,7 @@ kill of the wrapper leaves no record. Records also carry, when they apply:
 | Field | Content |
 |---|---|
 | `wait_reasons` | Heavy commands: milliseconds waited per reason (`registration`, `fifo`, `fairness`, `slots`, `drain`, `ram`, `memory_pressure`, `ramp`) |
-| `repository` | Heavy commands: start of the SHA-256 hash of the `origin` URL without its credentials, or `null` without that remote |
+| `clone` | Heavy commands: device and inode of the Git common directory, or `null` outside a clone |
 | `cpu_count`, `admission` | Admitted heavy commands: CPUs the command can use; available GiB, memory pressure, idle CPUs and running commands at admission |
 | `estimate` | Admitted heavy commands: `peak_mib`, its `source` (`history` or `default`) and `samples`; the `growth_mib` expected from running commands and the `required_mib` of available memory |
 | `cpu_ms`, `max_rss_mib` | User and system time of the command and its reaped descendants; peak resident size of its largest process, reaped or read in its live tree |

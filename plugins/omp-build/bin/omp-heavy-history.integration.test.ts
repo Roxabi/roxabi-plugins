@@ -99,9 +99,9 @@ print(json.dumps(list(history['records'](root, open_lock))))
 
 // Each scenario starts with empty profiles. Rows default to a complete, successful run.
 const profiles = `
-job = {'repository': 'a1', 'repo': 'demo:review', 'command': 'bun test'}
+job = {'clone': '1:1', 'repo': 'demo:review', 'command': 'bun test'}
 def row(peak, width=4, **extra):
-    return dict(dict(kind='heavy', exit_code=0, repository='a1', repo='demo:main', command='bun test', cpu_count=width,
+    return dict(dict(kind='heavy', exit_code=0, clone='1:1', repo='demo:main', command='bun test', cpu_count=width,
                      peak_anon_mib=peak, run_ms=5000, ended_at=1), **extra)
 def load(rows):
     profiles = history['Profiles']()
@@ -117,7 +117,7 @@ steps = [seen.estimate(job, 4)]
 for index in range(5):
     seen.add(row(2048, repo='demo:wt-%d' % index))
     steps.append(seen.estimate(job, 4))
-print(json.dumps({'steps': steps, 'namesake': seen.estimate(dict(job, repository='b2'), 4),
+print(json.dumps({'steps': steps, 'namesake': seen.estimate(dict(job, clone='1:2'), 4),
                   'task': seen.estimate(dict(job, command='bun lint'), 4),
                   'untrained': [history['untrained'](width) for width in (1, 5, 6, 8, 13, 14, 24)]}))
 `)
@@ -139,13 +139,13 @@ it.skipIf(process.platform !== 'linux')('never trains on partial, short, light o
   const got = run(`${profiles}
 partial = dict(
     failed=dict(exit_code=1), cancelled=dict(cancel=dict(phase='running', reason='exec_timeout')),
-    short=dict(run_ms=999), zero=dict(run_ms=0), light=dict(kind='light'), boolean=dict(exit_code=False),
+    short=dict(run_ms=4999), short_failure=dict(run_ms=4999, exit_code=1, peak_anon_mib=9000), zero=dict(run_ms=0), light=dict(kind='light'), boolean=dict(exit_code=False),
     no_peak=dict(peak_anon_mib=None), no_end=dict(ended_at=None), no_width=dict(cpu_count=None),
-    no_repository=dict(repository=None), unnamed=dict(command=''),
+    no_clone=dict(clone=None), unnamed=dict(command=''),
 )
 print(json.dumps({name: load([row(9, **extra)] * 8).estimate(job, 4) for name, extra in partial.items()}))
 `)
-  expect(Object.keys(got)).toHaveLength(11)
+  expect(Object.keys(got)).toHaveLength(12)
   for (const [name, estimate] of Object.entries(got)) {
     expect(estimate, name).toEqual({ peak_mib: 4096, source: 'default', samples: 0 })
   }
@@ -195,10 +195,10 @@ it.skipIf(process.platform !== 'linux')('uses the 95th percentile of the window 
   const got = run(`${profiles}
 window, limit = history['WINDOW'], history['MAX_KEYS']
 kept = load(row(1000 + window - index) for index in range(window + 1)).estimate(job, 4)
-many = load(row(2048, repository='r%d' % index) for index in range(limit + 1))
+many = load(row(2048, clone='r%d' % index) for index in range(limit + 1))
 print(json.dumps({'window': window, 'kept': kept,
-                  'oldest': many.estimate(dict(job, repository='r0'), 4)['samples'],
-                  'newest': many.estimate(dict(job, repository='r%d' % limit), 4)['samples']}))
+                  'oldest': many.estimate(dict(job, clone='r0'), 4)['samples'],
+                  'newest': many.estimate(dict(job, clone='r%d' % limit), 4)['samples']}))
 `)
   // The window holds 1000 to 1063 MiB; the first run, at 1064 MiB, has left it.
   expect(got.kept).toEqual({ peak_mib: 1060, source: 'history', samples: got.window })

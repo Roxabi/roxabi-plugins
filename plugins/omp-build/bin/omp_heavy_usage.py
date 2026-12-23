@@ -11,11 +11,9 @@ import time
 # a command that just ended no longer counts against the next admission.
 WINDOW_SECONDS = 2
 MIN_WINDOW_SECONDS = 0.25
-# Interval between samples of a running command's process tree. The first intervals
-# are shorter: a command of one second must not be judged on its startup alone.
+# Interval between samples of a running command's process tree.
 SAMPLE_SECONDS = 2
-FIRST_SAMPLE_SECONDS = 0.25
-USAGE_KEYS = ('repository', 'admission', 'estimate', 'cpu_ms', 'max_rss_mib',
+USAGE_KEYS = ('clone', 'admission', 'estimate', 'cpu_ms', 'max_rss_mib',
               'peak_anon_mib', 'min_mem_available_gib', 'cancel')
 
 
@@ -155,7 +153,7 @@ def scan(root, peaks, stop):
 
 
 def sample(child, peaks, monitor=None):
-    """Sample the command's tree on a thread, off its completion path.
+    """Sample the command's tree every SAMPLE_SECONDS on a thread, off its completion path.
 
     Start it while cancellations are blocked: the thread inherits the mask, so they reach
     the main thread that forwards them. Set the returned event to stop it.
@@ -164,14 +162,12 @@ def sample(child, peaks, monitor=None):
 
     def loop():
         next_scan = time.monotonic()
-        interval = FIRST_SAMPLE_SECONDS
         while not stop.is_set():
             tree = None
             if time.monotonic() >= next_scan:
                 tree = scan(child, peaks, stop)
                 note_available(peaks)
-                next_scan += interval
-                interval = min(SAMPLE_SECONDS, interval * 2)
+                next_scan += SAMPLE_SECONDS
             if monitor and not stop.is_set():
                 monitor.observe(child, tree)
             wake = min(next_scan, monitor.next_log) if monitor else next_scan

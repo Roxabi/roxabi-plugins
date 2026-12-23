@@ -9,7 +9,7 @@ The OMP-only plugin that owns the OMP delivery cycle.
 _Avoid_: factory, /R-dev, /build, dev-core (on OMP)
 
 **Pic estimé** (estimated peak):
-The anonymous memory that one heavy validation is expected to reach, learned from past runs of the same repository and command with the same number of CPUs, or a default while too few exist. It decides admission; it is not a memory cap.
+The anonymous memory that one heavy validation is expected to reach, learned from past runs of the same Git clone and command with the same number of CPUs, or a default while too few exist. It decides admission; it is not a memory cap.
 _Avoid_: CPU budget, memory limit
 
 **Sortie produite** (produced output):

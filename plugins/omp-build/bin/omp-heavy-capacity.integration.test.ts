@@ -1,5 +1,4 @@
 import { spawn, spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
@@ -10,7 +9,7 @@ function decisions(body: string): Record<string, string> {
   const script = `
 import json, runpy, sys
 s = runpy.run_path(sys.argv[1])
-job = dict(repository='a1', repo='demo:review', command='git push')
+job = dict(clone='1:1', repo='demo:review', command='git push')
 allowed = set(range(4))
 
 def learned(peak):
@@ -19,8 +18,8 @@ def learned(peak):
         profiles.add(dict(job, kind='heavy', cpu_count=4, peak_anon_mib=peak, run_ms=5000, ended_at=1, exit_code=0))
     return profiles
 
-def peer(estimate, current, high, started=0, repository='b2'):
-    return dict(started=started, repository=repository, command='git push', cpus=list(allowed), anon_mib=current, peak_anon_mib=high,
+def peer(estimate, current, high, started=0, clone='1:2'):
+    return dict(started=started, clone=clone, command='git push', cpus=list(allowed), anon_mib=current, peak_anon_mib=high,
                 estimate=dict(peak_mib=estimate, source='history', samples=5))
 
 tiny, measured, unknown = learned(9), learned(1800), s['history']['Profiles']()
@@ -62,8 +61,8 @@ it.skipIf(process.platform !== 'linux')('charges only the growth still expected 
     short=ask([peer(400, 100, 12000), peer(12000, 100, 300)], measured, (6144 + 1800 + 2 * 11900 - 1) / 1024),
     fits=ask([peer(400, 100, 12000), peer(12000, 100, 300)], measured, (6144 + 1800 + 2 * 11900) / 1024),
     settled=ask([peer(3000, 3000, 3000)] * 3, measured, (6144 + 1800) / 1024),
-    overshoot=ask([peer(9, 5132, 5132, repository='a1')], tiny, (6144 + 5132 - 1) / 1024),
-    covered=ask([peer(9, 5132, 5132, repository='a1')], tiny, (6144 + 5132) / 1024),
+    overshoot=ask([peer(9, 5132, 5132, clone='1:1')], tiny, (6144 + 5132 - 1) / 1024),
+    covered=ask([peer(9, 5132, 5132, clone='1:1')], tiny, (6144 + 5132) / 1024),
     legacy=ask([{}], measured))`)
   expect(got).toEqual({
     short: 'ram',
@@ -113,11 +112,11 @@ it.skipIf(process.platform !== 'linux')(
     const args = [process.execPath, '-e', holdSlot(0), 'private-test-argument']
     const tiny = ['sh', '-c', 'exec "$@"', 'sh', ...args]
     spawnSync('git', ['init', '-q', root])
-    spawnSync('git', ['-C', root, 'remote', 'add', 'origin', 'https://user:secret@example.test/demo.git'])
-    const repository = createHash('sha256').update('https://example.test/demo.git').digest('hex').slice(0, 16)
+    const common = statSync(join(root, '.git'))
+    const clone = `${common.dev}:${common.ino}`
     const history = Array.from({ length: 10 }, (_, i) => ({
       kind: 'heavy',
-      repository,
+      clone,
       repo: `${basename(root)}:other`,
       command: i % 2 ? 'sh' : basename(process.execPath),
       ended_at: Date.now() / 1000 - 100 + i,
@@ -150,9 +149,8 @@ it.skipIf(process.platform !== 'linux')(
         admission: { active: 3 },
         estimate: { source: 'history', peak_mib: 1024 },
         cpu_count: 24,
-        repository,
+        clone,
       })
-      expect(records.join('')).not.toContain('secret')
     } finally {
       await settle(children, root)
     }
@@ -223,32 +221,23 @@ sys.stdin.read()
   }
 })
 
-it.skipIf(process.platform !== 'linux')('identifies a repository by its origin, not by its directory or inode', () => {
+it.skipIf(process.platform !== 'linux')('shares history between worktrees, not between clones of the same name', () => {
   const root = mkdtempSync(join(tmpdir(), 'omp-heavy-identity-'))
   const git = (...args: string[]) => {
     const result = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8' })
     expect(result.status, result.stderr).toBe(0)
   }
-  const identify = (path: string, env = {}) => {
-    const script = [
-      'import runpy, sys',
-      'w = runpy.run_path(sys.argv[1])',
-      "print(w['history']['repository_identity'](w['priority']['clone_directory'](w['Path'].cwd())))",
-    ].join('\n')
-    const result = spawnSync('python3', ['-I', '-c', script, wrapper], {
-      cwd: join(root, path),
-      env: { ...process.env, ...env },
-      encoding: 'utf8',
-    })
+  const identify = (path: string) => {
+    const script = "import runpy, sys; print(runpy.run_path(sys.argv[1])['priority']['job_fields'](False)['clone'])"
+    const result = spawnSync('python3', ['-I', '-c', script, wrapper], { cwd: join(root, path), encoding: 'utf8' })
     expect(result.status, result.stderr).toBe(0)
     return result.stdout.trim()
   }
   try {
-    git('init', '-q', '--separate-git-dir', join(root, 'common.git'), 'main')
-    git('-C', 'main', 'remote', 'add', 'origin', 'https://example.test/one/app.git')
+    git('init', '-q', '--separate-git-dir', join(root, 'common.git'), 'one/app')
     git(
       '-C',
-      'main',
+      'one/app',
       '-c',
       'user.name=t',
       '-c',
@@ -259,24 +248,10 @@ it.skipIf(process.platform !== 'linux')('identifies a repository by its origin, 
       '-m',
       'x',
     )
-    git('-C', 'main', 'worktree', 'add', '-q', join(root, 'linked'))
-    git('init', '-q', 'app')
-    const without = identify('app')
-    git('-C', 'app', 'remote', 'add', 'origin', 'https://example.test/one/app.git')
-    const clone = identify('app')
-    rmSync(join(root, 'app'), { recursive: true })
-    git('init', '-q', 'app')
-    git('-C', 'app', 'remote', 'add', 'origin', 'https://example.test/two/app.git')
-    const main = identify('main')
-    expect(main).toMatch(/^[0-9a-f]{16}$/)
-    expect([identify('linked'), clone, identify('main', { GIT_DIR: join(root, 'app/.git') })]).toEqual([
-      main,
-      main,
-      main,
-    ])
-    expect(identify('app')).not.toBe(main)
-    git('-C', 'app', 'remote', 'set-url', 'origin', '../base')
-    expect([without, identify('.'), identify('app')]).toEqual(['None', 'None', 'None'])
+    git('-C', 'one/app', 'worktree', 'add', '-q', join(root, 'linked'))
+    git('init', '-q', 'two/app')
+    expect(identify('linked')).toBe(identify('one/app'))
+    expect(identify('two/app')).not.toBe(identify('one/app'))
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

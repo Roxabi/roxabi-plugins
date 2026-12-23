@@ -93,7 +93,7 @@ def valid_head(path):
         return False
 
 
-def common_directory(gitdir):
+def common_identity(gitdir):
     if not valid_head(gitdir / 'HEAD'):
         return None
     try:
@@ -104,11 +104,13 @@ def common_directory(gitdir):
         common = gitdir / relative
     if not ((common / 'objects').is_dir() and (common / 'refs').is_dir()):
         return None
-    return common
+    info = common.stat()
+    if not stat.S_ISDIR(info.st_mode):
+        return None
+    return f'{info.st_dev}:{info.st_ino}'
 
 
-def clone_directory(path):
-    """Return the Git common directory of path, the same for all worktrees of a clone, or None."""
+def clone_identity(path):
     try:
         root = Path(path).resolve(strict=True)
         if not root.is_dir():
@@ -119,16 +121,16 @@ def clone_directory(path):
             try:
                 info = dotgit.stat()
             except FileNotFoundError:
-                common = common_directory(root)
-                if common:
-                    return common
+                identity = common_identity(root)
+                if identity:
+                    return identity
             else:
                 if stat.S_ISDIR(info.st_mode):
-                    return common_directory(dotgit)
+                    return common_identity(dotgit)
                 if stat.S_ISREG(info.st_mode):
                     text = control_file(dotgit)
                     if text.startswith('gitdir: ') and text[8:]:
-                        return common_directory(root / text[8:])
+                        return common_identity(root / text[8:])
                 return None
             parent = root.parent
             if parent == root or parent.stat().st_dev != device:
@@ -137,11 +139,6 @@ def clone_directory(path):
     except (OSError, ValueError):
         pass
     return None
-
-
-def clone_identity(path):
-    info = common.stat() if (common := clone_directory(path)) else None
-    return info and f'{info.st_dev}:{info.st_ino}'
 
 
 def validate_flags(urgent):

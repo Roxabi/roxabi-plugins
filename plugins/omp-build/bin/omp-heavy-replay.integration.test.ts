@@ -210,7 +210,7 @@ import json, sys, runpy
 sim = runpy.run_path(sys.argv[1])['simulate']
 wrapper = runpy.run_path(sys.argv[2])
 def job(end, peak=1024, **extra):
-    return dict(dict(kind='heavy', repository='a1', repo='example', command='build', cpu_count=24, cpu_ms=20000, peak_anon_mib=peak,
+    return dict(dict(kind='heavy', clone='1:1', repo='example', command='build', cpu_count=24, cpu_ms=20000, peak_anon_mib=peak,
                      run_ms=10000, exit_code=0, wait_ms=0, ended_at=end,
                      admission=dict(active=0, idle_cpus=24, available_gib=48)), **extra)
 def replay(rows):

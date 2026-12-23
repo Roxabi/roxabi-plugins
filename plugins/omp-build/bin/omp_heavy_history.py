@@ -1,15 +1,15 @@
 """Learn memory demand from completed commands without trusting partial runs as successes."""
 
-import hashlib
 import json
 import math
 import os
-import re
 from collections import OrderedDict, deque
 
 LOG_NAME = 'omp-heavy.timings.jsonl'
 LOG_MAX_BYTES = 5_000_000
 MIN_SAMPLES = 5
+# Memory is sampled every two seconds: a shorter run says too little about its peak.
+MIN_RUN_MS = 5000
 WINDOW = 64
 MAX_KEYS = 512
 
@@ -67,35 +67,11 @@ def untrained(width):
     return min(10240, max(4096, width * 768))
 
 
-def repository_identity(common):
-    """Identify a repository by its origin, which directory names and reused inodes cannot do.
-
-    Read the file as it is written, without Git: a git on PATH must not delay the queue.
-    Without a URL there, for example in an included file, the repository stays unknown.
-    """
-    url, inside = '', False
-    try:
-        for line in (common / 'config').read_text(errors='surrogateescape').splitlines() if common else ():
-            line = line.strip()
-            if line.startswith('['):
-                inside = re.match(r'\[(?i:remote)\s+"origin"\]\s*(?:[#;]|$)', line) is not None
-            elif inside and (match := re.match(r'url\s*=\s*"?(.*?)"?$', line, re.IGNORECASE)):
-                url = match[1]
-    except OSError:
-        pass
-    # A relative path names another repository in every directory.
-    if ':' not in url and not url.startswith('/'):
-        return None
-    # A token can change, and nothing derived from it belongs in the journal.
-    url = re.sub(r'^([a-z+]+://)[^/]*@', r'\1', url)
-    return hashlib.sha256(os.fsencode(url)).hexdigest()[:16]
-
-
 def key(job, width):
-    """Name what a peak describes, or None when nothing identifies the repository."""
-    repository, command = job.get('repository'), job.get('command')
-    if all(isinstance(text, str) and text for text in (repository, command)):
-        return repository, command, width
+    """Name what a peak describes, or None outside a Git clone."""
+    clone, command = job.get('clone'), job.get('command')
+    if all(isinstance(text, str) and text for text in (clone, command)):
+        return clone, command, width
 
 
 def p95(values):
@@ -128,7 +104,7 @@ class Profiles:
             return
         width, peak, duration = row.get('cpu_count'), row.get('peak_anon_mib'), row.get('run_ms')
         if (any(type(n) is not int for n in (width, peak, duration)) or not 1 <= width <= 65536
-                or not 1 <= peak <= 2**30 or not 0 < duration <= 86_400_000):
+                or not 1 <= peak <= 2**30 or not MIN_RUN_MS <= duration <= 86_400_000):
             return
         label = key(row, width)
         if not label:
@@ -138,7 +114,7 @@ class Profiles:
                 self.runs.popitem(last=False)
             self.runs[label] = Profile()
         self.runs.move_to_end(label)
-        self.runs[label].observe(peak, code == 0 and 'cancel' not in row and duration >= 1000)
+        self.runs[label].observe(peak, code == 0 and 'cancel' not in row)
 
     def estimate(self, job, width, active=()):
         label = key(job, width)
