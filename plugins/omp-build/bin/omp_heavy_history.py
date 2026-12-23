@@ -1,8 +1,10 @@
 """Learn memory demand from completed commands without trusting partial runs as successes."""
 
+import hashlib
 import json
 import math
 import os
+import re
 from collections import OrderedDict, deque
 
 LOG_NAME = 'omp-heavy.timings.jsonl'
@@ -65,12 +67,35 @@ def untrained(width):
     return min(10240, max(4096, width * 768))
 
 
+def repository_identity(common):
+    """Identify a repository by its origin, which directory names and reused inodes cannot do.
+
+    Read the file as it is written, without Git: a git on PATH must not delay the queue.
+    Without a URL there, for example in an included file, the repository stays unknown.
+    """
+    url, inside = '', False
+    try:
+        for line in (common / 'config').read_text(errors='surrogateescape').splitlines() if common else ():
+            line = line.strip()
+            if line.startswith('['):
+                inside = re.match(r'\[(?i:remote)\s+"origin"\]\s*(?:[#;]|$)', line) is not None
+            elif inside and (match := re.match(r'url\s*=\s*"?(.*?)"?$', line, re.IGNORECASE)):
+                url = match[1]
+    except OSError:
+        pass
+    # A relative path names another repository in every directory.
+    if ':' not in url and not url.startswith('/'):
+        return None
+    # A token can change, and nothing derived from it belongs in the journal.
+    url = re.sub(r'^([a-z+]+://)[^/]*@', r'\1', url)
+    return hashlib.sha256(os.fsencode(url)).hexdigest()[:16]
+
+
 def key(job, width):
-    """Name what a peak describes. Without a Git clone, nothing identifies the repository."""
-    clone, repo, command = job.get('clone'), job.get('repo'), job.get('command')
-    if (all(isinstance(text, str) and text for text in (clone, repo, command)) and not repo.startswith(':')):
-        # A deleted clone's inode can be reused: the name tells its successor apart.
-        return clone, repo.partition(':')[0], command, width
+    """Name what a peak describes, or None when nothing identifies the repository."""
+    repository, command = job.get('repository'), job.get('command')
+    if all(isinstance(text, str) and text for text in (repository, command)):
+        return repository, command, width
 
 
 def p95(values):
@@ -108,10 +133,6 @@ class Profiles:
         label = key(row, width)
         if not label:
             return
-        # Sampling can miss a short spike. The kernel records the largest process exactly.
-        largest = row.get('max_rss_mib')
-        if type(largest) is int and largest <= 2**30:
-            peak = max(peak, largest)
         if label not in self.runs:
             if len(self.runs) == MAX_KEYS:
                 self.runs.popitem(last=False)

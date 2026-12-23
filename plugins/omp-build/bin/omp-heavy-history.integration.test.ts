@@ -99,9 +99,9 @@ print(json.dumps(list(history['records'](root, open_lock))))
 
 // Each scenario starts with empty profiles. Rows default to a complete, successful run.
 const profiles = `
-job = {'clone': '1:1', 'repo': 'demo:review', 'command': 'bun test'}
+job = {'repository': 'a1', 'repo': 'demo:review', 'command': 'bun test'}
 def row(peak, width=4, **extra):
-    return dict(dict(kind='heavy', exit_code=0, clone='1:1', repo='demo:main', command='bun test', cpu_count=width,
+    return dict(dict(kind='heavy', exit_code=0, repository='a1', repo='demo:main', command='bun test', cpu_count=width,
                      peak_anon_mib=peak, run_ms=5000, ended_at=1), **extra)
 def load(rows):
     profiles = history['Profiles']()
@@ -117,8 +117,7 @@ steps = [seen.estimate(job, 4)]
 for index in range(5):
     seen.add(row(2048, repo='demo:wt-%d' % index))
     steps.append(seen.estimate(job, 4))
-print(json.dumps({'steps': steps, 'namesake': seen.estimate(dict(job, clone='1:2'), 4),
-                  'successor': seen.estimate(dict(job, repo='other'), 4),
+print(json.dumps({'steps': steps, 'namesake': seen.estimate(dict(job, repository='b2'), 4),
                   'task': seen.estimate(dict(job, command='bun lint'), 4),
                   'untrained': [history['untrained'](width) for width in (1, 5, 6, 8, 13, 14, 24)]}))
 `)
@@ -131,9 +130,7 @@ print(json.dumps({'steps': steps, 'namesake': seen.estimate(dict(job, clone='1:2
     { peak_mib: 2458, source: 'default', samples: 4 },
     { peak_mib: 2048, source: 'history', samples: 5 },
   ])
-  // Another clone with the same directory name, then another name on a reused inode.
   expect(got.namesake).toEqual({ peak_mib: 4096, source: 'default', samples: 0 })
-  expect(got.successor).toEqual({ peak_mib: 4096, source: 'default', samples: 0 })
   expect(got.task).toEqual({ peak_mib: 4096, source: 'default', samples: 0 })
   expect(got.untrained).toEqual([4096, 4096, 4608, 6144, 9984, 10240, 10240])
 })
@@ -144,11 +141,11 @@ partial = dict(
     failed=dict(exit_code=1), cancelled=dict(cancel=dict(phase='running', reason='exec_timeout')),
     short=dict(run_ms=999), zero=dict(run_ms=0), light=dict(kind='light'), boolean=dict(exit_code=False),
     no_peak=dict(peak_anon_mib=None), no_end=dict(ended_at=None), no_width=dict(cpu_count=None),
-    no_clone=dict(clone=None), orphan=dict(repo=':orphan'), unnamed=dict(command=''),
+    no_repository=dict(repository=None), unnamed=dict(command=''),
 )
 print(json.dumps({name: load([row(9, **extra)] * 8).estimate(job, 4) for name, extra in partial.items()}))
 `)
-  expect(Object.keys(got)).toHaveLength(12)
+  expect(Object.keys(got)).toHaveLength(11)
   for (const [name, estimate] of Object.entries(got)) {
     expect(estimate, name).toEqual({ peak_mib: 4096, source: 'default', samples: 0 })
   }
@@ -198,10 +195,10 @@ it.skipIf(process.platform !== 'linux')('uses the 95th percentile of the window 
   const got = run(`${profiles}
 window, limit = history['WINDOW'], history['MAX_KEYS']
 kept = load(row(1000 + window - index) for index in range(window + 1)).estimate(job, 4)
-many = load(row(2048, repo='r%d' % index) for index in range(limit + 1))
+many = load(row(2048, repository='r%d' % index) for index in range(limit + 1))
 print(json.dumps({'window': window, 'kept': kept,
-                  'oldest': many.estimate(dict(job, repo='r0'), 4)['samples'],
-                  'newest': many.estimate(dict(job, repo='r%d' % limit), 4)['samples']}))
+                  'oldest': many.estimate(dict(job, repository='r0'), 4)['samples'],
+                  'newest': many.estimate(dict(job, repository='r%d' % limit), 4)['samples']}))
 `)
   // The window holds 1000 to 1063 MiB; the first run, at 1064 MiB, has left it.
   expect(got.kept).toEqual({ peak_mib: 1060, source: 'history', samples: got.window })
@@ -270,9 +267,9 @@ print(json.dumps({'seen': seen}))
   expect(got.seen).toEqual([[1, 2], [21, 22], [23], [11, 12, 13], []])
 })
 
-it.skipIf(process.platform !== 'linux')('learns the peak of the largest process when samples missed it', () => {
+it.skipIf(process.platform !== 'linux')('ignores file pages, which the kernel can reclaim', () => {
   const got = run(`${profiles}
-print(json.dumps(load([row(9, max_rss_mib=900)] * 5).estimate(job, 4)))
+print(json.dumps(load([row(9, max_rss_mib=9000)] * 5).estimate(job, 4)))
 `)
-  expect(got).toEqual({ peak_mib: 900, source: 'history', samples: 5 })
+  expect(got).toEqual({ peak_mib: 9, source: 'history', samples: 5 })
 })

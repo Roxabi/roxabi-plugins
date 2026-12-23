@@ -148,6 +148,7 @@ def acquire(runtime, job, wait_timeout, *, urgent):
         command['check_cancel']()
         fields = priority['job_fields'](urgent)
         job['clone'] = fields['clone']
+        job['repository'] = history['repository_identity'](priority['clone_directory'](Path.cwd()))
         ticket = {**job, **fields, 'fairness_v': 1}
         waiting = take_ticket(runtime, queue, ticket, deadline, state)
         journal = history['Journal'](runtime, open_lock)

@@ -15,7 +15,7 @@ MIN_WINDOW_SECONDS = 0.25
 # are shorter: a command of one second must not be judged on its startup alone.
 SAMPLE_SECONDS = 2
 FIRST_SAMPLE_SECONDS = 0.25
-USAGE_KEYS = ('clone', 'admission', 'estimate', 'cpu_ms', 'max_rss_mib',
+USAGE_KEYS = ('repository', 'admission', 'estimate', 'cpu_ms', 'max_rss_mib',
               'peak_anon_mib', 'min_mem_available_gib', 'cancel')
 
 
