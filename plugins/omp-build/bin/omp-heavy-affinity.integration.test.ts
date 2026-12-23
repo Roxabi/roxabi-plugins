@@ -14,7 +14,8 @@ const shim = [
   'os.sched_setaffinity(0, selected)',
   "os.environ['AFFINITY_TEST_START'] = json.dumps(sorted(os.sched_getaffinity(0)))",
   "main = runpy.run_path(wrapper)['main']",
-  "main.__globals__['resources'] = lambda pid=0: (1, 0, 0, os.sched_getaffinity(pid), os.cpu_count() or 1)",
+  // No idle CPU: only memory may delay the command.
+  "main.__globals__['resources'] = lambda pid=0: (12, 0, 0, os.sched_getaffinity(pid), os.cpu_count() or 1)",
   "main.__globals__['RAMP_SECONDS'] = 0",
   'sys.argv = [wrapper, command, *sys.argv[4:]]',
   'sys.exit(main())',
@@ -62,28 +63,12 @@ function runProbe(selection: 'sparse' | 'single', light: boolean): Masks {
   }
 }
 
-it.skipIf(process.platform !== 'linux')(
-  'narrows a sparse starting mask under pressure and passes it to descendants',
-  () => {
-    const { start, command, grandchild } = runProbe('sparse', false)
-    expect(start.length).toBeGreaterThan(0)
-    expect(command.length).toBeGreaterThan(0)
-    expect(command.every((cpu) => start.includes(cpu))).toBe(true)
-    if (start.length > 1) expect(command.length).toBe(1)
-    expect(grandchild).toEqual(command)
-  },
-)
-
-it.skipIf(process.platform !== 'linux')('keeps a single allowed CPU for a heavy command and its descendants', () => {
-  const { start, command, grandchild, override } = runProbe('single', false)
-  expect(override).toBeNull()
-  expect(start).toHaveLength(1)
-  expect(command).toEqual(start)
-  expect(grandchild).toEqual(start)
-})
-
-it.skipIf(process.platform !== 'linux')('preserves the original mask for light commands despite pressure', () => {
-  const { start, command, grandchild, override } = runProbe('sparse', true)
+it.skipIf(process.platform !== 'linux').each([
+  ['sparse', false],
+  ['single', false],
+  ['sparse', true],
+] as const)('keeps the caller mask and worker settings (%s mask, light: %s)', (selection, light) => {
+  const { start, command, grandchild, override } = runProbe(selection, light)
   expect(override).toBe('6')
   expect(start.length).toBeGreaterThan(0)
   expect(command).toEqual(start)

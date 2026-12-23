@@ -3,7 +3,16 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
-import { holdSlot, oneSlot, type Running, settle, start, waiting, wrapper } from './omp-heavy-test-fixture'
+import {
+  holdSlot,
+  oneSlot,
+  quietWrapper,
+  type Running,
+  settle,
+  start,
+  waiting,
+  wrapper,
+} from './omp-heavy-test-fixture'
 
 const events = (root: string) =>
   readFileSync(join(root, 'omp-heavy.timings.jsonl'), 'utf8')
@@ -132,15 +141,17 @@ it.skipIf(process.platform !== 'linux')(
   10_000,
 )
 
-it.skipIf(process.platform !== 'linux')('expires during CPU binding without launching', () => {
-  const root = mkdtempSync(join(tmpdir(), 'omp-heavy-binding-'))
+it.skipIf(process.platform !== 'linux')('expires during the admission decision without launching', () => {
+  const root = mkdtempSync(join(tmpdir(), 'omp-heavy-decision-'))
   try {
     const script = [
       'import runpy, sys, time',
       "main = runpy.run_path(sys.argv[1])['main']",
       "main.__globals__['resources'] = lambda: (20, 16, 0, {0}, 16)",
-      'def bind(cpus): time.sleep(0.1); return list(cpus)',
-      "main.__globals__['bind_cpus'] = bind",
+      "schedule = main.__globals__['schedule']",
+      "decide = schedule['decide']",
+      'def slow(*args): result = decide(*args); time.sleep(0.1); return result',
+      "schedule['decide'] = slow",
       "sys.argv = [sys.argv[1], '--wait-timeout', '0.05', sys.argv[2], '-e', \"process.stdout.write('started')\"]",
       'sys.exit(main())',
     ].join('\n')
@@ -351,7 +362,7 @@ it.skipIf(process.platform !== 'linux')(
         'except SystemExit as exc:',
         '  sys.exit(exc.code)',
       ].join('\n')
-      const raceRes = spawnSync('python3', ['-I', '-c', raceScript, wrapper, process.execPath], {
+      const raceRes = spawnSync('python3', ['-I', '-c', raceScript, quietWrapper(root), process.execPath], {
         env: { ...process.env, XDG_RUNTIME_DIR: root },
         encoding: 'utf8',
       })
@@ -365,16 +376,16 @@ it.skipIf(process.platform !== 'linux')(
 )
 
 it.skipIf(process.platform !== 'linux')(
-  'releases slot and keeps default signals across handoff and journal write',
+  'keeps the slot until the journal is written and default signals across handoff',
   () => {
     const root = mkdtempSync(join(tmpdir(), 'omp-heavy-handoff-'))
     try {
-      // 1. SIGTERM arriving right after acquire() returns must still release the acquired slot before logging.
+      // 1. SIGTERM arriving right after acquire() returns must release the acquired slot, but only
+      // after logging: the next waiter must see this measurement before it is admitted.
       const handoffScript = [
         'import os, runpy, signal, sys',
         "main = runpy.run_path(sys.argv[1])['main']",
         "main.__globals__['resources'] = lambda: (20, 16, 0, {0}, 16)",
-        "main.__globals__['bind_cpus'] = lambda cpus: list(cpus)",
         'orig_acquire = main.__globals__["acquire"]',
         'orig_append = main.__globals__["append_timing"]',
         'def wrapped_acquire(runtime, job, wait_timeout, *, urgent):',
@@ -386,10 +397,11 @@ it.skipIf(process.platform !== 'linux')(
         '    fd = os.open(runtime / "omp-heavy.lock", os.O_RDONLY)',
         '    try:',
         '        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)',
-        '        fcntl.flock(fd, fcntl.LOCK_UN)',
+        '    except BlockingIOError:',
+        '        return orig_append(runtime, line)',
         '    finally:',
         '        os.close(fd)',
-        '    return orig_append(runtime, line)',
+        "    raise AssertionError('slot released before the journal write')",
         'main.__globals__["acquire"] = wrapped_acquire',
         'main.__globals__["append_timing"] = checked_append',
         "sys.argv = [sys.argv[1], sys.argv[2], '-e', \"process.stdout.write('unexpected')\"]",
@@ -402,12 +414,12 @@ it.skipIf(process.platform !== 'linux')(
       expect(r1.signal).toBe('SIGTERM')
       expect(r1.stdout).toBe('')
       expect(events(root)[0].cancel).toMatchObject({ phase: 'waiting', signal: 'SIGTERM' })
+      expect(spawnSync('flock', ['-n', join(root, 'omp-heavy.lock'), 'true'], { timeout: 5000 }).status).toBe(0)
       // 2. SIGTERM during journal write after a completed heavy command must not raise an uncaught Cancelled traceback.
       const journalScript = [
         'import os, runpy, signal, sys',
         "main = runpy.run_path(sys.argv[1])['main']",
         "main.__globals__['resources'] = lambda: (20, 16, 0, {0}, 16)",
-        "main.__globals__['bind_cpus'] = lambda cpus: list(cpus)",
         'orig_append = main.__globals__["append_timing"]',
         'def wrapped_append(runtime, line):',
         '    os.kill(os.getpid(), signal.SIGTERM)',
@@ -448,7 +460,6 @@ it.skipIf(process.platform !== 'linux')('finishes ticket cleanup before logging 
       'import os, runpy, signal, sys',
       "main = runpy.run_path(sys.argv[1])['main']",
       "main.__globals__['resources'] = lambda: (20, 16, 0, {0}, 16)",
-      "main.__globals__['bind_cpus'] = lambda cpus: list(cpus)",
       'original = os.close',
       'def close(fd):',
       '    try: name = os.readlink(f"/proc/self/fd/{fd}")',

@@ -15,6 +15,7 @@ import { watch } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { expect, it } from 'vitest'
+import { quietWrapper } from './omp-heavy-test-fixture'
 
 it.skipIf(process.platform !== 'linux')(
   'preserves an inherited descriptor through a wrapped manual Git push and its pre-push hook',
@@ -51,7 +52,7 @@ it.skipIf(process.platform !== 'linux')(
           'exec 8>"$1"; shift; exec "$@"',
           'push-fixture',
           marker,
-          join(import.meta.dirname, 'omp-heavy'),
+          quietWrapper(root),
           'git',
           'push',
           'origin',
@@ -111,6 +112,7 @@ it.skipIf(process.platform !== 'linux')(
           "const result = await defaultGit({ inheritPushLock: true })(process.cwd(), ['push', 'origin', 'main'])\n" +
           'process.exitCode = result.code\n',
       )
+      const command = quietWrapper(root)
       const ready = (async () => {
         for await (const event of watch(root, {
           signal: AbortSignal.any([witness.signal, AbortSignal.timeout(6000)]),
@@ -118,7 +120,7 @@ it.skipIf(process.platform !== 'linux')(
           if (event.filename === 'hook-ready') break
         }
       })()
-      holder = spawn(join(import.meta.dirname, 'omp-heavy'), ['bun', entry], {
+      holder = spawn(command, ['bun', entry], {
         cwd,
         detached: true,
         env: {

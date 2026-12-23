@@ -1,4 +1,4 @@
-"""Classify a validation, allocate its CPU budget and supervise the foreground command."""
+"""Classify a validation and supervise the foreground command."""
 
 import errno
 import json
@@ -7,7 +7,6 @@ import re
 import signal
 import sys
 import time
-from collections import Counter
 from pathlib import Path
 from runpy import run_path
 
@@ -16,13 +15,6 @@ usage = run_path(str(Path(__file__).resolve().with_name('omp_heavy_usage.py')))
 policy = run_path(str(Path(__file__).resolve().with_name('omp_heavy_policy.py')))
 
 CANCEL_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
-# Each additional slot: minimum logical CPUs on the machine, minimum available GiB.
-LIMITS = ((8, 12), (16, 20))
-# Memory stall share (PSI some, percent of the sampling window) that blocks a further
-# slot and halves the first grant. Memory comes first: exhausting it harms every session.
-MEMORY_PRESSURE_LIMIT = 1
-# CPU only slows commands down: a further command needs this many idle logical CPUs.
-MIN_IDLE_CPUS = 2
 
 
 def lock_snapshot():
@@ -58,58 +50,6 @@ def lock_snapshot():
         return f'{major:02x}:{minor:02x}:{info.st_ino}' in held
 
     return locked
-
-
-def memory_limit(available, pressure, ram):
-    """Return a wait reason key and text, or two empty strings when memory allows."""
-    if available is None or available < ram:
-        return 'ram', f'RAM: need {ram} GiB available'
-    if pressure is None or pressure >= MEMORY_PRESSURE_LIMIT:
-        return 'memory_pressure', f'RAM: need memory pressure below {MEMORY_PRESSURE_LIMIT}%'
-    return '', ''
-
-
-def allocation(active, sample, now, ramp):
-    """Return (wait key, wait text, CPU IDs). Empty key and text grant the IDs to the FIFO head."""
-    active = list(active)
-    available, idle, pressure, allowed, machine = sample
-    if len(active) > len(LIMITS):
-        return 'slots', 'limit: all slots busy', ()
-    if any('started' not in job or not job.get('cpus') for job in active):
-        return 'drain', 'ramp: waiting for a slot without a CPU budget to drain', ()
-
-    # Leave room for another validation, except on hosts that can run only one.
-    cap = (machine + 1) // 2 if machine >= LIMITS[0][0] else machine
-    held = Counter(cpu for job in active for cpu in job['cpus'])
-    if not active:
-        # Never strand the first command, even when telemetry is missing. Only a
-        # memory shortage shrinks it: fewer CPUs start fewer workers.
-        budget = min(cap, len(allowed))
-        if memory_limit(available, pressure, LIMITS[0][1])[0]:
-            budget = max(1, budget // 2)
-        return '', '', grant(allowed, held, budget)
-
-    # Compare with the machine, not the caller's mask: a narrowed caller shares its CPUs.
-    minimum, ram = LIMITS[len(active) - 1]
-    if machine < minimum:
-        return 'machine', f'CPU limit: need {minimum} logical CPUs', ()
-    key, reason = memory_limit(available, pressure, ram)
-    if key:
-        return key, reason, ()
-    if idle is None or idle < MIN_IDLE_CPUS:
-        return 'cpu', f'CPU: need {MIN_IDLE_CPUS} idle CPUs', ()
-    remaining = max(job['started'] for job in active) + ramp - now
-    if remaining > 0:
-        return 'ramp', f'ramp: {remaining:.1f}s', ()
-
-    free = sum(1 for cpu in allowed if not held[cpu])
-    budget = min(cap, len(allowed), max(1, free, int(idle)))
-    return '', '', grant(allowed, held, budget)
-
-
-def grant(allowed, held, budget):
-    # CPUs no validation holds come first, then the least shared ones.
-    return sorted(sorted(allowed, key=lambda cpu: (held[cpu], cpu))[:budget])
 
 
 def describe(args):
@@ -192,7 +132,7 @@ def launch(args, slot, job, mask):
         os._exit(127 if error.errno == errno.ENOENT else 126)
 
 
-def run(args, slot, job, exec_timeout, child_mask):
+def run(args, slot, job, exec_timeout, child_mask, monitor):
     child = stop = None
     state = {'reaped': False}
     try:
@@ -200,8 +140,8 @@ def run(args, slot, job, exec_timeout, child_mask):
         child = os.fork()
         if child == 0:
             launch(args, slot, job, child_mask)
-        stop = usage['sample'](child, peaks)
-        return usage['supervise'](child, job, peaks, stop, exec_timeout, CANCEL_SIGNALS, state)
+        stop = usage['sample'](child, peaks, monitor)
+        return usage['supervise'](child, job, peaks, stop, exec_timeout, CANCEL_SIGNALS, state, monitor)
     finally:
         if stop is not None:
             stop.set()
@@ -253,15 +193,15 @@ def execute(args, runtime, acquire, append, wait_timeout=None, exec_timeout=None
     # Keep cancellation signals blocked across waiting, admission, supervision, slot
     # release, and journaling so no async exception can tear ownership or cleanup.
     initial_mask = signal.pthread_sigmask(signal.SIG_BLOCK, CANCEL_SIGNALS)
-    slot = None
+    slot = monitor = None
     try:
         try:
             if light:
                 job['started'] = job['queued']
             else:
-                slot = acquire(runtime, job, wait_timeout)
+                slot, monitor = acquire(runtime, job, wait_timeout)
                 check_cancel()
-            code = run(args, slot, job, exec_timeout, initial_mask)
+            code = run(args, slot, job, exec_timeout, initial_mask, monitor)
         except WaitTimeout:
             code = 124
             job['cancel'] = dict(phase='waiting', reason='wait_timeout')
@@ -273,11 +213,9 @@ def execute(args, runtime, acquire, append, wait_timeout=None, exec_timeout=None
                 job['cancel'] = usage['cancellation']('running', -code)
         finished = time.monotonic()
         if slot is not None:
-            # A surviving descendant may still hold this slot. Never advertise the
-            # finished command's PID as a cancellation target.
+            # Clear the finished PID but retain the lock until the measurement is
+            # visible to the next waiter. A surviving descendant may keep the lock.
             os.ftruncate(slot, 0)
-            os.close(slot)
-            slot = None
         usage['record'](runtime, job, code, finished, append)
     finally:
         if slot is not None:

@@ -22,6 +22,7 @@ import {
   cancel,
   holdSlot,
   oneSlot,
+  quietWrapper,
   type Running,
   settle,
   start,
@@ -426,8 +427,9 @@ it.skipIf(process.platform !== 'linux')('handles help and invalid options withou
 it.skipIf(process.platform !== 'linux')('does not delay an immediate command for the sampling interval', () => {
   const root = mkdtempSync(join(tmpdir(), 'omp-heavy-immediate-'))
   try {
+    const command = quietWrapper(root)
     const started = performance.now()
-    const result = spawnSync(wrapper, ['true'], {
+    const result = spawnSync(command, ['true'], {
       env: { ...process.env, XDG_RUNTIME_DIR: root },
       encoding: 'utf8',
       timeout: 5000,
@@ -444,6 +446,7 @@ it.skipIf(process.platform !== 'linux')('exports the inherited lock descriptor a
   try {
     accessSync(wrapper, constants.X_OK)
     const env = { ...process.env, XDG_RUNTIME_DIR: root }
+    const command = quietWrapper(root)
     const script = [
       'import fcntl, os',
       "fd = int(os.environ['OMP_HEAVY_LOCK_FD'])",
@@ -451,11 +454,11 @@ it.skipIf(process.platform !== 'linux')('exports the inherited lock descriptor a
       "assert os.path.samefile(f'/proc/self/fd/{fd}', os.path.join(os.environ['XDG_RUNTIME_DIR'], 'omp-heavy.lock'))",
       'fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)',
     ].join('; ')
-    const result = spawnSync(wrapper, ['python3', '-I', '-c', script], { env, encoding: 'utf8', timeout: 5000 })
+    const result = spawnSync(command, ['python3', '-I', '-c', script], { env, encoding: 'utf8', timeout: 5000 })
     expect(result.status, result.stderr).toBe(0)
     rmSync(join(root, 'omp-heavy.lock'))
     symlinkSync(join(root, 'target'), join(root, 'omp-heavy.lock'))
-    const refused = spawnSync(wrapper, [process.execPath, '-e', "process.stdout.write('unexpected start')"], {
+    const refused = spawnSync(command, [process.execPath, '-e', "process.stdout.write('unexpected start')"], {
       env,
       encoding: 'utf8',
       timeout: 5000,
@@ -494,7 +497,7 @@ it.skipIf(process.platform !== 'linux')(
 
       const bin = join(home, '.local', 'bin')
       mkdirSync(bin, { recursive: true })
-      symlinkSync(wrapper, join(bin, 'omp-heavy'))
+      symlinkSync(quietWrapper(home), join(bin, 'omp-heavy'))
       const unavailable = run('push')
       expect(unavailable).toMatchObject({ status: 2, stdout: '' })
       expect(unavailable.stderr).toContain('omp-heavy: XDG_RUNTIME_DIR')

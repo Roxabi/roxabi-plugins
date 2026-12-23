@@ -77,14 +77,16 @@ it.skipIf(process.platform !== 'linux')(
       const cancelled = records.find((record) => record.pid === waiter.child.pid)
       expect(cancelled).toMatchObject({
         cancel: { phase: 'waiting', signal: 'SIGTERM', sender: expect.any(String) },
-        wait_reasons: { registration: expect.any(Number), machine: expect.any(Number) },
+        wait_reasons: { registration: expect.any(Number), ram: expect.any(Number) },
       })
       const reasonMs = Object.values(cancelled.wait_reasons as Record<string, number>).reduce((sum, ms) => sum + ms, 0)
       expect(Math.abs(reasonMs - cancelled.wait_ms)).toBeLessThan(300)
 
       const heavy = records.find((record) => record.pid === holder.child.pid)
       expect(heavy).toMatchObject({
-        admission: { available_gib: 1, memory_pressure: 0, idle_cpus: 1, active: 0 },
+        admission: { available_gib: 12, memory_pressure: 0, idle_cpus: 1, active: 0 },
+        cpu_count: 1,
+        estimate: { peak_mib: 4096, source: 'default', samples: 0, growth_mib: 0, required_mib: 12288 },
         wait_reasons: { registration: expect.any(Number) },
         cancel: { phase: 'running', signal: 'SIGTERM' },
         cpu_ms: expect.any(Number),

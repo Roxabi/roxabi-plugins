@@ -1,6 +1,6 @@
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
-import { rmSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { rmSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 
 export const wrapper = resolve(import.meta.dirname, 'omp-heavy')
 export const waiting = 'omp-heavy: waiting for a validation slot\n'
@@ -12,9 +12,25 @@ export type TestConfig = {
   peer?: { pid: number; cores: number }
   signalReady?: boolean
 }
-export const twoSlots: TestConfig = { resources: [12, 8, 0, 8] }
-export const oneSlot: TestConfig = { resources: [1, 1, 0, 1] }
-export const threeSlots: TestConfig = { resources: [20, 16, 0, 16] }
+// Commands without history reserve 4 GiB on 1 CPU, 6 GiB on 8 CPUs and 10 GiB on 16 CPUs,
+// above the 8 GiB machine reserve. Each budget fits exactly the named number of them.
+export const oneSlot: TestConfig = { resources: [12, 1, 0, 1] }
+export const twoSlots: TestConfig = { resources: [20, 8, 0, 8] }
+export const threeSlots: TestConfig = { resources: [38, 16, 0, 16] }
+// An executable that runs the real wrapper with fixed readings: the load and memory
+// of the test machine must not decide whether a heavy command is admitted.
+export function quietWrapper(dir: string): string {
+  const path = join(dir, 'quiet-omp-heavy')
+  const script = [
+    '#!/usr/bin/env -S python3 -I',
+    'import runpy, sys',
+    `main = runpy.run_path(${JSON.stringify(wrapper)})['main']`,
+    "main.__globals__['resources'] = lambda pid=0: (12, 1, 0, {0}, 1)",
+    'sys.exit(main())',
+  ].join('\n')
+  writeFileSync(path, `${script}\n`, { mode: 0o755 })
+  return path
+}
 // Prints the name of the inherited slot file, then holds it until stdin delivers data.
 export const holdSlot = (code: number) =>
   "const slot = require('node:fs').readlinkSync('/proc/self/fd/' + process.env.OMP_HEAVY_LOCK_FD).split('/').pop(); " +
@@ -29,17 +45,16 @@ export type Running = {
 }
 
 export function start(cwd: string, runtime: string, args: string[], config: TestConfig, command = wrapper): Running {
-  const [ram, idle, memory, cores] = config.resources ?? [20, 16, 0, 16]
+  const [ram, idle, memory, cores] = config.resources ?? [38, 16, 0, 16]
   const mask = config.peer ? `set(range(${config.peer.cores})) if pid == ${config.peer.pid} else allowed` : 'allowed'
   const script = [
     'import runpy, sys',
     'wrapper = sys.argv[1]',
     "main = runpy.run_path(wrapper)['main']",
     // Simulate the sampled machine's CPU IDs even on small CI runners.
-    // The affinity integration suite exercises the real kernel binding.
+    // The affinity integration suite exercises the real inherited mask.
     `allowed = set(range(${cores}))`,
     `main.__globals__['resources'] = lambda pid=0: (${ram}, ${idle}, ${memory}, ${mask}, ${cores})`,
-    "main.__globals__['bind_cpus'] = lambda cpus: sorted(allowed.intersection(cpus))",
     ...(config.ramp ? [] : ["main.__globals__['RAMP_SECONDS'] = 0"]),
     ...(config.signalReady
       ? [

@@ -35,8 +35,7 @@ import runpy, sys
 wrapper = sys.argv[1]
 main = runpy.run_path(wrapper)['main']
 g = main.__globals__
-g['resources'] = lambda pid=0: (1, 1, 0, {0}, 1)
-g['bind_cpus'] = lambda cpus: sorted(cpus)
+g['resources'] = lambda pid=0: (12, 1, 0, {0}, 1)
 g['RAMP_SECONDS'] = 0
 ordering = g['ordering']
 attempt = ordering['attempt']

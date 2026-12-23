@@ -31,13 +31,27 @@ def show_job(state, job, now, key, reason=''):
     print(f"{state} pid={job.get('pid', '?')} {elapsed} {job.get('repo', '?')} | {job.get('command', '?')} {reason}".rstrip())
 
 
-def status(runtime, command, usage, resources, allocation, ramp, slots, ticket_names, open_lock, metadata):
+def observe(runtime, command, slots):
+    locked = command['lock_snapshot']()
+
+    def read(names):
+        return live_jobs(runtime, names, locked, ordering['open_lock'], ordering['metadata'])
+
+    return read(slots), read(ordering['ticket_names'](runtime))
+
+
+def prediction(job):
+    estimate = job.get('estimate')
+    if not estimate:
+        return ''
+    return f" peak={estimate['peak_mib']}MiB source={estimate['source']} samples={estimate['samples']}"
+
+
+def status(runtime, command, usage, resources, decide, ramp, slots):
     def snapshot():
-        locked = command['lock_snapshot']()
+        active, jobs = observe(runtime, command, slots)
         rules = ordering['rules_for'](runtime)
         fairness = ordering['read_fairness'](runtime)
-        active = live_jobs(runtime, slots, locked, open_lock, metadata)
-        jobs = live_jobs(runtime, ticket_names(runtime), locked, open_lock, metadata)
         names = ordering['order'](jobs, rules, active.values(), fairness)
         return active, [(name, jobs[name]) for name in names], rules
 
@@ -53,9 +67,9 @@ def status(runtime, command, usage, resources, allocation, ramp, slots, ticket_n
         if (active, waiting) != snapshot()[:2] or (waiting and any('started' not in job for job in active.values())):
             reason = 'preview unavailable: queue changed or slot not published'
         else:
-            _, reason, cpus = allocation(active.values(), sample, now, ramp)
-            if not reason:
-                reason = f'ready cpus={len(cpus)}'
+            candidate = waiting[0][1] if waiting else {'repo': '', 'command': ''}
+            _, reason, estimate = decide(list(active.values()), candidate, sample, now, ramp)
+            reason = (reason or 'ready') + prediction({'estimate': estimate})
     ram, idle, memory, _, machine = sample
 
     def value(number):
@@ -65,7 +79,10 @@ def status(runtime, command, usage, resources, allocation, ramp, slots, ticket_n
     print(f'{len(active)} running, {len(waiting)} waiting | next: {reason}')
     for job in active.values():
         count = len(job['cpus']) if job.get('cpus') else '?'
-        show_job('RUN', job, now, 'started', f'cpus={count}')
+        detail = f'visible_cpus={count}' + prediction(job)
+        if 'anon_mib' in job:
+            detail += f" current={job['anon_mib']}MiB observed_peak={job.get('peak_anon_mib', '?')}MiB"
+        show_job('RUN', job, now, 'started', detail)
     for position, (name, job) in enumerate(waiting, 1):
         ticket = name.removeprefix(ordering['TICKET_PREFIX'])
         detail = f"ticket={ticket} priority={job['priority']}"
@@ -100,6 +117,8 @@ def parse(args):
     control = None
     if args == ['status']:
         control = 'status'
+    elif args == ['simulate'] and not explicit:
+        control = 'simulate'
     elif args[0] == 'priority' and not explicit:
         control = 'priority'
     if control and (urgent or any(timeouts.values())):

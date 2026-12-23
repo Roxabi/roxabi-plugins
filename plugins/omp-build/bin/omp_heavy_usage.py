@@ -13,7 +13,8 @@ WINDOW_SECONDS = 2
 MIN_WINDOW_SECONDS = 0.25
 # Interval between samples of a running command's process tree.
 SAMPLE_SECONDS = 2
-USAGE_KEYS = ('admission', 'cpu_ms', 'max_rss_mib', 'peak_anon_mib', 'min_mem_available_gib', 'cancel')
+USAGE_KEYS = ('admission', 'estimate', 'cpu_ms', 'max_rss_mib',
+              'peak_anon_mib', 'min_mem_available_gib', 'cancel')
 
 
 def counters():
@@ -110,7 +111,8 @@ def scan(root, peaks, stop):
     """Fold one sample of root's live tree into peaks. Daemons reparented away are not counted.
 
     Each process's peak counts as soon as it is read; the tree's anonymous sum counts
-    once the scan completes. stop abandons the scan.
+    once the scan completes. stop abandons the scan. Returns that sum in MiB, or None
+    if the scan is abandoned.
     """
     try:
         names = os.listdir('/proc')
@@ -140,9 +142,10 @@ def scan(root, peaks, stop):
         anonymous += process_anonymous
         peaks['largest'] = max(peaks['largest'], process_peak)
     peaks['anonymous'] = max(peaks['anonymous'], anonymous)
+    return anonymous // 1024
 
 
-def sample(child, peaks):
+def sample(child, peaks, monitor=None):
     """Sample the command's tree every SAMPLE_SECONDS on a thread, off its completion path.
 
     Start it while cancellations are blocked: the thread inherits the mask, so they reach
@@ -151,16 +154,23 @@ def sample(child, peaks):
     stop = threading.Event()
 
     def loop():
+        next_scan = time.monotonic()
         while not stop.is_set():
-            scan(child, peaks, stop)
-            note_available(peaks)
-            stop.wait(SAMPLE_SECONDS)
+            tree = None
+            if time.monotonic() >= next_scan:
+                tree = scan(child, peaks, stop)
+                note_available(peaks)
+                next_scan += SAMPLE_SECONDS
+            if monitor and not stop.is_set():
+                monitor.observe(child, tree)
+            wake = min(next_scan, monitor.next_log) if monitor else next_scan
+            stop.wait(max(0.05, wake - time.monotonic()))
 
     threading.Thread(target=loop, name='omp-heavy-usage', daemon=True).start()
     return stop
 
 
-def supervise(child, job, peaks, stop, timeout, cancel_signals, state):
+def supervise(child, job, peaks, stop, timeout, cancel_signals, state, monitor=None):
     """Own all signaling and reaping, with cancellation taking priority over deadlines."""
     started = time.monotonic()
     deadline = None if timeout is None else started + timeout
@@ -214,6 +224,9 @@ def supervise(child, job, peaks, stop, timeout, cancel_signals, state):
                     timeout_signals.add(signal.SIGTERM)
                     kill_deadline = time.monotonic() + 2
             continue
+        # Same thread as slot release; skipped once the child has been reaped.
+        if monitor is not None and monitor.pending is not None:
+            monitor.apply(child)
         step = 0.01 if now - started < 0.2 else 0.05
         if next_deadline is not None:
             step = min(step, max(0, next_deadline - now))
