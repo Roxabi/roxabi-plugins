@@ -80,6 +80,14 @@ function readFacts(journal: string): Row[] {
   }
 }
 
+/** Refuses a commit that the clone holding `cwd` lacks: the agent is in the wrong directory, or must fetch it. */
+export function requireCommit(cwd: string, sha: string) {
+  if (existingCommits(dirname(labelPath(cwd)), [sha]).has(sha)) return
+  throw new Error(
+    `Commit ${sha} is not in the clone of ${cwd}. Fetch it there, or name in checkout a directory of the clone that holds it. Nothing was recorded`,
+  )
+}
+
 function existingCommits(git: string, shas: string[]): Set<string> {
   if (shas.length === 0) return new Set()
   const result = spawnSync('git', ['--git-dir', git, 'cat-file', '--batch-check=%(objectname) %(objecttype)'], {

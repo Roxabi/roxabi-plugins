@@ -34,6 +34,8 @@ export type VerdictEvent = {
   reason: string
   /** The agents that reviewed the commit, by agent identifier, or by session identifier for a top-level one. */
   reviewers: string[]
+  /** What blocks, with its category. A refusal states an empty list when nothing does. Absent from older journals. */
+  findings?: { category: 'A' | 'B'; finding: string }[]
   /** Contests the statement of the review: refusals its commit also had to answer. */
   missing?: number[]
   /** Decisions declared technical that the reviewer contests, for the same reason. */

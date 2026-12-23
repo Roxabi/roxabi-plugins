@@ -12,7 +12,7 @@
 
 **Decision**: What to do next, recorded on its own or in a step back. It becomes a correction only when a reviewed commit applies it. Once recorded as invalid, it can be applied again only with new evidence.
 
-**Reserved decision**: A decision about the scope, the acceptance criteria, the accepted risk or a dead end. It waits for the operator, whose answer no agent can give. A technical decision does not wait, unless it is contested.
+**Reserved decision**: A decision about the scope, the acceptance criteria, the accepted risk or a dead end. It waits for the operator, whose answer no agent can give: an agent can only relay it, and the operator confirms. A technical decision does not wait, unless it is contested.
 
 **Contest**: The statement, by the reviewer, the orchestrator or an independent agent, that a decision declared technical is not, or is not sound. It holds the decision until its author withdraws it or the operator answers.
 

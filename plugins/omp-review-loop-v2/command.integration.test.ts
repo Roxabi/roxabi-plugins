@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, expect, it } from 'vitest'
+import { addCommits, commit } from './commits-test-fixture.ts'
 
 // Loads the plugin with the OMP loader, then plays the steps in turn: an action of the tool, a call to `edit`, or a
 // command of the operator. A command receives the given answers from its dialogs; an answer can first run an action of
@@ -14,8 +15,8 @@ const script = `
   const { extensions, errors } = await loadExtensions([process.env.TEST_ENTRY], process.env.HOME)
   if (errors.length > 0) throw new Error(JSON.stringify(errors))
   const [{ tools, commands, handlers }] = extensions
-  const act = (action, session, cwd) =>
-    tools.get('review_loop_v2').definition.execute('id', { action }, undefined, undefined, { cwd, agent: { id: 'Main' }, sessionManager: { getSessionId: () => session } })
+  const act = (action, session, cwd, { ui, hasUI, agent } = {}) =>
+    tools.get('review_loop_v2').definition.execute('id', { action }, undefined, undefined, { cwd, ui, hasUI, agent: { id: 'Main', ...agent }, sessionManager: { getSessionId: () => session } })
   const results = []
   for (const { cwd, session = 'worker', action, command, answers = [], agent = 'main', hasUI = true } of JSON.parse(process.env.TEST_STEPS)) {
     const shown = []
@@ -27,6 +28,8 @@ const script = `
         shown.push(...text[1].map(({ label, description }) => label + '\\n' + description))
         return text[1][next]?.label
       }
+      // Presses Enter without choosing.
+      if (next === 'Enter') return text[1][text[2]?.initialIndex ?? 0].label
       if (next?.meanwhile) await act(next.meanwhile, session, cwd)
       for (const [from, to] of next?.moves ?? []) renameSync(from, to)
       return next?.meanwhile || next?.moves ? next.answer : next
@@ -34,7 +37,7 @@ const script = `
     const ui = { select: answer, confirm: answer, editor: answer, input: answer, notify: (text) => shown.push(text) }
     const ctx = { cwd, hasUI, ui, agent: { kind: agent }, sessionManager: { getSessionId: () => 'operator' } }
     try {
-      if (action) results.push({ details: (await act(action, session, cwd)).details })
+      if (action) results.push({ shown, details: (await act(action, session, cwd, ctx)).details })
       else if (command !== undefined) results.push({ shown, done: await commands.get('review-loop-v2').handler(command, ctx) })
       else results.push({ blocked: (await handlers.get('tool_call')[0]({ toolName: 'edit', input: {} }, { cwd }))?.reason })
     } catch (error) {
@@ -56,6 +59,7 @@ function newRepository(name: string) {
   const cwd = join(home, name)
   mkdirSync(cwd)
   execFileSync('git', ['init', '--quiet', '--initial-branch', 'topic'], { cwd, stdio: 'pipe' })
+  addCommits(cwd)
   return cwd
 }
 
@@ -88,7 +92,6 @@ function play(...steps: Step[]): Result[] {
   return JSON.parse(result.stdout)
 }
 
-const commit = (n: number) => String(n).padStart(40, '0')
 const review = (n: number, answers?: number[]) => ({
   action: {
     kind: 'review',
@@ -109,6 +112,7 @@ const refusal = (n: number, id: number) => ({
     verdict: 'refused',
     reason: 'Too slow',
     reviewers: ['Reviewer'],
+    findings: [],
   },
 })
 const decision = (nature: string, options = {}) => ({
@@ -249,6 +253,56 @@ it('takes nothing from an agent, a session without interface, a cancelled dialog
   for (const { error } of results.slice(3, 5)) expect(error).toBeDefined()
   expect(results[6].error).toContain('Use /review-loop-v2 alone')
   expect(results[7].details).toMatchObject({ waiting: [{ id: 1 }] })
+})
+
+const relay = (answer: object, options: Step = {}) => ({
+  action: { kind: 'relay', reference: 'R001', answer },
+  session: 'lead',
+  ...options,
+})
+
+it('records the answer that the operator wrote to an agent, only once they confirm it', () => {
+  const instruction = 'Keep the CSV export'
+  const returned = { ruling: 'returned', instruction }
+  const [, entered, cancelled, waiting, relayed, read] = play(
+    decision('scope'),
+    relay(returned, { answers: ['Enter'] }),
+    relay(returned),
+    state,
+    relay(returned, { cwd: home, answers: ['Record it'] }),
+    state,
+  )
+  for (const { error } of [entered, cancelled]) {
+    expect(error).toBe('The operator did not confirm the answer to R001. Nothing was recorded')
+  }
+  expect(waiting.details).toMatchObject({ waiting: [{ reference: 'R001' }] })
+  expect(relayed.shown?.[0]).toContain('R001 · scope · work')
+  expect(relayed.shown?.[0]).toContain(`Your answer, as the agent understood it: Send back: ${instruction}`)
+  expect(relayed.details).toEqual({ session: 'lead', reference: 'R001', ...returned })
+  expect(read.details).toMatchObject({ waiting: [], decisions: [{ ruling: returned }] })
+})
+
+it('relays nothing without the operator, about another text, or on a decision no longer proposed', () => {
+  const accepted = { ruling: 'accepted' }
+  const answers = ['Record it']
+  const withdrawal = { kind: 'invalidation', decision: 1, reason: 'Better idea' }
+  const [, sub, headless, unknown, silent, waiting, raced, withdrawn] = play(
+    decision('risk'),
+    relay(accepted, { agent: 'sub', answers }),
+    relay(accepted, { hasUI: false, answers }),
+    { action: { kind: 'relay', reference: 'R009', answer: accepted }, answers },
+    // Sent back without saying what to propose instead.
+    relay({ ruling: 'returned' }, { answers }),
+    state,
+    relay(accepted, { session: 'worker', answers: [{ meanwhile: withdrawal, answer: 'Record it' }] }),
+    relay(accepted, { answers }),
+  )
+  for (const { error } of [sub, headless]) expect(error).toContain('Give them /review-loop-v2 R001')
+  expect(unknown.error).toBe('R009 is not a decision of this machine')
+  expect(silent.error).toBeDefined()
+  expect(waiting.details).toMatchObject({ waiting: [{ id: 1 }] })
+  expect(raced.error).toBe('R001 changed while it was shown. Nothing was recorded. Open it again')
+  expect(withdrawn.error).toBe('R001 is no longer proposed: Better idea')
 })
 
 const stateFiles = () => {

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, expect, it } from 'vitest'
+import { addCommits, commit } from './commits-test-fixture.ts'
 
 // Loads the plugin with the OMP loader, binds it again as a subagent does, then plays the steps in turn:
 // an action of the tool, or a call to any tool, whose block reason is printed for the session and the subagent.
@@ -41,6 +42,7 @@ beforeEach(() => {
   git('init', '--quiet', '--initial-branch', 'main')
   git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--quiet', '--allow-empty', '-m', 'first')
   git('worktree', 'add', '--quiet', '-b', 'topic/work', tree)
+  addCommits(repo)
 })
 afterEach(() => rmSync(home, { recursive: true, force: true }))
 
@@ -66,14 +68,30 @@ function play(...steps: Step[]) {
 }
 
 const call = (toolName: string, cwd = tree, input = {}): Step => ({ cwd, toolName, input })
-const sha = (n: number) => String(n).padStart(40, '0')
 const review = (n: number, options = {}): Step => ({
   cwd: tree,
-  action: { kind: 'review', pr: 1, sha: sha(n), tier: 'S', workstream: 'work', goal: 'Goal', applies: [], ...options },
+  action: {
+    kind: 'review',
+    pr: 1,
+    sha: commit(n),
+    tier: 'S',
+    workstream: 'work',
+    goal: 'Goal',
+    applies: [],
+    ...options,
+  },
 })
 const refusal = (n: number, id: number): Step => ({
   cwd: tree,
-  action: { kind: 'verdict', review: id, sha: sha(n), verdict: 'refused', reason: 'Because', reviewers: ['Reviewer'] },
+  action: {
+    kind: 'verdict',
+    review: id,
+    sha: commit(n),
+    verdict: 'refused',
+    reason: 'Because',
+    reviewers: ['Reviewer'],
+    findings: [],
+  },
 })
 // The second refusal, number 3, requires a diagnosis.
 const failCorrection = () =>

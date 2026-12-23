@@ -58,7 +58,16 @@ const open = (pr: number, options: Opening = {}) =>
     ...options,
   })
 const close = (review: number, verdict: 'approved' | 'refused', missing?: number[]) =>
-  record({ kind: 'verdict', review, sha: commit(review), verdict, reason: 'Because', reviewers: ['Reviewer'], missing })
+  record({
+    kind: 'verdict',
+    review,
+    sha: commit(review),
+    verdict,
+    reason: 'Because',
+    reviewers: ['Reviewer'],
+    findings: [],
+    missing,
+  })
 const refuse = (pr: number, options?: Opening) => {
   const review = open(pr, options)
   close(review, 'refused')
@@ -146,6 +155,25 @@ it('allows one pending review per PR and one verdict on its exact commit', () =>
   close(review, 'approved')
   expect(() => close(review, 'refused')).toThrow(`Review ${review} is not awaiting a verdict`)
   expect(() => close(99, 'approved')).toThrow('Review 99 is not awaiting a verdict')
+})
+
+it('records what blocks with its category, and shows it to the independent agent and the operator', () => {
+  const review = open(1, { answers: [] })
+  const verdict = { kind: 'verdict' as const, review, sha: commit(review), reason: 'Because', reviewers: ['A'] }
+  const findings = [{ category: 'B' as const, finding: 'The export omits its header' }]
+  expect(() => record({ ...verdict, verdict: 'refused' })).toThrow('[] states that there are none')
+  expect(() => record({ ...verdict, verdict: 'approved', findings })).toThrow('cannot be approved')
+  record({ ...verdict, verdict: 'refused', findings })
+  expect(buildCase(entries, review).reviews).toMatchObject([{ id: review, findings }])
+  expect(presentHistory(entries, 1)).toContain('B: The export omits its header')
+})
+
+it('still reads a refusal recorded before findings were', () => {
+  const review = refuse(1, { answers: [] })
+  entries = entries.map((entry) => ({ ...entry, event: { ...entry.event, findings: undefined } }))
+  expect(buildCase(entries, review).reviews).toMatchObject([{ id: review, reason: 'Because' }])
+  expect(presentHistory(entries, 1)).toContain('refused: Because')
+  expect(open(1)).toBe(3)
 })
 
 it('does not take a second review of a refused commit for a correction, even on another PR', () => {
@@ -362,6 +390,7 @@ it('refuses the opinion of the reviewers of the refused commit, by agent or by s
   const review = open(1, { answers: [] })
   record({
     kind: 'verdict',
+    findings: [],
     review,
     sha: commit(review),
     verdict: 'refused',
@@ -780,6 +809,7 @@ it('holds a technical decision contested by the reviewer, also on the next corre
   const review = open(1, { applies: [{ decision }] })
   const verdict = {
     kind: 'verdict' as const,
+    findings: [],
     review,
     sha: commit(review),
     reason: 'Changes the scope',
@@ -847,6 +877,7 @@ it('does not tie a decision already reserved to another PR through a contest', (
   const review = open(2, { answers: [] })
   const verdict = {
     kind: 'verdict' as const,
+    findings: [],
     review,
     sha: commit(review),
     verdict: 'refused' as const,

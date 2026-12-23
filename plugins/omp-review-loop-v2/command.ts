@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
-import type { ExtensionAPI, ExtensionCommandContext } from '@oh-my-pi/pi-coding-agent'
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import {
   admitIntervention,
   admitRuling,
@@ -22,8 +22,11 @@ const ANSWERS = [
   { label: 'Refuse', description: 'It cannot be applied. The work continues without it' },
   { label: 'Send back', description: 'It cannot be applied. You write an instruction for the agents' },
 ]
+const LABELS = { accepted: 'Accept', refused: 'Refuse', returned: 'Send back' }
 
-/** The only way to answer a decision or to step in: agents cannot run a command. */
+type Ruling = Omit<RulingEvent, 'kind' | 'decision'>
+
+/** The only way to step in, and to answer a decision without an agent: agents cannot run a command. */
 export function registerOperator(pi: ExtensionAPI) {
   pi.registerCommand('review-loop-v2', {
     description:
@@ -37,9 +40,7 @@ export function registerOperator(pi: ExtensionAPI) {
       }
       if (/^R\d+$/i.test(command)) {
         const reference = command.toUpperCase()
-        const found = listReferences('open').find(({ number }) => number === Number(reference.slice(1)))
-        if (!found) throw new Error(`${reference} is not a decision of this machine`)
-        await answerDecision(ctx, reference, found)
+        await answerDecision(ctx, reference, findSource(reference))
         return
       }
       if (command === 'detach') {
@@ -58,6 +59,12 @@ export function registerOperator(pi: ExtensionAPI) {
 
 /** Where a decision was recorded. */
 type Source = { journal: string; directory: string }
+
+function findSource(reference: string): Source {
+  const found = listReferences('open').find(({ number }) => number === Number(reference.slice(1)))
+  if (!found) throw new Error(`${reference} is not a decision of this machine`)
+  return found
+}
 
 /** What the operator reads when a view cannot use a journal. A view repairs nothing. */
 const describeUnreadable = ({ journal, directory }: Source, error: unknown) => ({
@@ -162,7 +169,7 @@ async function answerDecision(ctx: ExtensionCommandContext, reference: string, f
     return
   }
   const choice = await ctx.ui.select(`${text}\nRecorded from: ${found.directory}`, ANSWERS)
-  let ruling: Omit<RulingEvent, 'kind' | 'decision'>
+  let ruling: Ruling
   if (choice === 'Accept') ruling = { ruling: 'accepted' }
   else if (choice === 'Refuse') ruling = { ruling: 'refused' }
   else if (choice === 'Send back') {
@@ -170,8 +177,41 @@ async function answerDecision(ctx: ExtensionCommandContext, reference: string, f
     if (!instruction) return
     ruling = { ruling: 'returned', instruction }
   } else return
+  recordRuling(ctx, reference, found, text, ruling)
+}
+
+/**
+ * Records the answer that the operator wrote to an agent. The agent only reports it: nothing is recorded until the
+ * operator confirms it, with the decision in view.
+ */
+export async function relayAnswer(ctx: ExtensionContext, reference: string, ruling: Ruling, signal?: AbortSignal) {
+  if (ctx.agent.kind !== 'main' || !ctx.hasUI) {
+    throw new Error(
+      `Only the operator can answer, and this session cannot ask them. Give them /review-loop-v2 ${reference}`,
+    )
+  }
+  const found = findSource(reference)
+  const { text, invalid } = presentDecision(openJournal(found.journal), reference)
+  if (invalid !== undefined) throw new Error(`${reference} is no longer proposed: ${invalid}`)
+  const answer = `${LABELS[ruling.ruling]}${ruling.instruction ? `: ${ruling.instruction}` : ''}`
+  const choice = await ctx.ui.select(
+    `${text}\nRecorded from: ${found.directory}\nYour answer, as the agent understood it: ${answer}`,
+    [
+      { label: 'Record it', description: 'The agents follow it. This approves neither a PR nor a merge' },
+      { label: 'Cancel', description: 'Nothing is recorded, and the decision still waits' },
+    ],
+    // The dialog can open while the operator types: Enter alone must record nothing.
+    { initialIndex: 1, signal },
+  )
+  if (choice !== 'Record it')
+    throw new Error(`The operator did not confirm the answer to ${reference}. Nothing was recorded`)
+  recordRuling(ctx, reference, found, text, ruling)
+}
+
+/** `shown` is the text of the decision that the operator answered. */
+function recordRuling(ctx: ExtensionContext, reference: string, { journal }: Source, shown: string, ruling: Ruling) {
   const session = ctx.sessionManager.getSessionId()
-  extendJournal(found.journal, (entries) => admitRuling(entries, reference, text, ruling, session))
+  extendJournal(journal, (entries) => admitRuling(entries, reference, shown, ruling, session))
   ctx.ui.notify(`${reference} ${ruling.ruling}. The agents read it in the state of the review loop`, 'info')
 }
 

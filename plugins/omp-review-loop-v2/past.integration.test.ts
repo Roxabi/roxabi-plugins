@@ -294,14 +294,17 @@ it.each([
     symlinkSync(repo, path)
     symlinkSync(second, other)
   }
-  // Swaps them as soon as Git has looked up the commits reviewed with the current plugin.
+  // Swaps them as soon as Git has looked up the commits reviewed with the current plugin, after the one to review.
   const bin = join(root, 'bin')
   mkdirSync(bin)
   const script = `#!/bin/sh
 PATH=$TEST_PATH
 git "$@"
 status=$?
-case "$*" in *cat-file*) mv "$TEST_TAKEN" "$TEST_TAKEN.away" && mv "$TEST_OTHER" "$TEST_TAKEN" ;; esac
+case "$*" in *cat-file*)
+  if [ -e "$0.used" ]; then mv "$TEST_TAKEN" "$TEST_TAKEN.away" && mv "$TEST_OTHER" "$TEST_TAKEN"; fi
+  touch "$0.used" ;;
+esac
 exit $status
 `
   writeFileSync(join(bin, 'git'), script, { mode: 0o755 })
