@@ -493,6 +493,14 @@ function admitVerdict(history: History, event: VerdictEvent, session: string) {
   if (review && review.sha !== event.sha) {
     throw new Error(`Review ${event.review} covers commit ${review.sha}, not ${event.sha}`)
   }
+  if (event.verdict === 'refused' && !event.findings) {
+    throw new Error(
+      'A refusal names its blocking findings in findings, with their category: [] states that there are none',
+    )
+  }
+  if (event.findings?.length && event.verdict === 'approved') {
+    throw new Error('A review with blocking findings cannot be approved')
+  }
   if (event.missing?.length && event.verdict === 'approved') {
     throw new Error('A review whose stated refusals are contested cannot be approved')
   }
@@ -660,8 +668,9 @@ function tell(history: History, id: number, event: CycleEvent): string {
     }
     case 'verdict': {
       const failed = event.verdict === 'refused' && history.reviews.get(event.review)?.answers.length
+      const findings = (event.findings ?? []).map(({ category, finding }) => `\n  ${category}: ${finding}`).join('')
       const missing = event.missing?.length ? `\n  Also had to answer refusals ${event.missing.map(on).join(', ')}` : ''
-      return `Review ${on(event.review)} ${event.verdict}${failed ? ', failed correction' : ''}: ${event.reason}${missing}${contests(event.contests)}`
+      return `Review ${on(event.review)} ${event.verdict}${failed ? ', failed correction' : ''}: ${event.reason}${findings}${missing}${contests(event.contests)}`
     }
     case 'step-back':
       return `Step back on refusal ${on(event.review)}, ${event.stepBack}: ${event.finding}\n  ${taken(event)}\n  Check: ${event.check}`
@@ -750,6 +759,7 @@ function describeReview(history: History, { answers, verdict, ...review }: Revie
     ...(verdict && {
       verdict: verdict.verdict,
       reason: verdict.reason,
+      findings: verdict.findings,
       reviewers: verdict.reviewers,
       contested: verdict.missing,
     }),

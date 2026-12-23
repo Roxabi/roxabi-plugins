@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, expect, it } from 'vitest'
+import { addCommit, addCommits, commit } from './commits-test-fixture.ts'
 
 // Loads the plugin with the OMP loader, waits for the end of its input, then runs the actions in turn.
 // An action can name the checkout it is about.
@@ -40,6 +41,7 @@ beforeEach(() => {
   mkdirSync(repo)
   git('init', '--quiet')
   git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--quiet', '--allow-empty', '-m', 'first')
+  addCommits(repo)
 })
 afterEach(() => rmSync(home, { recursive: true, force: true }))
 
@@ -92,7 +94,6 @@ async function start(
 }
 const run = async (actions: object[], session?: Session) => (await start(actions, session))()
 
-const commit = (n: number) => String(n).padStart(40, '0')
 const review = (n: number, pr = 1) => ({
   kind: 'review',
   pr,
@@ -110,6 +111,7 @@ const refusal = (n: number, id: number) => ({
   verdict: 'refused',
   reason: 'Because',
   reviewers: ['Critic'],
+  findings: [],
 })
 
 it('holds a correction across sessions and worktrees until its step back is recorded', async () => {
@@ -173,6 +175,23 @@ it('gives the case to an independent agent, which files its opinion under its ow
   expect(held.error).toContain('an answer to opinion 3, owed by the author, session author')
   expect(answered.error).toBeUndefined()
   expect(opened.error).toBeUndefined()
+})
+
+it('refuses a commit that the clone does not hold, and records nothing', async () => {
+  const other = join(home, 'other')
+  mkdirSync(other)
+  execFileSync('git', ['init', '--quiet'], { cwd: other, stdio: 'pipe' })
+  addCommit(other, 10)
+  const [unknown, foreign] = await run([review(11), review(10)])
+  expect(unknown.error).toContain(`Commit ${commit(11)} is not in the clone of ${repo}`)
+  expect(foreign.error).toContain(
+    `Commit ${commit(10)} is not in the clone of ${repo}. Fetch it there, or name in checkout`,
+  )
+  expect(existsSync(join(home, '.local'))).toBe(false)
+  expect(existsSync(join(repo, '.git', 'omp-review-loop-v2'))).toBe(false)
+
+  const [opened] = await run([{ ...review(10), checkout: other }])
+  expect(opened.details).toMatchObject({ pending: [{ id: 1, sha: commit(10) }] })
 })
 
 it('creates nothing when it reads, or refuses the first action', async () => {

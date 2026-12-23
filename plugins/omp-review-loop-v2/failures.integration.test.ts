@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, expect, it } from 'vitest'
+import { addCommits, commit } from './commits-test-fixture.ts'
 
 // Failures that identity by path, by GitHub repository or by checkout caused in the current plugin, played with both
 // plugins present: a copy of the current one, disabled in the session as the README asks, and this one.
@@ -50,6 +51,7 @@ function init(name: string) {
   git(cwd, 'init', '--quiet', '--initial-branch', 'main')
   // The message makes the commit differ from those of the other repositories.
   git(cwd, 'commit', '--quiet', '--allow-empty', '-m', `first of ${name}`)
+  addCommits(cwd)
   return cwd
 }
 
@@ -138,7 +140,6 @@ const record = (cwd: string, events: object[]) =>
     { module: join(plugin, 'journal.ts'), repo: join(cwd, '.git'), events },
   )
 
-const commit = (n: number) => String(n).padStart(40, '0')
 const review = (n: number, options: object = {}) => ({
   action: {
     kind: 'review',
@@ -159,6 +160,7 @@ const refusal = (n: number, id: number) => ({
     verdict: 'refused',
     reason: 'Because',
     reviewers: ['Critic'],
+    findings: [],
   },
 })
 const stepBack = (id: number, kind: string) => ({

@@ -22,7 +22,7 @@ Read [Everyone](#everyone), then the part of your role. The schema of `review_lo
 - Every recorded event has its own number: reviews, verdicts, step backs and decisions share one sequence. The number to use later is that of the review: `recorded` in the result of `review`, or its `id` in `state`. It also names a **refusal**, not the number returned after the verdict. A decision has two names: `recorded` is the number that the tool takes, `reference` (`R001`) is the one the operator uses.
 - Pass `checkout` when the worktree concerned is not your current directory.
 - After an error, read `state` before retrying: the action may be recorded.
-- Scope, acceptance criteria, accepted risk and dead ends belong to the operator. Declare such a decision with its real `nature`, give the operator its `operatorCommand` from `waiting`, and leave the answer to them.
+- Scope, acceptance criteria, accepted risk and dead ends belong to the operator. Declare such a decision with its real `nature`, give the operator its `operatorCommand` from `waiting`, and leave the answer to them. When they answer you in words instead, `relay` that answer: they confirm it in a dialog. An acceptance under a condition is `returned`. Then tell the author.
 - Read the answer in `state` with the workstream: the decision gets a `ruling`. `accepted`: apply it, or end the work if it is a dead end. `refused`: work without it. `returned`: follow its `instruction` and record a new decision.
 - Contest only a decision declared technical that is neither invalid nor ruled on. The engine rejects the whole record otherwise. A defect that such a decision causes is still a finding: report it as one.
 - Instructions of the operator on a PR appear in `state` as `operatorInstructions`. Follow them.
@@ -56,7 +56,7 @@ The session that opens the first review of a PR becomes its author. Open it from
 1. **Look.** Read `state` with the workstream. Resume a pending review before anything else.
 2. **Open.** Commit, then record `review` from the worktree of the reviewed branch. On the first review of a PR, name in `answers` every refusal it corrects, also from an abandoned or replaced PR. In `applies`, list the decisions the commit implements, step backs included.
 3. **Ask.** Choose the reviewers that the repository requires for the tier. Give each one the exact commit, the acceptance criteria, the known limits, the `statement` of the review, the decisions it applies and the number of the review. Tell it to follow the reviewer part of `skill://review-loop-v2`. On a later review, use the same reviewers and give them the previous findings.
-4. **Record.** Wait for every reviewer, then record one `verdict` with the identifier of each. Copy their conclusion, `missing` and `contests` as they gave them. One blocking finding makes it `refused`.
+4. **Record.** Wait for every reviewer, then record one `verdict` with the identifier of each. Copy their conclusion, `missing` and `contests` as they gave them. One blocking finding makes it `refused`: list those that block in `findings`, with their category, or `[]` when there are none.
 5. **After a refusal**, pause the edits. Resume them, commit and go back to step 2 only when both lists are clear in `state`:
    - `due` of the refusal is empty. Record the step backs you owe with `step-back`: `diagnosis` is always yours, `assessment` only without an orchestrator. Send your recorded diagnosis to your orchestrator, if you have one, then continue without waiting for its reply. Tell the others what they owe. Without an orchestrator, [ask for the independent opinion](#ask-for-an-independent-opinion) and answer it yourself.
    - `waiting` holds no decision of this work, including the one you just recorded, and you have read the answers.
@@ -77,9 +77,9 @@ A PR started with `review_loop` finishes there. `unfinishedInCurrentPlugin` in `
 
 Report to the author, who records the verdict. Your only calls to the tool are `state`, which also gives your identifier in `agent`.
 
-1. **Check the statement.** Read `state` with the workstream. List as missing every refusal that this commit corrects and the statement leaves out. If the PR is new and corrects one listed in `unfinishedInCurrentPlugin`, conclude `refused`: it belongs in the current plugin.
+1. **Check the statement.** Read `state` with the workstream. If no review of this commit is pending, tell the author before you start. List as missing every refusal that this commit corrects and the statement leaves out. If the PR is new and corrects one listed in `unfinishedInCurrentPlugin`, conclude `refused`: it belongs in the current plugin.
 2. **Check the decisions.** Contest one that changes scope, criteria or risk without saying so, or that is not sound.
-3. **Review.** The first review of a PR covers its whole diff. A later one covers the delta only: are the previous blockers closed, and does the correction cause a category A defect? A detail of an earlier fix does not become a new criterion.
+3. **Review.** Read the exact commit, never the checked-out branch, which can change meanwhile: with `git show <sha>:<path>`, with `read` on `git://show/<sha>:<path>` if you have no shell, or in a detached worktree that the author gives you. The first review of a PR covers its whole diff. A later one covers the delta only: are the previous blockers closed, and does the correction cause a category A defect? A detail of an earlier fix does not become a new criterion.
 4. **Classify each finding.** Quote the acceptance criterion or the invariant it violates, the reachable path that triggers it, and its likelihood in normal use. A finding without a quoted rule cannot block. Compare with the base first: a finding blocks only if the PR introduces it or leaves an acceptance criterion unmet. Report any other one for its own issue.
 
    | Category | Finding | Blocks |
@@ -127,7 +127,8 @@ You judge the strategy, not the code. Do not look for new defects.
 
 Trying to work around one of these is a mistake: do what the error names.
 
-- A refused commit is never reviewed again, and a PR has one pending review at a time.
+- A reviewed commit is in the clone. A refused one is never reviewed again, and a PR has one pending review at a time.
+- A refusal lists its blocking findings with their category, or states that there are none.
 - A PR that is pending or refused in the current plugin is not reviewed here.
 - A new PR states the refusals it answers and its goal; later reviews are linked to the last refusal.
 - After one failed correction in a chain a diagnosis is due, after two an assessment, after three an opinion with its answer. The count then restarts, as it does after an approval. No correction of the refusal is reviewed before.
