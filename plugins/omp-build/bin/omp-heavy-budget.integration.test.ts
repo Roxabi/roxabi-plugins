@@ -13,7 +13,7 @@ import {
   wrapper,
 } from './omp-heavy-test-fixture'
 
-// 48 GiB covers two or three untrained jobs (8 GiB reserve + width-scaled peak + growth).
+// 48 GiB covers two or three untrained jobs (6 GiB reserve + width-scaled peak + growth).
 const healthy: Resources = [48, 24, 0, 24]
 
 it.skipIf(process.platform !== 'linux')('admits the sole survivor if expiry and cancellation coincide', async () => {
@@ -317,13 +317,13 @@ it.skipIf(process.platform !== 'linux')(
   async () => {
     // Without history: 4 GiB up to five CPUs, then 768 MiB per CPU, at most 10 GiB.
     for (const [resources, admitted] of [
-      [[11.99, 0, 0, 1], false],
-      [[12, 0, 0, 1], true],
-      [[13.24, 0, 0, 7], false],
-      [[13.25, 0, 0, 7], true],
-      [[17.99, 0, 0, 24], false],
-      [[18, 0, 0.99, 24], true],
-      [[18, 0, 1, 24], false],
+      [[9.99, 0, 0, 1], false],
+      [[10, 0, 0, 1], true],
+      [[11.24, 0, 0, 7], false],
+      [[11.25, 0, 0, 7], true],
+      [[15.99, 0, 0, 24], false],
+      [[16, 0, 0.99, 24], true],
+      [[16, 0, 1, 24], false],
     ] as [Resources, boolean][]) {
       const root = mkdtempSync(join(tmpdir(), 'omp-heavy-budget-pressure-'))
       const children: Running[] = []

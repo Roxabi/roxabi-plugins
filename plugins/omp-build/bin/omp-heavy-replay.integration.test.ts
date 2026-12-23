@@ -141,7 +141,7 @@ it.skipIf(process.platform !== 'linux')(
           wait_ms: 40000,
           run_ms: 5000,
           exit_code: 1,
-          min_mem_available_gib: 7.2,
+          min_mem_available_gib: 5.2,
         }),
         JSON.stringify({
           pid: 424246,

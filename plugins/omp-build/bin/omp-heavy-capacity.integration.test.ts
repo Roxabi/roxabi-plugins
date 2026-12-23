@@ -58,11 +58,11 @@ it.skipIf(process.platform !== 'linux')(
 it.skipIf(process.platform !== 'linux')('charges only the growth still expected from running jobs', () => {
   // Both peers can grow by 11,900 MiB: one back to its observed peak, the other to its forecast.
   const got = decisions(`dict(
-    short=ask([peer(400, 100, 12000), peer(12000, 100, 300)], measured, (8192 + 1800 + 2 * 11900 - 1) / 1024),
-    fits=ask([peer(400, 100, 12000), peer(12000, 100, 300)], measured, (8192 + 1800 + 2 * 11900) / 1024),
-    settled=ask([peer(3000, 3000, 3000)] * 3, measured, (8192 + 1800) / 1024),
-    overshoot=ask([peer(9, 5132, 5132, repo='demo:other')], tiny, (8192 + 5132 - 1) / 1024),
-    covered=ask([peer(9, 5132, 5132, repo='demo:other')], tiny, (8192 + 5132) / 1024),
+    short=ask([peer(400, 100, 12000), peer(12000, 100, 300)], measured, (6144 + 1800 + 2 * 11900 - 1) / 1024),
+    fits=ask([peer(400, 100, 12000), peer(12000, 100, 300)], measured, (6144 + 1800 + 2 * 11900) / 1024),
+    settled=ask([peer(3000, 3000, 3000)] * 3, measured, (6144 + 1800) / 1024),
+    overshoot=ask([peer(9, 5132, 5132, repo='demo:other')], tiny, (6144 + 5132 - 1) / 1024),
+    covered=ask([peer(9, 5132, 5132, repo='demo:other')], tiny, (6144 + 5132) / 1024),
     legacy=ask([{}], measured))`)
   expect(got).toEqual({
     short: 'ram',
@@ -169,7 +169,7 @@ it.skipIf(process.platform !== 'linux')('samples the queue once per group withou
     expect(raw).not.toContain('not-in-samples')
     expect(statSync(path).mode & 0o777).toBe(0o600)
     const reading = JSON.parse(raw.trim())
-    expect(reading).toMatchObject({ available_gib: 20, idle_cpus: 8, memory_pressure: 0, waiting: 1 })
+    expect(reading).toMatchObject({ available_gib: 18, idle_cpus: 8, memory_pressure: 0, waiting: 1 })
     expect(reading.running).toHaveLength(2)
     expect(reading.running[0].cpu_count).toBeGreaterThan(0)
   } finally {

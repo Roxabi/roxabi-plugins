@@ -1,6 +1,6 @@
 """One memory admission policy for the queue, passive previews and replay."""
 
-RESERVE_MIB = 8 * 1024
+RESERVE_MIB = 6 * 1024
 PRESSURE_LIMIT = 1  # PSI some, percent
 HEAVY_SLOTS = 4
 TINY_PEAK_MIB = 256

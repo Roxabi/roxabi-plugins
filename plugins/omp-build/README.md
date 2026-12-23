@@ -121,7 +121,7 @@ children keep the CPUs and worker settings of the caller, including
 
 The first waiter starts when available memory covers the sum of:
 
-- a reserve of 8 GiB for the rest of the machine;
+- a reserve of 6 GiB for the rest of the machine;
 - the growth still expected from each running command: the highest of its
   estimate and its observed peak, minus its current anonymous memory;
 - the estimated peak of the waiter.
@@ -154,16 +154,16 @@ The waiter reads new journal records at every check, so a run that ends while it
 waits already counts.
 
 **Known limits.** Even the first command waits when memory is short. If its
-estimate plus 8 GiB exceeds what the machine can ever free, it waits until
+estimate plus 6 GiB exceeds what the machine can ever free, it waits until
 cancelled: use `--wait-timeout` to bound the wait. The estimate is a forecast,
 not a memory cap; a command can exceed it before the next admission reacts.
 
 #### Evidence for the thresholds
 
 Source: the timing journal of one 24-thread, 60 GiB workstation from 15 to 23
-December 2026, with 2,814 measured heavy commands. Of these, 1,290 ran under this
-policy and saw all 24 CPUs. The first four rows replay each run against the
-runs before it.
+December 2026, with 2,814 measured heavy commands. Of these, 1,290 ran under
+learned admission, then with an 8 GiB reserve, and saw all 24 CPUs. The first three
+rows replay each run against the runs before it.
 
 | Setting | Value | What the data shows |
 |---|---|---|
@@ -171,11 +171,24 @@ runs before it.
 | Runs before `history` | 5 | Runs above the estimate: 11.2% after 1 run, 8.5% after 3, 7.6% after 5, 6.6% after 10. Waiting for 10 leaves 14% fewer runs with an estimate |
 | Window | 64 runs | 9.8% above the estimate with 8 runs, then 6.2% to 8.0% from 16 runs to no limit. The exact size matters little |
 | Default | 4 to 10 GiB, 768 MiB per CPU | No run that saw 24 CPUs exceeded 10 GiB (highest: 9.5 GiB). The default is weaker for narrower callers: exceeded by 68 of 1,208 runs with 9 to 12 CPUs, and by 100 of 310 runs with 8 or fewer |
-| Reserve | 8 GiB | Available memory fell below 8 GiB during 141 of 1,524 runs under the previous fixed thresholds, and 13 of 1,290 under this policy (lowest: 5.2 GiB) |
+| Reserve | 6 GiB | See the replay below. With two or more commands running, the policy held back 8.2 GiB for growth in the median case; commands really grew by 1.4 GiB (99th percentile: 7.6 GiB) |
 | Pressure | 1% | A sample at or above 1% was followed by another one in 44% of cases, against 7% below it |
-| Slots | 4 | Under this policy, waiters spent 14.6 hours on memory and 1.0 hour on slots: memory is the limit, not the slot count |
+| Slots | 4 | Under learned admission, waiters spent 14.6 hours on memory and 1.0 hour on slots: memory is the limit, not the slot count |
 | Tiny lane | 256 MiB | Peaks split into two groups: 272 runs below 64 MiB, 2,489 above 512 MiB, and only 53 in between |
 | Delay between launches | 10 s | Inherited, not derived from this data: 80% of commands that peak above 1 GiB had not reached half of it after 10 seconds. The expected growth above protects later launches, not this delay |
+
+The reserve was chosen by replaying 929 commands from 34 hours of 22 and 23
+December, 886 of them with their recorded memory curve:
+
+| Reserve | Mean wait | 90th percentile wait | Lowest available memory | Time below 6 GiB | Time below 8 GiB |
+|---:|---:|---:|---:|---:|---:|
+| 8 GiB | 4.8 min | 14.2 min | 4.5 GiB | 1 min | 3 min |
+| 7 GiB | 2.2 min | 6.8 min | 3.3 GiB | 1 min | 3 min |
+| 6 GiB | 1.4 min | 4.6 min | 3.3 GiB | 1 min | 5 min |
+
+Memory stayed below 4 GiB for less than a minute in each case. This replay
+overestimates waits: with 8 GiB, the real mean was 2.8 minutes. It also assumes that
+more commands in parallel do not slow each other down. Lower reserves were not tested.
 
 `omp-heavy simulate` replays the journal through the same admission code without
 running anything. Use it to compare two versions of the policy on the same
