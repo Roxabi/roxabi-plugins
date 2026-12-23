@@ -45,7 +45,10 @@ export function registerReviewLoop(pi: ExtensionAPI) {
             applies: z
               .array(
                 z
-                  .object({ decision: id, evidence: text.optional().describe('What is new, if it is invalid') })
+                  .object({
+                    decision: id,
+                    evidence: text.optional().describe('What is new, not reworded, if it is invalid'),
+                  })
                   .strict(),
               )
               .describe('Decisions this commit applies, by the number of the decision or step back. [] when none'),
@@ -199,7 +202,7 @@ export function registerReviewLoop(pi: ExtensionAPI) {
     name: 'review_loop_v2',
     label: 'Review loop V2',
     description:
-      'Record the reviews of a PR, their verdicts, step backs and decisions, one action per call. Open a review before asking for it and give the reviewer its statement, which the reviewer can contest. One session writes on a PR; another declares a takeover first. The orchestrator that launched the author gives its strategic assessments and can stop the PR. An independent opinion comes from a new agent with no other role: it reads the case, which the plugin builds, then files its opinion itself, its only write action. The orchestrator, or the author when there is none, records the answer. The result names this session and lists pending reviews and unanswered refusals, with the step backs due. Open the review from the worktree of the reviewed branch, or name it in checkout: that branch is read-only while a step back is due. Decisions listed in waiting need the operator: give them the operatorCommand, and never answer in their place. When they answer you in words instead, relay it: they confirm it in a dialog. The answer appears in the state of the workstream. After an error, read the state before retrying: the action may be recorded. It approves no PR and no merge. No code or secrets.',
+      'Record the reviews of a PR, their verdicts, step backs and decisions, one action per call. Open a review before asking for it and give the reviewer its statement, which the reviewer can contest. One session writes on a PR; another declares a takeover first. The orchestrator that launched the author gives its strategic assessments and can stop the PR. An independent opinion comes from a new agent with no other role: it reads the case, which the plugin builds, then files its opinion itself, its only write action. The orchestrator, or the author when there is none, records the answer. The result names this session and lists pending reviews and unanswered refusals, with the step backs due. Open the review from the worktree of the reviewed branch, or name it in checkout. Decisions listed in waiting need the operator: give them the operatorCommand, and never answer in their place. When they answer you in words instead, relay it: they confirm it in a dialog. The answer appears in the state of the workstream. After an error, read the state before retrying: the action may be recorded. It approves no PR and no merge. No code or secrets.',
     loadMode: 'essential',
     approval(input) {
       const parsed = parameters.safeParse(input)

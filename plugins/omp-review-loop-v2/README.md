@@ -1,6 +1,6 @@
 # omp-review-loop-v2
 
-**Experimental.** This is the second version of the review loop, in progress and specified in [#1177](https://github.com/Roxabi/roxabi-plugins/issues/1177). It records the review cycle, refuses a review while a step back or an answer of the operator is missing, and makes the branch read-only while a step back is due. Use [omp-review-loop](../omp-review-loop/README.md) for real work.
+**Experimental.** This is the second version of the review loop, in progress and specified in [#1177](https://github.com/Roxabi/roxabi-plugins/issues/1177). It records the review cycle, and refuses a review while a step back or an answer of the operator is missing. Use [omp-review-loop](../omp-review-loop/README.md) for real work.
 
 The plugin is in no marketplace catalog. It runs only when loaded by path, in a session where the current review loop is disabled:
 
@@ -10,7 +10,7 @@ OMP_REVIEW_LOOP=0 omp -e ./plugins/omp-review-loop-v2
 
 Without `OMP_REVIEW_LOOP=0`, it registers nothing and prints the reason once.
 
-Name the directory, not `index.ts`: OMP then also loads the [procedure](skills/review-loop-v2/SKILL.md), a skill that tells the author, the reviewer, the orchestrator and the independent agent what to do. With `index.ts` alone, add `--skill ./plugins/omp-review-loop-v2/skills/review-loop-v2`. This page describes what the plugin does; the procedure describes how to work with it, and separates the rules it enforces from the instructions.
+Name the directory, not `index.ts`: OMP then also loads the [procedure](skills/review-loop-v2/SKILL.md), a skill that tells the author, the reviewer, the orchestrator and the independent agent what to do. With `index.ts` alone, add `--skill ./plugins/omp-review-loop-v2/skills/review-loop-v2`. This page describes what the plugin does; the procedure describes how to work with it.
 
 ## Cycle
 
@@ -47,7 +47,7 @@ It is due after three failed corrections, and can be filed earlier on any refusa
 
 1. A new agent reads the `case`. The plugin builds it from the journal: the goals, reviews, refusals, failed corrections, step backs, opinions and decisions of every workstream of the PR, and of the PRs it descends from. It asks about strategy and simplification, not for another code review. The author adds nothing to it.
 2. The agent files its `opinion` itself. Several opinions can be filed, and each stays visible. None replaces another.
-3. The orchestrator, or the author when there is none, records an `answer` to each opinion. The step back is then complete and the count of failed corrections restarts at zero. Until then, the review of any correction that descends from the refusal is refused and its branch is read-only, even when the opinion was not required.
+3. The orchestrator, or the author when there is none, records an `answer` to each opinion. The step back is then complete and the count of failed corrections restarts at zero. Until then, the review of any correction that descends from the refusal is refused, even when the opinion was not required.
 
 An opinion is advice: the answer can reject it. Its decision can be applied or invalidated like that of any step back.
 
@@ -102,20 +102,20 @@ A PR started in [omp-review-loop](../omp-review-loop/README.md) finishes there. 
 - **Limits.** A review whose commit Git has deleted is forgotten. A review that opens in the current plugin at the very moment one is recorded here is not seen. If the path passes to another repository during an action and comes back before the check, the action can use the facts or the journal of that other repository. A replacement that lasts is refused. An unlabelled repository placed at the former path of its own template sees the PRs of the template there: a PR with the same number is refused here. The current plugin may refuse it too. A manual review then remains. A new PR that hides that it corrects one of these PRs loses their history, unless the reviewer contests it.
 
 ## Read-only branch
-The operator can also make it read-only by holding or stopping a PR. The rest of this section is about step backs.
 
-A review records the branch checked out where it is opened, so open it from the worktree of the reviewed branch. While a refusal recorded on a branch has no correction and lacks a step back, that branch is read-only in every session, subagents included. The error names the missing step back.
+Only the operator makes a branch read-only, by holding or stopping a PR. A review records the branch checked out where it is opened, so open it from the worktree of the reviewed branch. Until the operator resumes the PR, the branch of its last review is read-only in every session, subagents included. The error gives the reason of the operator.
 
 - **Available.** Reading, search, questions, agents, `review_loop_v2` and messages to `agent://`.
 - **Blocked.** Every other tool, because it can write: edits, the shell, `eval`, language servers and MCP tools. So is a task with `isolated: true`, because OMP applies its changes to the branch.
 - **Scope.** The branch checked out in the session's directory decides, not the path. The read-only state follows a worktree that moves. Other branches are free, and so is an edit made from one of them to a file of the read-only branch.
-- **Work already running.** Only calls made after the refusal are blocked. An isolated task or a command launched before it can still change the branch. The change stays visible in Git, and unreviewed until the step back is recorded. [#1177](https://github.com/Roxabi/roxabi-plugins/issues/1177) accepts this limit.
+- **Work already running.** Only calls made after the hold are blocked. An isolated task or a command launched before it can still change the branch. The change stays visible in Git, and unreviewed until the PR resumes.
 - **Limits.** A detached HEAD, including during a rebase, or a renamed branch is not read-only. Neither is a branch whose label or journal cannot be used. A new review is refused all the same.
 
 ## What is not locked
 
 The current plugin enforces these protections. This one leaves them to the procedure, by decision of the operator in [#1221](https://github.com/Roxabi/roxabi-plugins/issues/1221): the locks mostly stopped harmless work.
 
+- **While a step back is due.** Commands, edits and isolated tasks stay available, so the author can check a hypothesis before writing the diagnosis. The author can also start a correction too early: the change stays visible in Git, and no review of it opens before the step back. The operator decided it in [#1229](https://github.com/Roxabi/roxabi-plugins/issues/1229).
 - **During a review.** The shell, file changes and messages stay available, to the author and to the reviewers. The branch can change while a reviewer reads it, and a reviewer with a shell can push or write on GitHub. Only its instructions forbid it.
 - **MCP servers.** Reviewers keep those of the session that launches them.
 - **Tier.** Each review declares it again. An author can lower it and ask for fewer reviewers, but the journal keeps the tier of each review.

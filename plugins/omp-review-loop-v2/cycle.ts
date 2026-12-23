@@ -563,16 +563,6 @@ function unanswered({ reviews }: History): Review[] {
   return [...reviews.values()].filter(({ id, verdict }) => verdict?.verdict === 'refused' && !answered.has(id))
 }
 
-/** The step backs due on the refusals recorded on `branch` and still without a correction. Empty when there are none. */
-export function missingStepBacks(entries: readonly Entry[], branch: string): string {
-  const history = replay(entries)
-  const refusals = unanswered(history).filter((review) => review.branch === branch)
-  return listDue(
-    history,
-    refusals.map(({ id }) => id),
-  )
-}
-
 /** Why the operator holds the last branch reviewed for a PR. Empty when nothing holds `branch`. */
 export function operatorHold(entries: readonly Entry[], branch: string): string {
   const { reviews, roles } = replay(entries)

@@ -20,9 +20,9 @@
 
 **Hold**: The order of the operator to pause a PR. Its branch is read-only and no review opens until the operator resumes it. A stop of the operator has the same effect, but means that the work ends.
 
-**Step back**: A required pause before the next review of a correction. After one failed correction, the author writes a diagnosis. After two, the orchestrator writes a strategic assessment, or the author when there is no orchestrator. After three, an independent opinion is required. Anyone involved can ask for any of the three earlier.
+**Step back**: A required pause before the next review of a correction. After one failed correction, the author writes a diagnosis. After two, the orchestrator writes a strategic assessment, or the author when there is no orchestrator. After three, an independent opinion is required. Anyone involved can ask for any of the three earlier. Only the review waits: the branch stays writable.
 
-**Read-only branch**: A branch with a refusal that has no correction yet and lacks a step back. Tools that can write are blocked there. The refusal of the next review is the guarantee; this state only prevents accidental edits.
+**Read-only branch**: The branch of the last review of a PR that the operator holds or stopped. Tools that can write are blocked there. The refusal of the next review is the guarantee; this state only prevents accidental edits.
 
 **Journal**: The append-only record of the review events of one clone. Everything else is derived from it.
 

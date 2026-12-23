@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import type { ExtensionAPI } from '@oh-my-pi/pi-coding-agent'
-import { missingStepBacks, operatorHold } from './cycle.ts'
+import { operatorHold } from './cycle.ts'
 import { readJournal } from './journal.ts'
 
 // They cannot change the branch.
@@ -20,7 +20,7 @@ const ALLOWED = [
   'yield',
 ]
 
-/** Makes a branch read-only while a refusal recorded on it lacks a step back, or while the operator holds its PR. */
+/** Makes a branch read-only while the operator holds its PR. */
 export function registerHold(pi: ExtensionAPI) {
   pi.on('tool_call', ({ toolName, input }, ctx) => {
     if (ALLOWED.includes(toolName)) return
@@ -32,7 +32,7 @@ export function registerHold(pi: ExtensionAPI) {
     if (!hold) return
     return {
       block: true,
-      reason: `Branch ${hold.branch} is read-only${hold.missing ? ' until its step backs are recorded with review_loop_v2' : ''}, so ${toolName === 'task' ? 'an isolated task' : toolName} is blocked. ${hold.missing ? `Missing: ${hold.missing}` : `Now ${hold.operator}`}. Reading, search, questions, agents and messages to agent:// stay available`,
+      reason: `Branch ${hold.branch} is read-only, so ${toolName === 'task' ? 'an isolated task' : toolName} is blocked. Now ${hold.operator}. Reading, search, questions, agents and messages to agent:// stay available`,
     }
   })
 }
@@ -50,8 +50,7 @@ function findHold(cwd: string) {
     const branch = entries && currentBranch(cwd)
     if (!branch) return
     const operator = operatorHold(entries, branch)
-    const missing = operator ? '' : missingStepBacks(entries, branch)
-    return operator || missing ? { branch, operator, missing } : undefined
+    return operator ? { branch, operator } : undefined
   } catch {
     // Outside a repository there is no branch to hold. With an unusable label or journal, `review_loop_v2`
     // refuses the review and names the file: blocking the shell as well would prevent its repair.

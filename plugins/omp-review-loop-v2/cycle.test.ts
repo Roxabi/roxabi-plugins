@@ -7,7 +7,6 @@ import {
   buildCase,
   describe,
   type Intervention,
-  missingStepBacks,
   operatorHold,
   presentDecision,
   presentHistory,
@@ -197,22 +196,16 @@ it('refuses a correction until the step back due is recorded, on the same PR or 
   open(1)
 })
 
-it('holds the branch of the last refusal only, until each step back due on it is recorded', () => {
-  refuse(1, { answers: [], branch: 'one' })
-  expect(missingStepBacks(entries, 'one')).toBe('')
-  const failed = refuse(1, { branch: 'one' })
-  expect(missingStepBacks(entries, 'one')).toBe(`on refusal ${failed}, a diagnosis, owed by the author, session author`)
-  expect(missingStepBacks(entries, 'two')).toBe('')
-
-  // Contesting the statement moves the obligation to the refusal that inherits it.
-  const hidden = open(2, { answers: [], branch: 'two' })
+it('makes a refusal whose statement is contested inherit the step backs due', () => {
+  refuse(1, { answers: [] })
+  const failed = refuse(1)
+  const hidden = open(2, { answers: [] })
   close(hidden, 'refused', [failed])
-  expect(missingStepBacks(entries, 'one')).toBe('')
-  expect(missingStepBacks(entries, 'two')).toMatch(/a diagnosis.*; .*a strategic assessment/)
+  expect(() => open(2)).toThrow(/a diagnosis.*; .*a strategic assessment/)
   stepBack(hidden, 'diagnosis')
-  expect(missingStepBacks(entries, 'two')).not.toContain('a diagnosis')
+  expect(() => open(2)).toThrow(`Missing: on refusal ${hidden}, a strategic assessment`)
   stepBack(hidden, 'assessment')
-  expect(missingStepBacks(entries, 'two')).toBe('')
+  open(2)
 })
 
 it('names each refusal that lacks its step back', () => {
@@ -249,13 +242,13 @@ const answer = (opinion: number, nature: Nature = 'technical') =>
   record({ kind: 'answer', opinion, answer: 'Agreed', decision: 'Delete', nature, check: 'Test' })
 /** Three failed corrections on PR 1, with an opinion due on the last. */
 const exhaust = () => {
-  refuse(1, { answers: [], branch: 'one' })
-  stepBack(refuse(1, { branch: 'one' }), 'diagnosis')
-  const second = refuse(1, { branch: 'one' })
+  refuse(1, { answers: [] })
+  stepBack(refuse(1), 'diagnosis')
+  const second = refuse(1)
   const assess = () => stepBack(second, 'assessment')
   if (actor.orchestrator) as(actor.orchestrator, assess)
   else assess()
-  return refuse(1, { branch: 'one' })
+  return refuse(1)
 }
 
 it('restarts the cycle once the required opinion is filed, then answered', () => {
@@ -264,11 +257,9 @@ it('restarts the cycle once the required opinion is filed, then answered', () =>
   const opinion = advise(failed)
   const owed = `an answer to opinion ${opinion}, owed by the author, session author, as there is no orchestrator`
   expect(() => open(1)).toThrow(owed)
-  expect(missingStepBacks(entries, 'one')).toContain(owed)
   expect(reviewed(failed)).toMatchObject({ failureCount: 3 })
 
   const decision = answer(opinion)
-  expect(missingStepBacks(entries, 'one')).toBe('')
   expect(reviewed(failed)).toMatchObject({
     failureCount: 0,
     due: [],
@@ -318,11 +309,10 @@ it('holds a correction until an early opinion is answered, which completes only 
 
 it('holds a replacement already refused until a later opinion on the refusal it answers is answered', () => {
   const refusal = refuse(1, { answers: [] })
-  const replacement = refuse(2, { answers: [refusal], branch: 'two' })
+  const replacement = refuse(2, { answers: [refusal] })
   stepBack(replacement, 'diagnosis')
   const opinion = advise(refusal)
   expect(() => open(2)).toThrow(`an answer to opinion ${opinion}, owed`)
-  expect(missingStepBacks(entries, 'two')).toContain(`an answer to opinion ${opinion}, owed`)
   answer(opinion)
   close(open(2), 'approved')
   // The approval closed the chain: a late opinion stays visible and holds nothing.
