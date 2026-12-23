@@ -23,11 +23,6 @@
       "description": "Official Anthropic agent skills repository."
     },
     {
-      "name": "context7-marketplace",
-      "source": "https://github.com/upstash/context7",
-      "description": "Upstash Context7 MCP server — version-specific documentation lookup from source repos."
-    },
-    {
       "name": "visual-explainer",
       "source": "https://github.com/nicobailon/visual-explainer",
       "description": "Self-contained HTML pages with diagrams, visualizations, data tables, and slide decks."
