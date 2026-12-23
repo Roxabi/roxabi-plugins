@@ -8,7 +8,7 @@ version: "0.1.0"
 
 The engine records facts and refuses what the rules forbid: do what its error names, never work around it. You judge. Stopping without delivering is a normal outcome.
 
-Read [Everyone](#everyone), then the part of your role. The [glossary](../../GLOSSARY.md) defines the terms. Limits accepted in [#1177](https://github.com/Roxabi/roxabi-plugins/issues/1177) or the [README](../../README.md) are not defects to report.
+Read [Everyone](#everyone), then the part of your role. The [glossary](../../GLOSSARY.md) defines the terms. Limits accepted in [#1177](https://github.com/Roxabi/roxabi-plugins/issues/1177) or the [README](../../README.md) are neither defects to report nor a way around a rule.
 
 | You | Role |
 | --- | --- |
@@ -21,12 +21,12 @@ Read [Everyone](#everyone), then the part of your role. The [glossary](../../GLO
 
 - The number of a review (`recorded` in its result, `id` in `state`) also names its **refusal**; the number returned after the verdict does not. For a decision, the tool takes `recorded`, the operator `reference` (`R001`).
 - Scope, acceptance criteria, accepted risk and dead ends belong to the operator. Declare the real `nature` of such a decision, and make no edit while it waits.
-- When your action makes a decision wait, by recording or contesting it, write the decision and its `operatorCommand` in your own session, even when you also send them to another one. For a subagent, the agent that launched it writes them. After a `relay`, tell the author.
+- When your action makes a decision wait, by recording or contesting it, write the decision and its `operatorCommand` in your own session, even when you also send them to another one. For a subagent, the agent that launched it writes them. After a `relay`, an assessment or an `answer`, tell the author.
 - Read the `ruling` in `state` with the workstream. `accepted`: apply it, or end the work if it is a dead end. `refused`: work without it. `returned`: follow its `instruction` and record a new decision.
-- A defect caused by a decision that you cannot contest is still a finding.
-- Follow the `operatorInstructions` in `state`.
+- Contest only a decision declared technical, neither invalid nor ruled on. A defect that a decision causes is still a finding.
+- Follow any `operatorInstructions` in `state`.
 - The tool wakes nobody: message the agent who owes the next action.
-- Ask for a step back as soon as the same family of findings returns, even before it is due.
+- Anyone can ask for a step back before it is due. Do so as soon as the same family of findings returns.
 
 ### Step back
 
@@ -38,9 +38,9 @@ Answer these questions, in this order.
    3. **Reuse** what already owns the rule.
    4. **Redesign** the part that breaks the rule.
    5. **Add** a mechanism, only against a real, current counterexample.
-2. **What kind of mistake is it?**
-   - **Execution**: the code does not do what the strategy says. Correct the code.
-   - **Design**: it does, and the result still fails. Change the strategy. The same family of findings twice points here.
+2. **What kind of mistake is it?** State the observed facts, then choose.
+   - **Execution**: the strategy holds, but the code does not follow it. Correct the code.
+   - **Design**: the code follows the strategy, and the result still fails. Change the strategy. The same family of findings twice points here.
 3. **What does a new attempt change** from every failed one? Without a difference, propose a dead end.
 4. **How will we know?** Name a case that fails now and passes afterwards.
 
@@ -99,14 +99,15 @@ You can restrict the author you launched, not widen its rights, do its work or w
    ```
 2. **Read each diagnosis** you receive. Say at once when its approach is wrong, or heavier than the goal needs.
 3. **Assess** when a refusal owes it: read the whole workstream, not only the last finding, and answer the [step back](#step-back) questions about the strategy.
-4. **Get an opinion** when a refusal owes one: [ask for it](#ask-for-an-independent-opinion).
+4. **Get an opinion** when a refusal owes one: [ask for it](#ask-for-an-independent-opinion), then answer it.
+5. **Contest** a decision of the author that is not technical or not sound.
 
 ### Ask for an independent opinion
 
-1. Launch a new agent, on the model of your choice, with no other part in the work and a name that no reviewer of the refused commit has.
+1. If the refusal is the last review of its PR, launch a new agent, on the model of your choice, with no other part in the work and a name that no reviewer of the refused commit has.
 2. Give it only the number of the refusal, the `checkout`, and the instruction to follow the independent agent part of `skill://review-loop-v2`. List any options without a preference.
 3. When its opinion is filed, record an `answer`. You can reject the opinion with a reason.
 
 ## Independent agent
 
-Read the `case`: its `request` says what is asked of you. Apply the [step back](#step-back) questions to the whole trajectory. Then look for a concrete case that breaks your own recommendation.
+Read the `case`: its `request` says what is asked of you. Apply the [step back](#step-back) questions to the whole trajectory. Then look for a concrete case that breaks your own recommendation. Contest in your `opinion` a technical decision that is not one.
