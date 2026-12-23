@@ -103,3 +103,26 @@ it.skipIf(process.platform !== 'linux')(
     })
   },
 )
+
+it.skipIf(process.platform !== 'linux')('measures all the processes of a command that lasts one second', () => {
+  const job = supervise([
+    'ready_r, ready_w = os.pipe()',
+    "peaks = usage['launch_reading']()",
+    'child = os.fork()',
+    'if child == 0:',
+    '    time.sleep(0.1)',
+    '    for _ in range(3):',
+    '        spawn_worker(ready_w, 48 << 20)',
+    '    time.sleep(1)',
+    '    os._exit(0)',
+    'job = {}',
+    'try:',
+    "    code = usage['supervise'](child, job, peaks, usage['sample'](child, peaks), None, cancel_signals, {'reaped': False})",
+    'finally:',
+    '    for worker in read_pids(ready_r, 3):',
+    '        os.kill(worker, signal.SIGKILL)',
+    'print(json.dumps(dict(job, code=code)))',
+  ])
+  expect(job.code).toBe(0)
+  expect(job.peak_anon_mib).toBeGreaterThanOrEqual(144)
+})

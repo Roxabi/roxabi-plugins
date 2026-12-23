@@ -99,9 +99,9 @@ print(json.dumps(list(history['records'](root, open_lock))))
 
 // Each scenario starts with empty profiles. Rows default to a complete, successful run.
 const profiles = `
-job = {'repo': 'demo:review', 'command': 'bun test'}
+job = {'clone': '1:1', 'repo': 'demo:review', 'command': 'bun test'}
 def row(peak, width=4, **extra):
-    return dict(dict(kind='heavy', exit_code=0, repo='demo:main', command='bun test', cpu_count=width,
+    return dict(dict(kind='heavy', exit_code=0, clone='1:1', repo='demo:main', command='bun test', cpu_count=width,
                      peak_anon_mib=peak, run_ms=5000, ended_at=1), **extra)
 def load(rows):
     profiles = history['Profiles']()
@@ -117,8 +117,9 @@ steps = [seen.estimate(job, 4)]
 for index in range(5):
     seen.add(row(2048, repo='demo:wt-%d' % index))
     steps.append(seen.estimate(job, 4))
-print(json.dumps({'steps': steps, 'repo': seen.estimate({'repo': 'other', 'command': 'bun test'}, 4),
-                  'task': seen.estimate({'repo': 'demo', 'command': 'bun lint'}, 4),
+print(json.dumps({'steps': steps, 'namesake': seen.estimate(dict(job, clone='1:2'), 4),
+                  'successor': seen.estimate(dict(job, repo='other'), 4),
+                  'task': seen.estimate(dict(job, command='bun lint'), 4),
                   'untrained': [history['untrained'](width) for width in (1, 5, 6, 8, 13, 14, 24)]}))
 `)
   // Each complete run removes one fifth of the gap between the default and the observed peak.
@@ -130,7 +131,9 @@ print(json.dumps({'steps': steps, 'repo': seen.estimate({'repo': 'other', 'comma
     { peak_mib: 2458, source: 'default', samples: 4 },
     { peak_mib: 2048, source: 'history', samples: 5 },
   ])
-  expect(got.repo).toEqual({ peak_mib: 4096, source: 'default', samples: 0 })
+  // Another clone with the same directory name, then another name on a reused inode.
+  expect(got.namesake).toEqual({ peak_mib: 4096, source: 'default', samples: 0 })
+  expect(got.successor).toEqual({ peak_mib: 4096, source: 'default', samples: 0 })
   expect(got.task).toEqual({ peak_mib: 4096, source: 'default', samples: 0 })
   expect(got.untrained).toEqual([4096, 4096, 4608, 6144, 9984, 10240, 10240])
 })
@@ -141,11 +144,11 @@ partial = dict(
     failed=dict(exit_code=1), cancelled=dict(cancel=dict(phase='running', reason='exec_timeout')),
     short=dict(run_ms=999), zero=dict(run_ms=0), light=dict(kind='light'), boolean=dict(exit_code=False),
     no_peak=dict(peak_anon_mib=None), no_end=dict(ended_at=None), no_width=dict(cpu_count=None),
-    orphan=dict(repo=':orphan'), unnamed=dict(command=''),
+    no_clone=dict(clone=None), orphan=dict(repo=':orphan'), unnamed=dict(command=''),
 )
 print(json.dumps({name: load([row(9, **extra)] * 8).estimate(job, 4) for name, extra in partial.items()}))
 `)
-  expect(Object.keys(got)).toHaveLength(11)
+  expect(Object.keys(got)).toHaveLength(12)
   for (const [name, estimate] of Object.entries(got)) {
     expect(estimate, name).toEqual({ peak_mib: 4096, source: 'default', samples: 0 })
   }
@@ -172,22 +175,21 @@ print(json.dumps({'peaks': peaks, 'learning': learning.estimate(job, 4)}))
 })
 
 it.skipIf(process.platform !== 'linux')(
-  'treats another CPU count as unmeasured, with every known peak as a minimum',
+  'compares only runs and running copies that saw the same number of CPUs',
   () => {
     const got = run(`${profiles}
 small = load([row(9)] * 5)
-large = load([row(9000)] * 5)
-# Older wrappers could widen a running job: only its widest mask describes the measurement.
-widened = load([row(3000, cpu_max=16)] * 5)
+large = load([row(9000)] * 5 + [row(9500, exit_code=1)])
+copy = dict(job, cpus=[0, 1, 2, 3], anon_mib=700, peak_anon_mib=800)
 print(json.dumps({'same': small.estimate(job, 4), 'wider': small.estimate(job, 8), 'large': large.estimate(job, 8),
-                  'narrow': widened.estimate(job, 4), 'wide': widened.estimate(job, 16)}))
+                  'copy': small.estimate(job, 4, [copy]), 'other_copy': large.estimate(job, 8, [dict(copy, anon_mib=9000)])}))
 `)
     expect(got).toEqual({
       same: { peak_mib: 9, source: 'history', samples: 5 },
       wider: { peak_mib: 6144, source: 'default', samples: 0 },
-      large: { peak_mib: 9000, source: 'default', samples: 0 },
-      narrow: { peak_mib: 4096, source: 'default', samples: 0 },
-      wide: { peak_mib: 3000, source: 'history', samples: 5 },
+      large: { peak_mib: 6144, source: 'default', samples: 0 },
+      copy: { peak_mib: 800, source: 'history', samples: 5 },
+      other_copy: { peak_mib: 6144, source: 'default', samples: 0 },
     })
   },
 )
@@ -198,8 +200,8 @@ window, limit = history['WINDOW'], history['MAX_KEYS']
 kept = load(row(1000 + window - index) for index in range(window + 1)).estimate(job, 4)
 many = load(row(2048, repo='r%d' % index) for index in range(limit + 1))
 print(json.dumps({'window': window, 'kept': kept,
-                  'oldest': many.estimate({'repo': 'r0', 'command': 'bun test'}, 4)['samples'],
-                  'newest': many.estimate({'repo': 'r%d' % limit, 'command': 'bun test'}, 4)['samples']}))
+                  'oldest': many.estimate(dict(job, repo='r0'), 4)['samples'],
+                  'newest': many.estimate(dict(job, repo='r%d' % limit), 4)['samples']}))
 `)
   // The window holds 1000 to 1063 MiB; the first run, at 1064 MiB, has left it.
   expect(got.kept).toEqual({ peak_mib: 1060, source: 'history', samples: got.window })
@@ -237,3 +239,40 @@ print(json.dumps({'seen': seen}))
     ])
   },
 )
+
+it.skipIf(process.platform !== 'linux')('keeps every record in order when the journal rotates during a read', () => {
+  const got = run(`
+log = root / 'omp-heavy.timings.jsonl'
+def write(*numbers):
+    fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    for number in numbers:
+        os.write(fd, (json.dumps({'n': number}) + chr(10)).encode())
+    os.close(fd)
+def rotating(at):
+    calls = []
+    def opened(path, *args, **options):
+        if len(calls) == at:
+            log.rename(root / 'omp-heavy.timings.jsonl.1')
+            write(at * 10 + 13)
+        calls.append(path)
+        return open_lock(path, *args, **options)
+    return opened
+write(1, 2)
+offsets = {}
+read = lambda opener: [row['n'] for row in history['records'](root, opener, offsets)]
+seen = [read(open_lock)]
+for at in (1, 0):
+    write(at * 10 + 11, at * 10 + 12)
+    seen += [read(rotating(at)), read(open_lock)]
+print(json.dumps({'seen': seen}))
+`)
+  // Rotation between the two opens, then before the first one. No record is lost or replayed.
+  expect(got.seen).toEqual([[1, 2], [21, 22], [23], [11, 12, 13], []])
+})
+
+it.skipIf(process.platform !== 'linux')('learns the peak of the largest process when samples missed it', () => {
+  const got = run(`${profiles}
+print(json.dumps(load([row(9, max_rss_mib=900)] * 5).estimate(job, 4)))
+`)
+  expect(got).toEqual({ peak_mib: 900, source: 'history', samples: 5 })
+})

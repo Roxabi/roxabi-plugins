@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
@@ -9,7 +9,7 @@ function decisions(body: string): Record<string, string> {
   const script = `
 import json, runpy, sys
 s = runpy.run_path(sys.argv[1])
-job = dict(repo='demo:review', command='git push')
+job = dict(clone='1:1', repo='demo:review', command='git push')
 allowed = set(range(4))
 
 def learned(peak):
@@ -19,7 +19,7 @@ def learned(peak):
     return profiles
 
 def peer(estimate, current, high, started=0, repo='other'):
-    return dict(started=started, repo=repo, command='git push', cpus=[0], anon_mib=current, peak_anon_mib=high,
+    return dict(started=started, clone='1:1', repo=repo, command='git push', cpus=list(allowed), anon_mib=current, peak_anon_mib=high,
                 estimate=dict(peak_mib=estimate, source='history', samples=5))
 
 tiny, measured, unknown = learned(9), learned(1800), s['history']['Profiles']()
@@ -111,8 +111,11 @@ it.skipIf(process.platform !== 'linux')(
     }
     const args = [process.execPath, '-e', holdSlot(0), 'private-test-argument']
     const tiny = ['sh', '-c', 'exec "$@"', 'sh', ...args]
+    spawnSync('git', ['init', '-q', root])
+    const common = statSync(join(root, '.git'))
     const history = Array.from({ length: 10 }, (_, i) => ({
       kind: 'heavy',
+      clone: `${common.dev}:${common.ino}`,
       repo: `${basename(root)}:other`,
       command: i % 2 ? 'sh' : basename(process.execPath),
       ended_at: Date.now() / 1000 - 100 + i,
@@ -145,6 +148,7 @@ it.skipIf(process.platform !== 'linux')(
         admission: { active: 3 },
         estimate: { source: 'history', peak_mib: 1024 },
         cpu_count: 24,
+        clone: `${common.dev}:${common.ino}`,
       })
     } finally {
       await settle(children, root)
@@ -173,6 +177,45 @@ it.skipIf(process.platform !== 'linux')('samples the queue once per group withou
     expect(reading.running).toHaveLength(2)
     expect(reading.running[0].cpu_count).toBeGreaterThan(0)
   } finally {
+    await settle(children, root)
+  }
+})
+
+it.skipIf(process.platform !== 'linux')('measures running commands again before it admits another one', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'omp-heavy-released-'))
+  const children: Running[] = []
+  // A running command that published 12,000 MiB, then released nearly all of it.
+  const holder = spawn(
+    'python3',
+    [
+      '-I',
+      '-c',
+      `
+import fcntl, json, os, sys, time
+fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX)
+os.pwrite(fd, json.dumps(dict(pid=os.getpid(), clone='9:9', repo='released', command='build', kind='heavy', cpus=[0],
+    queued=time.monotonic() - 100, started=time.monotonic() - 100, anon_mib=12000, peak_anon_mib=12000,
+    estimate=dict(peak_mib=12000, source='history', samples=5))).encode(), 0)
+print('ready', flush=True)
+sys.stdin.read()
+`,
+      join(root, 'omp-heavy.lock'),
+    ],
+    { stdio: ['pipe', 'pipe', 'inherit'] },
+  )
+  try {
+    await new Promise((ready) => holder.stdout.once('data', ready))
+    // 12 GiB covers the reserve and the 4 GiB default, not the growth back to 12,000 MiB.
+    const blocked = start(root, root, ['true'], { resources: [12, 1, 0, 1] })
+    children.push(blocked)
+    await blocked.waitFor('stderr', waiting)
+    expect(await cancel(blocked)).toBe('SIGTERM')
+    const fits = start(root, root, ['true'], { resources: [22, 1, 0, 1] })
+    children.push(fits)
+    expect((await fits.closed).code, fits.stderr).toBe(0)
+  } finally {
+    holder.kill('SIGKILL')
     await settle(children, root)
   }
 })

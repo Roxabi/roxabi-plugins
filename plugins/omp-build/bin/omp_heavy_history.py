@@ -16,11 +16,22 @@ def records(runtime, open_lock, offsets=None):
     """Follow complete lines across rename rotation; leave a partial tail for the next poll."""
     positions = {} if offsets is None else offsets
     seen = set()
-    for name in (LOG_NAME + '.1', LOG_NAME):
+    streams = []
+    # Open the current file before the archive, and both before reading. A rotation in
+    # between then shows the same file twice; the opposite order would skip that file.
+    for name in (LOG_NAME, LOG_NAME + '.1'):
         try:
-            with os.fdopen(open_lock(runtime / name, os.O_RDONLY, exact_private=True), 'rb') as stream:
+            streams.append(os.fdopen(open_lock(runtime / name, os.O_RDONLY, exact_private=True), 'rb'))
+        except OSError:
+            # Absent, unsafe or unreadable logs must not prevent a cold start.
+            continue
+    for stream in reversed(streams):
+        try:
+            with stream:
                 info = os.fstat(stream.fileno())
                 identity = info.st_dev, info.st_ino
+                if identity in seen:
+                    continue
                 seen.add(identity)
                 end = info.st_size
                 start = positions.get(identity, 0)
@@ -45,7 +56,6 @@ def records(runtime, open_lock, offsets=None):
                     if isinstance(row, dict):
                         yield row
         except OSError:
-            # Absent, unsafe or unreadable logs must not prevent a cold start.
             continue
     for identity in positions.keys() - seen:
         del positions[identity]
@@ -55,10 +65,12 @@ def untrained(width):
     return min(10240, max(4096, width * 768))
 
 
-def key(job):
-    repo, command = job.get('repo'), job.get('command')
-    if isinstance(repo, str) and isinstance(command, str) and command and not repo.startswith(':') and repo:
-        return repo.partition(':')[0], command
+def key(job, width):
+    """Name what a peak describes. Without a Git clone, nothing identifies the repository."""
+    clone, repo, command = job.get('clone'), job.get('repo'), job.get('command')
+    if (all(isinstance(text, str) and text for text in (clone, repo, command)) and not repo.startswith(':')):
+        # A deleted clone's inode can be reused: the name tells its successor apart.
+        return clone, repo.partition(':')[0], command, width
 
 
 def p95(values):
@@ -71,11 +83,11 @@ class Profile:
         self.completed = deque(maxlen=WINDOW)
         self.floor = 0
 
-    def observe(self, width, peak, complete):
+    def observe(self, peak, complete):
         # A partial run proves a lower bound, never how little a full run can use.
         # Only a complete measurement can close 1/8 of the gap to a lower peak.
         if complete:
-            self.completed.append((width, peak))
+            self.completed.append(peak)
             self.floor = (7 * self.floor + peak) // 8
         self.floor = max(self.floor, peak)
 
@@ -85,45 +97,42 @@ class Profiles:
         self.runs = OrderedDict()
 
     def add(self, row):
-        label = key(row)
         code, end = row.get('exit_code'), row.get('ended_at')
-        if (not label or row.get('kind') != 'heavy' or type(code) is not int
+        if (row.get('kind') != 'heavy' or type(code) is not int
                 or type(end) not in (int, float) or not 0 < end < math.inf):
             return
         width, peak, duration = row.get('cpu_count'), row.get('peak_anon_mib'), row.get('run_ms')
         if (any(type(n) is not int for n in (width, peak, duration)) or not 1 <= width <= 65536
                 or not 1 <= peak <= 2**30 or not 0 < duration <= 86_400_000):
             return
-        # Earlier versions changed masks during a run. Do not treat those measurements
-        # as evidence that the same job will stay small with more CPUs visible.
-        top = row.get('cpu_max')
-        if type(top) is int and width <= top <= 65536:
-            width = top
+        label = key(row, width)
+        if not label:
+            return
+        # Sampling can miss a short spike. The kernel records the largest process exactly.
+        largest = row.get('max_rss_mib')
+        if type(largest) is int and largest <= 2**30:
+            peak = max(peak, largest)
         if label not in self.runs:
             if len(self.runs) == MAX_KEYS:
                 self.runs.popitem(last=False)
             self.runs[label] = Profile()
         self.runs.move_to_end(label)
-        self.runs[label].observe(width, peak, code == 0 and 'cancel' not in row and duration >= 1000)
+        self.runs[label].observe(peak, code == 0 and 'cancel' not in row and duration >= 1000)
 
     def estimate(self, job, width, active=()):
-        label = key(job)
+        label = key(job, width)
         profile = self.runs.get(label)
-        runs = profile.completed if profile else ()
-        comparable = [peak for size, peak in runs if size == width]
-        count = len(comparable)
-        peak = p95(comparable) if comparable else 0
+        completed = profile.completed if profile else ()
+        count = len(completed)
+        peak = p95(completed) if completed else 0
         if count < MIN_SAMPLES:
             # Blend out the prior one complete run at a time. Never discount a
             # measured peak or qualify for the tiny lane while still learning.
-            prior = untrained(width)
-            if runs:
-                prior = max(prior, p95(value for _, value in runs))
-            peak += math.ceil(max(0, prior - peak) * (MIN_SAMPLES - count) / MIN_SAMPLES)
+            peak += math.ceil(max(0, untrained(width) - peak) * (MIN_SAMPLES - count) / MIN_SAMPLES)
         if profile:
             peak = max(peak, profile.floor)
         for peer in active:
-            if label and key(peer) == label:
+            if label and key(peer, len(peer.get('cpus') or ())) == label:
                 peak = max(peak, peer.get('peak_anon_mib', 0), peer.get('anon_mib', 0))
         return dict(peak_mib=peak, source='history' if count >= MIN_SAMPLES else 'default', samples=count)
 

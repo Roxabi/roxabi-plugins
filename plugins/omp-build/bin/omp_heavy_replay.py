@@ -20,7 +20,7 @@ def workload(rows, reserve):
         demand = cpu / duration if duration and number(cpu) else 1
         low = row.get('min_mem_available_gib')
         peak = row.get('peak_anon_mib')
-        yield dict(pid=index, repo=row.get('repo'), command=row.get('command'), row=row,
+        yield dict(pid=index, clone=row.get('clone'), repo=row.get('repo'), command=row.get('command'), row=row,
                    arrival=begin - row['wait_ms'], begin=begin, end=end, demand=demand,
                    measured=peak if type(peak) is int and 0 < peak <= 2**30 else None,
                    risk=low < reserve if number(low) else None)
@@ -90,7 +90,7 @@ def replay(jobs, profiles, schedule, allowed, machine, ramp, capacity, memory, i
                 if job['measured'] is not None:
                     # Relearn in the simulated CPU context, but never train on
                     # imputed memory, or on a job before its real completion.
-                    row = dict(job['row'], cpu_count=width, cpu_max=width, peak_anon_mib=job['anon_mib'])
+                    row = dict(job['row'], cpu_count=width, max_rss_mib=None, peak_anon_mib=job['anon_mib'])
                     heapq.heappush(pending, (max(at, job['end']), job['pid'], row))
                 job['end'] = at
                 completed.append(job)
@@ -117,11 +117,11 @@ def replay(jobs, profiles, schedule, allowed, machine, ramp, capacity, memory, i
         if peak is None:
             peak = estimate['peak_mib']
         elif stress:
-            previous = item['row'].get('cpu_max') or item['row'].get('cpu_count')
+            previous = item['row'].get('cpu_count')
             if number(previous) and previous < width:
                 peak = math.ceil(peak * 1.5)
         active.append(dict(item, started=clock / 1000, begin=clock, remaining=item['row']['run_ms'],
-                           estimate=estimate, anon_mib=peak, risk=False if item['measured'] is not None else None))
+                           cpus=allowed, estimate=estimate, anon_mib=peak, risk=False if item['measured'] is not None else None))
         if available() < reserve:
             for job in active:
                 if job['risk'] is not None:

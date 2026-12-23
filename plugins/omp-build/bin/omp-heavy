@@ -97,6 +97,13 @@ def admit(slots, job, deadline, journal, still_first):
         fcntl.flock(free, fcntl.LOCK_UN)
         raise command['WaitTimeout']()
     key, _, estimate = schedule['decide'](active, job, sample, time.monotonic(), RAMP_SECONDS, profiles)
+    if not key and active:
+        # Memory released since a peer's last reading would count twice: as available and
+        # as already used. Decide on readings taken between two of available memory.
+        usage['refresh'](active)
+        after = resources()
+        sample = (None if None in (sample[0], after[0]) else min(sample[0], after[0]), *after[1:])
+        key, _, estimate = schedule['decide'](active, job, sample, time.monotonic(), RAMP_SECONDS, profiles)
     if key:
         fcntl.flock(free, fcntl.LOCK_UN)
         return None, key

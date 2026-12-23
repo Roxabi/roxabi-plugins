@@ -36,7 +36,9 @@ On Linux with Python 3.9 or newer, install the wrapper from the `roxabi-plugins`
 checkout and opt in to one shared queue across OMP sessions and worktrees. For an
 upgrade, first wait until `omp-heavy status` shows nothing running or waiting, and
 launch nothing until the copy ends: older wrappers do not see the added slots, and a
-command launched halfway through the copy can fail.
+command launched halfway through the copy can fail. Journal records written before
+0.21.48 name no clone and are not used, so each command starts from the default
+estimate.
 
 ```bash
 # Stage next to the destination and atomically replace dependencies first.
@@ -123,7 +125,8 @@ The first waiter starts when available memory covers the sum of:
 
 - a reserve of 6 GiB for the rest of the machine;
 - the growth still expected from each running command: the highest of its
-  estimate and its observed peak, minus its current anonymous memory;
+  estimate and its observed peak, minus its current anonymous memory, measured
+  again just before admission;
 - the estimated peak of the waiter.
 
 It also needs memory pressure below 1% (Linux PSI `some`, as a rate over about
@@ -136,19 +139,24 @@ There are four slots. The fourth needs an estimate from history. A fifth lane
 takes one tiny command at a time: estimated from history at 256 MiB or less. A
 tiny command that grows past 256 MiB counts as heavy.
 
-**The estimate** comes from the timing journal, by base repository (all
-worktrees together), command label and number of CPUs the command can use:
+**The estimate** comes from the timing journal, by Git clone (all its worktrees
+together, but not another clone with the same name), command label and number of
+CPUs the command can use. Runs that saw another number of CPUs do not count.
+Outside a Git clone, a command always uses the default.
 
 - From five complete runs, it is the 95th percentile of the last 64 complete
-  runs of that command, among those that saw the same number of CPUs (source
-  `history`). A complete run succeeds, is not cancelled and lasts at least a
-  second.
+  runs (source `history`). A complete run succeeds, is not cancelled and lasts at
+  least a second.
 - Before that, the source is `default`: 768 MiB per CPU, at least 4 GiB and at
-  most 10 GiB, or the 95th percentile measured with other CPU counts if higher.
-  Each complete run closes a fifth of the gap to the measured peak.
+  most 10 GiB. Each complete run closes a fifth of the gap to the measured peak.
 - A higher peak raises the estimate at once, even from a failed run or from the
   same command still running in another worktree. Each complete run then closes
   an eighth of the gap to a lower peak. A failed run never lowers it.
+
+The peak of a run is the highest sampled total of its processes' anonymous
+memory, or the peak resident memory of its largest process if that is higher.
+Samples are taken every two seconds, and more often during the first four. A
+shorter spike shared between several processes can still be missed.
 
 The waiter reads new journal records at every check, so a run that ends while it
 waits already counts.
@@ -163,18 +171,20 @@ not a memory cap; a command can exceed it before the next admission reacts.
 Source: the timing journal of one 24-thread, 60 GiB workstation from 15 to 23
 December 2026, with 2,814 measured heavy commands. Of these, 1,290 ran under
 learned admission, then with an 8 GiB reserve, and saw all 24 CPUs. The first three
-rows replay each run against the runs before it.
+rows replay each run through the current estimate, learned from the runs before it. That
+journal did not record clones, so directory names stand in for them, and 88 runs whose
+CPU count changed while running are left out. Copies running at the time are ignored.
 
 | Setting | Value | What the data shows |
 |---|---|---|
-| Percentile | 95th | Runs above the estimate: 10.8% at the 90th, 7.6% at the 95th, 4.5% at the 99th. The 99th leaves 2.2 GiB unused on average when it holds, against 1.5 GiB at the 95th |
-| Runs before `history` | 5 | Runs above the estimate: 11.2% after 1 run, 8.5% after 3, 7.6% after 5, 6.6% after 10. Waiting for 10 leaves 14% fewer runs with an estimate |
-| Window | 64 runs | 9.8% above the estimate with 8 runs, then 6.2% to 8.0% from 16 runs to no limit. The exact size matters little |
-| Default | 4 to 10 GiB, 768 MiB per CPU | No run that saw 24 CPUs exceeded 10 GiB (highest: 9.5 GiB). The default is weaker for narrower callers: exceeded by 68 of 1,208 runs with 9 to 12 CPUs, and by 100 of 310 runs with 8 or fewer |
+| Percentile | 95th | Of 1,964 runs with an estimate from history, runs above it: 8.5% at the 90th, 6.4% at the 95th, 4.5% at the 99th. The 99th leaves 2.2 GiB unused on average when it holds, against 1.5 GiB at the 95th |
+| Runs before `history` | 5 | Runs above the estimate: 9.3% after 1 run, 7.1% after 3, 6.4% after 5, 5.2% after 10. Waiting for 10 leaves 13% fewer runs with an estimate |
+| Window | 64 runs | 9.3% above the estimate with 8 runs, then 6.1% to 6.4% from 16 runs to no limit. The exact size matters little |
+| Default | 4 to 10 GiB, 768 MiB per CPU | No run that saw 24 CPUs exceeded 10 GiB (highest: 9.9 GiB). The default is weaker for narrower callers: exceeded by 67 of 1,199 runs with 9 to 12 CPUs, and by 57 of 231 runs with 8 or fewer |
 | Reserve | 6 GiB | See the replay below. With two or more commands running, the policy held back 8.2 GiB for growth in the median case; commands really grew by 1.4 GiB (99th percentile: 7.6 GiB) |
 | Pressure | 1% | A sample at or above 1% was followed by another one in 44% of cases, against 7% below it |
 | Slots | 4 | Under learned admission, waiters spent 14.6 hours on memory and 1.0 hour on slots: memory is the limit, not the slot count |
-| Tiny lane | 256 MiB | Peaks split into two groups: 272 runs below 64 MiB, 2,489 above 512 MiB, and only 53 in between |
+| Tiny lane | 256 MiB | Peaks split into two groups: 220 runs below 64 MiB, 2,434 above 512 MiB, and only 72 in between |
 | Delay between launches | 10 s | Inherited, not derived from this data: 80% of commands that peak above 1 GiB had not reached half of it after 10 seconds. The expected growth above protects later launches, not this delay |
 
 The reserve was chosen by replaying 929 commands from 34 hours of 22 and 23
@@ -186,7 +196,8 @@ December, 886 of them with their recorded memory curve:
 | 7 GiB | 2.2 min | 6.8 min | 3.3 GiB | 1 min | 3 min |
 | 6 GiB | 1.4 min | 4.6 min | 3.3 GiB | 1 min | 5 min |
 
-Memory stayed below 4 GiB for less than a minute in each case. This replay
+It used the estimates of the version installed at the time, which learned by directory
+name. Memory stayed below 4 GiB for less than a minute in each case. This replay
 overestimates waits: with 8 GiB, the real mean was 2.8 minutes. It also assumes that
 more commands in parallel do not slow each other down. Lower reserves were not tested.
 
@@ -278,6 +289,7 @@ kill of the wrapper leaves no record. Records also carry, when they apply:
 | Field | Content |
 |---|---|
 | `wait_reasons` | Heavy commands: milliseconds waited per reason (`registration`, `fifo`, `fairness`, `slots`, `drain`, `ram`, `memory_pressure`, `ramp`) |
+| `clone` | Heavy commands: device and inode of the Git common directory, or `null` outside a clone |
 | `cpu_count`, `admission` | Admitted heavy commands: CPUs the command can use; available GiB, memory pressure, idle CPUs and running commands at admission |
 | `estimate` | Admitted heavy commands: `peak_mib`, its `source` (`history` or `default`) and `samples`; the `growth_mib` expected from running commands and the `required_mib` of available memory |
 | `cpu_ms`, `max_rss_mib` | User and system time of the command and its reaped descendants; peak resident size of its largest process, reaped or read in its live tree |
