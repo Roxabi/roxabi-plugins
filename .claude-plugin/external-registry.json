@@ -85,8 +85,8 @@
       "last_checked_commit": "dea0e4318d4a753b35792d1fcbde6d2766f96618",
       "upstream_branch": "master",
       "criteria_met": ["marketplace_json", "install_mechanism", "maintained_90d", "quality_content", "lt50pct_overlap"],
-      "status": "active",
-      "notes": "Upstash Context7 MCP server — up-to-date documentation lookup. Pulls version-specific docs and code examples from source repos into LLM context. 1 plugin (context7-plugin)."
+      "status": "deprecated",
+      "notes": "Deprecated 2026-12-23: its monthly quota runs out within days of agent use, and agents find documentation without it. Retained as a historical registry record; not in the active curated mirror."
     },
     {
       "name": "ui-ux-pro-max-skill",

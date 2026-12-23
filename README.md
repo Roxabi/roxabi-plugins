@@ -79,7 +79,6 @@ Upstream Watch is separate: it monitors only explicit omp-build `watched_paths`,
 | claude-plugins-official | [anthropics/claude-plugins-official](https://github.com/anthropics/claude-plugins-official) |
 | knowledge-work-plugins | [anthropics/knowledge-work-plugins](https://github.com/anthropics/knowledge-work-plugins) |
 | anthropic-agent-skills | [anthropics/skills](https://github.com/anthropics/skills) |
-| context7-marketplace | [upstash/context7](https://github.com/upstash/context7) |
 | visual-explainer | [nicobailon/visual-explainer](https://github.com/nicobailon/visual-explainer) |
 | ui-ux-pro-max-skill | [nextlevelbuilder/ui-ux-pro-max-skill](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill) |
 | unkillable-forge | [go-silex/unkillable-forge](https://github.com/go-silex/unkillable-forge) |
