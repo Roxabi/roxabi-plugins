@@ -10,8 +10,14 @@ from pathlib import Path
 from runpy import run_path
 
 # Load companions without adding the whole bin directory to sys.path.
-command = run_path(str(Path(__file__).resolve().with_name('omp_heavy_command.py')))
-allocation = command['allocation']
+def companion(name):
+    return run_path(str(Path(__file__).resolve().with_name(f'omp_heavy_{name}.py')))
+
+
+command = companion('command')
+history = companion('history')
+schedule = companion('schedule')
+live = companion('live')
 usage = command['usage']
 resources = usage['resources']
 policy = command['policy']
@@ -20,20 +26,22 @@ priority = ordering['priority']
 open_lock = ordering['open_lock']
 try_lock = ordering['try_lock']
 
-# Preserve both original locks and ticket ordering across a live upgrade.
-SLOT_NAMES = ('omp-heavy.lock', 'omp-heavy.lock.1', 'omp-heavy.lock.2')
+# Four heavy slots plus one lane for measured tiny jobs; schedule.decide enforces the split.
+SLOT_NAMES = ('omp-heavy.lock', 'omp-heavy.lock.1', 'omp-heavy.lock.2', 'omp-heavy.lock.3', 'omp-heavy.lock.4')
 QUEUE_NAME = ordering['QUEUE_NAME']
 PENDING_NAME = 'omp-heavy.registering'
 TICKET_PREFIX = ordering['TICKET_PREFIX']
 # Pre-rotation processes still append to omp-heavy.jsonl without taking our lock.
-LOG_NAME = 'omp-heavy.timings.jsonl'
-LOG_MAX_BYTES = 5_000_000
+LOG_NAME = history['LOG_NAME']
+LOG_MAX_BYTES = history['LOG_MAX_BYTES']
 POLL_SECONDS = 0.5
 RAMP_SECONDS = 10
 USAGE = 'usage: omp-heavy <command> [args...]\n       omp-heavy status'
 HELP = '''Run a heavy local validation once a shared slot admits it; known light commands run at once.
-Priority waiters first (FIFO), then normal waiters balanced round-robin across repositories. Memory and CPU limits still apply.
+Priority waiters first (FIFO), then normal waiters balanced round-robin across repositories.
+Heavy commands inherit the caller's CPUs. Admission checks memory, pressure and available slots.
 `omp-heavy status` shows running and waiting commands, ticket IDs and the next admission.
+`omp-heavy simulate` compares the recorded workload with the adaptive policy, without running it.
 Before the command, use [--priority] [--exec-timeout <seconds>] [--wait-timeout <seconds>] [--].
 Operator shell: omp-heavy priority repo PATH SECONDS|off
                 omp-heavy priority delegate HANDLE on|off
@@ -44,12 +52,6 @@ Only the operator can use --priority. No command interrupts a running job.'''
 
 def announce_wait():
     print('omp-heavy: waiting for a validation slot', file=sys.stderr, flush=True)
-
-
-def bind_cpus(cpus):
-    # Only this single-use supervisor and its future children inherit the mask.
-    os.sched_setaffinity(0, cpus)
-    return sorted(os.sched_getaffinity(0))
 
 
 def take_ticket(runtime, queue, job, deadline, state):
@@ -81,50 +83,49 @@ def take_ticket(runtime, queue, job, deadline, state):
     return announced
 
 
-def admit(slots, job, deadline, still_first):
+def admit(slots, job, deadline, journal, still_first):
     """Return (slot, '') once admitted, or (None, wait reason key)."""
-    # Only the selected waiter can contend for slots. Keep one free descriptor locked
-    # while counting the others, including inherited locks whose owner has exited.
-    free = None
-    active = []
-    for fd in slots:
-        if not try_lock(fd):
-            active.append(ordering['metadata'](fd))
-        elif free is None:
-            free = fd
-        else:
-            fcntl.flock(fd, fcntl.LOCK_UN)
+    # Only the selected waiter reads the journal. Sample peers after the measurement
+    # window, including inherited locks whose original owner has exited.
+    free = next((fd for fd in slots if try_lock(fd)), None)
     if free is None:
         return None, 'slots'
     sample = resources()
+    active = ordering['active_jobs'](slots, exclude=free)
+    profiles = journal.refresh()
     if deadline is not None and time.monotonic() >= deadline:
         fcntl.flock(free, fcntl.LOCK_UN)
         raise command['WaitTimeout']()
-    key, _, cpus = allocation(active, sample, time.monotonic(), RAMP_SECONDS)
+    key, _, estimate = schedule['decide'](active, job, sample, time.monotonic(), RAMP_SECONDS, profiles)
+    if not key and active:
+        # Memory released since a peer's last reading would count twice: as available and
+        # as already used. Decide on readings taken between two of available memory.
+        usage['refresh'](active)
+        after = resources()
+        sample = (None if None in (sample[0], after[0]) else min(sample[0], after[0]), *after[1:])
+        key, _, estimate = schedule['decide'](active, job, sample, time.monotonic(), RAMP_SECONDS, profiles)
     if key:
         fcntl.flock(free, fcntl.LOCK_UN)
         return None, key
-    # Resource sampling can span a priority expiry or active-slot change. Commit the order at binding.
+    # Sampling can span a priority expiry or an active-slot change.
     ok, wait_reason = still_first(free)
     if not ok:
         fcntl.flock(free, fcntl.LOCK_UN)
         return None, wait_reason
-    # The ticket stays locked until binding succeeds.
     os.ftruncate(free, 0)
-    job['cpus'] = bind_cpus(cpus)
+    # Observation only: the child inherits the caller's mask and worker settings.
+    job['cpus'] = sorted(sample[3])
+    job['estimate'] = estimate
     if deadline is not None and time.monotonic() >= deadline:
         os.ftruncate(free, 0)
         fcntl.flock(free, fcntl.LOCK_UN)
         raise command['WaitTimeout']()
-    # Vitest's environment override wins over both CPU discovery and project limits.
-    os.environ.pop('VITEST_MAX_WORKERS', None)
     available, idle, memory, _, _ = sample
     rounded = usage['rounded']
     job['admission'] = dict(available_gib=rounded(available, 1), memory_pressure=rounded(memory, 2),
                             idle_cpus=rounded(idle, 1), active=len(active))
     job['started'] = time.monotonic()
-    # Publish ownership before releasing the queue, but keep the CPU budget
-    # unpublished until the child advertises its real start and PID.
+    # Publish ownership before releasing the queue; the child publishes its PID and start.
     os.pwrite(free, json.dumps({'clone': job['clone']}).encode(), 0)
     return free, ''
 
@@ -149,7 +150,8 @@ def acquire(runtime, job, wait_timeout, *, urgent):
         job['clone'] = fields['clone']
         ticket = {**job, **fields, 'fairness_v': 1}
         waiting = take_ticket(runtime, queue, ticket, deadline, state)
-        offer = partial(admit, slots, job, deadline)
+        journal = history['Journal'](runtime, open_lock)
+        offer = partial(admit, slots, job, deadline, journal)
         while True:
             command['check_cancel']()
             if deadline is not None and time.monotonic() >= deadline:
@@ -182,25 +184,33 @@ def acquire(runtime, job, wait_timeout, *, urgent):
                 os.ftruncate(slot, 0)
                 os.close(slot)
                 raise
-    return slot
+    def snapshot():
+        active, waiting = policy['observe'](runtime, command, SLOT_NAMES)
+        return list(active.values()), len(waiting)
+
+    def report(sample):
+        line = (json.dumps(sample, separators=(',', ':')) + '\n').encode()
+        append_timing(runtime, line, 'omp-heavy.samples.jsonl')
+
+    return slot, live['Monitor'](slot, snapshot, resources, report)
 
 
 def status(runtime):
-    policy['status'](runtime, command, usage, resources, allocation, RAMP_SECONDS,
-                     SLOT_NAMES, ordering['ticket_names'], open_lock, ordering['metadata'])
+    decide = partial(schedule['decide'], profiles=history['Journal'](runtime, open_lock).refresh())
+    policy['status'](runtime, command, usage, resources, decide, RAMP_SECONDS, SLOT_NAMES)
 
 
-def append_timing(runtime, line):
-    path = runtime / LOG_NAME
+def append_timing(runtime, line, name=LOG_NAME):
+    path = runtime / name
     flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
     # The journal changes inode on rotation. Lock a stable file before opening it.
-    guard = open_lock(runtime / (LOG_NAME + '.lock'))
+    guard = open_lock(runtime / (name + '.lock'))
     try:
         fcntl.flock(guard, fcntl.LOCK_EX)
         fd = open_lock(path, flags)
         try:
             if os.fstat(fd).st_size + len(line) > LOG_MAX_BYTES:
-                path.rename(runtime / (LOG_NAME + '.1'))
+                path.rename(runtime / (name + '.1'))
                 previous = fd
                 fd = open_lock(path, flags)
                 os.close(previous)
@@ -233,6 +243,12 @@ def main():
     try:
         if options['control'] == 'status':
             status(runtime)
+            return 0
+        if options['control'] == 'simulate':
+            rows = history['records'](runtime, open_lock)
+            report = companion('replay')['simulate'](rows, history, schedule, os.sched_getaffinity(0),
+                                                     os.cpu_count() or 1, RAMP_SECONDS)
+            print(json.dumps(report, indent=2))
             return 0
         if options['control'] == 'priority':
             print(ordering['change'](runtime, args[1:]))

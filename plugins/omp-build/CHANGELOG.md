@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.21.48 (unreleased)
+
+- `omp-heavy` now admits heavy commands from a memory peak learned from past runs of the same repository and command, instead of fixed 12 and 20 GiB thresholds. A fourth slot opens for measured commands, and one more lane for tiny ones. Commands keep the caller's CPUs and `VITEST_MAX_WORKERS`. Even the first command now waits when memory is short. `status` and the timing journal show each estimate and its source; `omp-heavy simulate` replays the journal without running anything. Reinstall with the updated command, which copies four more files (#1123).
+
 ## 0.21.47 (unreleased)
 
 - Head authorization now follows the current Kit rule for withdrawals: when the Kit App withdraws an older authorization after a failed Dependabot publication, or did so after a push or a reopen, a newer authorization on the same pull request stays valid instead of being reported as `withdrawn`. Operator withdrawals and withdrawals of the current authorization still stop it.

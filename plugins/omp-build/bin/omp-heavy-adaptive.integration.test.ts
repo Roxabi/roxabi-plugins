@@ -103,10 +103,8 @@ it.skipIf(process.platform !== 'linux')(
       await holder.waitFor('stdout', 'ready omp-heavy.lock\n')
 
       for (const resources of [
-        [11, 8, 0, 8],
-        [12, 8, 0, 7],
-        [12, 1.99, 0, 8],
-        [12, 8, 1, 8],
+        [15, 8, 0, 8],
+        [16, 8, 1, 8],
       ] as Resources[]) {
         const blocked = start(root, root, [process.execPath, '-e', holdSlot(0)], {
           resources,
@@ -129,17 +127,15 @@ it.skipIf(process.platform !== 'linux')(
       }
 
       const second = start(root, root, [process.execPath, '-e', holdSlot(29)], {
-        resources: [12, 2, 0.99, 8],
+        resources: [16, 0, 0.99, 8],
         env: { OMP_HEAVY_SECOND_SLOT_MIN_AVAILABLE_GIB: 'inf' },
       })
       children.push(second)
       await second.waitFor('stdout', 'ready omp-heavy.lock.1\n')
 
       for (const resources of [
-        [19, 16, 0, 16],
-        [20, 16, 0, 15],
-        [20, 1.99, 0, 16],
-        [20, 16, 1, 16],
+        [25, 16, 0, 16],
+        [26, 16, 1, 16],
       ] as Resources[]) {
         const blocked = start(root, root, [process.execPath, '-e', holdSlot(0)], {
           resources,
@@ -152,7 +148,7 @@ it.skipIf(process.platform !== 'linux')(
       }
 
       const third = start(root, root, [process.execPath, '-e', holdSlot(31)], {
-        resources: [20, 2, 0.99, 16],
+        resources: [26, 0, 0.99, 16],
         env: { OMP_HEAVY_SECOND_SLOT_MIN_AVAILABLE_GIB: 'inf' },
       })
       children.push(third)
@@ -203,7 +199,7 @@ it.skipIf(process.platform !== 'linux')(
       for (const field of ['RAM', 'CPU', 'running', 'waiting', 'RUN', 'WAIT #1', 'WAIT #2', 'sample-project']) {
         expect(status.stdout).toContain(field)
       }
-      expect(status.stdout).toMatch(/WAIT #1 .*CPU limit/)
+      expect(status.stdout).toMatch(/WAIT #1 .*RAM: need/)
       expect(status.stdout).toMatch(/WAIT #2 .*FIFO/)
       expect(status.stdout).toMatch(/\d+(?:\.\d+)?\s*(?:ms|s|m|h)\b|\d+:\d{2}/i)
       expect(status.stdout).not.toContain('private-holder-argument')
@@ -276,15 +272,13 @@ it.skipIf(process.platform !== 'linux')(
       return waiter
     }
     try {
-      const first = start(root, root, [process.execPath, '-e', holdSlot(0)], threeSlots)
+      const first = start(root, root, [process.execPath, '-e', holdSlot(0)], oneSlot)
       children.push(first)
       await first.waitFor('stdout', 'ready omp-heavy.lock\n')
 
       for (const [resources, reason] of [
-        [[11, 8, 0, 8], 'RAM: need 12 GiB available'],
-        [[12, 1.99, 0, 8], 'CPU: need 2 idle CPUs'],
-        [[12, 8, 1, 8], 'RAM: need memory pressure below 1%'],
-        [[12, 8, 0, 7], 'CPU limit: need 8 logical CPUs'],
+        [[15, 8, 0, 8], 'RAM: need '],
+        [[16, 8, 1, 8], 'RAM: need memory pressure below 1%'],
       ] as [Resources, string][]) {
         const config = { resources }
         const blocked = await queue(config)

@@ -33,7 +33,11 @@ Keep this package's existing **legacy** layout: no `plugin.json` at the package 
 ### Local validation slots (Linux)
 
 On Linux with Python 3.9 or newer, install the wrapper from the `roxabi-plugins`
-checkout and opt in to one shared queue across OMP sessions and worktrees:
+checkout and opt in to one shared queue across OMP sessions and worktrees. For an
+upgrade, first wait until `omp-heavy status` shows nothing running or waiting, and
+launch nothing until the copy ends: older wrappers do not see the added slots, and a
+command launched halfway through the copy can fail. Journal records without a `clone` field,
+written before 0.21.48, are not used: each command starts from the default estimate.
 
 ```bash
 # Stage next to the destination and atomically replace dependencies first.
@@ -43,7 +47,7 @@ checkout and opt in to one shared queue across OMP sessions and worktrees:
   mkdir -p "$bin"
   stage=$(mktemp -d "$bin/.omp-heavy.XXXXXXXX")
   trap 'rm -rf "$stage"' EXIT
-  for component in usage priority queue policy command; do
+  for component in usage priority queue policy history schedule live replay command; do
     file="omp_heavy_$component.py"
     install -m 644 "plugins/omp-build/bin/$file" "$stage/$file"
     mv -Tf "$stage/$file" "$bin/$file"
@@ -107,40 +111,99 @@ the child PID outside the wrapper shares the same signal number once that
 timeout signal has been sent and cannot be distinguished by `wait4`). Both
 accept positive finite numbers up to one
 year and record the cancellation reason in the timing journal. Use `--` before a command that
-begins with a dash. The first heavy command always
-runs. Further commands start in queue order, at least ten seconds after the most
-recent still-running launch. Memory comes first: running out of it harms every
-session, while CPU contention only slows commands down. Each further command
-needs memory pressure below 1%, at least two idle logical CPUs and the following:
+begins with a dash.
 
-| Concurrent commands | Logical CPUs on the machine | Available RAM |
-|---|---:|---:|
-| 2 | ≥8 | ≥12 GiB |
-| 3 | ≥16 | ≥20 GiB |
+#### Admission by learned memory
 
-Idle CPUs come from `/proc/stat` and memory pressure from the Linux PSI `some`
-counter, both as rates over the last two seconds (at least a quarter of a
-second). A command that has just ended therefore no longer counts against the
-next admission. Missing readings limit the queue to one.
+Memory decides when a heavy command starts: running out of it harms every
+session, while CPU contention only slows commands down. A heavy command and its
+children keep the CPUs and worker settings of the caller, including
+`VITEST_MAX_WORKERS`, and the kernel shares the CPUs between processes.
 
-At launch, each heavy command gets a fixed subset of the caller's allowed
-logical CPUs. Git, hooks, builds and test runners inherit this Linux affinity.
-It limits CPU access, not Node heap size or the number of processes a tool can
-create; fewer CPUs usually start fewer test workers and so use less memory. For
-admitted commands the wrapper removes the inherited `VITEST_MAX_WORKERS`
-override so Vitest can use the CPUs it sees and respect explicit project
-settings. Light commands keep the caller's affinity and worker settings.
+The first waiter starts when available memory covers the sum of:
 
-Below eight CPUs, a single validation can use them all. Otherwise the ceiling
-per launch is half the machine's CPUs, rounded up. The first launch gets the
-ceiling, or half of it (rounded down, at least one CPU) when less than 12 GiB is
-available or memory pressure reaches 1%; CPU readings never shrink it. A further
-launch gets the ceiling, limited to the CPUs the caller may use, or fewer when
-neither its free CPUs nor the measured idle CPUs reach it (at least one). CPUs no
-other validation holds come first, then the least shared ones: a caller whose
-allowed CPUs are all held shares them instead of waiting. On an idle 24-CPU
-machine, three successive admissions get 12 CPUs each, the third sharing those of
-the others. The wrapper never resizes running jobs.
+- a reserve of 6 GiB for the rest of the machine;
+- the growth still expected from each running command: the highest of its
+  estimate and its observed peak, minus its current anonymous memory, measured
+  again just before admission;
+- the estimated peak of the waiter.
+
+It also needs memory pressure below 1% (Linux PSI `some`, as a rate over about
+two seconds, at least a quarter of a second) and a free slot, and starts at
+least ten seconds after the last heavy command still running. A missing memory
+or pressure reading blocks admission. Idle CPUs are shown and recorded but never
+delay a command.
+
+There are four slots. The fourth needs an estimate from history. A fifth lane
+takes one tiny command at a time: estimated from history at 256 MiB or less. A
+tiny command that grows past 256 MiB counts as heavy.
+
+**The estimate** comes from the timing journal, by Git clone (all its worktrees
+together), command label and number of CPUs the command can use. Runs that saw another
+number of CPUs do not count. Outside a Git clone, a command always uses the default.
+
+- From five complete runs, it is the 95th percentile of the last 64 complete
+  runs (source `history`). A complete run succeeds, is not cancelled and lasts at
+  least five seconds. A shorter run is ignored: it ends before memory can be sampled
+  often enough.
+- Before that, the source is `default`: 768 MiB per CPU, at least 4 GiB and at
+  most 10 GiB. Each complete run closes a fifth of the gap to the measured peak.
+- A higher peak raises the estimate at once, even from a failed run or from the
+  same command still running in another worktree. Each complete run then closes
+  an eighth of the gap to a lower peak. A failed run never lowers it.
+
+The peak of a run is the highest sampled total of its processes' anonymous
+memory. Samples are taken every two seconds.
+
+The waiter reads new journal records at every check, so a run that ends while it
+waits already counts.
+
+**Known limits.** Even the first command waits when memory is short. If its
+estimate plus 6 GiB exceeds what the machine can ever free, it waits until
+cancelled: use `--wait-timeout` to bound the wait. The estimate is a forecast,
+not a memory cap; a command can exceed it before the next admission reacts. A memory phase
+of less than two seconds can be missed; the reserve covers it. A clone deleted and
+created again may inherit the history of the old one. Running commands are read one after the other: if one
+releases memory while another takes as much, the sum can be too low for one admission.
+
+#### Evidence for the thresholds
+
+Source: the timing journal of one 24-thread, 60 GiB workstation from 15 to 23
+December 2026, with 2,814 measured heavy commands. Of these, 1,290 ran under
+learned admission, then with an 8 GiB reserve, and saw all 24 CPUs. The first three
+rows replay each run through the current estimate, learned from the runs before it. That
+journal did not record clones, so directory names stand in for them, and 88 runs whose
+CPU count changed while running are left out. Copies running at the time are ignored.
+
+| Setting | Value | What the data shows |
+|---|---|---|
+| Percentile | 95th | Of 1,952 runs with an estimate from history, runs above it: 8.2% at the 90th, 6.2% at the 95th, 4.4% at the 99th. The 99th leaves 2.2 GiB unused on average when it holds, against 1.6 GiB at the 95th |
+| Runs before `history` | 5 | Runs above the estimate: 9.1% after 1 run, 7.0% after 3, 6.2% after 5, 5.1% after 10. Waiting for 10 leaves 13% fewer runs with an estimate |
+| Window | 64 runs | 9.1% above the estimate with 8 runs, then 5.9% to 6.2% from 16 runs to no limit. The exact size matters little |
+| Default | 4 to 10 GiB, 768 MiB per CPU | No run that saw 24 CPUs exceeded 10 GiB (highest: 9.5 GiB). The default is weaker for narrower callers: exceeded by 67 of 1,199 runs with 9 to 12 CPUs, and by 55 of 231 runs with 8 or fewer |
+| Reserve | 6 GiB | See the replay below. With two or more commands running, the policy held back 8.2 GiB for growth in the median case; commands really grew by 1.4 GiB (99th percentile: 7.6 GiB) |
+| Pressure | 1% | A sample at or above 1% was followed by another one in 44% of cases, against 7% below it |
+| Slots | 4 | Under learned admission, waiters spent 14.6 hours on memory and 1.0 hour on slots: memory is the limit, not the slot count |
+| Tiny lane | 256 MiB | Peaks split into two groups: 272 runs below 64 MiB, 2,401 above 512 MiB, and only 53 in between |
+| Delay between launches | 10 s | Inherited, not derived from this data: 80% of commands that peak above 1 GiB had not reached half of it after 10 seconds. The expected growth above protects later launches, not this delay |
+
+The reserve was chosen by replaying 929 commands from 34 hours of 22 and 23
+December, 886 of them with their recorded memory curve:
+
+| Reserve | Mean wait | 90th percentile wait | Lowest available memory | Time below 6 GiB | Time below 8 GiB |
+|---:|---:|---:|---:|---:|---:|
+| 8 GiB | 4.8 min | 14.2 min | 4.5 GiB | 1 min | 3 min |
+| 7 GiB | 2.2 min | 6.8 min | 3.3 GiB | 1 min | 3 min |
+| 6 GiB | 1.4 min | 4.6 min | 3.3 GiB | 1 min | 5 min |
+
+It used the estimates of the version installed at the time, which learned by directory
+name. Memory stayed below 4 GiB for less than a minute in each case. This replay
+overestimates waits: with 8 GiB, the real mean was 2.8 minutes. It also assumes that
+more commands in parallel do not slow each other down. Lower reserves were not tested.
+
+`omp-heavy simulate` replays the journal through the same admission code without
+running anything. Use it to compare two versions of the policy on the same
+journal, not to predict waits: the model queues far longer than the recorded runs.
 
 #### Priority without preemption
 
@@ -196,12 +259,15 @@ the same OS user. State is private to the runtime directory
 `omp-heavy status` shows available RAM, the machine's logical and idle CPUs,
 memory pressure, running commands and waiters in order, with repository, PID,
 elapsed time and the reason for the next admission. `RUN` shows the foreground
-command PID and assigned CPU count; `WAIT` shows the waiting wrapper PID. The
-`next:` decision uses the first waiter's current CPU set, or the caller's if
-nobody is waiting. `ready cpus=N` previews the grant. If the queue changes
+command PID, the CPUs it can use (`visible_cpus`), its estimate and its current and
+highest anonymous memory; `WAIT` shows the waiting wrapper PID. An estimate reads
+`peak=… source=history|default samples=…`, where `samples` counts the complete runs
+with the same number of CPUs. The `next:` decision uses the first waiter's command
+and current CPU set, or an unknown command with the caller's if nobody is waiting.
+If the queue changes
 during the lookup or the first waiter is taking a slot, `preview unavailable`
-replaces the estimate.
-Run `status` again for a fresh reading. A lock without timing or CPU metadata
+replaces the decision.
+Run `status` again for a fresh reading. A lock without timing or estimate metadata
 (an older wrapper or a surviving hook) drains before another heavy launch;
 an unknown CPU count appears as `?`.
 
@@ -222,8 +288,10 @@ kill of the wrapper leaves no record. Records also carry, when they apply:
 
 | Field | Content |
 |---|---|
-| `wait_reasons` | Heavy commands: milliseconds waited per reason (`registration`, `fifo`, `slots`, `drain`, `machine`, `ram`, `memory_pressure`, `cpu`, `ramp`) |
-| `cpu_count`, `admission` | Admitted heavy commands: CPUs granted; available GiB, memory pressure, idle CPUs and running commands at admission |
+| `wait_reasons` | Heavy commands: milliseconds waited per reason (`registration`, `fifo`, `fairness`, `slots`, `drain`, `ram`, `memory_pressure`, `ramp`) |
+| `clone` | Heavy commands: device and inode of the Git common directory, or `null` outside a clone |
+| `cpu_count`, `admission` | Admitted heavy commands: CPUs the command can use; available GiB, memory pressure, idle CPUs and running commands at admission |
+| `estimate` | Admitted heavy commands: `peak_mib`, its `source` (`history` or `default`) and `samples`; the `growth_mib` expected from running commands and the `required_mib` of available memory |
 | `cpu_ms`, `max_rss_mib` | User and system time of the command and its reaped descendants; peak resident size of its largest process, reaped or read in its live tree |
 | `peak_anon_mib`, `min_mem_available_gib` | Largest anonymous memory of the command's live process tree and lowest available memory, read at launch and then every two seconds by a separate thread. The result never waits for a sample in progress. Daemons that leave the tree are not counted |
 | `cancel` | A command ended by a signal or a cancelled waiter: `phase`, `signal` when applicable, the sender when known, and `reason` for timeouts |
@@ -231,7 +299,13 @@ kill of the wrapper leaves no record. Records also carry, when they apply:
 Before a new line would take the journal over 5 MB (5,000,000 bytes), the
 wrapper moves it to `omp-heavy.timings.jsonl.1`, replacing the previous archive.
 The new line starts a fresh journal. Both files live in the runtime directory;
-no timer or separate cleanup command is needed.
+no timer or separate cleanup command is needed. The runtime directory is usually
+cleared at logout or reboot, and estimates then start again from the default.
+
+While heavy commands run, one wrapper also appends a sample of the machine and of
+each running command about every five seconds to `omp-heavy.samples.jsonl`, with the
+same rotation. Samples contain PIDs, CPU counts and memory, never commands or
+arguments. Estimates do not use them.
 
 On upgrade, point readers at `omp-heavy.timings.jsonl`. Older commands can
 still finish writing to `omp-heavy.jsonl` without the rotation lock. The new

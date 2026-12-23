@@ -2,9 +2,19 @@ import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
-import { holdSlot, type Resources, type Running, settle, start, waiting, wrapper } from './omp-heavy-test-fixture'
+import {
+  cancel,
+  holdSlot,
+  type Resources,
+  type Running,
+  settle,
+  start,
+  waiting,
+  wrapper,
+} from './omp-heavy-test-fixture'
 
-const healthy: Resources = [20, 24, 0, 24]
+// 48 GiB covers two or three untrained jobs (6 GiB reserve + width-scaled peak + growth).
+const healthy: Resources = [48, 24, 0, 24]
 
 it.skipIf(process.platform !== 'linux')('admits the sole survivor if expiry and cancellation coincide', async () => {
   const root = mkdtempSync(join(tmpdir(), 'omp-heavy-expiry-'))
@@ -32,7 +42,6 @@ with older.open('w') as stream:
         clock[0] = 101.1
         return 20, 24, 0, set(range(24)), 24
     state['main'].__globals__['resources'] = sample
-    state['main'].__globals__['bind_cpus'] = sorted
     state['command']['pause'] = lambda delay: clock.__setitem__(0, clock[0] + delay)
     sys.argv = [sys.argv[0], '--wait-timeout', '1.2', 'echo', 'admitted']
     sys.exit(state['main']())
@@ -63,16 +72,17 @@ function mask(root: string, holder: Running): number[] {
   expect(Array.isArray(cpus)).toBe(true)
   expect(cpus.every((cpu: unknown) => Number.isInteger(cpu) && Number(cpu) >= 0 && Number(cpu) < 24)).toBe(true)
   expect(new Set(cpus).size).toBe(cpus.length)
+  expect(cpus).toEqual([...cpus].sort((left: number, right: number) => left - right))
   return cpus
 }
 
 it.skipIf(process.platform !== 'linux')(
-  'allocates disjoint caps then shares the least-held CPUs and reuses released CPUs',
+  'leaves every job the CPUs of its caller and withholds an unmeasured fourth',
   async () => {
     const root = mkdtempSync(join(tmpdir(), 'omp-heavy-budget-'))
     const children: Running[] = []
-    const launch = async () => {
-      const child = start(root, root, [process.execPath, '-e', holdSlot(0)], { resources: healthy })
+    const launch = async (resources: Resources = healthy) => {
+      const child = start(root, root, [process.execPath, '-e', holdSlot(0)], { resources })
       children.push(child)
       await child.waitFor('stdout', 'ready ')
       return child
@@ -80,36 +90,37 @@ it.skipIf(process.platform !== 'linux')(
     const status = async () => {
       const child = start(root, root, ['status'], { resources: healthy })
       children.push(child)
-      expect((await child.closed).code).toBe(0)
+      expect((await child.closed).code, child.stderr).toBe(0)
       return child.stdout
     }
     try {
       const first = await launch()
-      const firstMask = mask(root, first)
-      expect(firstMask).toHaveLength(12)
+      expect(mask(root, first)).toHaveLength(24)
       const firstStatus = await status()
-      expect(firstStatus).toMatch(/^RUN .*\bcpus=12\b/m)
-      expect(firstStatus).toContain('RAM 20.0 GiB available | CPU 24 logical, 24.0 idle | memory pressure 0.0%')
-      expect(firstStatus).toMatch(/next: ready[^\n]*\bcpus=12\b/i)
+      expect(firstStatus).toMatch(/^RUN .*\bvisible_cpus=24 peak=10240MiB source=default samples=0\b/m)
+      expect(firstStatus).toContain('RAM 48.0 GiB available | CPU 24 logical, 24.0 idle | memory pressure 0.0%')
+      expect(firstStatus).toContain('next: ready')
 
       const second = await launch()
-      const secondMask = mask(root, second)
-      const third = await launch()
-      const thirdMask = mask(root, third)
-      expect(secondMask).toHaveLength(12)
-      expect(new Set([...firstMask, ...secondMask]).size).toBe(24)
-      expect(thirdMask).toEqual(firstMask)
+      expect(mask(root, second)).toHaveLength(24)
+      // No idle CPU delays the third. A fourth stays queued until its command is measured.
+      const third = await launch([48, 0, 0, 24])
+      expect(mask(root, third)).toHaveLength(24)
       const fullStatus = await status()
-      expect(fullStatus.match(/^RUN .*\bcpus=12\b/gm)).toHaveLength(3)
+      expect(fullStatus.match(/^RUN .*\bvisible_cpus=24\b/gm)).toHaveLength(3)
+      expect(fullStatus).toContain('limit: fourth needs a measured job')
+
+      const fourth = start(root, root, [process.execPath, '-e', holdSlot(0)], { resources: healthy })
+      children.push(fourth)
+      await fourth.waitFor('stderr', waiting)
+      expect(fourth.stdout).toBe('')
+      expect(await status()).toContain('limit: fourth needs a measured job')
+      expect(await cancel(fourth)).toBe('SIGTERM')
 
       first.child.stdin.end('release')
       expect((await first.closed).code).toBe(0)
       const replacement = await launch()
-      const replacementMask = mask(root, replacement)
-      expect(new Set(replacementMask)).toEqual(new Set(firstMask))
-      expect(mask(root, second)).toEqual(secondMask)
-      expect(mask(root, third)).toEqual(thirdMask)
-      expect(new Set([...replacementMask, ...secondMask, ...thirdMask]).size).toBe(24)
+      expect(mask(root, replacement)).toHaveLength(24)
 
       for (const child of [second, third, replacement]) child.child.stdin.end('release')
       for (const child of [second, third, replacement]) expect((await child.closed).code).toBe(0)
@@ -125,15 +136,10 @@ it.skipIf(process.platform !== 'linux')(
         .trim()
         .split('\n')
         .map((line) => JSON.parse(line))
-      for (const [child, count] of [
-        [first, 12],
-        [second, 12],
-        [third, 12],
-        [replacement, 12],
-      ] as const) {
+      for (const child of [first, second, third, replacement]) {
         expect(records.find((record) => record.pid === child.child.pid)).toMatchObject({
           kind: 'heavy',
-          cpu_count: count,
+          cpu_count: 24,
         })
       }
       const lightRecord = records.find((record) => record.pid === light.child.pid)
@@ -143,11 +149,11 @@ it.skipIf(process.platform !== 'linux')(
       await settle(children, root)
     }
   },
-  15_000,
+  20_000,
 )
 
 it.skipIf(process.platform !== 'linux')(
-  'admits a fully held seven-CPU mask and unblocks the waiter behind it',
+  'keeps a seven-CPU caller mask and unblocks the waiter behind it',
   async () => {
     const root = mkdtempSync(join(tmpdir(), 'omp-heavy-budget-restricted-'))
     const children: Running[] = []
@@ -172,7 +178,7 @@ it.skipIf(process.platform !== 'linux')(
         ramp: true,
       })
       children.push(status)
-      expect((await status.closed).code).toBe(0)
+      expect((await status.closed).code, status.stderr).toBe(0)
       expect(status.stdout).toContain('next: ramp:')
       const path = join(root, 'omp-heavy.lock')
       const job = JSON.parse(readFileSync(path, 'utf8'))
@@ -180,7 +186,7 @@ it.skipIf(process.platform !== 'linux')(
       await waiter.waitFor('stdout', 'ready ')
       expect(mask(root, waiter)).toEqual([0, 1, 2, 3, 4, 5, 6])
       await next.waitFor('stdout', 'ready ')
-      expect(mask(root, next)).toEqual([12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23])
+      expect(mask(root, next)).toHaveLength(24)
       for (const child of [holder, waiter, next]) child.child.stdin.end('release')
       for (const child of [holder, waiter, next]) expect((await child.closed).code).toBe(0)
     } finally {
@@ -191,7 +197,7 @@ it.skipIf(process.platform !== 'linux')(
 )
 
 it.skipIf(process.platform !== 'linux').each(['binding', 'already binding', 'cancelled', 'replaced'])(
-  'withholds a stale CPU preview when the FIFO head is %s during status',
+  'withholds a stale preview when the FIFO head is %s during status',
   async (transition) => {
     const root = mkdtempSync(join(tmpdir(), 'omp-heavy-status-transition-'))
     const children: Running[] = []
@@ -210,7 +216,7 @@ def hold(path, job):
     if job:
         os.write(fd, json.dumps(job).encode())
 
-slot, second, _ = state['SLOT_NAMES']
+slot, second, *_ = state['SLOT_NAMES']
 hold(runtime / slot, {'started': 0, 'cpus': list(range(8))})
 ticket = runtime / (state['TICKET_PREFIX'] + '1')
 hold(ticket, {'pid': os.getpid(), 'queued': 1})
@@ -237,7 +243,6 @@ status(runtime)
       expect(status.stdout).toContain('CPU 24 logical, 24.0 idle')
       expect(status.stdout).toContain('next: preview unavailable:')
       expect(status.stdout).toMatch(/^WAIT #1 .*preview unavailable:/m)
-      expect(status.stdout).not.toContain('CPU limit: need 8 logical CPUs')
     } finally {
       await settle(children, root)
     }
@@ -270,7 +275,7 @@ it.skipIf(process.platform !== 'linux')(
       legacy.child.stdin.end()
       expect((await legacy.closed).code).toBe(0)
       await next.waitFor('stdout', 'ready ')
-      expect(mask(root, next)).toHaveLength(12)
+      expect(mask(root, next)).toHaveLength(24)
       next.child.stdin.end('release')
       expect((await next.closed).code).toBe(0)
     } finally {
@@ -281,7 +286,7 @@ it.skipIf(process.platform !== 'linux')(
 )
 
 it.skipIf(process.platform !== 'linux')(
-  'grants the full cap after handover even when no CPUs are idle',
+  'admits after handover even when no CPUs are idle',
   async () => {
     const root = mkdtempSync(join(tmpdir(), 'omp-heavy-handover-'))
     const children: Running[] = []
@@ -297,7 +302,7 @@ it.skipIf(process.platform !== 'linux')(
       holder.child.stdin.end('release')
       expect((await holder.closed).code).toBe(0)
       await next.waitFor('stdout', 'ready ')
-      expect(mask(root, next)).toEqual(Array.from({ length: 12 }, (_, index) => index))
+      expect(mask(root, next)).toHaveLength(24)
       next.child.stdin.end('release')
       expect((await next.closed).code).toBe(0)
     } finally {
@@ -308,25 +313,32 @@ it.skipIf(process.platform !== 'linux')(
 )
 
 it.skipIf(process.platform !== 'linux')(
-  'halves the first grant only under memory pressure or shortage',
+  'makes even a sole job wait for the memory reserve and low pressure',
   async () => {
-    for (const [resources, count] of [
-      [[20, 0, 0, 7], 7],
-      [[11.99, 0, 0, 24], 6],
-      [[20, 0, 0, 24], 12],
-      [[12, 0, 0.99, 24], 12],
-      [[20, 0, 1, 24], 6],
-      [[1, 0, 0, 1], 1],
-    ] as [Resources, number][]) {
+    // Without history: 4 GiB up to five CPUs, then 768 MiB per CPU, at most 10 GiB.
+    for (const [resources, admitted] of [
+      [[9.99, 0, 0, 1], false],
+      [[10, 0, 0, 1], true],
+      [[11.24, 0, 0, 7], false],
+      [[11.25, 0, 0, 7], true],
+      [[15.99, 0, 0, 24], false],
+      [[16, 0, 0.99, 24], true],
+      [[16, 0, 1, 24], false],
+    ] as [Resources, boolean][]) {
       const root = mkdtempSync(join(tmpdir(), 'omp-heavy-budget-pressure-'))
       const children: Running[] = []
       try {
         const child = start(root, root, [process.execPath, '-e', holdSlot(0)], { resources })
         children.push(child)
+        if (!admitted) {
+          await child.waitFor('stderr', waiting)
+          expect(child.stdout, JSON.stringify(resources)).toBe('')
+          expect(await cancel(child)).toBe('SIGTERM')
+          continue
+        }
         await child.waitFor('stdout', 'ready ')
-        const cpus = mask(root, child)
-        expect(cpus).toHaveLength(count)
-        expect(cpus.every((cpu) => cpu < resources[3])).toBe(true)
+        expect(child.stderr, JSON.stringify(resources)).toBe('')
+        expect(mask(root, child)).toHaveLength(resources[3])
         child.child.stdin.end('release')
         expect((await child.closed).code).toBe(0)
       } finally {
@@ -334,5 +346,5 @@ it.skipIf(process.platform !== 'linux')(
       }
     }
   },
-  15_000,
+  20_000,
 )
