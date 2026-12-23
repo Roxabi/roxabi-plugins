@@ -261,6 +261,83 @@ const relay = (answer: object, options: Step = {}) => ({
   ...options,
 })
 
+const waits = (reference: string) => `${reference} waits for your answer: /review-loop-v2 ${reference}`
+const stepBack = (nature: string, stepBack = 'diagnosis') => ({
+  action: { kind: 'step-back', review: 1, stepBack, finding: 'Slow', decision: 'Cache', nature, check: 'Time it' },
+})
+
+it('tells the operator once about each decision that starts to wait, in the session that recorded it', () => {
+  const opinion = { kind: 'opinion', review: 1, finding: 'A', recommendation: 'B', objections: 'C' }
+  const answer = { kind: 'answer', opinion: 7, answer: 'Accepted', decision: 'Drop it', nature: 'scope', check: 'None' }
+  const results = play(
+    review(1, []),
+    refusal(1, 1),
+    stepBack('criteria'),
+    stepBack('technical', 'assessment'),
+    { ...stepBack('technical', 'assessment'), session: 'lead' },
+    decision('technical'),
+    decision('risk'),
+    { action: opinion, session: 'adviser' },
+    { action: answer, session: 'lead' },
+    state,
+  )
+  expect(results[3].error).toBeDefined()
+  expect(results.map(({ shown }) => shown)).toEqual([
+    [],
+    [],
+    [waits('R001')],
+    [],
+    [],
+    [],
+    [waits('R004')],
+    [],
+    [waits('R005')],
+    [],
+  ])
+})
+
+it('tells the operator about a contested decision, in the session that contested it', () => {
+  const contest = (id: number) => ({
+    action: { kind: 'contest', decision: id, reason: 'Changes the scope' },
+    session: 'lead',
+  })
+  const opinion = { kind: 'opinion', review: 1, finding: 'A', recommendation: 'B', objections: 'C', contests: [5] }
+  const results = play(
+    review(1, []),
+    decision('technical'),
+    decision('technical'),
+    decision('technical'),
+    decision('technical'),
+    { action: { ...refusal(1, 1).action, contests: [2, 3] } },
+    contest(4),
+    // Contested again: it already waits.
+    contest(2),
+    { action: opinion, session: 'adviser' },
+  )
+  expect(results.filter(({ error }) => error)).toEqual([])
+  expect(results.map(({ shown }) => shown)).toEqual([
+    [],
+    [],
+    [],
+    [],
+    [],
+    [waits('R001'), waits('R002')],
+    [waits('R003')],
+    [],
+    [waits('R004')],
+  ])
+})
+
+it('records a waiting decision without an interface, with the same result', () => {
+  const [seen] = play(decision('scope'))
+  rmSync(home, { recursive: true })
+  mkdirSync(home)
+  newRepository('repo')
+  const [unseen] = play({ ...decision('scope'), hasUI: false })
+  expect(unseen).toEqual({ details: seen.details, shown: [] })
+  expect(unseen.details).toMatchObject({ waiting: [{ reference: 'R001', operatorCommand: '/review-loop-v2 R001' }] })
+})
+
 it('records the answer that the operator wrote to an agent, only once they confirm it', () => {
   const instruction = 'Keep the CSV export'
   const returned = { ruling: 'returned', instruction }

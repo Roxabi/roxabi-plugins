@@ -62,6 +62,8 @@ Every decision, in a step back, in the answer to an opinion or on its own, decla
 - **Contest.** The reviewer contests a technical decision by listing it in `contests` with a refused verdict. An independent agent lists it in `contests` with its opinion, for its objections: this gives it no other write action. The orchestrator of a PR that the decision concerns uses `contest`, and no other session can. Without a refusal named, the decision concerns every PR of its workstream. The decision then waits like the others.
 - **Withdrawal.** Only the session that took a waiting decision, or the one that replaced it on the PR of its refusal, withdraws it with `invalidation`. The work continues without it. Proposing it again takes a new decision.
 
+When a decision starts to wait, the session that recorded or contested it shows one notification with its number and the command that answers it. It is never repeated. A session without an interface, such as a subagent, shows nothing: the decision stays in the list of `/review-loop-v2`.
+
 The operator answers and steps in with a command. They can also answer in words, such as "accept R001", to the orchestrator or to any other main session: the agent calls `relay`, and a dialog shows the decision with the answer as the agent understood it. Nothing is recorded until the operator confirms, and Enter alone cancels. Subagents and sessions without an interface are refused.
 
 | Command | Effect |
