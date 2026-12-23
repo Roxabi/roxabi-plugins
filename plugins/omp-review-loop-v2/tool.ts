@@ -45,7 +45,10 @@ export function registerReviewLoop(pi: ExtensionAPI) {
             applies: z
               .array(
                 z
-                  .object({ decision: id, evidence: text.optional().describe('What is new, if it is invalid') })
+                  .object({
+                    decision: id,
+                    evidence: text.optional().describe('What is new, not reworded, if it is invalid'),
+                  })
                   .strict(),
               )
               .describe('Decisions this commit applies, by the number of the decision or step back. [] when none'),

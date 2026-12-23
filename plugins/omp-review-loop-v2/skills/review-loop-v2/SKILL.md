@@ -21,7 +21,7 @@ Read [Everyone](#everyone), then the part of your role. The schema of `review_lo
 
 - Every recorded event has its own number: reviews, verdicts, step backs and decisions share one sequence. The number to use later is that of the review: `recorded` in the result of `review`, or its `id` in `state`. It also names a **refusal**, not the number returned after the verdict. A decision has two names: `recorded` is the number that the tool takes, `reference` (`R001`) is the one the operator uses.
 - Scope, acceptance criteria, accepted risk and dead ends belong to the operator. Declare such a decision with its real `nature`, leave the answer to them, and make no edit while it waits.
-- When your action makes a decision wait, by recording it or by contesting a technical one, write the decision and its `operatorCommand` from `waiting` in your own session, even when you also send them to another one. A subagent has no session that the operator reads: the agent that launched it writes them.
+- When your action makes a decision wait, by recording it or by contesting a technical one, write the decision and its `operatorCommand` from `waiting` in your own session, even when you also send them to another one. A subagent has no session that the operator reads: the agent that launched it writes them. After a `relay`, tell the author.
 - Read the answer in `state` with the workstream: the decision gets a `ruling`. `accepted`: apply it, or end the work if it is a dead end. `refused`: work without it. `returned`: follow its `instruction` and record a new decision.
 - Contest only a decision declared technical that is neither invalid nor ruled on. A defect that such a decision causes is still a finding: report it as one.
 - Instructions of the operator on a PR appear in `state` as `operatorInstructions`. Follow them.
@@ -56,7 +56,7 @@ The session that opens the first review of a PR becomes its author. Open it from
 2. **Open.** Commit, then record `review` from the worktree of the reviewed branch. On the first review of a PR, name in `answers` every refusal it corrects, also from an abandoned or replaced PR.
 3. **Ask.** Choose the reviewers that the repository requires for the tier. Give each one the exact commit, the acceptance criteria, the known limits, the `statement` of the review, the decisions it applies and the number of the review. Tell it to follow the reviewer part of `skill://review-loop-v2`. On a later review, use the same reviewers and give them the previous findings.
 4. **Record.** Wait for every reviewer, then record one `verdict` with the identifier of each. Copy their conclusion, blocking findings, `missing` and `contests` as they gave them. One blocking finding makes it `refused`.
-5. **After a refusal**, pause the edits. Resume them, commit and go back to step 2 only when both lists are clear in `state`:
+5. **After a refusal**, go back to step 2 only when both lists are clear in `state`:
    - `due` of the refusal is empty. Record the step backs you owe with `step-back`: `diagnosis` is always yours, `assessment` only without an orchestrator. Send your recorded diagnosis to your orchestrator, if you have one, then continue without waiting for its reply. Tell the others what they owe. Without an orchestrator, [ask for the independent opinion](#ask-for-an-independent-opinion) and answer it yourself.
    - `waiting` holds no decision of this work, including the one you just recorded, and you have read the answers.
 6. **After an approval**, follow the delivery rules of the repository. They decide whether a clean merge of the base needs a new review. Without such a rule, the approval covers that exact commit only.
@@ -107,7 +107,7 @@ You direct the PRs whose author you launched. You can restrict the author, not w
 
 ### Ask for an independent opinion
 
-1. Launch a new agent that has no other part in the work, under a name that no reviewer of the refused commit has. The model is your choice.
+1. Check that the refusal is the last review of its PR. Launch a new agent that has no other part in the work, under a name that no reviewer of the refused commit has. The model is your choice.
 2. Give it only the number of the refusal, the `checkout`, and the instruction to follow the independent agent part of `skill://review-loop-v2`. The `case` holds the need and the history. If you add options, list them without a preference.
 3. When its opinion is filed, record an `answer`. The opinion is advice, so you can reject it with a reason.
 
