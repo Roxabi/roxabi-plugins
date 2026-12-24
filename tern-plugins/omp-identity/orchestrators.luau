@@ -128,10 +128,12 @@ local function paneRow(ui, pane, group)
 	if not pane.parent and pane.branch and pane.branch ~= name then
 		element(ui, id .. "/branch", line, "span", "branch subtle", pane.branch)
 	end
+	if pane.offTab then element(ui, id .. "/other", line, "span", "subtle", "⇄") end
 	if not orch or pane.attention then
 		element(ui, id .. "/state", line, "span", "state " .. pane.tone, "●  " .. pane.status)
 	end
 	if pane.capacity then element(ui, id .. "/wip", line, "span", "capacity", pane.capacity) end
+	if pane.gatherId then action(ui, row, id, pane.gatherId, "link gather", "⇄ " .. pane.gather, "Regrouper les blocs dans cet onglet") end
 end
 
 local function render(ui)
