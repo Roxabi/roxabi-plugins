@@ -13,7 +13,7 @@ return function(source, json, viewSource, hostSource, workersSource)
 	local refreshes = 0
 	local registryJson = '[{"tern_pane":3,"pid":33,"proc_start":"33","slug":"registry-only","wip_limit":5}]'
 	focused = 2
-	local under, pendingPick = 5, nil
+	local under, pendingPick, newTabs = 5, nil, {}
 	local context
 	context = {
 		agents = { list = function() return agents end },
@@ -38,9 +38,16 @@ return function(source, json, viewSource, hostSource, workersSource)
 				for _, info in ipairs(panes) do
 					if info.pane == pane then a = info elseif info.pane == onto then b = info end
 				end
-				if dir == 'swap' then a.tab, b.tab = b.tab, a.tab else a.tab = b.tab end
+				if dir == 'swap' then
+					a.tab, b.tab, a.parked, b.parked = b.tab, a.tab, b.parked, a.parked
+				else
+					a.tab, a.parked = b.tab, nil
+				end
 				if onto == under or onto == 70 then under = pane end
 				return true
+			end,
+			move_to_new_tab = function(_, pane, _, reveal)
+				table.insert(newTabs, { pane = pane, focus = reveal and reveal.focus })
 			end,
 			set_ratio = function(_, tab, split, ratio) table.insert(ratios, { tab = tab, split = split, ratio = ratio }) end,
 		},
@@ -629,15 +636,15 @@ return function(source, json, viewSource, hostSource, workersSource)
 	table.insert(agents, { pane = 11, state = 'idle' })
 	setPane(9, { parked = true })
 	assert(selectorModel().repo == nil and #selectorModel().workers == 0, 'an ambiguous tab lists no workers')
-	assert(#selectorModel().isolated == 0, 'a parked block has no tab to go to')
+	assert(#selectorModel().isolated == 1, 'a parked block without an orchestrator stays listed')
 	setPane(9, { parked = false })
 	setPane(11, { tab = 400 })
 	assert(#selectorModel().workers == 2 and #selectorModel().isolated == 1, 'both come back')
 	while #requests > 0 do reply(singleTabSnap) end
 
-	-- An isolated block is shown where it is; parked between the click and the read, it stays parked.
+	-- An isolated block is shown where it is; a parked one opens in its own tab, even parked meanwhile.
 	for _, parked in ipairs({ true, false }) do
-		target = nil
+		target, newTabs = nil, {}
 		pendingPick = { id = '9', token = selectorModel().isolated[1].token }
 		linkRoute({ url = 'tern-omp-identity://pick/c0de' }, context)
 		for _, info in ipairs(panes) do
@@ -647,10 +654,43 @@ return function(source, json, viewSource, hostSource, workersSource)
 			if tab.id == 300 then tab.pane = if parked then nil else 9 end
 		end
 		reply(singleTabSnap)
-		assert(target == (if parked then nil else 9), 'a block parked meanwhile is not dealt back')
+		if parked then
+			assert(target == nil and #newTabs == 1 and newTabs[1].pane == 9 and newTabs[1].focus == true,
+				'a parked block is never dealt into the tab on screen')
+		else
+			assert(target == 9 and #newTabs == 0, 'a block that has a tab is not moved')
+		end
 		setPane(9, { parked = false })
 	end
-	target = nil
+	target, newTabs = nil, {}
+
+	-- A parked worker stays listed, and swaps with the shown one, which is parked in turn.
+	local function paneInfo(pane)
+		for _, info in ipairs(panes) do if info.pane == pane then return info end end
+		return {}
+	end
+	setPane(6, { parked = true, tab = false })
+	paneInfo(6).tab = nil
+	setPane(6, {})
+	assert(#selectorModel().workers == 2 and selectorModel().shown == '5', 'a parked worker stays in the list')
+	pick('6')
+	reply(singleTabSnap)
+	assert(#movedOps == 1 and movedOps[1].pane == 6 and movedOps[1].onto == 5 and movedOps[1].dir == 'swap'
+		and movedOps[1].focus == false and target == nil and #newTabs == 0, 'swaps from the parked panes without taking focus')
+	assert(selectorModel().shown == '6' and paneInfo(5).parked == true and #selectorModel().workers == 2,
+		'the worker that leaves is parked and still listed')
+
+	-- From elsewhere, a parked worker shows under its selector, then takes focus.
+	linkRoute({ url = 'tern-omp-identity://focus/5/' .. selectorModel().workers[1].token }, context)
+	reply(singleTabSnap)
+	assert(target == nil and #movedOps == 1, 'the move waits for its own fresh read')
+	reply(singleTabSnap)
+	assert(#movedOps == 2 and movedOps[2].pane == 5 and movedOps[2].onto == 6 and target == 5 and #newTabs == 0,
+		'a parked worker comes back under its selector')
+	paneInfo(6).parked, paneInfo(6).tab = nil, 200
+	movedOps, target, under = {}, nil, 5
+	setPane(6, {})
+	while #requests > 0 do reply(singleTabSnap) end
 
 	-- The picked worker trades places with the shown one, without taking focus.
 	pick('6')
@@ -675,6 +715,16 @@ return function(source, json, viewSource, hostSource, workersSource)
 	assert(refreshes > beforeClose and statusHasFor(4, 'Voir les'), 'closing the selector brings its status segment back at once')
 	while #requests > 0 do reply(singleTabSnap) end
 	assert(not workersCmd.available(context), 'a worker in a background tab does not open it in a hidden tab')
+	local token5 = selectorModel().workers[1].token
+	local was = paneInfo(5).tab
+	paneInfo(5).parked, paneInfo(5).tab = true, nil
+	linkRoute({ url = 'tern-omp-identity://focus/5/' .. token5 }, context)
+	reply(singleTabSnap)
+	assert(#newTabs == 1 and newTabs[1].pane == 5 and newTabs[1].focus == true and target == 6,
+		'without a selector, a parked worker opens in its own tab')
+	paneInfo(5).parked, paneInfo(5).tab = nil, was
+	callbacks.focus({ pane = 5, tab = was }, context)
+	while #requests > 0 do reply(singleTabSnap) end
 	focused = 4
 	workersCmd.run(context)
 	assert(#opened_ == 2 and opened_[2].target == 4 and opened_[2].dir == 'right' and opened_[2].focus == false,
