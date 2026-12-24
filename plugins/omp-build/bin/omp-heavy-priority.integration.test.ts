@@ -40,7 +40,7 @@ function fixture() {
     "        os.replace(clock + '.next', clock)",
     "        Path(clock + '.witness').write_text(str(os.getpid()))",
     '        armed.unlink()',
-    '    return (10, 1, 0, allowed, 1)',
+    '    return (11, 1, 0, allowed, 1)',
     "main.__globals__['resources'] = sample",
     "main.__globals__['RAMP_SECONDS'] = 0",
     'sys.argv = [wrapper, *sys.argv[3:]]',

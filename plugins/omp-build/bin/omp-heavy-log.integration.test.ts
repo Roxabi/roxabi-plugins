@@ -84,9 +84,9 @@ it.skipIf(process.platform !== 'linux')(
 
       const heavy = records.find((record) => record.pid === holder.child.pid)
       expect(heavy).toMatchObject({
-        admission: { available_gib: 10, memory_pressure: 0, idle_cpus: 1, active: 0 },
+        admission: { available_gib: 11, memory_pressure: 0, idle_cpus: 1, active: 0 },
         cpu_count: 1,
-        estimate: { peak_mib: 4096, source: 'default', samples: 0, growth_mib: 0, required_mib: 10240 },
+        estimate: { peak_mib: 4096, source: 'default', samples: 0, growth_mib: 0, required_mib: 11264 },
         wait_reasons: { registration: expect.any(Number) },
         cancel: { phase: 'running', signal: 'SIGTERM' },
         cpu_ms: expect.any(Number),

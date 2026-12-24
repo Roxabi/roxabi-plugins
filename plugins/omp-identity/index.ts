@@ -1,3 +1,4 @@
+import { type ChildProcess, execFile } from 'node:child_process'
 import { isDeepStrictEqual } from 'node:util'
 import type { ExtensionAPI, ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import {
@@ -9,6 +10,7 @@ import {
   extractIssueFromBranch,
   formatOmpStatus,
   isNestedPaneProcess,
+  liveInspectPanes,
   openTokenFor,
   type PaneState,
   type ParentBinding,
@@ -40,12 +42,32 @@ export default function ompIdentityExtension(pi: ExtensionAPI) {
   let reconcileAt = 0
   let origin: 'review' | 'other' | undefined
 
-  function sync(ctx: ExtensionContext) {
+  // Only pane IDs belong to the Tern instance. Recompute claims and done marks
+  // for the current session, even when an inspection fails or is still pending.
+  let livePanes: ReadonlySet<number> | null = null
+  let inspection: ChildProcess | undefined
+  const readPanes = () => livePanes
+
+  function refreshPanes() {
+    if (!inspection) {
+      inspection = execFile('tern', ['inspect', '--json'], { timeout: 5_000 }, (error, output) => {
+        inspection = undefined
+        if (error || !current) return
+        const next = liveInspectPanes(output)
+        if (!next || isDeepStrictEqual(next, livePanes)) return
+        livePanes = next
+        sync(current)
+      })
+    }
+    return livePanes
+  }
+
+  function sync(ctx: ExtensionContext, panes = readPanes) {
     if (ctx.agent.kind === 'sub' || binding === undefined || ctx.hasUI === false) return
     current = ctx
     const git = detectGitIdentity(ctx.cwd)
     const sessionId = ctx.sessionManager.getSessionId()
-    const resolved = resolveRole(git?.repoKey, sessionId, pane, process.env, process.pid, binding)
+    const resolved = resolveRole(git?.repoKey, sessionId, pane, process.env, process.pid, binding, panes)
     const { claimedRepo, claimedRepoKey, claimedRepoKeys, claimCount, matchesCwdRepo, ...roleFields } =
       resolved.role === 'orchestrator'
         ? resolved
@@ -148,9 +170,9 @@ export default function ompIdentityExtension(pi: ExtensionAPI) {
     discardOpenRequests()
     if (binding === undefined) binding = captureParentBinding() ?? null
     if (dir && !isNestedPaneProcess(pane, process.env, process.pid)) pruneStalePaneStates(dir)
-    sync(ctx)
+    sync(ctx, refreshPanes)
     timer ??= setInterval(() => {
-      if (current) sync(current)
+      if (current) sync(current, refreshPanes)
     }, 3_000).unref()
   })
   // Only an internal review wake may silence a completion. Never infer the
@@ -181,7 +203,7 @@ export default function ompIdentityExtension(pi: ExtensionAPI) {
   pi.on('session_switch', (_event, ctx) => {
     origin = undefined
     discardOpenRequests()
-    sync(ctx)
+    sync(ctx, refreshPanes)
   })
   pi.on('tool_execution_end', (event, ctx) => {
     if (event.toolName === 'bash' || event.toolName === 'review_loop' || event.toolName === 'eval') sync(ctx)
@@ -191,6 +213,8 @@ export default function ompIdentityExtension(pi: ExtensionAPI) {
     clearInterval(timer)
     timer = undefined
     current = undefined
+    inspection?.kill()
+    livePanes = null
     if (dir && published) {
       removeOpenRequests(dir, published)
       removePaneState(dir, published)
