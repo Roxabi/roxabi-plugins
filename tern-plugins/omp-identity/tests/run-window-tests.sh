@@ -17,7 +17,7 @@ until tern ctl --control "$sock" ready >/dev/null 2>&1; do
 done
 code="local read = function(p) return tern.fs.read(p, 4194304) end
 local run = loadstring(read('$here/tests/window.luau'))()
-return run(read('$here/window.luau'), tern.json, read('$here/orchestrators.luau'), read('$here/host.luau'), read('$here/workers.luau'))"
+return run(read('$here/window.luau'), tern.json, read('$here/orchestrators.luau'))"
 request=$(printf '%s' "$code" | python3 -c 'import json,sys;print(json.dumps({"code": sys.stdin.read()}, separators=(",", ":")))')
 tern ctl --control "$sock" carly tool lua "$request" >/dev/null
 tern ctl --control "$sock" state | python3 -c '
