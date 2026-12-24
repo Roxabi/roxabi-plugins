@@ -15,7 +15,7 @@ const shim = [
   "os.environ['AFFINITY_TEST_START'] = json.dumps(sorted(os.sched_getaffinity(0)))",
   "main = runpy.run_path(wrapper)['main']",
   // No idle CPU: only memory may delay the command.
-  "main.__globals__['resources'] = lambda pid=0: (10, 0, 0, os.sched_getaffinity(pid), os.cpu_count() or 1)",
+  "main.__globals__['resources'] = lambda pid=0: (11, 0, 0, os.sched_getaffinity(pid), os.cpu_count() or 1)",
   "main.__globals__['RAMP_SECONDS'] = 0",
   'sys.argv = [wrapper, command, *sys.argv[4:]]',
   'sys.exit(main())',

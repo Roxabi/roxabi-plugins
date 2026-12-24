@@ -13,10 +13,10 @@ export type TestConfig = {
   signalReady?: boolean
 }
 // Commands without history reserve 4 GiB on 1 CPU, 6 GiB on 8 CPUs and 10 GiB on 16 CPUs,
-// above the 6 GiB machine reserve. Each budget fits exactly the named number of them.
-export const oneSlot: TestConfig = { resources: [10, 1, 0, 1] }
-export const twoSlots: TestConfig = { resources: [18, 8, 0, 8] }
-export const threeSlots: TestConfig = { resources: [36, 16, 0, 16] }
+// above the 7 GiB machine reserve. Each budget fits exactly the named number of them.
+export const oneSlot: TestConfig = { resources: [11, 1, 0, 1] }
+export const twoSlots: TestConfig = { resources: [19, 8, 0, 8] }
+export const threeSlots: TestConfig = { resources: [37, 16, 0, 16] }
 // An executable that runs the real wrapper with fixed readings: the load and memory
 // of the test machine must not decide whether a heavy command is admitted.
 export function quietWrapper(dir: string): string {
@@ -25,7 +25,7 @@ export function quietWrapper(dir: string): string {
     '#!/usr/bin/env -S python3 -I',
     'import runpy, sys',
     `main = runpy.run_path(${JSON.stringify(wrapper)})['main']`,
-    "main.__globals__['resources'] = lambda pid=0: (10, 1, 0, {0}, 1)",
+    "main.__globals__['resources'] = lambda pid=0: (11, 1, 0, {0}, 1)",
     'sys.exit(main())',
   ].join('\n')
   writeFileSync(path, `${script}\n`, { mode: 0o755 })
@@ -45,7 +45,7 @@ export type Running = {
 }
 
 export function start(cwd: string, runtime: string, args: string[], config: TestConfig, command = wrapper): Running {
-  const [ram, idle, memory, cores] = config.resources ?? [36, 16, 0, 16]
+  const [ram, idle, memory, cores] = config.resources ?? [37, 16, 0, 16]
   const mask = config.peer ? `set(range(${config.peer.cores})) if pid == ${config.peer.pid} else allowed` : 'allowed'
   const script = [
     'import runpy, sys',

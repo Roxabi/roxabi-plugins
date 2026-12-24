@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.21.49 (unreleased)
+
+- `omp-heavy` now keeps 7 GiB of available memory for the rest of the machine instead of 6 GiB. A heavy command that used to start with less than 1 GiB to spare now waits. Reinstall with the command in the README to apply it.
+
 ## 0.21.48 (unreleased)
 
 - `omp-heavy` now admits heavy commands from a memory peak learned from past runs of the same repository and command, instead of fixed 12 and 20 GiB thresholds. A fourth slot opens for measured commands, and one more lane for tiny ones. Commands keep the caller's CPUs and `VITEST_MAX_WORKERS`. Even the first command now waits when memory is short. `status` and the timing journal show each estimate and its source; `omp-heavy simulate` replays the journal without running anything. Reinstall with the updated command, which copies four more files (#1123).

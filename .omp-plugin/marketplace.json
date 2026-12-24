@@ -16,7 +16,7 @@
     },
     {
       "name": "omp-build",
-      "version": "0.21.48",
+      "version": "0.21.49",
       "description": "OMP-only feature cycle \u2014 frame, GitHub issue, worktree, implement, bounded review/fix, land.",
       "source": "./plugins/omp-build",
       "category": "development"
@@ -37,7 +37,7 @@
     },
     {
       "name": "omp-identity",
-      "version": "0.5.2",
+      "version": "0.5.3",
       "description": "Show repository and orchestrator identity in OMP. Distinguish human decisions from automatic confirmations in Tern.",
       "source": "./plugins/omp-identity",
       "category": "development"

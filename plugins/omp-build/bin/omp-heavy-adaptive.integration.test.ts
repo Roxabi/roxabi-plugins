@@ -103,8 +103,8 @@ it.skipIf(process.platform !== 'linux')(
       await holder.waitFor('stdout', 'ready omp-heavy.lock\n')
 
       for (const resources of [
-        [15, 8, 0, 8],
-        [16, 8, 1, 8],
+        [16, 8, 0, 8],
+        [17, 8, 1, 8],
       ] as Resources[]) {
         const blocked = start(root, root, [process.execPath, '-e', holdSlot(0)], {
           resources,
@@ -127,15 +127,15 @@ it.skipIf(process.platform !== 'linux')(
       }
 
       const second = start(root, root, [process.execPath, '-e', holdSlot(29)], {
-        resources: [16, 0, 0.99, 8],
+        resources: [17, 0, 0.99, 8],
         env: { OMP_HEAVY_SECOND_SLOT_MIN_AVAILABLE_GIB: 'inf' },
       })
       children.push(second)
       await second.waitFor('stdout', 'ready omp-heavy.lock.1\n')
 
       for (const resources of [
-        [25, 16, 0, 16],
-        [26, 16, 1, 16],
+        [26, 16, 0, 16],
+        [27, 16, 1, 16],
       ] as Resources[]) {
         const blocked = start(root, root, [process.execPath, '-e', holdSlot(0)], {
           resources,
@@ -148,7 +148,7 @@ it.skipIf(process.platform !== 'linux')(
       }
 
       const third = start(root, root, [process.execPath, '-e', holdSlot(31)], {
-        resources: [26, 0, 0.99, 16],
+        resources: [27, 0, 0.99, 16],
         env: { OMP_HEAVY_SECOND_SLOT_MIN_AVAILABLE_GIB: 'inf' },
       })
       children.push(third)
@@ -277,8 +277,8 @@ it.skipIf(process.platform !== 'linux')(
       await first.waitFor('stdout', 'ready omp-heavy.lock\n')
 
       for (const [resources, reason] of [
-        [[15, 8, 0, 8], 'RAM: need '],
-        [[16, 8, 1, 8], 'RAM: need memory pressure below 1%'],
+        [[16, 8, 0, 8], 'RAM: need '],
+        [[17, 8, 1, 8], 'RAM: need memory pressure below 1%'],
       ] as [Resources, string][]) {
         const config = { resources }
         const blocked = await queue(config)

@@ -21,6 +21,7 @@ import {
   extractIssueFromBranch,
   formatOmpStatus,
   isNestedPaneProcess,
+  liveInspectPanes,
   openTokenFor,
   type PaneState,
   paneDirectory,
@@ -311,16 +312,20 @@ describe('identity state', () => {
       writeFileSync(join(runA, 'state', 'done'), 'done (2026-12-16T21:45:21+01:00)\n')
       writeFileSync(join(runB, 'blocks.tsv'), 'second\t16\t2\t/repo-b\tbrief\n')
       writeFileSync(join(runB, 'state', 'second'), 'blocked\n')
-      const inspect = vi.fn(() => ({
-        panes: [
-          { pane: 10, exited: null },
-          { pane: 11 },
-          { pane: 13 },
-          { pane: 14 },
-          { pane: 15, exited: 0 },
-          { pane: 16, exited: null },
-        ],
-      }))
+      const inspect = vi.fn(() =>
+        liveInspectPanes(
+          JSON.stringify({
+            panes: [
+              { pane: 10, exited: null },
+              { pane: 11 },
+              { pane: 13 },
+              { pane: 14 },
+              { pane: 15, exited: 0 },
+              { pane: 16, exited: null },
+            ],
+          }),
+        ),
+      )
       const repoOf = (cwd: string) => (cwd === '/repo-a' ? 'repo-a' : cwd === '/repo-b' ? 'repo-b' : 'other')
       expect(countActiveWip(runA, 'repo-a', inspect, repoOf)).toBe(2)
       expect(inspect).toHaveBeenCalledOnce()

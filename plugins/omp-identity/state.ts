@@ -152,20 +152,22 @@ export type WipSummary = {
   donePanes: string[]
 }
 
-function defaultTernInspect(): unknown {
-  return JSON.parse(
-    execFileSync('tern', ['inspect', '--json'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }),
-  )
-}
+type ReadPanes = () => ReadonlySet<number> | null
 
-function liveInspectPanes(data: unknown): Set<number> | null {
+export function liveInspectPanes(output: string): ReadonlySet<number> | null {
+  let data: unknown
+  try {
+    data = JSON.parse(output)
+  } catch {
+    return null
+  }
   if (!data || typeof data !== 'object' || !('panes' in data) || !Array.isArray(data.panes)) return null
   const panes = new Set<number>()
   for (const entry of data.panes) {
-    if (!entry || typeof entry !== 'object' || !('pane' in entry)) continue
-    if ('exited' in entry && entry.exited !== undefined && entry.exited !== null) continue
+    if (typeof entry?.pane !== 'number' && typeof entry?.pane !== 'string') return null
     const id = positive(entry.pane)
-    if (id !== undefined) panes.add(id)
+    if (id === undefined) return null
+    if (entry.exited == null) panes.add(id)
   }
   return panes
 }
@@ -206,7 +208,7 @@ export function readBoundDispatchState(runDir: string | undefined, pane: string 
 
 export function countClaimsWip(
   claims: Claim[],
-  inspect: () => unknown = defaultTernInspect,
+  readPanes: ReadPanes,
   repoOf: (cwd: string) => string | undefined = (cwd) => detectGitIdentity(cwd)?.repoKey,
 ): WipSummary | null {
   const tracked = claims.filter((claim): claim is Claim & { run_dir: string; repo: string } =>
@@ -214,7 +216,7 @@ export function countClaimsWip(
   )
   if (tracked.length === 0) return null
   try {
-    const livePanes = liveInspectPanes(inspect())
+    const livePanes = readPanes()
     if (!livePanes) return null
     const repoCache = new Map<string, string | undefined>()
     const resolveRepo = (cwd: string) => {
@@ -254,10 +256,10 @@ export function countClaimsWip(
 export function countActiveWip(
   runDir: string,
   repoKey: string,
-  inspect: () => unknown = defaultTernInspect,
+  readPanes: ReadPanes,
   repoOf: (cwd: string) => string | undefined = (cwd) => detectGitIdentity(cwd)?.repoKey,
 ): number | null {
-  const summary = countClaimsWip([{ run_dir: runDir, repo: repoKey }], inspect, repoOf)
+  const summary = countClaimsWip([{ run_dir: runDir, repo: repoKey }], readPanes, repoOf)
   return summary ? summary.active : null
 }
 
@@ -734,7 +736,7 @@ export function resolveRole(
   env: Env = process.env,
   pid = process.pid,
   binding: ParentBinding | null = captureParentBinding(env, pid) ?? null,
-  inspect: () => unknown = defaultTernInspect,
+  readPanes: ReadPanes = () => null,
   repoOf: (cwd: string) => string | undefined = (cwd) => detectGitIdentity(cwd)?.repoKey,
 ) {
   const claims = readOrchestratorRegistry(registryPath(env))
@@ -745,7 +747,7 @@ export function resolveRole(
     const fallbackRepo =
       primaryRepo && ownedClaims.length > 1 ? `${primaryRepo} +${ownedClaims.length - 1}` : primaryRepo
     const matchesCwdRepo = Boolean(repoKey && ownedClaims.some((claim) => claim.repo === repoKey))
-    const wip = countClaimsWip(ownedClaims, inspect, repoOf)
+    const wip = countClaimsWip(ownedClaims, readPanes, repoOf)
     const seenRepos = new Set<string>()
     let limitTotal = 0
     let hasLimit = false
