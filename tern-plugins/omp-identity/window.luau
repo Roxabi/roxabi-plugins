@@ -1270,7 +1270,8 @@ local function stillBound(child: PaneRecord, parent: string, records: { [string]
 		and current.orchestratorPane == parent and isOrchestratorReachable(current, records)
 end
 
-local function focusVerified(key: string, boundKey: string?)
+-- `inTab`: go to the pane where it is, never deal it back from the deck if it was parked meanwhile.
+local function focusVerified(key: string, boundKey: string?, inTab: boolean?)
 	local target = stateByPane[key]
 	if not target then return end
 	local bound = if boundKey then stateByPane[boundKey] else nil
@@ -1281,6 +1282,7 @@ local function focusVerified(key: string, boundKey: string?)
 	freshRead(function(records, freshCx)
 		if not matches(records[key]) or not matches(stateByPane[key]) then return end
 		if bound and not (stillBound(bound, key, records) and stillBound(bound, key, stateByPane)) then return end
+		if inTab and paneToTab[key] == nil then return end
 		local handle = livePaneHandles[key]
 		if handle then freshCx.layout:focus(handle) end
 	end, if target.synthetic then target.pid else nil)
@@ -2069,15 +2071,16 @@ if tern.route ~= nil and tern.route.link ~= nil then
 			handleAction({ row = "pane:" .. key, act = "focus:" .. token }, cx)
 			return { handled = true }
 		end
-		if link.url ~= "tern-omp-identity://pick" then return nil end
-		-- The link carries nothing, so opening it from elsewhere does nothing: the host half hands
-		-- over the pick it just received from its own block, once.
-		cx.hosts:send("local", { op = "pick" }):next(function(pick, err, freshCx)
+		local ticket = string.match(link.url, "^tern%-omp%-identity://pick/(%x+)$")
+		if not ticket then return nil end
+		-- The link names no pane, so a forged or replayed one does nothing: the host half hands over
+		-- the pick its own block received under that ticket, once.
+		cx.hosts:send("local", { op = "pick", ticket = ticket }):next(function(pick, err, freshCx)
 			if unloaded or err ~= nil or type(pick) ~= "table" then return end
 			captureWindowState(freshCx)
 			local rec = stateByPane[pick.id]
-			if not rec or paneToTab[pick.id] == nil or paneToken(rec) ~= pick.token then return end
-			if pick.selector then showVerified(pick.selector, pick.id) else focusVerified(pick.id, nil) end
+			if not rec or paneToken(rec) ~= pick.token then return end
+			if pick.selector then showVerified(pick.selector, pick.id) else focusVerified(pick.id, nil, true) end
 		end)
 		return { handled = true }
 	end)

@@ -50,6 +50,7 @@ return function(source, json, viewSource, hostSource, workersSource)
 				if data.op == 'rows' then rowsSent[data.pane] = data end
 				if data.op == 'focus' then rowsSent.focus = data.pane end
 				if data.op == 'pick' then
+					assert(data.ticket == 'c0de', 'asks for the pick of that link')
 					local pick = pendingPick or false
 					pendingPick = nil
 					return { next = function(_, fn) fn(pick, nil, context) end }
@@ -526,7 +527,7 @@ return function(source, json, viewSource, hostSource, workersSource)
 		for _, row in ipairs(selectorModel().workers) do
 			if row.id == id then
 				pendingPick = { selector = '70', id = id, token = row.token }
-				return linkRoute({ url = 'tern-omp-identity://pick' }, context)
+				return linkRoute({ url = 'tern-omp-identity://pick/c0de' }, context)
 			end
 		end
 		error('no selector row ' .. id)
@@ -589,14 +590,14 @@ return function(source, json, viewSource, hostSource, workersSource)
 	reply(decisionOrch .. record(5, 50, 50, { role = 'solo', repo = 'etherOs', updatedAt = 64, sessionId = 'next' })
 		.. decisionChild .. soloRec)
 	assert(#movedOps == 0 and target == nil, 'the shown block stays when it is no longer that worker')
-	assert(linkRoute({ url = 'tern-omp-identity://pick' }, context).handled and #requests == 0,
+	assert(linkRoute({ url = 'tern-omp-identity://pick/c0de' }, context).handled and #requests == 0,
 		'the link alone, forged or replayed, does nothing')
 	local token6 = selectorModel().workers[2].token
 	pendingPick = { selector = '70', id = '6', token = selectorModel().workers[1].token }
-	linkRoute({ url = 'tern-omp-identity://pick' }, context)
+	linkRoute({ url = 'tern-omp-identity://pick/c0de' }, context)
 	assert(#requests == 0, 'a stale row token is refused before any read')
 	pendingPick = { selector = '5', id = '6', token = token6 }
-	linkRoute({ url = 'tern-omp-identity://pick' }, context)
+	linkRoute({ url = 'tern-omp-identity://pick/c0de' }, context)
 	while #requests > 0 do reply(singleTabSnap) end
 	assert(#movedOps == 0, 'a pane that is not a selector is never a target')
 
@@ -633,6 +634,23 @@ return function(source, json, viewSource, hostSource, workersSource)
 	setPane(11, { tab = 400 })
 	assert(#selectorModel().workers == 2 and #selectorModel().isolated == 1, 'both come back')
 	while #requests > 0 do reply(singleTabSnap) end
+
+	-- An isolated block is shown where it is; parked between the click and the read, it stays parked.
+	for _, parked in ipairs({ true, false }) do
+		target = nil
+		pendingPick = { id = '9', token = selectorModel().isolated[1].token }
+		linkRoute({ url = 'tern-omp-identity://pick/c0de' }, context)
+		for _, info in ipairs(panes) do
+			if info.pane == 9 then info.parked = parked end
+		end
+		for _, tab in ipairs(tabs) do
+			if tab.id == 300 then tab.pane = if parked then nil else 9 end
+		end
+		reply(singleTabSnap)
+		assert(target == (if parked then nil else 9), 'a block parked meanwhile is not dealt back')
+		setPane(9, { parked = false })
+	end
+	target = nil
 
 	-- The picked worker trades places with the shown one, without taking focus.
 	pick('6')
@@ -1106,12 +1124,17 @@ return function(source, json, viewSource, hostSource, workersSource)
 		block = { define = function(id, def) assert(id == 'workers'); block = def end },
 		on = function(name, fn) hostOn[name] = fn end,
 	})
+	local tickets = {}
 	local blockCx = {
 		pane = 17179869185,
 		render = function() renders = renders + 1 end,
 		open = function(_, url)
-			assert(url == 'tern-omp-identity://pick', 'the link carries nothing')
-			local pick = hostOn.message({ data = { op = 'pick' } }, nil)
+			local ticket = string.match(url, '^tern%-omp%-identity://pick/(%x+)$')
+			assert(ticket and not tickets[ticket], 'the link carries a fresh ticket and nothing else')
+			tickets[ticket] = true
+			assert(hostOn.message({ data = { op = 'pick', ticket = 'c0de' } }, nil) == false, 'another ticket gets nothing')
+			local pick = hostOn.message({ data = { op = 'pick', ticket = ticket } }, nil)
+			assert(hostOn.message({ data = { op = 'pick', ticket = ticket } }, nil) == false, 'a pick is handed over once')
 			table.insert(links, (pick.selector or '-') .. '/' .. pick.id .. '/' .. pick.token)
 		end,
 	}
@@ -1154,7 +1177,6 @@ return function(source, json, viewSource, hostSource, workersSource)
 	block.event(s, sent[2], blockCx)
 	assert(table.concat(links, ' ') == '17179869185/6/aa6 17179869185/5/aa5 17179869185/5/aa5 -/9/aa9',
 		'picks, arrows, Enter and isolated blocks: ' .. table.concat(links, ' '))
-	assert(hostOn.message({ data = { op = 'pick' } }, nil) == false, 'a pick is handed over once')
 	block.event(s, sent[1], blockCx)
 	hostOn.message({ data = rows('5') }, nil)
 	assert(s.model.shown == '5' and renders == 2, 'a refused pick returns to the worker really shown')

@@ -1,7 +1,7 @@
 -- OMP Identity — "Workers" block, one per orchestrator tab.
 -- The window half knows sessions, tabs and identities: it sends the rows and moves the blocks.
--- This half keeps the latest rows. On a pick it opens a bare link, which only wakes the window half
--- of the window that was clicked; that half then asks for the pick and verifies it.
+-- This half keeps the latest rows. On a pick it opens a one-time link, which only wakes the window
+-- half of the window that was clicked; that half then asks for that pick and verifies it.
 type Row = { id: string, token: string, label: string, detail: string, status: string, tone: string }
 type Model = {
 	repo: string?, -- nil: no orchestrator in this tab
@@ -11,11 +11,11 @@ type Model = {
 	isolatedWorking: number,
 	isolated: { Row },
 }
-type State = { pane: string, cx: any, model: Model?, sent: string, focus: boolean }
+type Pick = { ticket: string, selector: string?, id: string, token: string }
+type State = { pane: string, cx: any, model: Model?, sent: string, focus: boolean, pick: Pick? }
 
 local blocks: { [string]: State } = {}
 local claims: { [string]: boolean } = {}
-local picked: { selector: string?, id: string, token: string }? = nil
 
 local function paneId(pane: number): string
 	return string.format("%.0f", pane)
@@ -26,6 +26,12 @@ local function find(rows: { Row }, id: string?): Row?
 		if row.id == id then return row end
 	end
 	return nil
+end
+
+local function handOver(s: State, cx: any, row: Row, selector: string?)
+	local ticket = string.format("%07x%07x", math.random(0, 0xfffffff), math.random(0, 0xfffffff))
+	s.pick = { ticket = ticket, selector = selector, id = row.id, token = row.token }
+	cx:open("tern-omp-identity://pick/" .. ticket)
 end
 
 tern.block.define("workers", {
@@ -59,16 +65,13 @@ tern.block.define("workers", {
 		if group == "workers" then
 			local row = find(model.workers, id)
 			if not row then return end
-			picked = { selector = s.pane, id = row.id, token = row.token }
-			cx:open("tern-omp-identity://pick")
+			handOver(s, cx, row, s.pane)
 			-- The next rows from the window half correct this when it refused the move.
 			model.shown = row.id
 		elseif group == "isolated" then
 			-- An isolated block belongs to no orchestrator: go to its own tab, never move it.
 			local row = find(model.isolated, id)
-			if not row then return end
-			picked = { id = row.id, token = row.token }
-			cx:open("tern-omp-identity://pick")
+			if row then handOver(s, cx, row, nil) end
 		end
 	end,
 })
@@ -83,9 +86,14 @@ tern.on("message", function(ev, _cx)
 		return first
 	end
 	if data.op == "pick" then
-		local pick = picked
-		picked = nil
-		return pick or false
+		for _, s in pairs(blocks) do
+			local pick = s.pick
+			if pick and pick.ticket == data.ticket then
+				s.pick = nil
+				return pick
+			end
+		end
+		return false
 	end
 	if data.op == "focus" then
 		local s = blocks[data.pane]

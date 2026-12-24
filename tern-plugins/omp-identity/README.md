@@ -26,7 +26,7 @@ Workers live in background tabs; the block shows one of them at a time beside it
 - **Limits**: the block follows the orchestrator of its tab, so with two orchestrators in one tab it lists none. Parked blocks are not listed.
 - **Safety**: every move re-reads the pane records and checks the orchestrator, the worker that arrives and the one that leaves; a stale row does nothing and the list returns to the worker really shown.
 
-The window half (`window.luau`) computes the rows and moves blocks. The host half (`host.luau`) keeps the latest rows and remembers which selectors already opened. On a pick it opens `tern-omp-identity://pick`, which only wakes the clicked window: that half asks for the pick, handed over once, and verifies it. Opened from anywhere else, the link does nothing. `workers.luau` draws the block.
+The window half (`window.luau`) computes the rows and moves blocks. The host half (`host.luau`) keeps the latest rows and remembers which selectors already opened. On a pick it opens `tern-omp-identity://pick/<ticket>`, which only wakes the clicked window: that half asks for the pick under this ticket, handed over once, and verifies it. A forged or replayed link does nothing. `workers.luau` draws the block.
 
 ## Opening a decision or the history
 
