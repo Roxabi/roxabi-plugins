@@ -74,6 +74,12 @@ local lastSignature = ""
 local pollHandle: any = nil
 local unloaded = false
 local updatePanel: (() -> ())? = nil
+local SELECTOR_BLOCK = "omp-identity.workers"
+local SELECTOR_SHARE = 0.3 -- of the column it shares with the shown worker
+local paneTitles: { [string]: string } = {}
+local stateSince: { [string]: number } = {} -- seconds; only for state changes this window saw
+local selectorByTab: { [string]: string } = {}
+local syncSelectors: ((cx: any) -> ())? = nil
 
 local function paneKey(value: any): string?
 	if type(value) == "number" then
@@ -336,13 +342,19 @@ local function captureWindowState(cx: any)
 		end)
 		if okPanes and type(panes) == "table" then
 			local handles: { [string]: number } = {}
+			local titles: { [string]: string } = {}
+			local selectors: { [string]: string } = {}
 			for _, info in ipairs(panes) do
 				local k = paneKey(info.pane)
 				if k then
 					handles[k] = info.pane
+					titles[k] = info.title
 					if info.parked ~= true then
 						local tk = paneKey(info.tab)
 						if tk then
+							if info.block == SELECTOR_BLOCK and selectors[tk] == nil then
+								selectors[tk] = k
+							end
 							nextPaneToTab[k] = tk
 							nextTabHandles[tk] = info.tab
 							if nextTabToPanes[tk] == nil then
@@ -357,6 +369,8 @@ local function captureWindowState(cx: any)
 				table.sort(list)
 			end
 			livePaneHandles = handles
+			paneTitles = titles
+			selectorByTab = selectors
 			hasLivePaneSnapshot = true
 			panesUpdated = true
 		end
@@ -410,14 +424,18 @@ local function captureWindowState(cx: any)
 		end)
 		if okAgents and type(agents) == "table" then
 			local states: { [string]: string } = {}
+			local since: { [string]: number } = {}
 			for _, agent in ipairs(agents) do
 				local k = paneKey(agent.pane)
 				local st = trimStr(agent.state)
 				if k and st then
 					states[k] = st
+					local previous = agentStateByPane[k]
+					since[k] = if previous ~= nil and previous ~= st then os.time() else stateSince[k]
 				end
 			end
 			agentStateByPane = states
+			stateSince = since
 			hasAgentSnapshot = true
 		end
 	end
@@ -494,7 +512,6 @@ type WipDetails = {
 	done: number,
 	working: number,
 	waiting: number,
-	offTabPanes: { string },
 	decisions: number,
 }
 
@@ -578,7 +595,6 @@ local function liveWipDetails(orch: PaneRecord, records: { [string]: PaneRecord 
 		done = 0,
 		working = 0,
 		waiting = 0,
-		offTabPanes = {},
 		decisions = 0,
 	}
 	if orch.role ~= "orchestrator" then
@@ -587,9 +603,7 @@ local function liveWipDetails(orch: PaneRecord, records: { [string]: PaneRecord 
 	local map = records or stateByPane
 	local openSet: { [string]: boolean } = {}
 	local doneSet: { [string]: boolean } = {}
-	local offTabPanes: { string } = {}
 	local groupRecords: { PaneRecord } = { orch }
-	local orchTab = paneToTab[orch.pane]
 	for _, child in pairs(map) do
 		if child.role == "bound" and child.orchestratorPane == orch.pane
 			and isOrchestratorReachable(child, map) and isOmpPaneAlive(child.pane) then
@@ -598,13 +612,8 @@ local function liveWipDetails(orch: PaneRecord, records: { [string]: PaneRecord 
 			if child.dispatchState == "done" then
 				doneSet[child.pane] = true
 			end
-			local childTab = paneToTab[child.pane]
-			if orchTab and childTab and childTab ~= orchTab then
-				table.insert(offTabPanes, child.pane)
-			end
 		end
 	end
-	table.sort(offTabPanes)
 	if orch.wipPanes ~= nil then
 		for _, pKey in ipairs(orch.wipPanes) do
 			local openInTern = (not hasLivePaneSnapshot) or (livePaneHandles[pKey] ~= nil)
@@ -667,9 +676,25 @@ local function liveWipDetails(orch: PaneRecord, records: { [string]: PaneRecord 
 		done = doneCount,
 		working = workingCount,
 		waiting = waitingCount,
-		offTabPanes = offTabPanes,
 		decisions = decisions,
 	}
+end
+
+local function byPane(a: PaneRecord, b: PaneRecord): boolean
+	return (livePaneHandles[a.pane] or 0) < (livePaneHandles[b.pane] or 0)
+end
+
+-- In launch order: rows must not move under the pointer when a state changes.
+local function workersOf(orch: PaneRecord): { PaneRecord }
+	local list: { PaneRecord } = {}
+	for key, rec in pairs(stateByPane) do
+		if rec.role == "bound" and rec.orchestratorPane == orch.pane
+			and isOmpPaneAlive(key) and isOrchestratorReachable(rec) then
+			table.insert(list, rec)
+		end
+	end
+	table.sort(list, byPane)
+	return list
 end
 
 local function decisionLabel(count: number): string?
@@ -699,7 +724,6 @@ local function formatLiveCounts(
 	working: number,
 	waiting: number,
 	done: number,
-	offTab: number,
 	decisions: number
 ): string?
 	local base: string? = if active ~= nil then tostring(active) else nil
@@ -715,9 +739,6 @@ local function formatLiveCounts(
 	end
 	if done > 0 then
 		table.insert(tokens, tostring(done) .. "✓")
-	end
-	if offTab > 0 then
-		table.insert(tokens, "⇄" .. tostring(offTab))
 	end
 	if base and #tokens > 0 then
 		return base .. " (" .. table.concat(tokens, " ") .. ")"
@@ -768,13 +789,12 @@ local function computeSignature(records: { [string]: PaneRecord }): string
 		local details = if r.role == "orchestrator" then liveWipDetails(r, records) else nil
 		local detailSig = if details
 			then string.format(
-				"%s/%s:%d:%d:%d:%d:%d",
+				"%s/%s:%d:%d:%d:%d",
 				tostring(details.active or ""),
 				tostring(details.limit or ""),
 				details.working,
 				details.waiting,
 				details.done,
-				#details.offTabPanes,
 				details.decisions
 			)
 			else ""
@@ -906,6 +926,7 @@ local function syncState(cx: any)
 			if freshCx ~= nil then captureWindowState(freshCx) end
 			stateByPane = if result.status == 0 and not result.timed_out then parseRecords(result.stdout, registry) else {}
 			refreshIfChanged(stateByPane)
+			if syncSelectors and freshCx ~= nil then syncSelectors(freshCx) end
 			if resyncPending then
 				resyncPending = false
 				syncState(freshCx)
@@ -1027,7 +1048,6 @@ tern.chrome.tab_title(function(tab)
 			info.working,
 			info.waiting,
 			info.done,
-			#info.offTabPanes,
 			info.decisions
 		)
 		if hasUserName then
@@ -1058,7 +1078,7 @@ tern.chrome.tab_title(function(tab)
 			end
 		end
 		local decisions = countDistinctDecisions(tabBounds, nil)
-		local subBadge = formatLiveCounts(#tabBounds, working, waiting, done, 0, decisions)
+		local subBadge = formatLiveCounts(#tabBounds, working, waiting, done, decisions)
 		if hasUserName then
 			if subBadge then
 				return tab.name .. " · " .. subBadge
@@ -1124,11 +1144,13 @@ tern.chrome.status(function(pane)
 				tone = "warn",
 			})
 		end
-		if #info.offTabPanes > 0 then
+		local tab = paneToTab[rec.pane]
+		local workers = if tab and selectorByTab[tab] == nil then #workersOf(rec) else 0
+		if workers > 0 then
 			table.insert(segments, {
-				text = string.format("⇄%d off-tab", #info.offTabPanes),
-				tone = "warn",
-				command = "plugin.omp-identity.gather-blocks",
+				text = if workers == 1 then "Voir le worker" else string.format("Voir les %d workers", workers),
+				icon = "layers",
+				command = "plugin.omp-identity.workers",
 			})
 		end
 	elseif rec.role == "bound" then
@@ -1232,37 +1254,69 @@ local function focusVerified(key: string, boundKey: string?)
 	end, if target.synthetic then target.pid else nil)
 end
 
-local function gatherVerified(orchKey: string, callerKey: string?)
+local function tabOrchestrator(tab: string?): PaneRecord?
+	for _, key in ipairs(if tab then tabToPanes[tab] or {} else {}) do
+		local rec = stateByPane[key]
+		if rec and rec.role == "orchestrator" and isOmpPaneAlive(key) then return rec end
+	end
+	return nil
+end
+
+-- The shown worker is the one beside its orchestrator; nothing else records the choice.
+local function shownWorker(orch: PaneRecord): PaneRecord?
+	for _, rec in ipairs(workersOf(orch)) do
+		if paneToTab[rec.pane] == paneToTab[orch.pane] then return rec end
+	end
+	return nil
+end
+
+local function openSelector(cx: any, orchKey: string)
+	local handle, tab = livePaneHandles[orchKey], paneToTab[orchKey]
+	if handle == nil or tab == nil or selectorByTab[tab] ~= nil then return end
 	local orch = stateByPane[orchKey]
-	if not orch or orch.role ~= "orchestrator" then return end
-	local caller = if callerKey and callerKey ~= orchKey then stateByPane[callerKey] else nil
-	local candidates = liveWipDetails(orch).offTabPanes
-	if #candidates == 0 then return end
-	local rendered = stateByPane
+	local shown = if orch then shownWorker(orch) else nil
+	cx:new_block(SELECTOR_BLOCK, {}, "split", if shown
+		then { target = livePaneHandles[shown.pane], dir = "up", ratio = SELECTOR_SHARE, focus = false }
+		else { target = handle, dir = "right", focus = false })
+	captureWindowState(cx)
+	refreshIfChanged(stateByPane)
+	if syncSelectors then syncSelectors(cx) end
+end
+
+-- The divider between the selector and the worker under it.
+local function selectorDivider(node: any, selector: number): number?
+	if type(node) ~= "table" or node.split == nil then return nil end
+	if node.split == "down" and type(node[1]) == "table" and node[1].pane == selector then return node.id end
+	return selectorDivider(node[1], selector) or selectorDivider(node[2], selector)
+end
+
+-- Shows one worker under the selector: it trades places with the shown one, which keeps running
+-- in the background tab. Same block, same process.
+local function showVerified(selector: string, key: string)
+	local tab = paneToTab[selector]
+	local orch, child = tabOrchestrator(tab), stateByPane[key]
+	if not orch or not child then return end
 	freshRead(function(records, freshCx)
-		if not sameIdentity(records[orchKey], orch) or not sameIdentity(stateByPane[orchKey], orch) then return end
-		if caller and not (stillBound(caller, orchKey, records) and stillBound(caller, orchKey, stateByPane)) then return end
-		local orchTab = paneToTab[orchKey]
-		local tab = if orchTab then liveTabHandles[orchTab] else nil
-		if not tab then return end
-		local moved = false
-		for _, key in ipairs(candidates) do
-			local child, handle = rendered[key], livePaneHandles[key]
-			if child and handle and paneToTab[key] and paneToTab[key] ~= orchTab
-				and stillBound(child, orchKey, records) and stillBound(child, orchKey, stateByPane) then
-				local ok, didMove = pcall(function()
-					return freshCx.layout:move_to_tab(handle, tab, { focus = false })
-				end)
-				if ok and didMove ~= false then moved = true end
-			end
+		if not sameIdentity(records[orch.pane], orch) or not sameIdentity(stateByPane[orch.pane], orch) then return end
+		if not (stillBound(child, orch.pane, records) and stillBound(child, orch.pane, stateByPane)) then return end
+		local here, handle, under = paneToTab[selector], livePaneHandles[key], livePaneHandles[selector]
+		if here == nil or here ~= paneToTab[orch.pane] or handle == nil or under == nil then return end
+		if paneToTab[key] == here then
+			freshCx.layout:focus(handle)
+			return
 		end
-		if moved then
-			pcall(function() freshCx.layout:even(tab) end)
-			local handle = livePaneHandles[orchKey]
-			if handle then pcall(function() freshCx.layout:focus(handle) end) end
-			captureWindowState(freshCx)
-			refreshIfChanged(stateByPane)
+		local shown = shownWorker(orch)
+		if shown then
+			freshCx.layout:move(handle, livePaneHandles[shown.pane], "swap", { focus = false })
+		elseif freshCx.layout:move(handle, under, "down", { focus = false }) then
+			local tabHandle = liveTabHandles[here]
+			local layout = freshCx.session:layout(tabHandle)
+			local divider = if layout then selectorDivider(layout.root, under) else nil
+			if divider then freshCx.layout:set_ratio(tabHandle, divider, SELECTOR_SHARE) end
 		end
+		captureWindowState(freshCx)
+		refreshIfChanged(stateByPane)
+		if syncSelectors then syncSelectors(freshCx) end
 	end)
 end
 
@@ -1318,26 +1372,18 @@ tern.command({
 })
 
 tern.command({
-	id = "gather-blocks",
-	title = "Gather bound blocks into orchestrator tab",
+	id = "workers",
+	title = "Show workers beside their orchestrator",
 	icon = "layers",
 	available = function(cx)
 		local orchKey = orchestratorForPane(paneKey(cx.session:focused()))
-		if not orchKey then
-			return false
-		end
-		local orch = stateByPane[orchKey]
-		local orchTab = paneToTab[orchKey]
-		if not orch or not orchTab or liveTabHandles[orchTab] == nil then
-			return false
-		end
-		return #liveWipDetails(orch).offTabPanes > 0
+		local tab = if orchKey then paneToTab[orchKey] else nil
+		return tab ~= nil and selectorByTab[tab] == nil
 	end,
 	run = function(cx)
 		captureWindowState(cx)
-		local focused = paneKey(cx.session:focused())
-		local orchKey = orchestratorForPane(focused)
-		if orchKey then gatherVerified(orchKey, focused) end
+		local orchKey = orchestratorForPane(paneKey(cx.session:focused()))
+		if orchKey then openSelector(cx, orchKey) end
 	end,
 })
 
@@ -1712,7 +1758,7 @@ end
 -- outside the 4 ms chrome formatter, only while the native panel is mounted.
 local function overview(preview: boolean)
 	local live, orch, blocks, solos = {}, 0, 0, 0
-	local waits, offTab, unnumbered = 0, 0, false
+	local waits, working, unnumbered = 0, 0, false
 	for key, rec in pairs(stateByPane) do
 		if not isOmpPaneAlive(key) then continue end
 		table.insert(live, rec)
@@ -1722,10 +1768,7 @@ local function overview(preview: boolean)
 			orch += 1
 		elseif rec.role == "bound" then
 			blocks += 1
-			local parentTab = rec.orchestratorPane and paneToTab[rec.orchestratorPane]
-			if parentTab and paneToTab[key] and paneToTab[key] ~= parentTab and isOrchestratorReachable(rec) then
-				offTab += 1
-			end
+			if agentStateByPane[key] == "working" then working += 1 end
 		else
 			solos += 1
 		end
@@ -1750,6 +1793,7 @@ local function overview(preview: boolean)
 	local summary = if orch > 0 then string.format("%d ORCH · %d bloc%s", orch, blocks, if blocks == 1 then "" else "s")
 		elseif blocks > 0 then string.format("%d bloc%s", blocks, if blocks == 1 then "" else "s")
 		else string.format("%d solo%s", solos, if solos == 1 then "" else "s")
+	if blocks > 0 then summary ..= string.format(" · %d actif%s", working, if working > 1 then "s" else "") end
 	local panes, roots, children, orphans, standalone = {}, {}, {}, {}, {}
 	for _, rec in ipairs(live) do
 		local key = rec.pane
@@ -1767,7 +1811,6 @@ local function overview(preview: boolean)
 			status = status, tone = tone, rank = rank, attention = rank <= 2,
 			active = key == focusedPaneKey, budget = rec.budget,
 			waiting = agentStateByPane[key] == "waiting_input",
-			offTab = parent ~= nil and paneToTab[parent] ~= nil and paneToTab[key] ~= nil and paneToTab[parent] ~= paneToTab[key],
 		}
 		if preview then
 			table.insert(panes, row)
@@ -1781,10 +1824,6 @@ local function overview(preview: boolean)
 				row.capacity = tostring(wip.active) .. (if wip.limit then "/" .. tostring(wip.limit) else "")
 			end
 			row.done = wip.done
-			if #wip.offTabPanes > 0 and paneToTab[key] and liveTabHandles[paneToTab[key]] then
-				row.gather = #wip.offTabPanes
-				row.gatherId = "gather:" .. token
-			end
 			table.insert(roots, row)
 		elseif parent then
 			local parentId = row.parent
@@ -1818,7 +1857,7 @@ local function overview(preview: boolean)
 		end
 	end
 	return {
-		summary = summary, total = #live, alerts = pending + waits, offTab = offTab,
+		summary = summary, total = #live, alerts = pending + waits,
 		pending = pending, unlisted = pending - numbered, unnumbered = unnumbered,
 		history = if requester then "history:" .. historyToken(requester) else nil,
 		decisions = decisions, panes = panes,
@@ -1862,7 +1901,6 @@ tern.chrome.widget("orchestrators", {
 		if model.total == 0 then return nil end
 		local summary = model.summary
 		if model.alerts > 0 then summary ..= string.format(" · ⚠ %d", model.alerts) end
-		if model.offTab > 0 then summary ..= string.format(" · ⇄%d", model.offTab) end
 		return {
 			text = summary, icon = "layers", command = "plugin.omp-identity.orchestrators",
 			tone = if model.alerts > 0 or #model.panes > 0 then "warn" else "muted",
@@ -1929,27 +1967,100 @@ local function handleAction(ev, cx)
 		end
 		return false
 	end
-	if (kind ~= "focus" and kind ~= "gather") or type(ev.row) ~= "string" then return false end
+	if kind ~= "focus" or type(ev.row) ~= "string" then return false end
 	local key = string.match(ev.row, "^pane:([1-9]%d*)$")
 	if not key then return false end
 	captureWindowState(cx)
 	local rec = stateByPane[key]
 	if not rec or not isOmpPaneAlive(key) or paneToken(rec) ~= renderedToken then return false end
-	if kind == "gather" then
-		if rec.role ~= "orchestrator" or #liveWipDetails(rec).offTabPanes == 0 then return false end
-		gatherVerified(key)
-	else
-		focusVerified(key, nil)
-	end
+	focusVerified(key, nil)
 	return true
+end
+
+local function selectorRow(rec: PaneRecord, orphan: boolean)
+	local _, status, tone = activity(rec, orphan, reviewDecisionCount({ rec }) > 0)
+	local since = stateSince[rec.pane]
+	local minutes = if since then math.floor((os.time() - since) / 60) else 0
+	if minutes >= 60 then
+		status ..= string.format(" · %d h", math.floor(minutes / 60))
+	elseif minutes > 0 then
+		status ..= string.format(" · %d min", minutes)
+	end
+	local num = activeIssueOrPr(rec)
+	-- OMP titles start with a private-use icon, which reads as a bullet here.
+	local title = string.gsub(paneTitles[rec.pane] or "", "^[\238\239\243\244][\128-\191]+%s*", "")
+	local detail = if title ~= "" then title else rec.branch or ""
+	return {
+		id = rec.pane, token = paneToken(rec), label = rec.subject or rec.repo or "OMP",
+		detail = clampText(if num then "#" .. tostring(num) .. "  " .. detail else detail, 200),
+		status = status, tone = tone,
+	}
+end
+
+local function selectorRows(recs: { PaneRecord })
+	local rows, working = {}, 0
+	for _, rec in ipairs(recs) do
+		if agentStateByPane[rec.pane] == "working" then working += 1 end
+		table.insert(rows, selectorRow(rec, rec.role == "bound" and not isOrchestratorReachable(rec)))
+	end
+	return rows, working
+end
+
+local askedToOpen: { [string]: boolean } = {}
+
+syncSelectors = function(cx: any)
+	if next(selectorByTab) ~= nil then
+		local alone: { PaneRecord } = {}
+		for key, rec in pairs(stateByPane) do
+			if rec.role ~= "orchestrator" and isOmpPaneAlive(key) and not isOrchestratorReachable(rec) then
+				table.insert(alone, rec)
+			end
+		end
+		table.sort(alone, byPane)
+		local isolated, isolatedWorking = selectorRows(alone)
+		for tab, selector in pairs(selectorByTab) do
+			local orch = tabOrchestrator(tab)
+			local workers, working = selectorRows(if orch then workersOf(orch) else {})
+			local shown = if orch then shownWorker(orch) else nil
+			local model = {
+				repo = if orch then orch.repo or "ORCH" else nil, shown = if shown then shown.pane else nil,
+				workers = tern.json.array(workers), working = working,
+				isolated = tern.json.array(isolated), isolatedWorking = isolatedWorking,
+			}
+			cx.hosts:send("local", { op = "rows", pane = selector, model = model, signature = tern.json.encode(model) })
+		end
+	end
+	-- The first look at an orchestrator with a worker brings the selector up, once per session: the
+	-- host half remembers it, so closing the block or restarting the window keeps it closed.
+	-- Only in the shown tab: in a hidden one, a new block would take that tab's focus.
+	local shownTab = paneToTab[paneKey(cx.session:focused()) or ""]
+	for key, rec in pairs(stateByPane) do
+		if rec.role ~= "bound" or not isOmpPaneAlive(key) or not isOrchestratorReachable(rec) then continue end
+		local orchKey = rec.orchestratorPane :: string
+		local claim = orchKey .. ":" .. (rec.orchestratorSessionId :: string)
+		if askedToOpen[claim] or shownTab == nil or paneToTab[orchKey] ~= shownTab then continue end
+		askedToOpen[claim] = true
+		cx.hosts:send("local", { op = "claim", key = claim }):next(function(granted, err, freshCx)
+			if unloaded or err ~= nil or granted ~= true then return end
+			captureWindowState(freshCx)
+			openSelector(freshCx, orchKey)
+		end)
+	end
 end
 
 if tern.route ~= nil and tern.route.link ~= nil then
 	tern.route.link(function(link, cx)
 		if type(link) ~= "table" or type(link.url) ~= "string" then return nil end
 		local key, token = string.match(link.url, "^tern%-omp%-identity://focus/([1-9]%d*)/(%x+)$")
-		if not key then return nil end
-		handleAction({ row = "pane:" .. key, act = "focus:" .. token }, cx)
+		if key then
+			handleAction({ row = "pane:" .. key, act = "focus:" .. token }, cx)
+			return { handled = true }
+		end
+		local selector, worker, workerToken = string.match(link.url, "^tern%-omp%-identity://show/([1-9]%d*)/([1-9]%d*)/(%x+)$")
+		if not selector then return nil end
+		captureWindowState(cx)
+		local rec = stateByPane[worker]
+		if rec and paneToken(rec) == workerToken then showVerified(selector, worker) end
 		return { handled = true }
 	end)
 end
@@ -1975,7 +2086,7 @@ local function openPanel(cx)
 			if ev.ev == "close" then
 				closePanel()
 			elseif ev.ev == "action" and handleAction({ row = ev.key, act = ev.value }, cx) then
-				if not string.match(ev.value, "^gather:") then closePanel() end
+				closePanel()
 			end
 		end,
 	})
@@ -2066,6 +2177,9 @@ for _, eventName in ipairs({
 					cx.session:clear_alert(ev.pane)
 				end)
 			end
+		end
+		if eventName == "focus" and key and selectorByTab[paneToTab[key]] == key then
+			cx.hosts:send("local", { op = "focus", pane = key })
 		end
 		local ended = eventName == "pane_closed"
 			or (eventName == "agent_state" and (ev.new == "exited" or ev.new == "closed"))
