@@ -683,13 +683,26 @@ return function(source, json, viewSource, hostSource, workersSource)
 	-- From elsewhere, a parked worker shows under its selector, then takes focus.
 	linkRoute({ url = 'tern-omp-identity://focus/5/' .. selectorModel().workers[1].token }, context)
 	reply(singleTabSnap)
-	assert(target == nil and #movedOps == 1, 'the move waits for its own fresh read')
-	reply(singleTabSnap)
 	assert(#movedOps == 2 and movedOps[2].pane == 5 and movedOps[2].onto == 6 and target == 5 and #newTabs == 0,
-		'a parked worker comes back under its selector')
-	paneInfo(6).parked, paneInfo(6).tab = nil, 200
+		'a parked worker comes back under its selector, on the read that allowed it')
 	movedOps, target, under = {}, nil, 5
-	setPane(6, {})
+
+	-- The orchestrator's pane starts another session: its parked worker is isolated, yet still opens.
+	local switchedSnap = switchedOrch .. doneChild .. decisionChild .. soloRec
+	callbacks.focus({ pane = 5, tab = 100 }, context)
+	while #requests > 0 do reply(switchedSnap) end
+	assert(#selectorModel().workers == 0, 'the new session has no workers')
+	for _, row in ipairs(selectorModel().isolated) do
+		if row.id == '6' then pendingPick = { id = '6', token = row.token } end
+	end
+	assert(pendingPick, 'the parked worker of the former session is listed as isolated')
+	linkRoute({ url = 'tern-omp-identity://pick/c0de' }, context)
+	reply(switchedSnap)
+	assert(#newTabs == 1 and newTabs[1].pane == 6 and newTabs[1].focus == true and #movedOps == 0 and target == nil,
+		'a selector that follows another session does not block the way to an isolated worker')
+	newTabs = {}
+	paneInfo(6).parked, paneInfo(6).tab = nil, 200
+	callbacks.focus({ pane = 5, tab = 100 }, context)
 	while #requests > 0 do reply(singleTabSnap) end
 
 	-- The picked worker trades places with the shown one, without taking focus.
@@ -909,6 +922,27 @@ return function(source, json, viewSource, hostSource, workersSource)
 	fire('decision:' .. B1, 'block')
 	reply(text)
 	assert(target == 21, 'block action focuses exact holder')
+	-- A parked holder: the read that checks the decision is the one that shows the block.
+	for _, info in ipairs(panes) do
+		if info.pane == 21 then info.parked, info.tab = true, nil end
+	end
+	table.insert(panes, { pane = 70, tab = 600, kind = 'plugin', block = 'omp-identity.workers' })
+	callbacks.focus({ pane = 23 }, context)
+	while #requests > 0 do reply(text) end
+	target, movedOps, newTabs = nil, {}, {}
+	fire('decision:' .. B1, 'block')
+	table.insert(panes, { pane = 24, tab = 600 })
+	table.insert(agents, { pane = 24, state = 'idle' })
+	reply(text .. second)
+	table.remove(panes)
+	table.remove(agents)
+	while #requests > 0 do reply(text) end
+	assert(#movedOps == 0 and #newTabs == 0 and target == nil, 'a decision whose holder is no longer sure moves nothing')
+	fire('decision:' .. B1, 'block')
+	reply(text)
+	assert(#movedOps == 1 and movedOps[1].pane == 21 and movedOps[1].onto == 70 and target == 21 and #newTabs == 0,
+		'block action shows a parked holder on the read that checked the decision')
+	table.remove(panes)
 	assert(unmounts > 0, 'successful navigation closes panel')
 	target = nil
 	focused = 21

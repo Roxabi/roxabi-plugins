@@ -1299,45 +1299,53 @@ local function openSelector(cx: any, orchKey: string)
 end
 
 -- Shows one worker under the selector: it trades places with the shown one, which keeps running,
--- parked or in the background tab. Same block, same process. `go` also moves the focus to it.
-local function showVerified(selector: string, key: string, go: boolean?)
-	local tab = paneToTab[selector]
-	local orch, child = tabOrchestrator(tab), stateByPane[key]
+-- parked or in the background tab. Same block, same process. `records` come from the read that
+-- allowed the action: a second read could outlive what the first one checked. False: nothing moved.
+local function place(cx: any, records: { [string]: PaneRecord }, selector: string, key: string): boolean
+	local tab, child = paneToTab[selector], stateByPane[key]
+	local orch = tabOrchestrator(tab)
+	local handle, under = livePaneHandles[key], livePaneHandles[selector]
+	if tab == nil or selectorByTab[tab] ~= selector or not orch or not child
+		or handle == nil or under == nil then return false end
+	local function verified(rec: PaneRecord): boolean
+		return stillBound(rec, orch.pane, records) and stillBound(rec, orch.pane, stateByPane)
+	end
+	if not sameIdentity(records[orch.pane], orch) or not verified(child) then return false end
+	local shown = shownWorker(orch)
+	if shown and shown.pane == key then
+		cx.layout:focus(handle)
+		return true
+	end
+	-- The block that leaves must still be that worker too.
+	if shown and not verified(shown) then return false end
+	if shown then
+		if not cx.layout:move(handle, livePaneHandles[shown.pane], "swap", { focus = false }) then return false end
+	else
+		if not cx.layout:move(handle, under, "down", { focus = false }) then return false end
+		local tabHandle = liveTabHandles[tab]
+		local layout = cx.session:layout(tabHandle)
+		local split = if layout then selectorSplit(layout.root, under) else nil
+		if split then cx.layout:set_ratio(tabHandle, split.id, SELECTOR_SHARE) end
+	end
+	captureWindowState(cx)
+	refreshIfChanged(stateByPane)
+	if syncSelectors then syncSelectors(cx) end
+	return true
+end
+
+local function showVerified(selector: string, key: string)
+	local orch, child = tabOrchestrator(paneToTab[selector]), stateByPane[key]
 	if not orch or not child then return end
 	freshRead(function(records, freshCx)
-		local function verified(rec: PaneRecord): boolean
-			return stillBound(rec, orch.pane, records) and stillBound(rec, orch.pane, stateByPane)
+		if sameIdentity(tabOrchestrator(paneToTab[selector]), orch) and sameIdentity(stateByPane[key], child) then
+			place(freshCx, records, selector, key)
 		end
-		if not sameIdentity(records[orch.pane], orch) or not sameIdentity(stateByPane[orch.pane], orch) then return end
-		if not verified(child) then return end
-		local here, handle, under = paneToTab[selector], livePaneHandles[key], livePaneHandles[selector]
-		if here == nil or selectorByTab[here] ~= selector or here ~= paneToTab[orch.pane]
-			or handle == nil or under == nil then return end
-		local shown = shownWorker(orch)
-		if shown and shown.pane == key then
-			freshCx.layout:focus(handle)
-			return
-		end
-		-- The block that leaves must still be that worker too.
-		if shown and not verified(shown) then return end
-		if shown then
-			freshCx.layout:move(handle, livePaneHandles[shown.pane], "swap", { focus = false })
-		elseif freshCx.layout:move(handle, under, "down", { focus = false }) then
-			local tabHandle = liveTabHandles[here]
-			local layout = freshCx.session:layout(tabHandle)
-			local split = if layout then selectorSplit(layout.root, under) else nil
-			if split then freshCx.layout:set_ratio(tabHandle, split.id, SELECTOR_SHARE) end
-		end
-		if go then freshCx.layout:focus(handle) end
-		captureWindowState(freshCx)
-		refreshIfChanged(stateByPane)
-		if syncSelectors then syncSelectors(freshCx) end
 	end)
 end
 
--- Goes to a pane. Focusing a parked one would insert it into the tab on screen: a worker shows under
--- its selector instead, and any other block opens in its own tab.
-local function reveal(cx: any, key: string)
+-- Goes to a pane its caller has just verified. Focusing a parked one would insert it into the tab on
+-- screen: a worker shows under its selector when it can, and any other block opens in its own tab.
+local function reveal(cx: any, records: { [string]: PaneRecord }, key: string)
 	local handle, rec = livePaneHandles[key], stateByPane[key]
 	if not handle then return end
 	if not parkedPanes[key] then
@@ -1346,8 +1354,8 @@ local function reveal(cx: any, key: string)
 	end
 	local tab = if rec and rec.role == "bound" then paneToTab[rec.orchestratorPane or ""] else nil
 	local selector = if tab then selectorByTab[tab] else nil
-	if selector then
-		showVerified(selector, key, true)
+	if selector and place(cx, records, selector, key) then
+		cx.layout:focus(handle)
 	else
 		cx.layout:move_to_new_tab(handle, nil, { focus = true })
 	end
@@ -1364,7 +1372,7 @@ local function focusVerified(key: string, boundKey: string?)
 	freshRead(function(records, freshCx)
 		if not matches(records[key]) or not matches(stateByPane[key]) then return end
 		if bound and not (stillBound(bound, key, records) and stillBound(bound, key, stateByPane)) then return end
-		reveal(freshCx, key)
+		reveal(freshCx, records, key)
 	end, if target.synthetic then target.pid else nil)
 end
 
@@ -1697,7 +1705,7 @@ local function focusFresh(want: PaneIdentity, check: ({ [string]: PaneRecord }) 
 	freshRead(function(records, freshCx)
 		if not sameIdentity(records[want.pane], want) or not check(records) then return end
 		if focusedPaneKey == want.pane then return end
-		reveal(freshCx, want.pane)
+		reveal(freshCx, records, want.pane)
 	end)
 end
 
