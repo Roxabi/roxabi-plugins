@@ -42,7 +42,7 @@ local function render(ui, data)
 		heading(ui, "repo", data.repo, if #data.workers > 1 then " workers" else " worker", #data.workers, data.working)
 		options(ui, "workers", data.workers, data.shown)
 	else
-		element(ui, "note", "list", "div", "subtle", "Aucun orchestrateur dans cet onglet.")
+		element(ui, "note", "list", "div", "subtle", "Ce bloc suit l'orchestrateur de son onglet : il en faut un seul.")
 	end
 	if #data.isolated > 0 then
 		heading(ui, "alone", "Blocs isolés", "", #data.isolated, data.isolatedWorking)

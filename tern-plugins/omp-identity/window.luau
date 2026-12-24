@@ -79,6 +79,7 @@ local SELECTOR_SHARE = 0.3 -- of the column it shares with the shown worker
 local paneTitles: { [string]: string } = {}
 local stateSince: { [string]: number } = {} -- seconds; only for state changes this window saw
 local selectorByTab: { [string]: string } = {}
+local underSelector: { [string]: string } = {} -- by tab: the pane right under its selector
 local syncSelectors: ((cx: any) -> ())? = nil
 
 local function paneKey(value: any): string?
@@ -327,6 +328,13 @@ local function parsePaneRecord(raw: any, expectedKey: string): PaneRecord?
 	}
 end
 
+-- The split that holds the selector on top; its second side holds the shown worker.
+local function selectorSplit(node: any, selector: number): any
+	if type(node) ~= "table" or node.split == nil then return nil end
+	if node.split == "down" and type(node[1]) == "table" and node[1].pane == selector then return node end
+	return selectorSplit(node[1], selector) or selectorSplit(node[2], selector)
+end
+
 local function captureWindowState(cx: any)
 	if cx == nil then
 		return
@@ -371,6 +379,14 @@ local function captureWindowState(cx: any)
 			livePaneHandles = handles
 			paneTitles = titles
 			selectorByTab = selectors
+			underSelector = {}
+			for tab, selector in pairs(selectors) do
+				local layout = cx.session:layout(nextTabHandles[tab])
+				local split = if layout then selectorSplit(layout.root, handles[selector]) else nil
+				local below = if split then split[2] else nil
+				while type(below) == "table" and below.split ~= nil do below = below[1] end
+				underSelector[tab] = if type(below) == "table" then paneKey(below.pane) :: string else nil :: any
+			end
 			hasLivePaneSnapshot = true
 			panesUpdated = true
 		end
@@ -688,13 +704,27 @@ end
 local function workersOf(orch: PaneRecord): { PaneRecord }
 	local list: { PaneRecord } = {}
 	for key, rec in pairs(stateByPane) do
-		if rec.role == "bound" and rec.orchestratorPane == orch.pane
+		-- A pane parked by the operator is in no tab: showing it would undo that choice.
+		if rec.role == "bound" and rec.orchestratorPane == orch.pane and paneToTab[key] ~= nil
 			and isOmpPaneAlive(key) and isOrchestratorReachable(rec) then
 			table.insert(list, rec)
 		end
 	end
 	table.sort(list, byPane)
 	return list
+end
+
+-- A selector follows the orchestrator of its tab; with two of them, it could not tell which one.
+local function tabOrchestrator(tab: string?): PaneRecord?
+	local found: PaneRecord? = nil
+	for _, key in ipairs(if tab then tabToPanes[tab] or {} else {}) do
+		local rec = stateByPane[key]
+		if rec and rec.role == "orchestrator" and isOmpPaneAlive(key) then
+			if found then return nil end
+			found = rec
+		end
+	end
+	return found
 end
 
 local function decisionLabel(count: number): string?
@@ -829,7 +859,9 @@ local function computeSignature(records: { [string]: PaneRecord }): string
 			}, "|")
 		)
 	end
-	return table.concat(parts, "\n") .. "\n@" .. (focusedPaneKey or "")
+	local focusedTab = paneToTab[focusedPaneKey or ""]
+	local selector = if focusedTab then selectorByTab[focusedTab] else nil
+	return table.concat(parts, "\n") .. "\n@" .. (focusedPaneKey or "") .. "|" .. (selector or "")
 end
 
 local function refreshIfChanged(records: { [string]: PaneRecord })
@@ -1145,7 +1177,7 @@ tern.chrome.status(function(pane)
 			})
 		end
 		local tab = paneToTab[rec.pane]
-		local workers = if tab and selectorByTab[tab] == nil then #workersOf(rec) else 0
+		local workers = if tab and selectorByTab[tab] == nil and tabOrchestrator(tab) == rec then #workersOf(rec) else 0
 		if workers > 0 then
 			table.insert(segments, {
 				text = if workers == 1 then "Voir le worker" else string.format("Voir les %d workers", workers),
@@ -1254,40 +1286,29 @@ local function focusVerified(key: string, boundKey: string?)
 	end, if target.synthetic then target.pid else nil)
 end
 
-local function tabOrchestrator(tab: string?): PaneRecord?
-	for _, key in ipairs(if tab then tabToPanes[tab] or {} else {}) do
-		local rec = stateByPane[key]
-		if rec and rec.role == "orchestrator" and isOmpPaneAlive(key) then return rec end
-	end
-	return nil
-end
-
--- The shown worker is the one beside its orchestrator; nothing else records the choice.
+-- The shown worker is the one under the selector, else the first one in the orchestrator's tab.
+-- Nothing else records the choice.
 local function shownWorker(orch: PaneRecord): PaneRecord?
+	local tab = paneToTab[orch.pane]
+	local first: PaneRecord? = nil
 	for _, rec in ipairs(workersOf(orch)) do
-		if paneToTab[rec.pane] == paneToTab[orch.pane] then return rec end
+		if tab and rec.pane == underSelector[tab] then return rec end
+		if first == nil and paneToTab[rec.pane] == tab then first = rec end
 	end
-	return nil
+	return first
 end
 
 local function openSelector(cx: any, orchKey: string)
 	local handle, tab = livePaneHandles[orchKey], paneToTab[orchKey]
-	if handle == nil or tab == nil or selectorByTab[tab] ~= nil then return end
-	local orch = stateByPane[orchKey]
-	local shown = if orch then shownWorker(orch) else nil
+	local orch = tabOrchestrator(tab)
+	if handle == nil or tab == nil or orch == nil or orch.pane ~= orchKey or selectorByTab[tab] ~= nil then return end
+	local shown = shownWorker(orch)
 	cx:new_block(SELECTOR_BLOCK, {}, "split", if shown
 		then { target = livePaneHandles[shown.pane], dir = "up", ratio = SELECTOR_SHARE, focus = false }
 		else { target = handle, dir = "right", focus = false })
 	captureWindowState(cx)
 	refreshIfChanged(stateByPane)
 	if syncSelectors then syncSelectors(cx) end
-end
-
--- The divider between the selector and the worker under it.
-local function selectorDivider(node: any, selector: number): number?
-	if type(node) ~= "table" or node.split == nil then return nil end
-	if node.split == "down" and type(node[1]) == "table" and node[1].pane == selector then return node.id end
-	return selectorDivider(node[1], selector) or selectorDivider(node[2], selector)
 end
 
 -- Shows one worker under the selector: it trades places with the shown one, which keeps running
@@ -1297,44 +1318,33 @@ local function showVerified(selector: string, key: string)
 	local orch, child = tabOrchestrator(tab), stateByPane[key]
 	if not orch or not child then return end
 	freshRead(function(records, freshCx)
+		local function verified(rec: PaneRecord): boolean
+			return stillBound(rec, orch.pane, records) and stillBound(rec, orch.pane, stateByPane)
+		end
 		if not sameIdentity(records[orch.pane], orch) or not sameIdentity(stateByPane[orch.pane], orch) then return end
-		if not (stillBound(child, orch.pane, records) and stillBound(child, orch.pane, stateByPane)) then return end
+		if not verified(child) or paneToTab[key] == nil then return end
 		local here, handle, under = paneToTab[selector], livePaneHandles[key], livePaneHandles[selector]
-		if here == nil or here ~= paneToTab[orch.pane] or handle == nil or under == nil then return end
-		if paneToTab[key] == here then
+		if here == nil or selectorByTab[here] ~= selector or here ~= paneToTab[orch.pane]
+			or handle == nil or under == nil then return end
+		local shown = shownWorker(orch)
+		if shown and shown.pane == key then
 			freshCx.layout:focus(handle)
 			return
 		end
-		local shown = shownWorker(orch)
+		-- The block that leaves must still be that worker too.
+		if shown and not verified(shown) then return end
 		if shown then
 			freshCx.layout:move(handle, livePaneHandles[shown.pane], "swap", { focus = false })
 		elseif freshCx.layout:move(handle, under, "down", { focus = false }) then
 			local tabHandle = liveTabHandles[here]
 			local layout = freshCx.session:layout(tabHandle)
-			local divider = if layout then selectorDivider(layout.root, under) else nil
-			if divider then freshCx.layout:set_ratio(tabHandle, divider, SELECTOR_SHARE) end
+			local split = if layout then selectorSplit(layout.root, under) else nil
+			if split then freshCx.layout:set_ratio(tabHandle, split.id, SELECTOR_SHARE) end
 		end
 		captureWindowState(freshCx)
 		refreshIfChanged(stateByPane)
 		if syncSelectors then syncSelectors(freshCx) end
 	end)
-end
-
-local function orchestratorForPane(focused: string?): string?
-	if not focused then
-		return nil
-	end
-	local rec = stateByPane[focused]
-	if not rec then
-		return nil
-	end
-	if rec.role == "orchestrator" and isOmpPaneAlive(rec.pane) then
-		return rec.pane
-	end
-	if rec.role == "bound" and rec.orchestratorPane and isOrchestratorReachable(rec) then
-		return rec.orchestratorPane
-	end
-	return nil
 end
 
 tern.command({
@@ -1376,14 +1386,13 @@ tern.command({
 	title = "Show workers beside their orchestrator",
 	icon = "layers",
 	available = function(cx)
-		local orchKey = orchestratorForPane(paneKey(cx.session:focused()))
-		local tab = if orchKey then paneToTab[orchKey] else nil
-		return tab ~= nil and selectorByTab[tab] == nil
+		local tab = paneToTab[paneKey(cx.session:focused()) or ""]
+		return tab ~= nil and selectorByTab[tab] == nil and tabOrchestrator(tab) ~= nil
 	end,
 	run = function(cx)
 		captureWindowState(cx)
-		local orchKey = orchestratorForPane(paneKey(cx.session:focused()))
-		if orchKey then openSelector(cx, orchKey) end
+		local orch = tabOrchestrator(paneToTab[paneKey(cx.session:focused()) or ""])
+		if orch then openSelector(cx, orch.pane) end
 	end,
 })
 
@@ -2006,13 +2015,14 @@ local function selectorRows(recs: { PaneRecord })
 	return rows, working
 end
 
-local askedToOpen: { [string]: boolean } = {}
+local opening: { [string]: string } = {} -- per orchestrator session: "asked", "granted" or "done"
 
 syncSelectors = function(cx: any)
 	if next(selectorByTab) ~= nil then
 		local alone: { PaneRecord } = {}
 		for key, rec in pairs(stateByPane) do
-			if rec.role ~= "orchestrator" and isOmpPaneAlive(key) and not isOrchestratorReachable(rec) then
+			if rec.role ~= "orchestrator" and paneToTab[key] ~= nil and isOmpPaneAlive(key)
+				and not isOrchestratorReachable(rec) then
 				table.insert(alone, rec)
 			end
 		end
@@ -2032,19 +2042,22 @@ syncSelectors = function(cx: any)
 	end
 	-- The first look at an orchestrator with a worker brings the selector up, once per session: the
 	-- host half remembers it, so closing the block or restarting the window keeps it closed.
-	-- Only in the shown tab: in a hidden one, a new block would take that tab's focus.
-	local shownTab = paneToTab[paneKey(cx.session:focused()) or ""]
-	for key, rec in pairs(stateByPane) do
-		if rec.role ~= "bound" or not isOmpPaneAlive(key) or not isOrchestratorReachable(rec) then continue end
-		local orchKey = rec.orchestratorPane :: string
-		local claim = orchKey .. ":" .. (rec.orchestratorSessionId :: string)
-		if askedToOpen[claim] or shownTab == nil or paneToTab[orchKey] ~= shownTab then continue end
-		askedToOpen[claim] = true
+	-- Only in the shown tab: in a hidden one, a new block would take that tab's focus. A grant that
+	-- arrives after the operator left waits for the next look.
+	local orch = tabOrchestrator(paneToTab[paneKey(cx.session:focused()) or ""])
+	if not orch or not orch.sessionId or #workersOf(orch) == 0 then return end
+	local claim = orch.pane .. ":" .. orch.sessionId
+	if opening[claim] == nil then
+		opening[claim] = "asked"
 		cx.hosts:send("local", { op = "claim", key = claim }):next(function(granted, err, freshCx)
-			if unloaded or err ~= nil or granted ~= true then return end
+			if unloaded then return end
+			opening[claim] = if err == nil and granted == true then "granted" else "done"
 			captureWindowState(freshCx)
-			openSelector(freshCx, orchKey)
+			if syncSelectors then syncSelectors(freshCx) end
 		end)
+	elseif opening[claim] == "granted" then
+		opening[claim] = "done"
+		openSelector(cx, orch.pane)
 	end
 end
 
@@ -2056,11 +2069,16 @@ if tern.route ~= nil and tern.route.link ~= nil then
 			handleAction({ row = "pane:" .. key, act = "focus:" .. token }, cx)
 			return { handled = true }
 		end
-		local selector, worker, workerToken = string.match(link.url, "^tern%-omp%-identity://show/([1-9]%d*)/([1-9]%d*)/(%x+)$")
-		if not selector then return nil end
-		captureWindowState(cx)
-		local rec = stateByPane[worker]
-		if rec and paneToken(rec) == workerToken then showVerified(selector, worker) end
+		if link.url ~= "tern-omp-identity://pick" then return nil end
+		-- The link carries nothing, so opening it from elsewhere does nothing: the host half hands
+		-- over the pick it just received from its own block, once.
+		cx.hosts:send("local", { op = "pick" }):next(function(pick, err, freshCx)
+			if unloaded or err ~= nil or type(pick) ~= "table" then return end
+			captureWindowState(freshCx)
+			local rec = stateByPane[pick.id]
+			if not rec or paneToTab[pick.id] == nil or paneToken(rec) ~= pick.token then return end
+			if pick.selector then showVerified(pick.selector, pick.id) else focusVerified(pick.id, nil) end
+		end)
 		return { handled = true }
 	end)
 end

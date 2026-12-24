@@ -13,7 +13,9 @@ return function(source, json, viewSource, hostSource, workersSource)
 	local refreshes = 0
 	local registryJson = '[{"tern_pane":3,"pid":33,"proc_start":"33","slug":"registry-only","wip_limit":5}]'
 	focused = 2
-	local context = {
+	local under, pendingPick = 5, nil
+	local context
+	context = {
 		agents = { list = function() return agents end },
 		session = {
 			panes = function() return panes end,
@@ -21,7 +23,7 @@ return function(source, json, viewSource, hostSource, workersSource)
 			focused = function() return focused end,
 			layout = function(_, tab)
 				return { tab = tab, root = { id = 1, split = 'right', ratio = 0.5, { pane = 4 },
-					{ id = 2, split = 'down', ratio = 0.5, { pane = 70 }, { pane = 5 } } } }
+					if under then { id = 2, split = 'down', ratio = 0.5, { pane = 70 }, { pane = under } } else { pane = 70 } } }
 			end,
 			clear_alert = function(_, pane)
 				table.insert(clearedAlerts, pane)
@@ -37,6 +39,7 @@ return function(source, json, viewSource, hostSource, workersSource)
 					if info.pane == pane then a = info elseif info.pane == onto then b = info end
 				end
 				if dir == 'swap' then a.tab, b.tab = b.tab, a.tab else a.tab = b.tab end
+				if onto == under or onto == 70 then under = pane end
 				return true
 			end,
 			set_ratio = function(_, tab, split, ratio) table.insert(ratios, { tab = tab, split = split, ratio = ratio }) end,
@@ -46,6 +49,11 @@ return function(source, json, viewSource, hostSource, workersSource)
 				assert(host == 'local', 'the panes, their records and the block live on this machine')
 				if data.op == 'rows' then rowsSent[data.pane] = data end
 				if data.op == 'focus' then rowsSent.focus = data.pane end
+				if data.op == 'pick' then
+					local pick = pendingPick or false
+					pendingPick = nil
+					return { next = function(_, fn) fn(pick, nil, context) end }
+				end
 				return { next = function(_, fn)
 					assert(data.op == 'claim' and claims[data.key] == nil, 'asks once per orchestrator session')
 					claims[data.key] = fn
@@ -497,9 +505,12 @@ return function(source, json, viewSource, hostSource, workersSource)
 
 	-- The first look at an orchestrator with a worker opens the selector, once per session.
 	assert(claims['4:live-orch'] and #opened_ == 0 and workersCmd.available(context), 'the shown orchestrator asks before opening')
-	claims['4:live-orch'](false, nil, context)
-	assert(#opened_ == 0, 'another window already opened it')
+	focused = 9
 	claims['4:live-orch'](true, nil, context)
+	assert(#opened_ == 0, 'a grant that arrives after the operator left the tab waits')
+	focused = 5
+	callbacks.focus({ pane = 5, tab = 100 }, context)
+	while #requests > 0 do reply(singleTabSnap) end
 	assert(#opened_ == 1 and opened_[1].block == 'omp-identity.workers' and opened_[1].target == 5
 		and opened_[1].dir == 'up' and opened_[1].ratio == 0.3 and opened_[1].focus == false,
 		'opens above the worker already beside the orchestrator without taking focus')
@@ -514,7 +525,8 @@ return function(source, json, viewSource, hostSource, workersSource)
 	local function pick(id)
 		for _, row in ipairs(selectorModel().workers) do
 			if row.id == id then
-				return linkRoute({ url = 'tern-omp-identity://show/70/' .. id .. '/' .. row.token }, context)
+				pendingPick = { selector = '70', id = id, token = row.token }
+				return linkRoute({ url = 'tern-omp-identity://pick' }, context)
 			end
 		end
 		error('no selector row ' .. id)
@@ -573,8 +585,54 @@ return function(source, json, viewSource, hostSource, workersSource)
 		reply(fresh)
 		assert(#movedOps == 0 and target == nil, 'a replaced or rebound worker is not shown without a cache refresh')
 	end
-	linkRoute({ url = 'tern-omp-identity://show/70/6/' .. selectorModel().workers[1].token }, context)
+	pick('6')
+	reply(decisionOrch .. record(5, 50, 50, { role = 'solo', repo = 'etherOs', updatedAt = 64, sessionId = 'next' })
+		.. decisionChild .. soloRec)
+	assert(#movedOps == 0 and target == nil, 'the shown block stays when it is no longer that worker')
+	assert(linkRoute({ url = 'tern-omp-identity://pick' }, context).handled and #requests == 0,
+		'the link alone, forged or replayed, does nothing')
+	local token6 = selectorModel().workers[2].token
+	pendingPick = { selector = '70', id = '6', token = selectorModel().workers[1].token }
+	linkRoute({ url = 'tern-omp-identity://pick' }, context)
 	assert(#requests == 0, 'a stale row token is refused before any read')
+	pendingPick = { selector = '5', id = '6', token = token6 }
+	linkRoute({ url = 'tern-omp-identity://pick' }, context)
+	while #requests > 0 do reply(singleTabSnap) end
+	assert(#movedOps == 0, 'a pane that is not a selector is never a target')
+
+	-- A tab filled by the former Gather holds two workers: the one under the selector is the shown one.
+	for _, info in ipairs(panes) do
+		if info.pane == 6 then info.tab = 100 end
+	end
+	pick('6')
+	reply(singleTabSnap)
+	assert(#movedOps == 1 and movedOps[1].pane == 6 and movedOps[1].onto == 5 and movedOps[1].dir == 'swap'
+		and target == nil and selectorModel().shown == '6', 'two workers in the tab still trade places')
+	movedOps, under = {}, 5
+	for _, info in ipairs(panes) do
+		if info.pane == 5 then info.tab = 100 elseif info.pane == 6 then info.tab = 200 end
+	end
+
+	-- Two orchestrators in one tab: the block cannot tell which one it follows, so it shows none.
+	local function setPane(pane, change)
+		for _, info in ipairs(panes) do
+			if info.pane == pane then for k, v in pairs(change) do info[k] = v end end
+		end
+		for _, tab in ipairs(tabs) do
+			if tab.id == 300 then tab.pane = if change.parked then nil else 9 end
+		end
+		callbacks.focus({ pane = 5, tab = 100 }, context)
+		while #requests > 0 do reply(singleTabSnap .. peerOrch) end
+	end
+	table.insert(panes, { pane = 11, tab = 100 })
+	table.insert(agents, { pane = 11, state = 'idle' })
+	setPane(9, { parked = true })
+	assert(selectorModel().repo == nil and #selectorModel().workers == 0, 'an ambiguous tab lists no workers')
+	assert(#selectorModel().isolated == 0, 'a parked block has no tab to go to')
+	setPane(9, { parked = false })
+	setPane(11, { tab = 400 })
+	assert(#selectorModel().workers == 2 and #selectorModel().isolated == 1, 'both come back')
+	while #requests > 0 do reply(singleTabSnap) end
 
 	-- The picked worker trades places with the shown one, without taking focus.
 	pick('6')
@@ -593,6 +651,13 @@ return function(source, json, viewSource, hostSource, workersSource)
 	for i = #panes, 1, -1 do
 		if panes[i].pane == 70 then table.remove(panes, i) end
 	end
+	under = nil
+	local beforeClose = refreshes
+	callbacks.pane_closed({ pane = 70 }, context)
+	assert(refreshes > beforeClose and statusHasFor(4, 'Voir les'), 'closing the selector brings its status segment back at once')
+	while #requests > 0 do reply(singleTabSnap) end
+	assert(not workersCmd.available(context), 'a worker in a background tab does not open it in a hidden tab')
+	focused = 4
 	workersCmd.run(context)
 	assert(#opened_ == 2 and opened_[2].target == 4 and opened_[2].dir == 'right' and opened_[2].focus == false,
 		'reopens beside an orchestrator that is alone in its tab')
@@ -1044,7 +1109,11 @@ return function(source, json, viewSource, hostSource, workersSource)
 	local blockCx = {
 		pane = 17179869185,
 		render = function() renders = renders + 1 end,
-		open = function(_, url) table.insert(links, url) end,
+		open = function(_, url)
+			assert(url == 'tern-omp-identity://pick', 'the link carries nothing')
+			local pick = hostOn.message({ data = { op = 'pick' } }, nil)
+			table.insert(links, (pick.selector or '-') .. '/' .. pick.id .. '/' .. pick.token)
+		end,
 	}
 	local s = block.init(blockCx, {}, nil)
 	local function row(id) return { id = id, token = 'aa' .. id, label = 'W' .. id, detail = '#1', status = 'En cours', tone = 'accent' } end
@@ -1083,8 +1152,9 @@ return function(source, json, viewSource, hostSource, workersSource)
 	press('up')
 	press('enter')
 	block.event(s, sent[2], blockCx)
-	assert(table.concat(links, ' ') == 'tern-omp-identity://show/17179869185/6/aa6 tern-omp-identity://show/17179869185/5/aa5'
-		.. ' tern-omp-identity://show/17179869185/5/aa5 tern-omp-identity://focus/9/aa9', 'picks, arrows, Enter and isolated blocks: ' .. table.concat(links, ' '))
+	assert(table.concat(links, ' ') == '17179869185/6/aa6 17179869185/5/aa5 17179869185/5/aa5 -/9/aa9',
+		'picks, arrows, Enter and isolated blocks: ' .. table.concat(links, ' '))
+	assert(hostOn.message({ data = { op = 'pick' } }, nil) == false, 'a pick is handed over once')
 	block.event(s, sent[1], blockCx)
 	hostOn.message({ data = rows('5') }, nil)
 	assert(s.model.shown == '5' and renders == 2, 'a refused pick returns to the worker really shown')

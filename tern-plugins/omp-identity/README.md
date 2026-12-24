@@ -23,9 +23,10 @@ Workers live in background tabs; the block shows one of them at a time beside it
 - **Go to the shown worker** with Enter or a second click.
 - **Blocs isolés** lists OMP blocks without a live orchestrator. A click goes to their own tab and never moves them.
 - **Opening**: the block opens by itself the first time an orchestrator with a worker is on screen, once per orchestrator session, without taking focus. Closing it keeps it closed, across window restarts too, until Tern's daemon restarts or the plugin reloads. Reopen it with **Show workers beside their orchestrator** in the command palette, or the status segment.
-- **Safety**: every move re-reads the pane records and checks both identities first; a stale row does nothing and the list returns to the worker really shown.
+- **Limits**: the block follows the orchestrator of its tab, so with two orchestrators in one tab it lists none. Parked blocks are not listed.
+- **Safety**: every move re-reads the pane records and checks the orchestrator, the worker that arrives and the one that leaves; a stale row does nothing and the list returns to the worker really shown.
 
-The window half (`window.luau`) computes the rows and moves blocks. The host half (`host.luau`) keeps the latest rows, turns picks into `tern-omp-identity://` links that the window half verifies, and remembers which selectors already opened. `workers.luau` draws the block.
+The window half (`window.luau`) computes the rows and moves blocks. The host half (`host.luau`) keeps the latest rows and remembers which selectors already opened. On a pick it opens `tern-omp-identity://pick`, which only wakes the clicked window: that half asks for the pick, handed over once, and verifies it. Opened from anywhere else, the link does nothing. `workers.luau` draws the block.
 
 ## Opening a decision or the history
 

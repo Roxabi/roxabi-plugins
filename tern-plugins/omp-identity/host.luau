@@ -1,6 +1,7 @@
 -- OMP Identity — "Workers" block, one per orchestrator tab.
 -- The window half knows sessions, tabs and identities: it sends the rows and moves the blocks.
--- This half keeps the latest rows and turns a pick into a link that the window half verifies.
+-- This half keeps the latest rows. On a pick it opens a bare link, which only wakes the window half
+-- of the window that was clicked; that half then asks for the pick and verifies it.
 type Row = { id: string, token: string, label: string, detail: string, status: string, tone: string }
 type Model = {
 	repo: string?, -- nil: no orchestrator in this tab
@@ -14,6 +15,7 @@ type State = { pane: string, cx: any, model: Model?, sent: string, focus: boolea
 
 local blocks: { [string]: State } = {}
 local claims: { [string]: boolean } = {}
+local picked: { selector: string?, id: string, token: string }? = nil
 
 local function paneId(pane: number): string
 	return string.format("%.0f", pane)
@@ -57,13 +59,16 @@ tern.block.define("workers", {
 		if group == "workers" then
 			local row = find(model.workers, id)
 			if not row then return end
-			cx:open(string.format("tern-omp-identity://show/%s/%s/%s", s.pane, row.id, row.token))
+			picked = { selector = s.pane, id = row.id, token = row.token }
+			cx:open("tern-omp-identity://pick")
 			-- The next rows from the window half correct this when it refused the move.
 			model.shown = row.id
 		elseif group == "isolated" then
 			-- An isolated block belongs to no orchestrator: go to its own tab, never move it.
 			local row = find(model.isolated, id)
-			if row then cx:open(string.format("tern-omp-identity://focus/%s/%s", row.id, row.token)) end
+			if not row then return end
+			picked = { id = row.id, token = row.token }
+			cx:open("tern-omp-identity://pick")
 		end
 	end,
 })
@@ -76,6 +81,11 @@ tern.on("message", function(ev, _cx)
 		local first = not claims[data.key]
 		claims[data.key] = true
 		return first
+	end
+	if data.op == "pick" then
+		local pick = picked
+		picked = nil
+		return pick or false
 	end
 	if data.op == "focus" then
 		local s = blocks[data.pane]
