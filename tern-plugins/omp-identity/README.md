@@ -17,13 +17,14 @@ Pairs with the [`omp-identity`](../../plugins/omp-identity/README.md) OMP plugin
 
 ## The Workers block
 
-Workers live in background tabs; the block shows one of them at a time beside its orchestrator.
+Workers stay hidden, parked or in a background tab; the block shows one of them at a time beside its orchestrator.
 
-- **Pick a worker** with a click, or with ↑ and ↓ while the block is active: it trades places with the shown one, which keeps running in the background tab. Same block, same process. With no worker shown, the picked one opens under the selector.
+- **Pick a worker** with a click, or with ↑ and ↓ while the block is active: it trades places with the shown one, which keeps running where the picked one was. Same block, same process. With no worker shown, the picked one opens under the selector.
 - **Go to the shown worker** with Enter or a second click.
-- **Blocs isolés** lists OMP blocks without a live orchestrator. A click goes to their own tab and never moves them.
+- **Blocs isolés** lists OMP blocks without a live orchestrator, parked ones included. A click goes to their tab without moving them; a parked one opens in its own tab.
+- **From elsewhere**: the orchestrator panel and a decision's **Bloc** button bring a parked worker under its selector. Without a selector, it opens in its own tab.
 - **Opening**: the block opens by itself the first time an orchestrator with a worker is on screen, once per orchestrator session, without taking focus. Closing it keeps it closed, across window restarts too, until Tern's daemon restarts or the plugin reloads. Reopen it with **Show workers beside their orchestrator** in the command palette, or the status segment.
-- **Limits**: the block follows the orchestrator of its tab, so with two orchestrators in one tab it lists none. Parked blocks are not listed.
+- **Limits**: the block follows the orchestrator of its tab, so with two orchestrators in one tab it lists none.
 - **Safety**: every move re-reads the pane records and checks the orchestrator, the worker that arrives and the one that leaves; a stale row does nothing and the list returns to the worker really shown.
 
 The window half (`window.luau`) computes the rows and moves blocks. The host half (`host.luau`) keeps the latest rows and remembers which selectors already opened. On a pick it opens `tern-omp-identity://pick/<ticket>`, which only wakes the clicked window: that half asks for the pick under this ticket, handed over once, and verifies it. A forged or replayed link does nothing. `workers.luau` draws the block.

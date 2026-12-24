@@ -1,7 +1,7 @@
 schema = 1
 id = "omp-identity"
 name = "OMP Identity"
-version = "0.6.0"
+version = "0.7.0"
 description = "Review decisions, find OMP sessions and monitor orchestrators and their blocks."
 icon = "layers"
 host = "host.luau"
