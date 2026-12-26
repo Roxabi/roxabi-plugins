@@ -1649,8 +1649,8 @@ end
 
 -- Asks the TS plugin, through an empty request file named for the exact pane
 -- identity and its session token, to open a decision or the history. Never types into a pane.
--- `verify` (decision cards) re-checks the rendered target on a fresh read BEFORE the request is
--- queued and again before the focus that follows it; history passes none.
+-- Both history and cards require a fresh, unique session before opening and before focus.
+-- For cards, `verify` also checks the rendered decision route and all its holders.
 local function requestOpen(cx, rec: PaneRecord?, token: string, binding: string?, verify: (({ [string]: PaneRecord }) -> boolean)?): boolean
 	if rec == nil or not rec.pid or not rec.procStart or not rec.openToken or not isOmpPaneAlive(rec.pane) then return false end
 	local origin, want = scope, identityOf(rec)
@@ -1666,19 +1666,15 @@ local function requestOpen(cx, rec: PaneRecord?, token: string, binding: string?
 			return (binding == nil or holdsCard(records[want.pane], binding)) and (verify == nil or verify(records))
 		end)
 	end
-	local function submit(live)
+	return freshRead(cx, function(records, live)
+		if not sameIdentity(records[want.pane], want) or (verify and not verify(records)) then return end
 		if origin.host then
-			if not rec.hostPane or not origin.connected then return false end
-			return pcall(send, live, request, function(answer, freshCx)
+			pcall(send, live, request, function(answer, freshCx)
 				opened(answer and answer.ok == true, freshCx)
 			end)
+		else
+			pcall(reader.open, request, opened)
 		end
-		local ok, started = pcall(reader.open, request, opened)
-		return ok and started
-	end
-	if verify == nil then return submit(cx) end
-	return freshRead(cx, function(records, live)
-		if sameIdentity(records[want.pane], want) and verify(records) then submit(live) end
 	end)
 end
 

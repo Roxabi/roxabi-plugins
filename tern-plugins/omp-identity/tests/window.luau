@@ -1022,7 +1022,20 @@ return function(source, json, viewSource, readerSource)
 	receive('read', remoteAnswer)
 	assert(target == 907, 'focus uses the window handle after open')
 	target = nil
+	-- A second pane resumes the focused session after render, before the next poll.
+	local history = openPanel().history
+	table.insert(remote.panes, 908)
+	table.insert(panes, { pane = 908, tab = 10 })
+	table.insert(agents, { pane = 908, state = 'idle', omp_session_file = agents[2].omp_session_file })
+	panelAction('history', history)
+	assert(not messages[1] or messages[1].data.op ~= 'open', 'history must not open the cached ambiguous holder')
+	if #messages > 0 then receive('read', remoteAnswer) end
+	assert(#messages == 0 and #requests == 0 and target == nil, 'ambiguous history neither opens nor focuses')
+	table.remove(agents)
+	table.remove(panes)
+	table.remove(remote.panes)
 	fire('history', 'history')
+	receive('read', remoteAnswer)
 	openMessage = receive('open', { ok = true })
 	assert(openMessage.token == 'history' and openMessage.pane == '21', 'history uses the focused remote session')
 	receive('read', remoteAnswer)
