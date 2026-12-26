@@ -1,6 +1,6 @@
 -- Run in an isolated Tern window using Carly's Luau tool. Supply the plugin source
 -- and Tern's actual JSON codec; inject only the host I/O and window snapshots.
-return function(source, json, viewSource)
+return function(source, json, viewSource, readerSource)
 	local env = { XDG_STATE_HOME = '/state', HOME = '/home/example', TMPDIR = '/scratch' }
 	local callbacks, chrome, reads, requests, commands = {}, {}, {}, {}, {}
 	local panel, panelModel, panelEvent, mounts, updates, unmounts = nil, nil, nil, 0, 0, 0
@@ -99,7 +99,11 @@ return function(source, json, viewSource)
 	local function statusHas(text)
 		return statusHasFor(2, text)
 	end
-	assert(loadstring('return function(tern)\n' .. source .. '\nend'))()(host)
+	local reader = assert(loadstring('return function(tern)\n' .. readerSource .. '\nend'))()(host)
+	assert(loadstring('return function(tern, require)\n' .. source .. '\nend'))()(host, function(name)
+		assert(name == './reader')
+		return reader
+	end)
 	local command = commands['focus-orchestrator']
 	local gatherCmd = commands['gather-blocks']
 	local panelCmd = commands['orchestrators']
@@ -965,5 +969,99 @@ return function(source, json, viewSource)
 	panel = nil
 	openPanel()
 	assert(mounts == lastMounts + 1, 'dismissed panel can be reopened')
+	-- Same numeric pane on the local host, unrelated opaque handles on the remote.
+	-- The session file (not array position) associates a handle with its record.
+	local remote = { id = 4, address = 'build-box', kind = 'remote', state = 'connected', panes = { 701, 907 } }
+	local current, messages = remote, {}
+	context.hosts = {
+		current = function() return current end,
+		send = function(_, id, data)
+			return { next = function(_, callback)
+				table.insert(messages, { id = id, data = data, reply = callback })
+			end }
+		end,
+	}
+	local function receive(op, answer, err)
+		local msg = table.remove(messages, 1)
+		assert(msg and msg.id == 4 and msg.data.op == op, 'routes ' .. op .. ' to the attached host')
+		msg.reply(answer, err, context)
+		return msg.data
+	end
+	local owner, worker = '00000000-0000-7000-8000-000000000001', '00000000-0000-7000-8000-000000000002'
+	local remoteText = node(20, 'orchestrator', {
+		sessionId = owner, openToken = T20, decisions = { c1 }, wipPanes = { '21' }, repo = 'remote-owner',
+	}) .. record(21, 210, 210, {
+		role = 'bound', updatedAt = 101, sessionId = worker, openToken = T21, repo = 'remote-child',
+		orchestratorPane = '20', orchestratorPid = 200, orchestratorProcStart = '200',
+		orchestratorSessionId = owner, orchestratorAlive = true,
+	})
+	local remoteAnswer = { stdout = remoteText }
+	panes = { { pane = 20, tab = 9 }, { pane = 907, tab = 10 }, { pane = 701, tab = 10 } }
+	agents = {
+		{ pane = 20, state = 'idle', omp_session_file = '/local/other_' .. owner .. '.jsonl' },
+		{ pane = 701, state = 'idle', omp_session_file = '/sessions/d1_' .. worker .. '.jsonl' },
+		{ pane = 907, state = 'idle', omp_session_file = '/sessions/d2_' .. owner .. '.jsonl' },
+	}
+	tabs = { { id = 10, pane = 701 } }
+	focused, target = 701, nil
+	local function pollRemote()
+		callbacks.focus({ pane = focused }, context)
+		receive('read', remoteAnswer)
+	end
+	pollRemote()
+	model = openPanel()
+	assert(#requests == 0 and model.total == 2 and not panelRow(model, 'pane:20'), 'never uses the local namesake')
+	assert(panelRow(model, 'pane:701').parent == 'pane:907' and panelRow(model, 'pane:907').capacity == '1',
+		'remote parent and WIP use the window handles')
+	assert(statusHasFor(701, 'ORCH') and not statusHasFor(701, 'offline'), 'remote parent is reachable')
+	fire('decision:' .. B1, 'view')
+	receive('read', remoteAnswer)
+	local openMessage = receive('open', { ok = true })
+	assert(openMessage.pane == '20' and openMessage.token == 'D001' and openMessage.binding == B1
+		and openMessage.openToken == T20, 'only the exact host holder receives the request')
+	receive('read', remoteAnswer)
+	assert(target == 907, 'focus uses the window handle after open')
+	target = nil
+	-- A second pane resumes the focused session after render, before the next poll.
+	local history = openPanel().history
+	table.insert(remote.panes, 908)
+	table.insert(panes, { pane = 908, tab = 10 })
+	table.insert(agents, { pane = 908, state = 'idle', omp_session_file = agents[2].omp_session_file })
+	panelAction('history', history)
+	assert(not messages[1] or messages[1].data.op ~= 'open', 'history must not open the cached ambiguous holder')
+	if #messages > 0 then receive('read', remoteAnswer) end
+	assert(#messages == 0 and #requests == 0 and target == nil, 'ambiguous history neither opens nor focuses')
+	table.remove(agents)
+	table.remove(panes)
+	table.remove(remote.panes)
+	fire('history', 'history')
+	receive('read', remoteAnswer)
+	openMessage = receive('open', { ok = true })
+	assert(openMessage.token == 'history' and openMessage.pane == '21', 'history uses the focused remote session')
+	receive('read', remoteAnswer)
+	assert(target == nil, 'already focused')
+	fire('decision:' .. B1, 'view')
+	receive('read', { stdout = remoteText:gsub(T20, T23) })
+	assert(#messages == 0, 'a stale remote open token cancels the action')
+	fire('decision:' .. B1, 'view')
+	current = { kind = 'local' }
+	callbacks.focus({ pane = 20 }, context)
+	receive('read', remoteAnswer)
+	reply(node(20, 'solo', { repo = 'local-session' }))
+	assert(#messages == 0 and statusHasFor(20, 'local-session') and not statusHasFor(907, 'remote-owner'),
+		'a late remote callback cannot open a dossier or replace local state')
+	current = remote
+	table.insert(remote.panes, 908)
+	table.insert(panes, { pane = 908, tab = 10 })
+	table.insert(agents, { pane = 908, state = 'idle', omp_session_file = agents[3].omp_session_file })
+	pollRemote()
+	assert(not panelRow(openPanel(), 'decision:' .. B1) and statusHasFor(701, 'offline'),
+		'an ambiguous session never claims a decision or a parent')
+	table.remove(agents)
+	pollRemote()
+	assert(panelRow(openPanel(), 'decision:' .. B1), 'unambiguous remote holder returns')
+	callbacks.focus({ pane = 701 }, context)
+	receive('read', nil, 'not connected')
+	assert(chrome.widget() == nil and #requests == 0, 'lost host clears cards instead of consulting local storage')
 	return 'identity behavior verified'
 end

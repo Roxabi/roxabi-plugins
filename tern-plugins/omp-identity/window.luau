@@ -1,9 +1,8 @@
 -- OMP Identity — Tern chrome integration
--- Reads local per-pane JSON records written by the omp-identity OMP extension
--- and optionally merges live entries from omp-orchestrators.json.
+-- The focused host owns its OMP records. Window pane handles never leave this VM.
 -- Displays only repository, branch, issue/PR, and orchestrator binding (never worktree paths).
 
-local MAX_REGISTRY_BYTES = 65536
+local reader = require("./reader")
 local MAX_PREVIEW_ROWS = 6
 local MAX_WIP_PANES = 64
 local POLL_INTERVAL_MS = 2500
@@ -26,6 +25,7 @@ type DecisionRecord = {
 
 type PaneRecord = {
 	pane: string,
+	hostPane: string?,
 	pid: number?,
 	procStart: string?,
 	sessionId: string?,
@@ -74,6 +74,10 @@ local lastSignature = ""
 local pollHandle: any = nil
 local unloaded = false
 local updatePanel: (() -> ())? = nil
+-- A registry and its decisions belong to one machine. Drop in-flight reads and
+-- actions on host switches, including a switch away and back to the same host.
+local scope = { key = "local" }
+local remoteSessions: { [string]: string } = {}
 
 local function paneKey(value: any): string?
 	if type(value) == "number" then
@@ -121,32 +125,6 @@ local function clampText(text: string, limit: number): string
 	return string.sub(text, 1, (utf8.offset(text, limit) :: number) - 1) .. "…"
 end
 
-local function panesDirectory(): string?
-	local explicit = trimStr(tern.getenv("OMP_IDENTITY_DIR"))
-	if explicit then
-		return explicit
-	end
-	local xdg = trimStr(tern.getenv("XDG_RUNTIME_DIR"))
-	if xdg then
-		return xdg .. "/omp-panes"
-	end
-	local state = trimStr(tern.getenv("XDG_STATE_HOME"))
-	if state then
-		return state .. "/omp-identity/panes"
-	end
-	local home = trimStr(tern.getenv("HOME"))
-	return if home then home .. "/.local/state/omp-identity/panes" else nil
-end
-
-local function registryFilePath(): string
-	local explicit = trimStr(tern.getenv("OMP_ORCHESTRATORS_REGISTRY"))
-	if explicit then
-		return explicit
-	end
-	local base = trimStr(tern.getenv("XDG_RUNTIME_DIR")) or "/tmp"
-	return base .. "/omp-orchestrators.json"
-end
-
 local function repoNameFromKey(repoKey: string?): string?
 	if not repoKey then
 		return nil
@@ -164,21 +142,6 @@ local function repoNameFromKey(repoKey: string?): string?
 		end
 	end
 	return nil
-end
-
-local function readJsonFile(path: string, maxBytes: number): any
-	if not tern.fs.exists(path) then
-		return nil
-	end
-	local okRead, content = pcall(tern.fs.read, path, maxBytes)
-	if not okRead or type(content) ~= "string" or content == "" then
-		return nil
-	end
-	local okDec, decoded = pcall(tern.json.decode, content)
-	if not okDec or type(decoded) ~= "table" then
-		return nil
-	end
-	return decoded
 end
 
 local function parsePaneRecord(raw: any, expectedKey: string): PaneRecord?
@@ -325,6 +288,13 @@ local function captureWindowState(cx: any)
 	if cx == nil then
 		return
 	end
+	local host = if cx.hosts then cx.hosts:current() else nil
+	local remote = host and host.kind == "remote"
+	local key = if remote then table.concat({ tostring(host.id), host.address or host.name, host.state }, ":") else "local"
+	if key ~= scope.key then
+		scope = { key = key, host = if remote then host.id else nil, connected = remote and host.state == "connected" }
+		stateByPane, retiredIdentities = {}, {}
+	end
 	if cx.session ~= nil then
 		local nextPaneToTab: { [string]: string } = {}
 		local nextTabToPanes: { [string]: { string } } = {}
@@ -404,6 +374,13 @@ local function captureWindowState(cx: any)
 		end
 	end
 
+	-- Window handles are opaque and include a host tag. Join only by a unique
+	-- OMP session on this host, never by arithmetic, title or tab position.
+	local members = if remote then {} else nil
+	if members then
+		for _, pane in ipairs(host.panes) do members[pane] = true end
+		remoteSessions = {}
+	end
 	if cx.agents ~= nil then
 		local okAgents, agents = pcall(function()
 			return cx.agents:list()
@@ -415,6 +392,10 @@ local function captureWindowState(cx: any)
 				local st = trimStr(agent.state)
 				if k and st then
 					states[k] = st
+					if members and members[agent.pane] and st ~= "exited" and agent.omp_session_file then
+						local id = string.match(agent.omp_session_file, "_([%x%-]+)%.jsonl$")
+						if id then remoteSessions[id] = if remoteSessions[id] then "" else k end
+					end
 				end
 			end
 			agentStateByPane = states
@@ -782,6 +763,7 @@ local function computeSignature(records: { [string]: PaneRecord }): string
 			parts,
 			table.concat({
 				k,
+				r.hostPane or "",
 				r.role,
 				paneToTab[k] or "",
 				tostring(r.pid or ""),
@@ -821,7 +803,38 @@ local function refreshIfChanged(records: { [string]: PaneRecord })
 	end
 end
 
--- The helper validates and reads from a held physical cwd; the path is argv[1].
+-- Map all relationships in one snapshot. An ambiguous session cannot be
+-- focused or opened, even when one of the remote ids matches a local pane.
+local function windowRecords(records: { [string]: PaneRecord }): { [string]: PaneRecord }
+	local handles, byPane = {}, {}
+	for raw, rec in pairs(records) do
+		local handle = remoteSessions[rec.sessionId]
+		if handle and handle ~= "" and isOmpPaneAlive(handle) then
+			if byPane[handle] then
+				handles[byPane[handle]] = nil
+			else
+				byPane[handle], handles[raw] = raw, handle
+			end
+		end
+	end
+	local function remap(list)
+		if not list then return nil end
+		local mapped = {}
+		for _, raw in ipairs(list) do
+			if handles[raw] then table.insert(mapped, handles[raw]) end
+		end
+		return mapped
+	end
+	local result = {}
+	for raw, handle in pairs(handles) do
+		local rec = records[raw]
+		rec.hostPane, rec.pane = raw, handle
+		rec.orchestratorPane = handles[rec.orchestratorPane]
+		rec.wipPanes, rec.wipDonePanes = remap(rec.wipPanes), remap(rec.wipDonePanes)
+		result[handle] = rec
+	end
+	return result
+end
 
 -- R records already passed reader.sh's process-start check. Only registry-only
 -- panes need a separate P probe; never let one override a published session.
@@ -834,7 +847,7 @@ local function parseRecords(stdout: string, registry: any?): { [string]: PaneRec
 		local name, json = string.match(line, "^R ([^ ]+) (.*)$")
 		if name and json then
 			local key, filePid, fileStart = string.match(name, "^([1-9]%d*)%-([1-9]%d*)%-(%d+)%.json$")
-			if key and filePid and fileStart and isOmpPaneAlive(key) then
+			if key and filePid and fileStart and (scope.host or isOmpPaneAlive(key)) then
 				local decoded, raw = pcall(tern.json.decode, json)
 				local rec = if decoded then parsePaneRecord(raw, key) else nil
 				if rec and tostring(rec.pid) == filePid and rec.procStart == fileStart
@@ -847,6 +860,7 @@ local function parseRecords(stdout: string, registry: any?): { [string]: PaneRec
 			end
 		end
 	end
+	if scope.host then return windowRecords(records) end
 	if type(registry) == "table" then
 		for _, entry in ipairs(registry) do
 			if type(entry) ~= "table" then continue end
@@ -876,48 +890,54 @@ local function parseRecords(stdout: string, registry: any?): { [string]: PaneRec
 	return records
 end
 
-local readerInFlight = false
-local resyncPending = false
+local function send(cx, request, receive)
+	cx.hosts:send(scope.host, request, { timeout_ms = 5000 }):next(function(answer, err, live)
+		receive(if not err and type(answer) == "table" then answer else nil, live)
+	end)
+end
+
+-- Polls and action re-reads use exactly the same origin and identity mapping.
+-- A remote read failure never falls back to the window machine's filesystem.
+local function readSnapshot(cx, registry, receive): boolean
+	local origin = scope
+	local function done(stdout, entries, live)
+		if unloaded or scope ~= origin then return end
+		if live then captureWindowState(live) end
+		if scope ~= origin then return end
+		receive(if live and type(stdout) == "string" then parseRecords(stdout, entries) else nil, live)
+	end
+	return pcall(function()
+		if not origin.host then
+			reader.read(registry, done)
+		elseif origin.connected then
+			send(cx, { op = "read" }, function(answer, live)
+				done(answer and answer.stdout, nil, live)
+			end)
+		else
+			done(nil, nil, cx)
+		end
+	end)
+end
 
 local function syncState(cx: any)
 	if unloaded then return end
-	if cx ~= nil then
-		captureWindowState(cx)
-		refreshIfChanged(stateByPane)
-	end
-	if readerInFlight then
-		resyncPending = true
+	captureWindowState(cx)
+	refreshIfChanged(stateByPane)
+	if scope.reading then
+		scope.pending = true
 		return
 	end
-	readerInFlight = true
-	resyncPending = false
-	local registry = readJsonFile(registryFilePath(), MAX_REGISTRY_BYTES)
-	local argv = { "sh", tern.plugin.dir .. "/reader.sh", panesDirectory() or "" }
-	if type(registry) == "table" then
-		for _, entry in ipairs(registry) do
-			local pid = if type(entry) == "table" then positiveInt(entry.pid) else nil
-			if pid then table.insert(argv, tostring(pid)) end
+	scope.reading = true
+	local function finish(records, live)
+		scope.reading = false
+		stateByPane = records or {}
+		refreshIfChanged(stateByPane)
+		if scope.pending then
+			scope.pending = false
+			if live then syncState(live) end
 		end
 	end
-	local ok = pcall(function()
-		tern.process.run(argv, { timeout_ms = 2000 }, function(result, freshCx)
-			readerInFlight = false
-			if unloaded then return end
-			if freshCx ~= nil then captureWindowState(freshCx) end
-			stateByPane = if result.status == 0 and not result.timed_out then parseRecords(result.stdout, registry) else {}
-			refreshIfChanged(stateByPane)
-			if resyncPending then
-				resyncPending = false
-				syncState(freshCx)
-			end
-		end)
-	end)
-	if not ok then
-		readerInFlight = false
-		resyncPending = false
-		stateByPane = {}
-		refreshIfChanged(stateByPane)
-	end
+	if not readSnapshot(cx, true, finish) then finish(nil, nil) end
 end
 
 local function schedulePoll()
@@ -1174,32 +1194,22 @@ tern.chrome.status(function(pane)
 	return segments
 end)
 
-type PaneIdentity = { pane: string, pid: number?, procStart: string?, sessionId: string?, openToken: string? }
+type PaneIdentity = { pane: string, hostPane: string?, pid: number?, procStart: string?, sessionId: string?, openToken: string? }
 
 local function identityOf(rec: PaneRecord): PaneIdentity
-	return { pane = rec.pane, pid = rec.pid, procStart = rec.procStart, sessionId = rec.sessionId, openToken = rec.openToken }
+	return { pane = rec.pane, hostPane = rec.hostPane, pid = rec.pid, procStart = rec.procStart, sessionId = rec.sessionId, openToken = rec.openToken }
 end
 
 local function sameIdentity(cur: PaneRecord?, want: PaneIdentity): boolean
-	return cur ~= nil and cur.pane == want.pane and cur.pid == want.pid and cur.procStart == want.procStart
+	return cur ~= nil and cur.pane == want.pane and cur.hostPane == want.hostPane and cur.pid == want.pid and cur.procStart == want.procStart
 		and cur.sessionId == want.sessionId and cur.openToken == want.openToken
 end
 
 -- Actions read independently of polling. A session switch can keep the same PID and start time.
-local function freshRead(use: ({ [string]: PaneRecord }, any) -> (), registryPid: number?): boolean
-	local dir = panesDirectory()
-	if dir == nil and not registryPid then return false end
-	local argv = { "sh", tern.plugin.dir .. "/reader.sh", dir or "" }
-	if registryPid then table.insert(argv, tostring(registryPid)) end
-	local ok = pcall(function()
-		tern.process.run(argv, { timeout_ms = 2000 }, function(result, freshCx)
-			if unloaded or result.status ~= 0 or result.timed_out or freshCx == nil then return end
-			captureWindowState(freshCx)
-			local registry = if registryPid then readJsonFile(registryFilePath(), MAX_REGISTRY_BYTES) else nil
-			use(parseRecords(result.stdout, registry), freshCx)
-		end)
+local function freshRead(cx, use: ({ [string]: PaneRecord }, any) -> (), registryPid: number?): boolean
+	return readSnapshot(cx, registryPid or false, function(records, live)
+		if records then use(records, live) end
 	end)
-	return ok
 end
 
 -- A worker can leave or change groups without changing its own session.
@@ -1216,7 +1226,7 @@ local function stillBound(child: PaneRecord, parent: string, records: { [string]
 		and current.orchestratorPane == parent and isOrchestratorReachable(current, records)
 end
 
-local function focusVerified(key: string, boundKey: string?)
+local function focusVerified(cx, key: string, boundKey: string?)
 	local target = stateByPane[key]
 	if not target then return end
 	local bound = if boundKey then stateByPane[boundKey] else nil
@@ -1224,7 +1234,7 @@ local function focusVerified(key: string, boundKey: string?)
 	local function matches(current: PaneRecord?): boolean
 		return current ~= nil and sameIdentity(current, target) and paneBinding(current) == binding
 	end
-	freshRead(function(records, freshCx)
+	freshRead(cx, function(records, freshCx)
 		if not matches(records[key]) or not matches(stateByPane[key]) then return end
 		if bound and not (stillBound(bound, key, records) and stillBound(bound, key, stateByPane)) then return end
 		local handle = livePaneHandles[key]
@@ -1232,14 +1242,14 @@ local function focusVerified(key: string, boundKey: string?)
 	end, if target.synthetic then target.pid else nil)
 end
 
-local function gatherVerified(orchKey: string, callerKey: string?)
+local function gatherVerified(cx, orchKey: string, callerKey: string?)
 	local orch = stateByPane[orchKey]
 	if not orch or orch.role ~= "orchestrator" then return end
 	local caller = if callerKey and callerKey ~= orchKey then stateByPane[callerKey] else nil
 	local candidates = liveWipDetails(orch).offTabPanes
 	if #candidates == 0 then return end
 	local rendered = stateByPane
-	freshRead(function(records, freshCx)
+	freshRead(cx, function(records, freshCx)
 		if not sameIdentity(records[orchKey], orch) or not sameIdentity(stateByPane[orchKey], orch) then return end
 		if caller and not (stillBound(caller, orchKey, records) and stillBound(caller, orchKey, stateByPane)) then return end
 		local orchTab = paneToTab[orchKey]
@@ -1313,7 +1323,7 @@ tern.command({
 		if not isOrchestratorReachable(rec) or not isOmpPaneAlive(rec.orchestratorPane) then
 			return
 		end
-		focusVerified(rec.orchestratorPane, focused)
+		focusVerified(cx, rec.orchestratorPane, focused)
 	end,
 })
 
@@ -1337,7 +1347,7 @@ tern.command({
 		captureWindowState(cx)
 		local focused = paneKey(cx.session:focused())
 		local orchKey = orchestratorForPane(focused)
-		if orchKey then gatherVerified(orchKey, focused) end
+		if orchKey then gatherVerified(cx, orchKey, focused) end
 	end,
 })
 
@@ -1519,7 +1529,7 @@ local function holderIdentity(rec: PaneRecord?): string
 	if rec == nil then
 		return "-"
 	end
-	return table.concat({ rec.pane, tostring(rec.pid or ""), rec.procStart or "", rec.sessionId or "", rec.openToken or "" }, ":")
+	return table.concat({ scope.key, rec.pane, rec.hostPane or "", tostring(rec.pid or ""), rec.procStart or "", rec.sessionId or "", rec.openToken or "" }, ":")
 end
 
 -- Stale-render detection (not security): two 32-bit rolling hashes of the identity text.
@@ -1617,8 +1627,8 @@ local function decisionRow(entry: DecisionEntry, preview: boolean)
 	}
 end
 
-local function focusFresh(want: PaneIdentity, check: ({ [string]: PaneRecord }) -> boolean)
-	freshRead(function(records, freshCx)
+local function focusFresh(cx, want: PaneIdentity, check: ({ [string]: PaneRecord }) -> boolean)
+	freshRead(cx, function(records, freshCx)
 		if not sameIdentity(records[want.pane], want) or not check(records) then return end
 		if focusedPaneKey == want.pane then return end
 		local handle = livePaneHandles[want.pane]
@@ -1639,41 +1649,31 @@ end
 
 -- Asks the TS plugin, through an empty request file named for the exact pane
 -- identity and its session token, to open a decision or the history. Never types into a pane.
--- `verify` (decision cards) re-checks the rendered target on a fresh read BEFORE the request is
--- queued and again before the focus that follows it; history passes none.
-local function requestOpen(rec: PaneRecord?, token: string, binding: string?, verify: (({ [string]: PaneRecord }) -> boolean)?): boolean
-	local dir = panesDirectory()
-	if rec == nil or dir == nil or not rec.pid or not rec.procStart or not isHex32(rec.openToken)
-		or livePaneHandles[rec.pane] == nil or not isOmpPaneAlive(rec.pane) or not string.match(rec.procStart, "^%d+$")
-		or not (token == "history" and binding == nil
-			or string.match(token, "^D%d%d%d+$") ~= nil and isHex32(binding)) then
-		return false
-	end
-	local argv = {
-		"sh", tern.plugin.dir .. "/reader.sh", "--open", dir,
-		rec.pane, string.format("%.0f", rec.pid), rec.procStart, rec.openToken :: string, token,
+-- Both history and cards require a fresh, unique session before opening and before focus.
+-- For cards, `verify` also checks the rendered decision route and all its holders.
+local function requestOpen(cx, rec: PaneRecord?, token: string, binding: string?, verify: (({ [string]: PaneRecord }) -> boolean)?): boolean
+	if rec == nil or not rec.pid or not rec.procStart or not rec.openToken or not isOmpPaneAlive(rec.pane) then return false end
+	local origin, want = scope, identityOf(rec)
+	local request = {
+		op = "open", pane = rec.hostPane or rec.pane, pid = rec.pid, procStart = rec.procStart,
+		openToken = rec.openToken, token = token, binding = binding,
 	}
-	if binding then
-		table.insert(argv, binding)
-	end
-	local want = identityOf(rec)
-	local function submit(): boolean
-		local ok = pcall(function()
-			tern.process.run(argv, { timeout_ms = 2000 }, function(result, freshCx)
-				if unloaded or result.status ~= 0 or result.timed_out or freshCx == nil then return end
-				focusFresh(want, function(records)
-					return (binding == nil or holdsCard(records[want.pane], binding)) and (verify == nil or verify(records))
-				end)
-			end)
+	local function opened(success, live)
+		if unloaded or not success or not live or scope ~= origin then return end
+		captureWindowState(live)
+		if scope ~= origin then return end
+		focusFresh(live, want, function(records)
+			return (binding == nil or holdsCard(records[want.pane], binding)) and (verify == nil or verify(records))
 		end)
-		return ok
 	end
-	if verify == nil then
-		return submit()
-	end
-	return freshRead(function(records)
-		if sameIdentity(records[want.pane], want) and verify(records) then
-			submit()
+	return freshRead(cx, function(records, live)
+		if not sameIdentity(records[want.pane], want) or (verify and not verify(records)) then return end
+		if origin.host then
+			pcall(send, live, request, function(answer, freshCx)
+				opened(answer and answer.ok == true, freshCx)
+			end)
+		else
+			pcall(reader.open, request, opened)
 		end
 	end)
 end
@@ -1879,7 +1879,7 @@ local function handleAction(ev, cx)
 		if requester == nil or historyToken(requester) ~= historyToken_ then
 			return false
 		end
-		return requestOpen(requester, "history", nil)
+		return requestOpen(cx, requester, "history", nil)
 	end
 	local kind, renderedToken
 	if type(ev.act) == "string" then
@@ -1899,7 +1899,7 @@ local function handleAction(ev, cx)
 			return false
 		end
 		if kind == "view" then
-			return requestOpen(route.receiver, route.entry.reference, binding, function(records)
+			return requestOpen(cx, route.receiver, route.entry.reference, binding, function(records)
 				local fresh = resolveDecision(binding, records)
 				return fresh ~= nil and routeToken(fresh, "view") == renderedToken
 			end)
@@ -1909,7 +1909,7 @@ local function handleAction(ev, cx)
 			end
 			local via = route.orchVia
 			local viaWant = if via and stateByPane[via] then identityOf(stateByPane[via]) else nil
-			focusFresh(identityOf(route.orch), function(records)
+			focusFresh(cx, identityOf(route.orch), function(records)
 				local fresh = resolveDecision(binding, records)
 				return fresh ~= nil and fresh.orch ~= nil and fresh.orch.pane == route.orch.pane
 					and fresh.orchVia == via and (viaWant == nil or sameIdentity(records[via :: string], viaWant))
@@ -1920,7 +1920,7 @@ local function handleAction(ev, cx)
 			if livePaneHandles[route.block.pane] == nil then
 				return false
 			end
-			focusFresh(identityOf(route.block), function(records)
+			focusFresh(cx, identityOf(route.block), function(records)
 				local fresh = resolveDecision(binding, records)
 				return fresh ~= nil and fresh.block ~= nil and fresh.block.pane == route.block.pane
 					and routeToken(fresh, "block") == renderedToken
@@ -1937,9 +1937,9 @@ local function handleAction(ev, cx)
 	if not rec or not isOmpPaneAlive(key) or paneToken(rec) ~= renderedToken then return false end
 	if kind == "gather" then
 		if rec.role ~= "orchestrator" or #liveWipDetails(rec).offTabPanes == 0 then return false end
-		gatherVerified(key)
+		gatherVerified(cx, key)
 	else
-		focusVerified(key, nil)
+		focusVerified(cx, key, nil)
 	end
 	return true
 end
@@ -2044,7 +2044,7 @@ for _, eventName in ipairs({
 				local turn: PendingCompletion = { verified = false, idle = false, pane = ev.pane }
 				pendingCompletion[key] = turn
 				local want = identityOf(rec)
-				freshRead(function(records, live)
+				freshRead(cx, function(records, live)
 					if pendingCompletion[key] ~= turn then return end
 					local cur = records[key]
 					local state = agentStateByPane[key]
@@ -2074,7 +2074,7 @@ for _, eventName in ipairs({
 			local key = paneKey(ev.pane)
 			local rec = if key then stateByPane[key] else nil
 			if key and rec and rec.pid and rec.procStart then
-				retiredIdentities[key .. ":" .. tostring(rec.pid) .. ":" .. rec.procStart] = true
+				retiredIdentities[(rec.hostPane or key) .. ":" .. tostring(rec.pid) .. ":" .. rec.procStart] = true
 				stateByPane[key] = nil
 				pcall(tern.chrome.refresh)
 			end
@@ -2093,5 +2093,4 @@ tern.on("unload", function(_cx)
 	end
 end)
 
-syncState(nil)
 schedulePoll()
