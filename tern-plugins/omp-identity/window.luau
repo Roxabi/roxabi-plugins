@@ -1947,6 +1947,23 @@ end
 if tern.route ~= nil and tern.route.link ~= nil then
 	tern.route.link(function(link, cx)
 		if type(link) ~= "table" or type(link.url) ~= "string" then return nil end
+		-- From the "Dépôts" block, whose host half knows sessions but not this window's panes.
+		local sessionId = string.match(link.url, "^tern%-omp%-identity://session/([%w_%-]+)$")
+		if sessionId then
+			captureWindowState(cx)
+			local target, count = nil, 0
+			for pane, rec in pairs(stateByPane) do
+				if rec.sessionId == sessionId and isOmpPaneAlive(pane) then
+					target, count = pane, count + 1
+				end
+			end
+			if target and count == 1 then
+				focusVerified(cx, target, nil)
+			else
+				cx:toast("warning", "Bloc introuvable", "Sa session n'est pas ouverte dans cette fenêtre.")
+			end
+			return { handled = true }
+		end
 		local key, token = string.match(link.url, "^tern%-omp%-identity://focus/([1-9]%d*)/(%x+)$")
 		if not key then return nil end
 		handleAction({ row = "pane:" .. key, act = "focus:" .. token }, cx)

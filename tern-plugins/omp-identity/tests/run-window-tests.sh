@@ -1,5 +1,5 @@
 #!/bin/sh
-# Runs tests/window.luau in a throwaway headless Tern (Carly's Luau tool).
+# Runs tests/host.luau, tests/board.luau and tests/window.luau in a throwaway headless Tern (Carly's Luau tool).
 # Needs an installed `tern`; installs nothing and touches no user window or data.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -18,8 +18,9 @@ done
 code="local read = function(p) return tern.fs.read(p, 4194304) end
 local reader = read('$here/reader.luau')
 local host = loadstring(read('$here/tests/host.luau'))()
+local board = loadstring(read('$here/tests/board.luau'))()
 local run = loadstring(read('$here/tests/window.luau'))()
-return host(reader, read('$here/host.luau'), tern.json) .. '; ' .. run(read('$here/window.luau'), tern.json, read('$here/orchestrators.luau'), reader)"
+return host(reader, read('$here/host.luau'), tern.json) .. '; ' .. board(reader, read('$here/board-rules.luau'), read('$here/board-host.luau'), read('$here/board.luau'), tern.json) .. '; ' .. run(read('$here/window.luau'), tern.json, read('$here/orchestrators.luau'), reader)"
 request=$(printf '%s' "$code" | python3 -c 'import json,sys;print(json.dumps({"code": sys.stdin.read()}, separators=(",", ":")))')
 tern ctl --control "$sock" carly tool lua "$request" >/dev/null
 tern ctl --control "$sock" state | python3 -c '

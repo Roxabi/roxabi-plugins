@@ -1,8 +1,10 @@
 -- Host half: serves the window half of another machine for panes that run here,
 -- where their processes and records can be verified. It answers two messages,
 -- `read` and `open`; neither takes a path, a PID to probe or a command.
+-- It also runs the "Dépôts" block (board-host.luau).
 
 local reader = require("./reader")
+require("./board-host")
 
 local function isSessionId(value: any): boolean
 	return type(value) == "string" and #value <= 64 and string.find(value, "^[%w_%-]+$") ~= nil
@@ -79,27 +81,16 @@ local function project(raw: any): any
 	return record
 end
 
--- reader.sh already checked process start times. Keep the records of panes alive
--- on this host whose content agrees with their file name.
+-- Keep the records of panes alive on this host.
 local function hostRecords(stdout: string): { { name: string, pane: string, data: any } }
 	local live: { [string]: boolean } = {}
 	for _, info in ipairs(tern.pane.list()) do
 		live[string.format("%.0f", info.pane)] = true
 	end
 	local records = {}
-	for line in string.gmatch(stdout, "[^\n]+") do
-		local name, encoded = string.match(line, "^R ([^ ]+) (.*)$")
-		if not name then
-			continue
-		end
-		local pane, pid, start = string.match(name, "^([1-9]%d*)%-([1-9]%d*)%-(%d+)%.json$")
-		if not pane or not live[pane] then
-			continue
-		end
-		local ok, raw = pcall(tern.json.decode, encoded)
-		if ok and type(raw) == "table" and raw.schema == 1 and (raw.pane == pane or raw.pane == tonumber(pane))
-			and raw.pid == tonumber(pid) and raw.procStart == start then
-			table.insert(records, { name = name, pane = pane, data = project(raw) })
+	for _, record in ipairs(reader.records(stdout)) do
+		if live[record.pane] then
+			table.insert(records, { name = record.name, pane = record.pane, data = project(record.raw) })
 		end
 	end
 	return records

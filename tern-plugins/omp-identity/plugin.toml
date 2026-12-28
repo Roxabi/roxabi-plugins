@@ -1,12 +1,20 @@
 schema = 1
 id = "omp-identity"
 name = "OMP Identity"
-version = "0.9.0"
+version = "0.10.0"
 description = "Review decisions, find OMP sessions and monitor orchestrators and their blocks."
 icon = "layers"
 host = "host.luau"
 window = "window.luau"
-styles = ["orchestrators.css"]
+styles = ["orchestrators.css", "board.css"]
+
+[[blocks]]
+id = "board"
+title = "Dépôts"
+ui = "board"
 
 [ui.main]
 entry = "orchestrators.luau"
+
+[ui.board]
+entry = "board.luau"
