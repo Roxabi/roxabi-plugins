@@ -27,7 +27,7 @@ local PULLS = "query($owner:String!,$name:String!,$after:String){repository(owne
 type Board = { cx: any, repo: string?, sent: string, model: any }
 
 local boards: { [number]: Board } = {}
-local polling: any = nil
+local polling = false -- a read is running or scheduled
 local remotes: { [string]: string | false }, remoteAt: { [string]: number } = {}, {} -- git directory -> repository slug
 local sessions: { any }, orchestrators: { [string]: any } = {}, {}
 local places: { string }, listed: { [string]: boolean } = {}, {} -- repositories with a live session
@@ -363,8 +363,13 @@ local function readRemotes(gitDirs: { [string]: boolean }, done: () -> ())
 	end
 end
 
-local function readSessions()
+-- Reads the sessions, then again as long as a block is open. Only the end of a read schedules the next one:
+-- its outcome sets the delay, and two reads never overlap.
+local function poll()
+	polling = next(boards) ~= nil
+	if not polling then return end
 	local function settle(failed: boolean)
+		tern.timer(if failed then SESSION_RETRY_MS else SESSION_MS, poll)
 		if failed == sessionsFailed then return end
 		sessionsFailed = failed
 		publish()
@@ -391,13 +396,6 @@ local function readSessions()
 	if not started then settle(true) end
 end
 
-local function poll()
-	polling = nil
-	if next(boards) == nil then return end
-	readSessions()
-	polling = tern.timer(if sessionsFailed then SESSION_RETRY_MS else SESSION_MS, poll)
-end
-
 ---------------------------------------------------------------- the block
 
 local function openSession(cx: any, id: string?)
@@ -420,7 +418,7 @@ tern.block.define("board", {
 		local board: Board = { cx = cx, repo = repo, sent = "", model = nil }
 		boards[cx.pane] = board
 		board.model = modelOf(board)
-		if polling == nil then poll() else tern.timer(1, publish) end
+		if polling then tern.timer(1, publish) else poll() end
 		return board
 	end,
 	title = function(board)
