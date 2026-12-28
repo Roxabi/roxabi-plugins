@@ -1997,6 +1997,22 @@ local function closePanel()
 	tern.ui.unmount("orchestrators")
 end
 
+-- Goes to the "Dépôts" block already open in this window, whatever its session, or opens it as the first tab.
+local function openBoard(cx)
+	for _, info in ipairs(cx.session:panes()) do
+		if info.block == "omp-identity.board" then
+			cx.layout:focus(info.pane)
+			return
+		end
+	end
+	local tab = cx.layout:tab({ launch = { block = "omp-identity.board" } })
+	if tab then
+		cx.layout:order_tab(tab, 1)
+	else
+		cx:toast("warning", "Vue Dépôts indisponible", "Le plugin OMP Identity doit être actif et à jour sur cet hôte.")
+	end
+end
+
 local function openPanel(cx)
 	if updatePanel then return end
 	-- A palette command may precede the next focus notification. Bind history
@@ -2012,6 +2028,9 @@ local function openPanel(cx)
 		event = function(ev, cx)
 			if ev.ev == "close" then
 				closePanel()
+			elseif ev.ev == "board" then
+				closePanel()
+				openBoard(cx)
 			elseif ev.ev == "action" and handleAction({ row = ev.key, act = ev.value }, cx) then
 				if not string.match(ev.value, "^gather:") then closePanel() end
 			end

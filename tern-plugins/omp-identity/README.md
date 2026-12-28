@@ -16,7 +16,7 @@ Pairs with the [`omp-identity`](../../plugins/omp-identity/README.md) OMP plugin
 
 ## Repository board
 
-The **Dépôts** block (command palette → **New Dépôts**) crosses the sessions above with GitHub. It writes nothing.
+The **Dépôts** block crosses the sessions above with GitHub. It writes nothing. **Dépôts** in the live panel goes to the block already open in this window, in any Tern session, or opens it as the first tab. **New Dépôts** in the command palette always opens another one.
 
 - **Table (first screen)**: every repository with a live OMP session. Those with issues in progress come first, then idle orchestrated ones, then the rest. Each row shows whether an orchestrator is live, the issues in progress with or without a pull request, open pull requests no session holds, issues that can start now, and open issues.
 - **One repository**: click a row. The other repositories stay in a list on the left; `Escape` or **Tous les dépôts** goes back. The right side shows open issues **Par epic** or in **Colonnes**, filterable by epic; the choice is remembered.

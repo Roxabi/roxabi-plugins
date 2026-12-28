@@ -44,7 +44,7 @@ Native [Tern](https://docs.stencil.so/tern/) Luau plugins live under `tern-plugi
 
 | Plugin | Description |
 |--------|-------------|
-| [omp-identity](tern-plugins/omp-identity/README.md) (`0.10.0`) | Hover for a summary or click **OMP Orchestrators** for the current host’s live sessions and decisions. Install on both machines for remote Tern sessions. Also provides tab titles, live counters, gathering, quiet turn-end alerts and a **Dépôts** board of sessions, issues and pull requests by repository. |
+| [omp-identity](tern-plugins/omp-identity/README.md) (`0.11.0`) | Hover for a summary or click **OMP Orchestrators** for the current host’s live sessions and decisions. Install on both machines for remote Tern sessions. Also provides tab titles, live counters, gathering, quiet turn-end alerts and a **Dépôts** board of sessions, issues and pull requests by repository. |
 
 OMP workstations can opt in to adaptive local validation slots for `/feature` pushes and manual commands. Admission depends on available memory and on a peak estimated from past runs of the same command. Commands keep the caller's CPUs. Run `omp-heavy status` to see the estimates and why commands are waiting. The local timing journal records waits and resource use, rotates at 5 MB and keeps one archive.
 

@@ -210,6 +210,7 @@ return {
 		local header = element(ui, "header", "panel", "div", "line header")
 		element(ui, "heading", header, "span", "name", "OMP Orchestrators")
 		element(ui, "summary", header, "span", "subtle summary")
+		button(ui, "board", header, "link", "Dépôts", "Aller à la vue Dépôts, ou l'ouvrir en premier onglet")
 		button(ui, "history", header, "link history", "Historique", "Historique des décisions")
 		button(ui, "close", header, "close", "×", "Fermer")
 		local tools = element(ui, "tools", "panel", "div", "line tools")
@@ -229,8 +230,8 @@ return {
 	end,
 	event = function(ui, ev)
 		local key = ev.key
-		if key == "close" then
-			ui.send(key, "close", "")
+		if key == "close" or key == "board" then
+			ui.send(key, key, "")
 			return
 		elseif key == "history" and model.history then
 			ui.send(key, "action", model.history)
