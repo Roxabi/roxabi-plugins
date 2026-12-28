@@ -4,7 +4,7 @@ return function(source, json, viewSource, readerSource)
 	local env = { XDG_STATE_HOME = '/state', HOME = '/home/example', TMPDIR = '/scratch' }
 	local callbacks, chrome, reads, requests, commands = {}, {}, {}, {}, {}
 	local panel, panelModel, panelEvent, mounts, updates, unmounts = nil, nil, nil, 0, 0, 0
-	local linkRoute, focused, target
+	local linkRoute, focused, target, toasted
 	local movedOps, evenedTabs, clearedAlerts = {}, {}, {}
 	local allowMove = true
 	local agents = { { pane = 1, state = 'idle' }, { pane = 2, state = 'idle' }, { pane = 3, state = 'idle' } }
@@ -14,6 +14,7 @@ return function(source, json, viewSource, readerSource)
 	local registryJson = '[{"tern_pane":3,"pid":33,"proc_start":"33","slug":"registry-only","wip_limit":5}]'
 	focused = 2
 	local context = {
+		toast = function(_, level) toasted = level end,
 		agents = { list = function() return agents end },
 		session = {
 			panes = function() return panes end,
@@ -401,6 +402,19 @@ return function(source, json, viewSource, readerSource)
 	local switchedOrch = record(4, 40, 40, { role = 'orchestrator', repo = 'etherOs', updatedAt = 60, sessionId = 'replacement' })
 	reply(switchedOrch .. doneChild .. decisionChild .. soloRec)
 	assert(target == nil, 'hover link refuses a same-process replacement not yet reflected in cache')
+
+	-- The "Dépôts" block names a session; this window finds its pane and rechecks it before focusing.
+	local sessionLink = 'tern-omp-identity://session/'
+	assert(linkRoute({ url = sessionLink .. 'live-orch', mods = {} }, context).handled, 'claims a session link')
+	reply(singleTabSnap)
+	assert(target == 4, 'session link focuses the block of that session')
+	target, toasted = nil, nil
+	assert(linkRoute({ url = sessionLink .. 'gone', mods = {} }, context).handled and #requests == 0 and target == nil and toasted == 'warning',
+		'an unknown session says so and focuses nothing')
+	toasted = nil
+	linkRoute({ url = sessionLink .. 'live-orch', mods = {} }, context)
+	reply(singleTabSnap .. record(5, 51, 51, { role = 'solo', repo = 'etherOs', updatedAt = 90, sessionId = 'live-orch' }))
+	assert(target == nil and toasted == 'warning', 'a session resumed in a second block since the last poll is ambiguous')
 
 	-- Supervised bound turn completion clears alerts; failed turns, solo, and orchestrator alerts stay untouched.
 	clearedAlerts = {}

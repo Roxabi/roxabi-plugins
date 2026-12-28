@@ -97,6 +97,28 @@ local function read(registry: boolean | number, callback: (string?, any, any) ->
 	end)
 end
 
+-- The records of a read whose content agrees with their file name. reader.sh
+-- already checked that each process is the one that wrote its record.
+local function records(stdout: string): { { name: string, pane: string, raw: any } }
+	local list = {}
+	for line in string.gmatch(stdout, "[^\n]+") do
+		local name, encoded = string.match(line, "^R ([^ ]+) (.*)$")
+		if not name then
+			continue
+		end
+		local pane, pid, start = string.match(name, "^([1-9]%d*)%-([1-9]%d*)%-(%d+)%.json$")
+		if not pane then
+			continue
+		end
+		local ok, raw = pcall(tern.json.decode, encoded)
+		if ok and type(raw) == "table" and raw.schema == 1 and (raw.pane == pane or raw.pane == tonumber(pane))
+			and raw.pid == tonumber(pid) and raw.procStart == start then
+			table.insert(list, { name = name, pane = pane, raw = raw })
+		end
+	end
+	return list
+end
+
 local function isDigits(value: any, pattern: string, limit: number): boolean
 	return type(value) == "string" and #value <= limit and string.find(value, pattern) ~= nil
 end
@@ -143,4 +165,4 @@ local function open(request: any, callback: (boolean, any) -> ()): boolean
 	return true
 end
 
-return { read = read, open = open }
+return { read = read, records = records, open = open }

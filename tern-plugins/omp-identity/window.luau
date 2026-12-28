@@ -1242,6 +1242,38 @@ local function focusVerified(cx, key: string, boundKey: string?)
 	end, if target.synthetic then target.pid else nil)
 end
 
+-- The pane of a session, when exactly one live pane holds it.
+local function paneOfSession(sessionId: string, records: { [string]: PaneRecord }): string?
+	local found: string? = nil
+	for key, rec in pairs(records) do
+		if rec.sessionId == sessionId and isOmpPaneAlive(key) then
+			if found then return nil end
+			found = key
+		end
+	end
+	return found
+end
+
+-- For the "Dépôts" block, whose host half knows sessions but not this window's panes.
+local function focusSession(cx, sessionId: string)
+	local function refuse(at)
+		at:toast("warning", "Bloc introuvable", "Sa session n'est pas ouverte dans un seul bloc de cette fenêtre.")
+	end
+	local key = paneOfSession(sessionId, stateByPane)
+	if not key then
+		refuse(cx)
+		return
+	end
+	freshRead(cx, function(records, freshCx)
+		local handle = livePaneHandles[key]
+		if handle and paneOfSession(sessionId, records) == key and paneOfSession(sessionId, stateByPane) == key then
+			freshCx.layout:focus(handle)
+		else
+			refuse(freshCx)
+		end
+	end)
+end
+
 local function gatherVerified(cx, orchKey: string, callerKey: string?)
 	local orch = stateByPane[orchKey]
 	if not orch or orch.role ~= "orchestrator" then return end
@@ -1947,6 +1979,12 @@ end
 if tern.route ~= nil and tern.route.link ~= nil then
 	tern.route.link(function(link, cx)
 		if type(link) ~= "table" or type(link.url) ~= "string" then return nil end
+		local sessionId = string.match(link.url, "^tern%-omp%-identity://session/([%w_%-]+)$")
+		if sessionId then
+			captureWindowState(cx)
+			focusSession(cx, sessionId)
+			return { handled = true }
+		end
 		local key, token = string.match(link.url, "^tern%-omp%-identity://focus/([1-9]%d*)/(%x+)$")
 		if not key then return nil end
 		handleAction({ row = "pane:" .. key, act = "focus:" .. token }, cx)

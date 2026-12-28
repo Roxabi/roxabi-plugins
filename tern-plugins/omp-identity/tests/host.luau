@@ -27,7 +27,8 @@ return function(readerSource, hostSource, json)
 	end
 	local reader = load(readerSource)(host)
 	load(hostSource)(host, function(path)
-		assert(path == './reader', 'host half only requires the shared reader')
+		if path == './board-host' then return nil end -- covered by tests/board.luau
+		assert(path == './reader', 'host half only requires the shared reader and the board')
 		return reader
 	end)
 	assert(handler, 'registers the message handler')

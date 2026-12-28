@@ -14,6 +14,19 @@ Pairs with the [`omp-identity`](../../plugins/omp-identity/README.md) OMP plugin
 - **Navigation safety**: decision actions are offered only for verified live holders, never inferred from a PR or repository; ambiguous targets are hidden. Render-bound tokens include session identity and live holders. Before opening a decision and again before focusing its pane, the plugin re-reads and verifies the token and identity; stale actions are refused. History likewise uses the requester's identity. Opening requests a dossier or history, not authorization: the plugin never types into a pane, answers a decision or bypasses its confirmation.
 - **Quiet supervised completions**: a successful supervised worker turn clears its own completion alert. So does a review-only wake of an orchestrator: the completion is verified against a fresh pane read (same process and session, `quietReview` marker) AND the pane going idle, in either order; any other state change (working, waiting, failed, closed) or a newer completion cancels it. Decisions pending on other PRs do not make a technical wake loud. User prompts, failures, input waits and standalone sessions still alert.
 
+## Repository board
+
+The **Dépôts** block (command palette → **New Dépôts**) crosses the sessions above with GitHub. It writes nothing.
+
+- **Table (first screen)**: every repository with a live OMP session. Those with issues in progress come first, then idle orchestrated ones, then the rest. Each row shows whether an orchestrator is live, the issues in progress with or without a pull request, open pull requests no session holds, issues that can start now, and open issues.
+- **One repository**: click a row. The other repositories stay in a list on the left; `Escape` or **Tous les dépôts** goes back. The right side shows open issues **Par epic** or in **Colonnes**, filterable by epic; the choice is remembered.
+- **Steps**: `Étape 1` can start now, `Étape 2` waits for a step 1 issue, and so on. They come from GitHub's **blocked by** links, across repositories. Waiting for an epic means waiting for its last open sub-issue. Dependency loops are named, not ordered. An epic without sub-issues and an `XL` issue are marked **À découper**, never **Lançable**.
+- **Clicks**: work in progress opens its block when that session is in this window; other rows open on GitHub.
+
+A session is on the issue its record names, otherwise on the one its pull request closes, otherwise on an open issue its branch is named after (`feat/12-login`, or `feat/login-12-20260101` with its launch date) or its subject ends with (`APP-12`). A pull request belongs to the open issues it closes, or to the one its branch is named after. Dependabot, Renovate and release pull requests are ignored unless they close an open issue. Epics are recognised by the `epic` issue type, an `epic` or `type: epic` label, or their sub-issues; size and priority by `size:M` and `P1-high` or `priority: high`.
+
+Requires `git` and an authenticated `gh` on the host that runs the sessions; only that host's sessions are listed. Sessions refresh every 5 seconds. GitHub is read every 10 minutes, on opening a repository if its data is older than a minute, and on **Actualiser**: one GraphQL request per 100 open issues or pull requests, plus one per 40 issues those lists do not hold, and nothing once the last block is closed. A failed read is shown and leaves the previous answer in place; failed session reads are retried every 30 seconds.
+
 ## Remote sessions
 
 Install and enable this Tern plugin on **both** the desktop and each remote host. Place the widget on the desktop. Run the OMP extension and `omp-review-loop` where OMP runs. Use Tern's **Switch host** to choose whose sessions, decisions and history to show. A plain SSH shell is not an attached Tern host.
@@ -28,7 +41,7 @@ Pane records may carry `openToken` (32 lowercase hex, listener-capable session) 
 
 ## Tests
 
-`sh tests/run-window-tests.sh` runs `tests/window.luau` in a throwaway headless `tern serve` through Carly's Luau tool (needs the installed `tern` and `python3`; installs nothing). `sh tests/reader-open.sh` checks the request file creation.
+`sh tests/run-window-tests.sh` runs `tests/host.luau`, `tests/board.luau` and `tests/window.luau` in a throwaway headless `tern serve` through Carly's Luau tool (needs the installed `tern` and `python3`; installs nothing). `sh tests/reader-open.sh` checks the request file creation.
 
 ## Install
 
