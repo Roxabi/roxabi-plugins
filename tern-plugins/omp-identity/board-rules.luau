@@ -18,7 +18,7 @@ type World = {
 	orchestrators: { [string]: string }, -- repository slug -> session id
 	slugs: { string }, -- repositories to show
 	snapshots: { [string]: Snapshot }, -- by slug
-	extra: { [string]: Facts | false }, -- issues of repositories that are not shown; false: unreadable
+	extra: { [string]: Facts | false }, -- issues read one by one because no snapshot has them; false: unreadable
 }
 
 local ORDER = { wip = 1, pr = 2, orphan = 3, ready = 4, split = 5, wait = 6, loop = 7, epic = 8 }
@@ -81,23 +81,30 @@ local function issueFacts(repo: string, node: any): Facts
 end
 
 -- nil for the branches of dependency and release robots: nobody left that work behind.
+-- One that closes an open issue counts whoever opened it.
 local function pullFacts(node: any): Pull?
 	local head = node.headRefName
-	if string.find(head, "^dependabot/") or string.find(head, "^renovate/") or string.find(head, "^release[/-]") then return nil end
-	local closes = {}
-	for _, issue in ipairs(node.closingIssuesReferences.nodes) do
-		table.insert(closes, keyOf(issue.repository.nameWithOwner, issue.number))
-	end
+	local closes = openKeys(node.closingIssuesReferences)
+	local robot = string.find(head, "^dependabot/") or string.find(head, "^renovate/") or string.find(head, "^release[/-]")
+	if robot and #closes == 0 then return nil end
 	return { n = node.number, title = node.title, draft = node.isDraft, head = head, closes = closes }
 end
 
--- The number a branch carries, kept only when it names an open issue: "node-22" or a date never match by luck of syntax.
+-- The open issue a branch is named after: "feat/71-login", or "feat/prose-135-20261228" with its launch
+-- date. Anywhere else a number means something else: "node-22", "vague-2-sources".
 local function branchIssue(branch: string?, snapshot: Snapshot): number?
-	for digits in string.gmatch(branch or "", "%f[%w](%d+)%f[^%w]") do
-		local n = if #digits <= 6 then tonumber(digits) else nil
-		if n and snapshot.issues[n] then return n end
-	end
-	return nil
+	local name = string.match(branch or "", "[^/]+$") or ""
+	local n = tonumber(string.match(name .. "-", "^(%d+)%-") or string.match(name, "%-(%d+)%-20%d%d%d%d%d%d$"))
+	return if n and snapshot.issues[n] then n else nil
+end
+
+-- Branches many sessions share: a pull request from one of them belongs to none in particular.
+local SHARED = { main = true, master = true, staging = true, develop = true }
+
+local function shortRef(key: string, home: string): string
+	local repo, n = splitKey(key)
+	if repo == home then return "#" .. n end
+	return string.match(repo or key, "[^/]+$") .. "#" .. n
 end
 
 local function byKind(a: any, b: any): boolean
@@ -113,22 +120,23 @@ local function index(world: World)
 	for _, snapshot in pairs(world.snapshots) do byName[snapshot.name] = snapshot end
 	local needed: { [string]: boolean } = {}
 
-	-- nil: closed, or not read yet (then it is listed in `needed`).
-	local function find(key: string): Facts?
+	-- An issue missing from its repository's snapshot was closed before it or opened since: only reading
+	-- that issue tells which, so it is listed in `needed`. nil: not read yet. false: unreadable.
+	local function known(key: string): Facts | false | nil
 		local repo, n = splitKey(key)
-		if not repo or not n then return nil end
-		local snapshot = byName[repo]
-		if snapshot then return snapshot.issues[n] end
+		local snapshot = if repo then byName[repo] else nil
+		local facts = if snapshot and n then snapshot.issues[n] else nil
+		if facts then return facts end
 		needed[key] = true
-		local facts = world.extra[key]
+		return world.extra[key]
+	end
+	local function find(key: string): Facts?
+		local facts = known(key)
 		return if facts and facts.open then facts else nil
 	end
-	-- An issue GitHub reports open is a blocker until its own repository says otherwise.
+	-- What someone names as open stays open until it is read as closed.
 	local function isOpen(key: string): boolean
-		local repo = splitKey(key)
-		if repo and byName[repo] then return find(key) ~= nil end
-		local facts = world.extra[key]
-		needed[key] = true
+		local facts = known(key)
 		return not facts or facts.open
 	end
 
@@ -183,7 +191,7 @@ local function index(world: World)
 				closes = if n then { keyOf(snapshot.name, n) } else {}
 			end
 			local entry = { key = keyOf(snapshot.name, pull.n), repo = snapshot.name, n = pull.n, title = pull.title,
-				draft = pull.draft, head = pull.head, closes = closes, live = false }
+				draft = pull.draft, head = pull.head, closes = closes, session = nil :: Session? }
 			table.insert(pulls[slug], entry)
 			for _, key in ipairs(closes) do pullOf[key] = pullOf[key] or entry end
 		end
@@ -195,20 +203,25 @@ local function index(world: World)
 		local slug = session.slug
 		local snapshot = world.snapshots[slug]
 		local repo = if snapshot then snapshot.name else slug
-		local n, finished = session.issue, false
-		if snapshot then
-			finished = n ~= nil and snapshot.issues[n] == nil
-			if finished then n = nil end
-			local named = tonumber(string.match(session.subject or "", "%-(%d+)$"))
-			n = n or branchIssue(session.branch, snapshot) or (if named and snapshot.issues[named] then named else nil)
-		end
-		local key = if n then keyOf(repo, n) else nil
+		-- From the most to the least explicit: the recorded issue, the one its pull request closes, its names.
+		-- A directory without a GitHub repository has no issue to point at.
+		local named = session.issue ~= nil and string.find(repo, "/", 1, true) ~= nil
+		local key: string? = if named then keyOf(repo, session.issue :: number) else nil
+		local finished = snapshot ~= nil and key ~= nil and not isOpen(key)
+		if finished then key = nil end
 		local pull = nil
 		for _, candidate in ipairs(pulls[slug] or {}) do
-			if candidate.head == session.branch or candidate.n == session.pr then pull = candidate break end
+			if candidate.n == session.pr then pull = candidate break end
+			if not pull and candidate.head == session.branch and not SHARED[candidate.head] then pull = candidate end
+		end
+		if not key and pull then key = pull.closes[1] end
+		if not key and snapshot then
+			local last = tonumber(string.match(session.subject or "", "%-(%d+)$"))
+			local n = branchIssue(session.branch, snapshot) or (if last and snapshot.issues[last] then last else nil)
+			if n then key = keyOf(repo, n) end
 		end
 		if not pull and key then pull = pullOf[key] end
-		if pull then pull.live = true end
+		if pull then pull.session = pull.session or session end
 		if not key and not pull and (finished or session.role ~= "bound") then
 			-- Its issue is closed, or a standalone session on no known issue: nothing is in progress.
 			if session.role ~= "bound" then free[slug] = (free[slug] or 0) + 1 end
@@ -220,14 +233,22 @@ local function index(world: World)
 			if pull then pullOf[key] = pull end
 		end
 		local facts = if key then find(key) else nil
+		local _, n = splitKey(key or "")
 		work[slug] = work[slug] or {}
 		table.insert(work[slug], {
 			id = key or "session:" .. session.id, repo = repo, n = n or 0,
-			ref = if n then "#" .. n else "sans issue",
+			ref = if key then shortRef(key, repo) else "sans issue",
 			title = if facts then facts.title elseif pull then pull.title else session.subject or session.branch or "",
 			pr = if pull then pull.n else nil, draft = pull ~= nil and pull.draft, issue = key ~= nil,
 			pull = if pull then pull.key else nil,
 		})
+	end
+	-- A pull request that closes several issues puts them all in progress.
+	for _, list in pairs(pulls) do
+		for _, pull in ipairs(list) do
+			if not pull.session then continue end
+			for _, key in ipairs(pull.closes) do sessionOf[key] = sessionOf[key] or pull.session end
+		end
 	end
 	for _, list in pairs(work) do
 		table.sort(list, function(a, b)
@@ -237,12 +258,6 @@ local function index(world: World)
 	end
 	return { byName = byName, needed = needed, find = find, isOpen = isOpen, step = step,
 		pullOf = pullOf, pulls = pulls, sessionOf = sessionOf, work = work, free = free }
-end
-
-local function shortRef(key: string, home: string): string
-	local repo, n = splitKey(key)
-	if repo == home then return "#" .. n end
-	return string.match(repo or key, "[^/]+$") .. "#" .. n
 end
 
 local function issueRow(ix: any, facts: Facts, home: string): any
@@ -261,7 +276,7 @@ local function issueRow(ix: any, facts: Facts, home: string): any
 		else "ready"
 	return {
 		id = facts.key, repo = facts.repo, n = facts.n, ref = shortRef(facts.key, home), title = facts.title,
-		kind = kind, step = step or 99, waits = waits, size = facts.size, priority = facts.priority,
+		kind = kind, step = step or 99, loop = not step, waits = waits, size = facts.size, priority = facts.priority,
 		pr = if pull then pull.n else nil, draft = pull ~= nil and pull.draft, pull = if pull then pull.key else nil,
 		done = facts.done, total = facts.total,
 	}
@@ -288,7 +303,7 @@ local function detail(ix: any, slug: string, snapshot: Snapshot): { any }
 		local group = add({
 			id = epic.key, ref = row.ref, title = epic.title, done = epic.done, total = epic.total,
 			kind = if live then (if row.pr then "pr" else "wip") elseif row.pr then "orphan" else nil,
-			pr = row.pr, draft = row.draft, pull = row.pull,
+			pr = row.pr, draft = row.draft, pull = row.pull, loop = row.loop,
 		})
 		for _, key in ipairs(epic.children) do
 			local child = ix.find(key)
@@ -330,7 +345,7 @@ local function detail(ix: any, slug: string, snapshot: Snapshot): { any }
 	for _, pull in ipairs(ix.pulls[slug]) do
 		local known = false
 		for _, key in ipairs(pull.closes) do known = known or ix.isOpen(key) end
-		if pull.live or known then continue end
+		if pull.session or known then continue end
 		table.insert(loose, { id = pull.key, repo = home, n = pull.n, ref = "–", title = pull.title, step = 0, waits = {},
 			kind = "orphan", pr = pull.n, draft = pull.draft, pull = pull.key, done = 0, total = 0 })
 	end
@@ -359,7 +374,7 @@ local function build(world: World, selected: { string }): any
 				if facts.total == 0 and issueRow(ix, facts, snapshot.name).kind == "ready" then ready += 1 end
 			end
 			for _, pull in ipairs(ix.pulls[slug]) do
-				if not pull.live then orphans += 1 end
+				if not pull.session then orphans += 1 end
 			end
 		end
 		local work = ix.work[slug] or {}

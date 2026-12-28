@@ -411,6 +411,10 @@ return function(source, json, viewSource, readerSource)
 	target, toasted = nil, nil
 	assert(linkRoute({ url = sessionLink .. 'gone', mods = {} }, context).handled and #requests == 0 and target == nil and toasted == 'warning',
 		'an unknown session says so and focuses nothing')
+	toasted = nil
+	linkRoute({ url = sessionLink .. 'live-orch', mods = {} }, context)
+	reply(singleTabSnap .. record(5, 51, 51, { role = 'solo', repo = 'etherOs', updatedAt = 90, sessionId = 'live-orch' }))
+	assert(target == nil and toasted == 'warning', 'a session resumed in a second block since the last poll is ambiguous')
 
 	-- Supervised bound turn completion clears alerts; failed turns, solo, and orchestrator alerts stay untouched.
 	clearedAlerts = {}

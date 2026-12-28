@@ -59,7 +59,12 @@ local LABELS = {
 	end,
 }
 
+local function looping(ui, key, parent, item)
+	if item.loop and item.kind ~= "loop" then el(ui, key, parent, "pill orphan", LABELS.loop()) end
+end
+
 local function pill(ui, key, parent, item)
+	looping(ui, key .. "/loop", parent, item)
 	local text, tone = LABELS[item.kind](item)
 	el(ui, key, parent, "pill " .. tone .. (if item.pull then " link" else ""), text)
 	if #item.waits > 1 then ui.attr(key, "title", "Attend " .. table.concat(item.waits, ", ")) end
@@ -94,7 +99,7 @@ local function refreshed(ui, parent)
 end
 
 local function failure(ui, parent)
-	if model.failure then el(ui, "failure", parent, "failure", "GitHub incomplet · " .. model.failure) end
+	if model.failure then el(ui, "failure", parent, "failure", model.failure) end
 end
 
 ---------------------------------------------------------------- screen 1: the table
@@ -225,9 +230,16 @@ local function epicRows(ui, repo)
 			on(ui, k .. "/r", { "issue", group.id }, "Voir l'epic " .. group.ref .. " sur GitHub")
 		end
 		el(ui, k .. "/t", k, "name", group.title)
+		-- The header folds, so its label leads to the session of the epic, or to its orphan pull request.
+		looping(ui, k .. "/loop", k, group)
 		if group.kind then
-			group.waits = {}
-			pill(ui, k .. "/s", k, group)
+			local text, tone = LABELS[group.kind](group)
+			el(ui, k .. "/s", k, "pill link " .. tone, text)
+			if group.kind == "orphan" then
+				on(ui, k .. "/s", { "pull", group.pull }, "Voir la PR " .. group.pr .. " sur GitHub")
+			else
+				on(ui, k .. "/s", { "session", group.id }, "Aller au bloc : " .. group.title)
+			end
 		end
 		local note, tone = "", ""
 		if active > 0 then

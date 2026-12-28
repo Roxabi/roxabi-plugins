@@ -116,6 +116,14 @@ return function(readerSource, rulesSource, hostSource, uiSource, json)
 	result = rules.build(world({ snapshots = { ['acme/app'] = app }, extra = { ['acme/lib#60'] = false } }), { 'acme/app' })
 	assert(rows(result)['acme/app#11'].kind == 'wait', 'an unreadable blocker is not assumed done')
 
+	-- A blocker opened after its repository was read is missing from that snapshot, not closed.
+	local older = { ['acme/app'] = app, ['acme/lib'] = snapshot('acme/lib', { node(50) }) }
+	result = rules.build(world({ slugs = { 'acme/app', 'acme/lib' }, snapshots = older }), { 'acme/app' })
+	assert(rows(result)['acme/app#11'].kind == 'wait' and result.needed['acme/lib#60'], 'reads a blocker the other snapshot lacks')
+	result = rules.build(world({ slugs = { 'acme/app', 'acme/lib' }, snapshots = older,
+		extra = { ['acme/lib#60'] = lib(60, { state = 'CLOSED' }) } }), { 'acme/app' })
+	assert(rows(result)['acme/app#11'].kind == 'ready', 'and frees the issue once it is read as closed')
+
 	-- An epic of epics lists them, and an epic with nothing open left stays visible.
 	result = rules.build(world({ snapshots = { ['acme/app'] = snapshot('acme/app', {
 		node(1, { children = { 'acme/app#2' } }), node(2, { parent = 'acme/app#1', children = { '-acme/app#3' }, done = 1 }),
@@ -131,6 +139,7 @@ return function(readerSource, rulesSource, hostSource, uiSource, json)
 	})
 	result = rules.build(world({
 		snapshots = { ['acme/app'] = work }, slugs = { 'acme/app', 'acme/idle', 'acme/bare', 'scratch' },
+		extra = { ['acme/app#71'] = rules.issueFacts('acme/app', node(71, { state = 'CLOSED' })) },
 		orchestrators = { ['acme/app'] = 'o1', ['acme/idle'] = 'o1' },
 		sessions = {
 			session({ id = 'o1', role = 'orchestrator', branch = 'main' }),
@@ -149,7 +158,7 @@ return function(readerSource, rulesSource, hostSource, uiSource, json)
 	assert(row['acme/app#10'].kind == 'pr' and row['acme/app#10'].pr == 100, 'matches a pull request by branch')
 	assert(row['acme/app#11'].kind == 'pr' and row['acme/app#11'].draft, 'matches a pull request through the issue it closes')
 	assert(row['acme/app#12'].kind == 'orphan', 'an open pull request without a session is work left behind')
-	assert(row['acme/app#13'].kind == 'wip', 'finds an open issue anywhere in the branch')
+	assert(row['acme/app#13'].kind == 'wip', 'finds the open issue before the launch date of a branch')
 	assert(row['acme/app#14'].kind == 'wip', 'a standalone session on an issue counts')
 	assert(row['acme/app#22'].kind == 'ready', 'a session on a date is not a session on an issue')
 	assert(row['session:e'].kind == 'wip' and row['acme/app#103'].kind == 'orphan' and not row['acme/app#104'] and not row['acme/app#105'],
@@ -163,8 +172,39 @@ return function(readerSource, rulesSource, hostSource, uiSource, json)
 	assert(result.repos[2].id == 'acme/idle' and result.repos[2].section == 2 and not result.repos[2].loaded, 'then idle orchestrated repositories')
 	assert(result.repos[4].id == 'scratch' and result.repos[4].owner == nil and result.repos[4].free == 1, 'keeps a directory without GitHub')
 
+	-- What a session really holds, when names mislead.
+	local tangled = snapshot('acme/app', { node(2), node(22), node(30), node(31), node(40),
+		node(41, { blocked = { 'acme/app#42' } }), node(42, { blocked = { 'acme/app#41' } }) }, {
+		pullNode(200, 'fix/typo', { 'acme/app#30', 'acme/app#31', '-acme/app#29' }),
+		pullNode(201, 'patch', {}), pullNode(202, 'patch', {}), pullNode(203, 'release/1.2', { 'acme/app#40' }),
+		pullNode(204, 'staging', {}),
+	})
+	result = rules.build(world({
+		snapshots = { ['acme/app'] = tangled },
+		extra = { ['acme/app#72'] = rules.issueFacts('acme/app', node(72, { title = 'Just opened' })) },
+		sessions = {
+			session({ id = 'typo', branch = 'fix/typo' }),
+			session({ id = 'patch', branch = 'patch', pr = 202 }),
+			session({ id = 'node', branch = 'chore/node-22' }), session({ id = 'wave', branch = 'feat/vague-2-sources' }),
+			session({ id = 'base', branch = 'staging', role = 'solo' }),
+			session({ id = 'new', branch = 'feat/72-new', issue = 72 }),
+			session({ id = 'loop', branch = 'feat/41-loop', issue = 41 }),
+		},
+	}), { 'acme/app' })
+	row = rows(result)
+	assert(row['acme/app#30'].kind == 'pr' and row['acme/app#31'].kind == 'pr' and result.sessions['acme/app#30'] == 'typo'
+		and result.sessions['acme/app#31'] == 'typo', 'a session holds every issue its pull request closes')
+	assert(row['session:patch'].pr == 202 and row['acme/app#201'].kind == 'orphan', 'the recorded pull request wins over a shared branch name')
+	assert(row['acme/app#22'].kind == 'ready' and row['acme/app#2'].kind == 'ready', 'a version or a wave in a branch is not an issue')
+	assert(row['acme/app#40'].kind == 'orphan', 'an issue a release pull request closes cannot start')
+	assert(row['acme/app#204'].kind == 'orphan' and result.repos[1].free == 1, 'a session on a shared branch does not hold its pull request')
+	assert(row['acme/app#41'].kind == 'wip' and row['acme/app#41'].loop, 'a loop stays named once work has started')
+	local titles = {}
+	for _, item in ipairs(result.repos[1].work) do titles[item.ref] = item.title end
+	assert(titles['#72'] == 'Just opened', 'an issue opened since the last read is in progress')
+
 	---------------------------------------------------------------- host half
-	local processes, timers, store, definition, exited, clock = {}, {}, {}, nil, nil, 1000
+	local processes, timers, store, definition, exited, clock, delay = {}, {}, {}, nil, nil, 1000, nil
 	local tern = {
 		plugin = { dir = '/package' }, json = json,
 		getenv = function(key) return if key == 'OMP_IDENTITY_DIR' then '/state/panes' else nil end,
@@ -173,16 +213,20 @@ return function(readerSource, rulesSource, hostSource, uiSource, json)
 		end },
 		kv = { get = function(key) return store[key] end, set = function(key, value) store[key] = value end },
 		process = { run = function(argv, _, reply) table.insert(processes, { argv = argv, reply = reply }) end },
-		timer = function(_, fn) table.insert(timers, fn) end,
+		timer = function(ms, fn) delay = ms; table.insert(timers, fn); return fn end,
 		block = { define = function(id, value) assert(id == 'board'); definition = value end },
 		on = function(name, fn) assert(name == 'pane_exited'); exited = fn end,
 	}
 	local reader = load(readerSource)(tern)
 	local modules = { ['./reader'] = reader, ['./board-rules'] = rules }
 	local env = setmetatable({ os = { time = function() return clock end, date = function(_, at) return 'at ' .. at end } }, { __index = getfenv() })
-	local host = load(hostSource)
-	setfenv(host, env)
-	host(tern, function(path) return assert(modules[path], path) end)
+	local function start()
+		processes, timers, store = {}, {}, {}
+		local host = load(hostSource)
+		setfenv(host, env)
+		host(tern, function(path) return assert(modules[path], path) end)
+	end
+	start()
 
 	local opened, toasts, renders = {}, {}, 0
 	local cx = { pane = 1, render = function() renders += 1 end, open = function(_, url) table.insert(opened, url) end,
@@ -191,11 +235,11 @@ return function(readerSource, rulesSource, hostSource, uiSource, json)
 		for i, process in ipairs(processes) do
 			if process.argv[1] == kind then
 				table.remove(processes, i)
-				process.reply({ status = status or 0, stdout = stdout, stderr = if status then 'gh: boom\nmore' else '', timed_out = false })
+				process.reply({ status = status or 0, stdout = stdout, stderr = if status then 'gh: boom\nmore' else '', timed_out = status == 124 })
 				return process.argv
 			end
 		end
-		error('expected a ' .. kind .. ' process')
+		error('expected a ' .. kind .. ' process', 2)
 	end
 	local function record(pane, pid, o)
 		local value = { schema = 1, pane = tostring(pane), pid = pid, procStart = pid .. '0', sessionId = 'session-' .. pid, updatedAt = 1,
@@ -277,6 +321,12 @@ return function(readerSource, rulesSource, hostSource, uiSource, json)
 	assert(sent[#sent] == 'repo:', 'Escape goes back to the table')
 	program.event(ui, { ev = 'click', key = 'filter', target = 'filter' })
 	assert(menu[1].id == 'all' and menu[2].id == 'alone', 'filters columns by epic')
+	local held = { id = 'acme/app#7', ref = '#7', title = 'Epic', kind = 'wip', done = 0, total = 2, loop = true, issues = {} }
+	local drawn = table.clone(definition.model(board))
+	drawn.view, drawn.groups = 'epics', { held }
+	program.update(ui, drawn)
+	assert(click('g:acme/app#7/s', 'g:acme/app#7') == 'session:acme/app#7' and texts['g:acme/app#7/loop'] == 'Dépendances en boucle',
+		'an epic under way leads to its block and names its loop')
 	definition.event(board, { ev = 'repo', value = '' }, cx)
 
 	-- A failure keeps the last answer, says so, and is not retried at every poll.
@@ -285,7 +335,7 @@ return function(readerSource, rulesSource, hostSource, uiSource, json)
 	answer('sh', live)
 	answer('gh', '', 1)
 	shown = definition.model(board)
-	assert(shown.repos[1].loaded and shown.repos[1].open == 3 and shown.at == 'at 1000' and shown.failure == 'app : gh: boom', 'keeps and dates the last answer')
+	assert(shown.repos[1].loaded and shown.repos[1].open == 3 and shown.at == 'at 1000' and shown.failure == 'GitHub incomplet · app : gh: boom', 'keeps and dates the last answer')
 	while #processes > 0 do answer('gh', '', 1) end
 	clock += 5
 	table.remove(timers)()
@@ -297,10 +347,74 @@ return function(readerSource, rulesSource, hostSource, uiSource, json)
 	-- A failed session read is not an empty one; a closed block stops the polling.
 	table.remove(timers)()
 	answer('sh', '', 1)
-	assert(#definition.model(board).repos == 1, 'keeps sessions when the read fails')
+	shown = definition.model(board)
+	assert(#shown.repos == 1 and string.find(shown.failure, 'Sessions OMP', 1, true), 'keeps sessions when the read fails, and says so')
+	table.remove(timers)()
+	assert(delay == 30000, 'and waits longer before the next one')
+	answer('sh', live)
+	assert(not string.find(definition.model(board).failure or '', 'Sessions', 1, true), 'until it works again')
 	exited({ pane = 1 })
 	local pending = #processes
 	table.remove(timers)()
 	assert(#processes == pending and #timers == 0, 'stops with the last block')
+
+	-- One unreadable issue among others: its last facts stay, and the failure is named.
+	start()
+	board = definition.init(cx, {}, nil)
+	answer('sh', live)
+	answer('git', '', 1)
+	assert(definition.model(board).repos[1].owner == nil and definition.model(board).repos[1].work[1].ref == 'sans issue' and #processes == 0,
+		'a repository without a remote stays local')
+	clock += 700
+	table.remove(timers)()
+	answer('sh', live)
+	answer('git', 'git@github.com:acme/app.git\n')
+	assert(definition.model(board).repos[1].id == 'acme/app', 'a failed remote read is not final')
+	local function readApp(blocked)
+		answer('gh', page('issues', connection({ node(1, { blocked = blocked }), node(2), node(3) })))
+		answer('gh', page('pullRequests', connection({})))
+	end
+	readApp({ 'acme/lib#5', 'acme/lib#6' })
+	local function foreign(five, six, errors)
+		local text = processes[1].argv[5]
+		local at5, at6 = string.find(text, 'i5:', 1, true), string.find(text, 'i6:', 1, true)
+		assert(at5 and at6, 'reads both blockers at once')
+		answer('gh', json.encode({ data = { r1 = { i5 = five, i6 = six } }, errors = errors }), if errors then 1 else nil)
+	end
+	foreign(node(5, { state = 'CLOSED' }), node(6))
+	assert(definition.model(board).repos[1].ready == 1 and definition.model(board).failure == nil, 'waits for the open blocker')
+	clock += 700
+	table.remove(timers)()
+	answer('sh', live)
+	readApp({ 'acme/lib#5', 'acme/lib#6' })
+	foreign(json.null, node(6, { state = 'CLOSED' }), { { message = 'Could not resolve #5' } })
+	shown = definition.model(board)
+	assert(shown.failure == 'GitHub incomplet · acme/lib#5 : Could not resolve #5' and shown.repos[1].ready == 2,
+		'a partial failure keeps the last facts and is shown')
+
+	-- A repository pinned by one block does not enter the table of another; the newest record owns a pane.
+	local other = { pane = 2, render = function() end }
+	local second = definition.init(other, {}, nil)
+	table.remove(timers)()
+	definition.event(second, { ev = 'repo', value = 'acme/app' }, other)
+	while #processes > 0 do answer('gh', '', 1) end
+	table.remove(timers)()
+	answer('sh', record(4, 11, { repoKey = '/src/lib/.git', branch = 'feat/8-old', issue = 8 })
+		.. record(4, 12, { repoKey = '/src/lib/.git', branch = 'feat/9-new', issue = 9, updatedAt = 2 }))
+	answer('git', 'git@github.com:acme/lib.git\n')
+	shown = definition.model(board)
+	assert(#shown.repos == 1 and shown.repos[1].id == 'acme/lib' and #definition.model(second).repos == 2, 'each block pins only its own repository')
+	assert(#shown.repos[1].work == 1 and shown.repos[1].work[1].ref == '#9', 'a pane counts for one session')
+
+	-- Closing the last block lets the running read end and starts nothing; the next block starts over.
+	assert(#processes == 1, 'reads the new repository')
+	exited({ pane = 1 })
+	exited({ pane = 2 })
+	answer('gh', page('issues', connection({ node(9) }, 'next')))
+	assert(#processes == 0, 'no page is read for nobody')
+	table.remove(timers)()
+	board = definition.init(cx, {}, nil)
+	answer('sh', record(4, 12, { repoKey = '/src/lib/.git', branch = 'feat/9-new', issue = 9 }))
+	assert(#processes == 1 and definition.model(board).failure == nil, 'an interrupted read is neither a failure nor a rest')
 	return 'board behavior verified'
 end
