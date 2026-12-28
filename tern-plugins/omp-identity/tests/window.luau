@@ -1077,5 +1077,30 @@ return function(source, json, viewSource, readerSource)
 	callbacks.focus({ pane = 701 }, context)
 	receive('read', nil, 'not connected')
 	assert(chrome.widget() == nil and #requests == 0, 'lost host clears cards instead of consulting local storage')
+
+	-- "Dépôts" goes to the open block, else opens one as the first tab.
+	local opens, ordered, refused = {}, {}, false
+	context.layout.tab = function(_, spec)
+		table.insert(opens, spec.launch.block)
+		if refused then return nil, 'could not start block' end
+		return 12
+	end
+	context.layout.order_tab = function(_, tab, position) table.insert(ordered, tab .. '@' .. position) end
+	local function board()
+		target, toasted = nil, nil
+		openPanel()
+		panelEvent({ ev = 'board', key = 'board', value = '' }, context)
+		assert(panel == nil, 'the panel closes behind the board')
+	end
+	panes = { { pane = 1, tab = 3, kind = 'terminal' }, { pane = 2, tab = 4, kind = 'plugin', block = 'other.board' } }
+	board()
+	assert(opens[1] == 'omp-identity.board' and ordered[1] == '12@1' and target == nil and toasted == nil, 'opens the board as the first tab')
+	table.insert(panes, { pane = 5, kind = 'plugin', block = 'omp-identity.board', parked = true })
+	board()
+	assert(target == 5 and #opens == 1 and #ordered == 1, 'goes to the open board, even a parked one, without opening another')
+	table.remove(panes)
+	refused = true
+	board()
+	assert(toasted == 'warning' and #ordered == 1 and target == nil, 'says when the host cannot open it')
 	return 'identity behavior verified'
 end
