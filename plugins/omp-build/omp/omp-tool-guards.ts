@@ -13,6 +13,7 @@ import {
   scanSecurityContent,
   shouldBlockPrincipalSwitch,
 } from './guards'
+import { bypassesHeavyQueue, HEAVY_PUSH_REASON } from './heavy-push-guard'
 import type { OmpBuildExtensionApi } from './omp-controller'
 import { featureOperationReadOnly } from './omp-feature-composition.ts'
 import { FRAMING_SUBMIT_SOURCE_PATH } from './omp-framing-runtime.ts'
@@ -93,6 +94,12 @@ export function installOmpToolGuards(pi: OmpBuildExtensionApi, framingEnabled: b
   pi.on('tool_call', async (event, ctx) => {
     const framing = framingEnabled ? evaluateFramingAdmission(pi, event.toolName) : undefined
     if (framing !== undefined) return framing
+    // The queue belongs to the machine, so this guard follows its marker and not the project contract.
+    if (event.toolName === 'bash' && isRecordInput(event.input)) {
+      const input: Record<string, unknown> = event.input
+      const bypass = await bypassesHeavyQueue(extractShellCommand(input), ctx.cwd)
+      if (bypass) return { block: true, reason: HEAVY_PUSH_REASON }
+    }
     if (warnMissingProjectContract(warnedMissingContract, ctx.cwd)) return
     return evaluateOmpToolGuard(event.toolName, event.input, ctx.cwd)
   })

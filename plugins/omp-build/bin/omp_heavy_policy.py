@@ -121,6 +121,8 @@ def parse(args):
         control = 'simulate'
     elif args[0] == 'priority' and not explicit:
         control = 'priority'
+    elif args[0] == 'classify' and len(args) > 1 and not explicit:
+        control = 'classify'
     if control and (urgent or any(timeouts.values())):
         raise ValueError()
     timeouts['control'] = control
