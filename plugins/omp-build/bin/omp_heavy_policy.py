@@ -158,9 +158,10 @@ def light_push(git_exe, repository, tail):
         toplevel = os.fsdecode(top.stdout).removesuffix('\n')
         if not toplevel or '\n' in toplevel or (Path(toplevel) / '.gitmodules').exists():
             return False
-        # An fsmonitor hook is a program of the repository: classifying must not run it.
+        # Classifying must neither run the repository's fsmonitor program nor fetch the objects of a partial clone.
+        passive = {**os.environ, 'GIT_NO_LAZY_FETCH': '1'}
         index = subprocess.run([git_exe, '-c', 'core.fsmonitor=false', 'ls-files', '-z', '--', '.gitmodules'],
-                               cwd=toplevel, capture_output=True, timeout=2)
+                               cwd=toplevel, env=passive, capture_output=True, timeout=2)
         if index.returncode != 0 or index.stdout:
             return False
         head = subprocess.run([git_exe, 'rev-parse', '--verify', '-q', 'HEAD'],
@@ -169,7 +170,7 @@ def light_push(git_exe, repository, tail):
             return False
         if head.returncode == 0:
             tree = subprocess.run([git_exe, 'ls-tree', '-z', '--name-only', 'HEAD', '--', '.gitmodules'],
-                                  cwd=toplevel, capture_output=True, timeout=2)
+                                  cwd=toplevel, env=passive, capture_output=True, timeout=2)
             if tree.returncode != 0 or tree.stdout:
                 return False
         setting = subprocess.run([git_exe, 'config', '--get', 'push.recurseSubmodules'], capture_output=True, timeout=2)

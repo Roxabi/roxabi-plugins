@@ -19,6 +19,9 @@ const VARIABLE = /\$\{?([A-Za-z_]\w*)/g
 const PREFIX = /^(?:[A-Za-z_]\w*=.*|time|timeout|env|command|exec|nohup|setsid|nice|-.*|\d.*)$/s
 /** Git runs no pre-push hook for these, or the push only deletes remote refs. Git accepts `--delete` cut short. */
 const LIGHT_FLAG = /^(?:--no-verify|--help|-h|-d|--de(?:l(?:e(?:te?)?)?)?)$/
+/** Shell syntax that can skip, repeat or postpone the statements it holds. */
+const CONTROL = /\b(?:if|for|while|until|case|select|function)\b|(?:^|[\s;&|(])\{(?:\s|$)|\(\s*\)/
+const MOVE = /^(?:(?:command|builtin)\s+)?(?:cd|pushd|popd)(?:\s|$)/
 /** The `git -c` settings that change which pre-push hook runs. */
 const HOOK_SETTING = /^(?:core\.hookspath|hook\.)/i
 
@@ -111,15 +114,16 @@ async function pushTargets(source: string, cwd: string): Promise<Target[]> {
   /** The statement comes first, in a shell the push shares. */
   const reaches = (node: Node, push: Node) =>
     node.byteStart < push.byteStart && subshells.every((scope) => !inside(node, scope) || inside(push, scope))
-  /** The push may run although the statement was skipped. */
-  const skippable = (node: Node, push: Node) => {
-    const before = bytes.subarray(0, node.byteStart).toString().trimEnd()
-    const between = bytes
-      .subarray(node.byteEnd, push.byteStart)
-      .toString()
-      .replace(/'[^']*'|"[^"]*"/g, '')
-    if (/(?:&&|\|\|)$/.test(before)) return /[;\n]|\|\|/.test(between)
-    return /\b(?:then|else|do)$/.test(before) && /\b(?:fi|done|else|elif)\b/.test(between)
+  const textOf = (start: number, end: number) => bytes.subarray(start, end).toString().replaceAll('\\\n', ' ')
+  /**
+   * The statement took effect in this shell if the push runs. True only in a plain sequence of statements: any
+   * control flow before it leaves it uncertain, even when that flow has ended or is only quoted text.
+   */
+  const certain = (node: Node, push: Node) => {
+    const before = textOf(0, node.byteStart).trimEnd()
+    const after = textOf(node.byteEnd, push.byteStart).replace(/&&\s+/g, '&&')
+    if (CONTROL.test(before) || before.endsWith('|') || /^[^;\n&|]*(?:\|(?!\|)|&(?!&))/.test(after)) return false
+    return !before.endsWith('&&') || !/[;\n]|\|\|/.test(after)
   }
 
   async function variablesAt(push: Node, words: string[]): Promise<Variables> {
@@ -136,17 +140,17 @@ async function pushTargets(source: string, cwd: string): Promise<Target[]> {
     }
     const variables: Variables = new Map([['HOME', homedir()]])
     for (const { node, name, value } of assignments.sort((a, b) => a.node.byteStart - b.node.byteStart))
-      variables.set(name, skippable(node, push) ? undefined : literal(value, variables))
+      variables.set(name, certain(node, push) ? literal(value, variables) : undefined)
     return variables
   }
 
   const targets: Target[] = []
   for (const { node, push } of pushes) {
     const moves = commands
-      .filter((command) => command.words[0] === 'cd' && reaches(command.node, node))
+      .filter((command) => MOVE.test(command.node.text) && reaches(command.node, node))
       .map((command) => ({
         word: command.words.slice(1).find((word) => word !== '--') ?? '~',
-        certain: !skippable(command.node, node),
+        certain: command.words[0] === 'cd' && certain(command.node, node),
       }))
     const steps = [...moves, ...push.directories.map((word) => ({ word, certain: true }))]
     const variables = await variablesAt(node, [...steps.map(({ word }) => word), ...push.settings])

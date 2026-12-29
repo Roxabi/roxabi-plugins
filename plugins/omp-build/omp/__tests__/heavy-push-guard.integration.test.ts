@@ -99,7 +99,8 @@ describe('omp-build interceptor > heavy push outside the queue', () => {
       'R=../heavy; cat <<\'E\'\nR=../plain\nE\ncd "$R" && git push',
       'R=../heavy; R=../plain true; cd "$R"; git push',
       'B=..; R="$B/heavy"; git fetch; true && cd "$R" && git push',
-      'if true; then cd ../heavy; git push; fi',
+      'git fetch && cd ../heavy && \\\n  git push',
+      'cd ../heavy && if true; then git push; fi',
     ]
     expect(refused(commands.map((command) => ({ command, repo: 'plain' })))).toEqual(commands)
   })
@@ -130,14 +131,39 @@ describe('omp-build interceptor > heavy push outside the queue', () => {
     expect(refused(commands.map((command) => ({ command })))).toEqual([])
   })
 
-  it('lets a push go when a skipped step would change its directory', () => {
+  it('lets a push go unless every change of directory before it is certain', () => {
     const commands = [
       'false && cd ../heavy; git push',
+      'false && \\\n cd ../heavy\ngit push',
       'test -d x || cd ../heavy; git push',
+      'true || cd ../heavy && git push',
       'if false; then cd ../heavy; fi; git push',
+      'if false; then echo skipped; cd ../heavy; fi; git push',
+      'false && { cd ../heavy; }; git push',
+      'for d in; do echo; cd ../heavy; done; git push',
+      'go() { cd ../heavy; }; git push',
+      'cd ../heavy | cat; git push',
+      'cd ../heavy & git push',
       'R=../plain; false && R=../heavy; cd "$R" && git push',
     ]
     expect(refused(commands.map((command) => ({ command, repo: 'plain' })))).toEqual([])
+    expect(refused([{ command: 'pushd ../plain; git push' }, { command: 'command cd ../plain; git push' }])).toEqual([])
+  })
+
+  it('fetches nothing into a partial clone to reach its verdict', () => {
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: 'pipe' })
+    const identity = ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid']
+    git('init', '--quiet', 'source')
+    writeFileSync(join(root, 'source/file'), 'content')
+    git('-C', 'source', 'add', 'file')
+    git('-C', 'source', ...identity, 'commit', '--quiet', '--no-verify', '-m', 'first')
+    git('-C', 'source', 'config', 'uploadpack.allowFilter', 'true')
+    git('clone', '--quiet', '--no-checkout', '--filter=tree:0', `file://${join(root, 'source')}`, 'partial')
+    git('-C', 'partial', 'config', 'hook.check.event', 'pre-push')
+    git('-C', 'partial', 'config', 'hook.check.command', 'true')
+    const objects = git('-C', 'partial', 'count-objects', '-v')
+    expect(refused([{ command: 'git push', repo: 'partial' }])).toHaveLength(1)
+    expect(git('-C', 'partial', 'count-objects', '-v')).toBe(objects)
   })
 
   it('runs no program of the repository to reach its verdict', () => {
