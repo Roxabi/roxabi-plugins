@@ -42,6 +42,7 @@ Priority waiters first (FIFO), then normal waiters balanced round-robin across r
 Heavy commands inherit the caller's CPUs. Admission checks memory, pressure and available slots.
 `omp-heavy status` shows running and waiting commands, ticket IDs and the next admission.
 `omp-heavy simulate` compares the recorded workload with the adaptive policy, without running it.
+`omp-heavy classify <command>` prints `light` or `heavy` for the current directory, without running it.
 Before the command, use [--priority] [--exec-timeout <seconds>] [--wait-timeout <seconds>] [--].
 Operator shell: omp-heavy priority repo PATH SECONDS|off
                 omp-heavy priority delegate HANDLE on|off
@@ -249,6 +250,9 @@ def main():
             report = companion('replay')['simulate'](rows, history, schedule, os.sched_getaffinity(0),
                                                      os.cpu_count() or 1, RAMP_SECONDS)
             print(json.dumps(report, indent=2))
+            return 0
+        if options['control'] == 'classify':
+            print('light' if command['describe'](args[1:])[1] else 'heavy')
             return 0
         if options['control'] == 'priority':
             print(ordering['change'](runtime, args[1:]))

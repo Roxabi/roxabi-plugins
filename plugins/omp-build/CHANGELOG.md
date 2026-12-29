@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.21.50 (unreleased)
+
+- OMP sessions now refuse a bash `git push` that would run a heavy pre-push hook outside the `omp-heavy` queue, and name the command to run instead. Light pushes, deletions and already queued pushes pass. The rule applies only where the `omp-heavy.enabled` marker exists. Before upgrading, list repositories with an inexpensive hook in `light-push-repos`. `omp-heavy classify <command>` prints the class of a command without running it.
+
 ## 0.21.49 (unreleased)
 
 - `omp-heavy` now keeps 7 GiB of available memory for the rest of the machine instead of 6 GiB. A heavy command that used to start with less than 1 GiB to spare now waits. Reinstall with the command in the README to apply it.
