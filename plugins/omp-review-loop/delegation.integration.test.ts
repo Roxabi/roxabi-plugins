@@ -74,7 +74,7 @@ if (process.env.TEST_ROLE==='instance') {
     const hooks={}
     const ctx={cwd,agent:{kind:'main'},hasUI:ui,
       ui:{confirm:async()=>{confirmations++;return confirmation},notify:()=>{},formDialog:async()=>undefined},
-      sessionManager:{getSessionId:()=>sessionId,getBranch:()=>entries,getHeader:()=>({id:sessionId,cwd,timestamp:process.env.TEST_HEADER_AT})},
+      sessionManager:{getSessionId:()=>sessionId,getSessionFile:()=>undefined,getBranch:()=>entries,getHeader:()=>({id:sessionId,cwd,timestamp:process.env.TEST_HEADER_AT})},
       setInterval:fn=>fn,clearTimer:()=>{}}
     extension({zod:(await import('@oh-my-pi/omptype/zod')),
       registerLinkScheme:()=>{},

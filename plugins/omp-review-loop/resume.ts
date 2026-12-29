@@ -4,13 +4,32 @@ import type { ProposalKey, ReviewLoop } from './loop.ts'
 import type { StoredDecision } from './types.ts'
 
 const marker = 'review-loop-wait'
-type Wait = { session: string; cwd: string; review: number; decisionId: number; sha: string }
+type Wait = {
+  session: string
+  file?: string | null
+  parent?: string
+  cwd: string
+  review: number
+  decisionId: number
+  sha: string
+}
+
+// A fork can copy both the marker and the session ID. Bind the receipt to
+// its issuing session, including when that session was itself a fork.
+function issuedHere(ctx: ExtensionContext, wait: Wait) {
+  const manager = ctx.sessionManager
+  if (wait.cwd !== ctx.cwd || wait.session !== manager.getSessionId()) return false
+  const header = manager.getHeader()
+  if (!header || header.parentSession !== wait.parent) return false
+  // Receipts written before 0.22 have no file or parent provenance.
+  if (wait.file === undefined) return !header.previousSessionFiles?.length
+  return wait.file === (manager.getSessionFile() ?? null)
+}
 
 function matchesWait(ctx: ExtensionContext, key: ProposalKey, wait: Wait | undefined) {
   return (
     !!wait &&
-    wait.session === ctx.sessionManager.getSessionId() &&
-    wait.cwd === ctx.cwd &&
+    issuedHere(ctx, wait) &&
     wait.review === key.review &&
     wait.sha === key.sha &&
     wait.decisionId === key.decisionId
@@ -90,7 +109,7 @@ export function continuations(pi: ExtensionAPI, get: (cwd: string) => ReviewLoop
     cancel?.()
     active = wait
     const timer = ctx.setInterval(() => {
-      if (ctx.cwd !== wait.cwd || ctx.sessionManager.getSessionId() !== wait.session) {
+      if (!issuedHere(ctx, wait)) {
         cancel?.()
         return
       }
@@ -140,7 +159,15 @@ export function continuations(pi: ExtensionAPI, get: (cwd: string) => ReviewLoop
   }
 
   function queue(ctx: ExtensionContext, review: number, decisionId: number, sha: string) {
-    const wait = { session: ctx.sessionManager.getSessionId(), cwd: ctx.cwd, review, decisionId, sha }
+    const wait: Wait = {
+      session: ctx.sessionManager.getSessionId(),
+      file: ctx.sessionManager.getSessionFile() ?? null,
+      parent: ctx.sessionManager.getHeader()?.parentSession,
+      cwd: ctx.cwd,
+      review,
+      decisionId,
+      sha,
+    }
     pi.appendEntry(marker, wait)
     arm(ctx, wait)
   }
@@ -152,7 +179,7 @@ export function continuations(pi: ExtensionAPI, get: (cwd: string) => ReviewLoop
     const entry = branch.findLast((e) => e.type === 'custom' && e.customType === marker)
     if (entry?.type === 'custom') {
       const wait = entry.data as Wait | null
-      if (wait && wait.session === ctx.sessionManager.getSessionId() && wait.cwd === ctx.cwd) arm(ctx, wait)
+      if (wait && issuedHere(ctx, wait)) arm(ctx, wait)
       return
     }
     // Old sessions have no marker. Migrate only the verified original receipt, once,
@@ -179,7 +206,6 @@ export function continuations(pi: ExtensionAPI, get: (cwd: string) => ReviewLoop
     },
     ownsAnalysis(ctx: ExtensionContext, key: ProposalKey) {
       // The wake clears the timer with a null marker, not the author's receipt.
-      // A fork can inherit the receipt but cannot inherit its session ID.
       const receipt = ctx.sessionManager
         .getBranch()
         .findLast((e) => e.type === 'custom' && e.customType === marker && e.data != null)

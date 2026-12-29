@@ -85,7 +85,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       function session(cwd,kind='main',entries=[],sessionId=cwd,header={id:sessionId,cwd}) {
         const handlers={}, timers=new Set(), wakes=[], notices=[]
         const ctx={cwd,agent:{kind},hasUI:true,ui:{confirm:async()=>false,notify:(message,level)=>notices.push({message,level})},
-          sessionManager:{getSessionId:()=>sessionId,getBranch:()=>entries,getHeader:()=>header},
+          sessionManager:{getSessionId:()=>sessionId,getSessionFile:()=>undefined,getBranch:()=>entries,getHeader:()=>header},
           setInterval:fn=>{timers.add(fn);return fn}, clearTimer:fn=>timers.delete(fn)}
         extension({zod,registerLinkScheme:scheme=>handlers.scheme=scheme,
           events:{on:(channel,fn)=>{handlers[channel]=fn;return ()=>delete handlers[channel]}},
@@ -946,10 +946,10 @@ it('holds owner and child edits until the pinned review is decided, including af
         "installLegacyPiSpecifierShim()",
         "const {default:extension}=await loadLegacyPiModule(process.env.WORKER_INDEX)",
         "const entries=[]",
-        "function session(cwd,sessionId){",
+        "function session(cwd,sessionId,file='worker.jsonl',parentSession='source.jsonl'){",
         "  const handlers={},timers=new Set(),wakes=[],notices=[]",
         "  const ctx={cwd,agent:{kind:'main'},hasUI:true,ui:{confirm:async()=>false,notify:(message,level)=>notices.push({message,level})},",
-        "    sessionManager:{getSessionId:()=>sessionId,getBranch:()=>entries,getHeader:()=>({id:sessionId,cwd})},",
+        "    sessionManager:{getSessionId:()=>sessionId,getSessionFile:()=>file,getBranch:()=>entries,getHeader:()=>({id:sessionId,cwd,parentSession})},",
         "    setInterval:fn=>{timers.add(fn);return fn},clearTimer:fn=>timers.delete(fn)}",
         "  extension({zod,registerLinkScheme:()=>{},events:{on:()=>()=>{}},on:(event,fn)=>{",
         "    const previous=handlers[event]",
@@ -970,7 +970,7 @@ it('holds owner and child edits until the pinned review is decided, including af
         "  let value, error",
         "  try {",
         "    if(req.op==='call') value={details:await owner.call(req.args),notices:owner.notices.length}",
-        "    else if(req.op==='resume'){owner.close();owner=session(process.env.WORKER_CWD,req.sessionId||sessionId)}",
+        "    else if(req.op==='resume'){owner.close();owner=session(process.env.WORKER_CWD,req.sessionId||sessionId,req.file,req.parent)}",
         "    else if(req.op==='command') value=await owner.command(req.args)",
         "    else if(req.op==='tick'){owner.tick();value={wakes:owner.wakes.map(w=>({display:w.message.display,content:w.message.content,trigger:!!(w.options&&w.options.triggerTurn)}))}}",
         "    else if(req.op==='check') value=owner.check(req.tool)??null",
@@ -1175,8 +1175,15 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal((await mandateWorker.send('check',{tool:'edit'})).block,true)
       assert.equal((await orchestrator.call({kind:'delegated'})).delegated.some(item=>item.decisionId===scope.details.decisionId),false)
       const criteria={...decision,kind:'criteria',action:'Drop cross-device recovery from this review',cost:'A second device still loses the draft',check:'Refresh on this device only'}
-      await mandateWorker.send('resume',{sessionId:'fork-of-worker'})
-      await mandateWorker.send('call',{args:otherReply},/original proposing session/)
+      for (const inherited of [
+        {sessionId:'fork-of-worker'},
+        {file:'copy.jsonl',parent:'worker.jsonl'},
+        {file:'copy.jsonl'},
+        {parent:'worker.jsonl'},
+      ]) {
+        await mandateWorker.send('resume',inherited)
+        await mandateWorker.send('call',{args:otherReply},/original proposing session/)
+      }
       await mandateWorker.send('resume')
       assert.equal((await mandateWorker.send('tick')).wakes.length,0)
       const restoredBeforeReply=await mandateWorker.send('call',{args:{kind:'status'}})
@@ -1288,8 +1295,10 @@ it('holds owner and child edits until the pinned review is decided, including af
       const unrelated=session(cwd,'main',[],'unrelated')
       const copied=session(cwd,'main',structuredClone(author.entries),'copied-session')
       const siblingOwner=session(next,'main',structuredClone(author.entries),'withdraw-author')
+      const forkOwner=session(cwd,'main',structuredClone(author.entries),'withdraw-author',{id:'withdraw-author',cwd,parentSession:'source'})
       const sub=session(cwd,'sub',structuredClone(author.entries),'withdraw-author')
-      for (const instance of [unrelated,copied,siblingOwner,sub]) await assert.rejects(instance.call(withdraw))
+      for (const instance of [unrelated,copied,siblingOwner,forkOwner,sub]) await assert.rejects(instance.call(withdraw))
+      forkOwner.close()
       const restoredAuthor=session(cwd,'main',author.entries,'withdraw-author')
       for (const wrong of [
         {...withdraw,tree:next},
@@ -1473,7 +1482,7 @@ function onRepository(source: string) {
         const id='s'+(++sessions)
         const handlers={}
         const ctx={cwd,agent:{kind:'main'},hasUI:true,ui:{confirm,notify(){}},setInterval:fn=>fn,clearTimer(){},
-          sessionManager:{getSessionId:()=>id,getBranch:()=>[],getHeader:()=>({id,cwd})}}
+          sessionManager:{getSessionId:()=>id,getSessionFile:()=>undefined,getBranch:()=>[],getHeader:()=>({id,cwd})}}
         extension({zod,registerLinkScheme(){},events:{on:()=>()=>{}},on:(event,fn)=>{handlers[event]??=fn},
           registerTool:t=>handlers[t.name]=t,registerCommand(){},appendEntry(){},sendMessage(){}})
         return {
