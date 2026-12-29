@@ -270,7 +270,8 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
         const level = planLevel(r, event.decision)
         if (level !== 'local') r.minimumLevel = level
       }
-      if (phase(r) === 'operator' && !changesMandate(event.decision)) {
+      // Count interruptions, independently of who can authorize the resulting plan.
+      if (phase(r) === 'operator') {
         r.binding.arbitrations ??= []
         const requests = r.binding.arbitrations
         const current = { review: r.id, decisionId: id, plan: planOf(event.decision) }
@@ -727,16 +728,24 @@ function reviewRiskOnly(r: Review, grant: SessionGrant | undefined) {
 }
 
 function analysisRequired(r: Review, grant: SessionGrant | undefined) {
+  if (
+    !grant?.target ||
+    r.autonomy?.standalone !== false ||
+    !r.decision ||
+    phase(r) !== 'operator' ||
+    r.arbitrationId !== r.decisionId ||
+    r.analysisReplyId === r.decisionId
+  )
+    return false
+  // Inspect a proposed exception before the first human interruption. Technical
+  // exit gates and failed plans reserved to the operator stay with the operator.
   return (
-    phase(r) === 'operator' &&
-    authority(r, grant) === 'coordinator' &&
-    (r.binding.arbitrations?.length ?? 0) >= 2 &&
-    r.arbitrationId === r.decisionId &&
-    r.analysisReplyId !== r.decisionId
+    changesMandate(r.decision) || (authority(r, grant) === 'coordinator' && (r.binding.arbitrations?.length ?? 0) >= 2)
   )
 }
 
 function canCoordinate(r: Review, action: string | undefined, grant: SessionGrant | undefined) {
+  if (action === 'analyze' && analysisRequired(r, grant)) return true
   if (reviewRiskOnly(r, grant)) return action === 'revise'
   return (
     authority(r, grant) === 'coordinator' &&
@@ -774,6 +783,11 @@ export type PendingReview = {
 }
 
 export type ProposalKey = Pick<PendingReview, 'tree' | 'review' | 'sha' | 'decisionId'>
+
+// Routing is not authority: the coordinator can investigate an exception but never accept it.
+export function nextActor(item: Pick<PendingReview, 'authority' | 'analysisRequired'>) {
+  return item.analysisRequired ? 'coordinator' : item.authority
+}
 
 function toPending(r: Review, resolveMandate?: ResolveMandate, settled = false): PendingReview | undefined {
   if (
@@ -1065,12 +1079,13 @@ export class ReviewLoop {
       (x) => x.stream === r.stream && x.id !== r.id && x.decision && phase(x) === 'correction',
     )
     const grant = effectiveGrant(r, this.resolveMandate)
+    const analyze = analysisRequired(r, grant)
     const stale =
       phase(r) === 'operator' &&
       !!grant?.target &&
+      (analyze || authority(r, grant) === 'coordinator' || reviewRiskOnly(r, grant)) &&
       !!this.reachable &&
-      !this.reachable(grant.target) &&
-      (authority(r, grant) === 'coordinator' || reviewRiskOnly(r, grant))
+      !this.reachable(grant.target)
     return {
       ...base,
       phase: phase(r),
@@ -1119,7 +1134,7 @@ export class ReviewLoop {
       analyzedDecision: r.analyzed?.decision,
       arbitrationCount: r.binding.arbitrations?.length ?? 0,
       arbitrationChain: (r.binding.arbitrations?.length ?? 0) >= 2,
-      analysisRequired: !stale && analysisRequired(r, grant),
+      analysisRequired: !stale && analyze,
       previousArbitration: r.binding.arbitrations?.findLast((item) => item.decisionId !== r.arbitrationId),
       operator: r.operator,
       operatorFeedback: r.operatorFeedback,
@@ -1223,6 +1238,13 @@ export class ReviewLoop {
       !text(feedback)
     )
       throw new Error('No matching coordinator proposal is pending')
+    // Enforce this on live commands, not on replay of answers from previous versions.
+    if (
+      analysisRequired(r, grant) &&
+      (r.binding.arbitrations?.length ?? 0) >= 2 &&
+      (action === 'confirm' || action === 'revise')
+    )
+      throw new Error('Analyze this arbitration and await the owner’s reply before deciding')
     this.record({
       kind: 'coordinator',
       review,

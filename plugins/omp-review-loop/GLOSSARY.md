@@ -18,7 +18,7 @@
 
 **Extension**: One additional correction and delta review past the tier limit, based on a design decision within the mandate. Only a bounded budget has one; the first review fixes the budget.
 
-**Coordinator**: The dispatching session responsible for delegated technical decisions on supervised work. It cannot change the mandate.
+**Coordinator**: The dispatching session responsible for investigating proposed exceptions and deciding delegated technical corrections on supervised work. It cannot change the **Mandate**.
 
 **Session mandate**: The operator's explicit, revocable consent, stored in `orchestrators.sqlite`, for one orchestrator session to decide recurring-invariant plans and the single extension on new bounded workstreams within the original mandate. It is the only technical delegation. It never authorizes approval or merge. Past the extension the operator holds the exit gate. A new mandate does not restore revoked work.
 
@@ -28,9 +28,9 @@
 
 **Reactivation**: The operator's confirmed rebinding of the session mandate to the restored orchestrator session. It does not answer a pending decision and keeps exclusions.
 
-**Arbitration chain**: Two or more technical holds on the same PR since its last favorable verdict or stop. It signals a repeated interruption, not by itself a design flaw.
+**Arbitration chain**: Two or more requests for arbitration on the same PR since its last favorable verdict or stop, regardless of the kind of **Proposal**. A reply to an **Analysis request** belongs to the same request for arbitration.
 
-**Analysis request**: A coordinator's request for the owner to examine architecture and code smells before a technical decision. It leaves the proposal unanswered and edits paused.
+**Analysis request**: A **Coordinator**’s recommendation for the owner to check against the original requirement and actual callers before resubmitting a **Proposal**. It authorizes neither edits nor a change of **Mandate**.
 
 **Proposal**: A design decision submitted for arbitration. A local correction that required no arbitration is not a proposal. Histories from before 0.18.0 may also list proposals an independent judge confirmed in standalone OMP.
 

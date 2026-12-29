@@ -1,6 +1,7 @@
 import type { ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import type { DecisionRecord } from './decisions.ts'
 import { dossier, htmlRows, plain, project, type Row, terminalRows } from './dialog.ts'
+import { nextActor } from './loop.ts'
 import { decisionTitle } from './types.ts'
 
 const outcomes: Record<DecisionRecord['outcome'], string> = {
@@ -58,10 +59,8 @@ function when(record: DecisionRecord) {
 // The live inbox flags a returned delegation; closed journal records never carry it.
 export type Listed = DecisionRecord & { reactivationRequired?: boolean }
 
-// Risk-only delegates cannot confirm. The live inbox returns
-// unreachable delegations to the operator before filtering.
-export function awaitsOperator(item: Pick<Listed, 'authority' | 'reactivationRequired'>) {
-  return item.reactivationRequired === true || item.authority === 'operator'
+export function awaitsOperator(item: Pick<Listed, 'authority' | 'analysisRequired' | 'reactivationRequired'>) {
+  return item.reactivationRequired === true || nextActor(item) === 'operator'
 }
 
 function line(record: Listed) {
