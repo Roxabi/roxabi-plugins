@@ -24,6 +24,7 @@ export type Proposal = {
   at?: number
   authority?: 'operator' | 'coordinator'
   delegationId?: number
+  analysisRequired?: boolean
   reactivationRequired?: boolean
   arbitrationCount?: number
   arbitrationChain?: boolean
@@ -66,15 +67,16 @@ const grades = { low: 'faible', medium: 'moyenne', high: 'élevée', unknown: 'i
 const causes = { confirmed: 'établie', suspected: 'suspectée', unknown: 'inconnue' }
 const choices = { redesign: 'Refonte', remove: 'Retrait', split: 'Découpage' }
 
-function reason({ decision, authority, delegationId, reactivationRequired, blocks, limit, budget }: Proposal) {
-  if (reactivationRequired)
-    return changesMandate(decision)
-      ? 'À vous de décider · Risque supplémentaire · Délégation de révision à réactiver'
-      : 'Délégation à réactiver · Vous pouvez toujours décider'
+function reason(p: Proposal) {
+  const { decision, authority, delegationId, blocks, limit, budget } = p
+  if (p.analysisRequired && !p.reactivationRequired)
+    return 'Analyse en cours par l’orchestrateur · Vous pouvez toujours décider'
   if (changesMandate(decision)) {
     const kind = mandateKind(decision)
-    return `À vous de décider · ${kind ? impacts[kind] : 'Changement de mandat'}`
+    const stale = p.reactivationRequired ? ' · Délégation de révision à réactiver' : ''
+    return `À vous de décider · ${kind ? impacts[kind] : 'Changement de mandat'}${stale}`
   }
+  if (p.reactivationRequired) return 'Délégation à réactiver · Vous pouvez toujours décider'
   if (authority === 'coordinator' && delegationId !== undefined)
     return 'Arbitrage technique délégué à l’orchestrateur · Vous pouvez toujours décider'
   if (blocks > limit) {

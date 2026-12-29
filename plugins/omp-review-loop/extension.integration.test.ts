@@ -1139,12 +1139,16 @@ it('holds owner and child edits until the pinned review is decided, including af
       orchestrator.ctx.ui.select=async()=>assert.fail('an exception under analysis is not a human proposal')
       await orchestrator.command('pending')
       assert.match(orchestrator.notices.at(-1).message,/Aucune décision/)
+      let pendingScopeForm
       orchestrator.ctx.ui.formDialog=async html=>{
-        assert.ok(html.includes(change.action))
-        assert.ok(html.includes('Accepter ce changement de mandat'))
+        pendingScopeForm=html
         return {data:{action0:'pending'}}
       }
       await orchestrator.command('inbox')
+      assert.ok(pendingScopeForm.includes(change.action))
+      assert.ok(pendingScopeForm.includes('Accepter ce changement de mandat'))
+      assert.match(pendingScopeForm,/Analyse en cours par l’orchestrateur/)
+      assert.doesNotMatch(pendingScopeForm,/À vous de décider/)
       assert.equal((await mandateWorker.send('call',{args:{kind:'status'}})).details.decisionId,scope.details.decisionId)
       const quiet=await mandateWorker.send('tick')
       const wakesBefore=quiet.wakes.length

@@ -1335,6 +1335,14 @@ export class ReviewLoop {
       if (currentPhase !== 'diagnosis' && !(currentPhase === 'correction' && change))
         throw new Error('No design decision for this active review')
       if (change && originalMandateOnly(r)) throw new Error('Design a correction within the original mandate')
+      const analyzed = r.coordinatorAction === 'analyze' && r.analyzed?.decision
+      if (
+        !change &&
+        analyzed &&
+        changesMandate(analyzed) &&
+        normalized(planOf(analyzed)) === normalized(action.decision.action)
+      )
+        throw new Error('Keep the mandate exception or propose a different in-mandate action')
       if (r.rejectedPlans?.includes(normalized(action.decision.action)))
         throw new Error('The rejected plan requires a different plan')
       const version = this.version

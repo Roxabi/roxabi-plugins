@@ -437,6 +437,28 @@ describe('analysis and arbitration chains', () => {
     expect(loop.approved(1, sha('a'))).toBe(false)
   })
 
+  it('requires a different action when analysis replaces an exception with a local correction', async () => {
+    const journal = new MemoryJournal()
+    const loop = granted(journal)
+    const review = await openOpted(loop, 1, 'a', { tier: 'M' })
+    await block(loop, review, 'a', [first])
+    const decision = { ...design, kind: 'scope' as const, action: 'Allow duplicate charges' }
+    const request = await loop.run({ kind: 'decision', review, decision }, realCompare)
+    if (request.phase !== 'operator' || !request.decisionId) throw new Error('Expected exception')
+    loop.coordinate(review, request.decisionId, 42, 's', 'analyze', 'Keep the original guarantee')
+    const owner = granted(journal)
+    await expect(
+      owner.run(
+        { kind: 'decision', review, decision: { ...decision, kind: 'technical', action: 'Allow  duplicate charges' } },
+        realCompare,
+      ),
+    ).rejects.toThrow('mandate')
+    expect(owner.gate()).toMatchObject({ phase: 'diagnosis' })
+    expect(await owner.run({ kind: 'decision', review, decision: ledger }, realCompare)).toMatchObject({
+      phase: 'correction',
+    })
+  })
+
   it('requires analysis on a technical replacement after a human risk revision, not on its reply', async () => {
     const journal = new MemoryJournal()
     const loop = granted(journal)
