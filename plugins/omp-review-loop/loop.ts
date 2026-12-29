@@ -67,6 +67,7 @@ type Review = Candidate & {
   // Descends from an explicitly excluded opted-in PR: the operator keeps every decision.
   excluded?: boolean
   analysisReplyId?: number
+  exceptionOwner?: string
   analyzed?: { id: number; decision: StoredDecision }
   rejectedPlans?: string[]
   rejected?: { id: number; decision: StoredDecision }
@@ -254,6 +255,7 @@ function apply(reviews: Map<number, Review>, { id, at, tree, event }: Entry) {
       const afterAnalysis = r.coordinatorAction === 'analyze'
       if (afterAnalysis) validateAnalysisDecision(event.decision)
       r.decision = event.decision
+      r.exceptionOwner = event.exceptionOwner
       r.decisionId = id
       r.decisionAt = at
       r.withdrawn = undefined
@@ -737,11 +739,9 @@ function analysisRequired(r: Review, grant: SessionGrant | undefined) {
     r.analysisReplyId === r.decisionId
   )
     return false
-  // Inspect a proposed exception before the first human interruption. Technical
-  // exit gates and failed plans reserved to the operator stay with the operator.
-  return (
-    changesMandate(r.decision) || (authority(r, grant) === 'coordinator' && (r.binding.arbitrations?.length ?? 0) >= 2)
-  )
+  // Never send a pre-upgrade exception to analysis: no authenticated return path.
+  if (changesMandate(r.decision)) return !!r.exceptionOwner
+  return authority(r, grant) === 'coordinator' && (r.binding.arbitrations?.length ?? 0) >= 2
 }
 
 function canCoordinate(r: Review, action: string | undefined, grant: SessionGrant | undefined) {
@@ -1307,7 +1307,7 @@ export class ReviewLoop {
     return { actor: 'coordinator', reason: 'A technical extension awaits its coordinator' }
   }
 
-  async run(action: Action, compare: Compare, ownsAnalysis?: (key: ProposalKey) => boolean) {
+  async run(action: Action, compare: Compare, proposer?: string) {
     if (action.kind === 'status') return this.status()
     if (action.kind === 'begin') {
       if (this.gate()) throw new Error('Finish the pending review before opening another')
@@ -1336,7 +1336,7 @@ export class ReviewLoop {
         throw new Error('No design decision for this active review')
       if (change && originalMandateOnly(r)) throw new Error('Design a correction within the original mandate')
       if (r.coordinatorAction === 'analyze' && r.analyzed && changesMandate(r.analyzed.decision)) {
-        if (!ownsAnalysis?.({ tree: r.tree, sha: r.sha, review: r.id, decisionId: r.analyzed.id }))
+        if (!proposer || proposer !== r.exceptionOwner)
           throw new Error('Only the original proposing session can answer analysis of a mandate exception')
         if (!change && normalized(planOf(r.analyzed.decision)) === normalized(action.decision.action))
           throw new Error('Keep the mandate exception or propose a different in-mandate action')
@@ -1359,7 +1359,13 @@ export class ReviewLoop {
         : repeated
           ? ({ actor: 'operator', reason: 'This plan already failed for a matched finding' } satisfies Arbitration)
           : this.arbitrate(r, live, action.decision)
-      this.record({ kind: 'decision', review: r.id, decision: action.decision, ...(arbitration && { arbitration }) })
+      this.record({
+        kind: 'decision',
+        review: r.id,
+        decision: action.decision,
+        ...(change && r.autonomy?.standalone === false && proposer && { exceptionOwner: proposer }),
+        ...(arbitration && { arbitration }),
+      })
       // Ownership follows this append, never a later proposal from a concurrent writer.
       return this.snapshot(r)
     }

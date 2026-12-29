@@ -381,7 +381,7 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
           : await loop?.run(
               request,
               (current, history) => compare(current, history, (prompt) => infer(ctx, prompt, signal)),
-              (key) => resume.ownsAnalysis(ctx, key),
+              request.kind === 'decision' ? resume.proposer(ctx) : undefined,
             )
       if (action.kind === 'arbitrate' && (status?.phase !== 'operator' || status.review !== action.review))
         throw new Error('No question pending for this review. Check review_loop status.')

@@ -141,6 +141,8 @@ export type ReviewEvent =
       kind: 'decision'
       review: number
       decision: StoredDecision
+      // Only new supervised exceptions can be sent back to their original session.
+      exceptionOwner?: string
       arbitration?: Arbitration & { advice?: LegacyAdvice }
     }
   | { kind: 'withdraw'; review: number; decisionId: number }

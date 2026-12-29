@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { ExtensionAPI, ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import type { ProposalKey, ReviewLoop } from './loop.ts'
@@ -104,6 +105,7 @@ function ownsLegacyDecision(
 export function continuations(pi: ExtensionAPI, get: (cwd: string) => ReviewLoop | undefined) {
   let cancel: (() => void) | undefined
   let active: Wait | undefined
+  let ephemeral: string | undefined
 
   function arm(ctx: ExtensionContext, wait: Wait) {
     cancel?.()
@@ -204,12 +206,17 @@ export function continuations(pi: ExtensionAPI, get: (cwd: string) => ReviewLoop
       if ('changesScope' in decision) return ownsLegacyDecision(ctx, key, decision)
       return matchesWait(ctx, key, active)
     },
-    ownsAnalysis(ctx: ExtensionContext, key: ProposalKey) {
-      // The wake clears the timer with a null marker, not the author's receipt.
-      const receipt = ctx.sessionManager
-        .getBranch()
-        .findLast((e) => e.type === 'custom' && e.customType === marker && e.data != null)
-      return receipt?.type === 'custom' && matchesWait(ctx, key, receipt.data as Wait)
+    // The issuing session, not a copied wait marker, owns the reply. Journal
+    // only an opaque identifier. Fileless sessions cannot outlive this host.
+    proposer(ctx: ExtensionContext) {
+      const manager = ctx.sessionManager
+      const header = manager.getHeader()
+      if (!header || header.id !== manager.getSessionId()) return undefined
+      const file = manager.getSessionFile()
+      if (file === undefined) ephemeral ??= randomUUID()
+      return createHash('sha256')
+        .update(JSON.stringify([header.id, file ?? ephemeral, header.parentSession]))
+        .digest('hex')
     },
     queue,
     clear() {
