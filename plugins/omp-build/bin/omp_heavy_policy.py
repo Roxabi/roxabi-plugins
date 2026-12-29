@@ -158,7 +158,8 @@ def light_push(git_exe, repository, tail):
         toplevel = os.fsdecode(top.stdout).removesuffix('\n')
         if not toplevel or '\n' in toplevel or (Path(toplevel) / '.gitmodules').exists():
             return False
-        index = subprocess.run([git_exe, 'ls-files', '-z', '--', '.gitmodules'],
+        # An fsmonitor hook is a program of the repository: classifying must not run it.
+        index = subprocess.run([git_exe, '-c', 'core.fsmonitor=false', 'ls-files', '-z', '--', '.gitmodules'],
                                cwd=toplevel, capture_output=True, timeout=2)
         if index.returncode != 0 or index.stdout:
             return False

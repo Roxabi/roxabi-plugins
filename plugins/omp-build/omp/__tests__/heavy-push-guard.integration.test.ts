@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -22,7 +23,7 @@ describe('omp-build interceptor > heavy push outside the queue', () => {
   }
 
   /** The commands the interceptor refused, each checked to name the queued form. */
-  function refused(cases: Case[]): string[] {
+  function refused(cases: Case[], runnerArgs: string[] = []): string[] {
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       HOME: root,
@@ -35,7 +36,7 @@ describe('omp-build interceptor > heavy push outside the queue', () => {
       cwd: join(root, repo),
       env: extra,
     }))
-    const output = execFileSync('bun', ['--no-env-file', RUNNER], { env, input: JSON.stringify(input) })
+    const output = execFileSync('bun', ['--no-env-file', ...runnerArgs, RUNNER], { env, input: JSON.stringify(input) })
     const verdicts: (string | null)[] = JSON.parse(output.toString())
     expect(verdicts).toHaveLength(cases.length)
     for (const verdict of verdicts) if (verdict !== null) expect(verdict).toContain('omp-heavy git push')
@@ -50,6 +51,9 @@ describe('omp-build interceptor > heavy push outside the queue', () => {
     repository('plain')
     repository('submodules')
     writeFileSync(join(root, 'submodules/.gitmodules'), '')
+    repository('configured')
+    execFileSync('git', ['-C', join(root, 'configured'), 'config', 'hook.check.event', 'pre-push'])
+    execFileSync('git', ['-C', join(root, 'configured'), 'config', 'hook.check.command', 'true'])
     for (const directory of ['config/omp', 'config/omp-heavy', 'unmarked', 'runtime'])
       mkdirSync(join(root, directory), { recursive: true })
     writeFileSync(join(root, 'config/omp/omp-heavy.enabled'), '')
@@ -71,8 +75,16 @@ describe('omp-build interceptor > heavy push outside the queue', () => {
       'if true; then git push; fi',
       'out=$(git push 2>&1)',
       'omp-heavy git push; git push',
+      "git 'push' origin main",
     ]
     expect(refused(commands.map((command) => ({ command })))).toEqual(commands)
+    expect(refused([{ command: 'git push', repo: 'configured' }])).toHaveLength(1)
+  })
+
+  it('asks Git which hook the push runs, including its own settings', () => {
+    const custom = 'git -c core.hooksPath=../heavy/.git/hooks push'
+    expect(refused([{ command: custom, repo: 'plain' }])).toEqual([custom])
+    expect(refused([{ command: 'git -c core.hooksPath=/dev/null push' }])).toEqual([])
   })
 
   it('judges the repository the push runs in, not the session directory', () => {
@@ -84,6 +96,10 @@ describe('omp-build interceptor > heavy push outside the queue', () => {
       'git -C ../heavy push',
       'top=$(cd ../plain && pwd); cd ../heavy; git push',
       'echo é; (cd ../plain && git push); cd ../heavy && git push',
+      'R=../heavy; cat <<\'E\'\nR=../plain\nE\ncd "$R" && git push',
+      'R=../heavy; R=../plain true; cd "$R"; git push',
+      'B=..; R="$B/heavy"; git fetch; true && cd "$R" && git push',
+      'if true; then cd ../heavy; git push; fi',
     ]
     expect(refused(commands.map((command) => ({ command, repo: 'plain' })))).toEqual(commands)
   })
@@ -94,6 +110,9 @@ describe('omp-build interceptor > heavy push outside the queue', () => {
       'time omp-heavy --wait-timeout 60 git push -u origin x',
       'git push origin --delete old',
       'git push origin :old',
+      'git push "--delete" origin old',
+      'git push --del origin old',
+      "git push origin ':old'",
       'git push --help',
       'pgrep -af "git push -u origin x"',
       "rg -n '^git |git push|curl' scripts",
@@ -109,6 +128,38 @@ describe('omp-build interceptor > heavy push outside the queue', () => {
       'cd ../missing && git push',
     ]
     expect(refused(commands.map((command) => ({ command })))).toEqual([])
+  })
+
+  it('lets a push go when a skipped step would change its directory', () => {
+    const commands = [
+      'false && cd ../heavy; git push',
+      'test -d x || cd ../heavy; git push',
+      'if false; then cd ../heavy; fi; git push',
+      'R=../plain; false && R=../heavy; cd "$R" && git push',
+    ]
+    expect(refused(commands.map((command) => ({ command, repo: 'plain' })))).toEqual([])
+  })
+
+  it('runs no program of the repository to reach its verdict', () => {
+    const monitor = join(root, 'monitor')
+    writeFileSync(monitor, `#!/bin/sh\ntouch ${join(root, 'monitored')}\n`, { mode: 0o755 })
+    repository('monitored-repo', 0o755)
+    execFileSync('git', ['-C', join(root, 'monitored-repo'), 'config', 'core.fsmonitor', monitor])
+    expect(refused([{ command: 'git push', repo: 'monitored-repo' }])).toHaveLength(1)
+    expect(existsSync(join(root, 'monitored'))).toBe(false)
+  })
+
+  it('lets commands through when the shell parser fails', () => {
+    const preload = join(root, 'broken-parser.ts')
+    writeFileSync(
+      preload,
+      `import * as natives from ${JSON.stringify(createRequire(import.meta.url).resolve('@oh-my-pi/pi-natives'))}
+      const exports = { ...natives, astMatch() { throw new Error('no addon') } }
+      Bun.plugin({ name: 'broken', setup(build) {
+        build.module('@oh-my-pi/pi-natives', () => ({ loader: 'object', exports }))
+      } })`,
+    )
+    expect(refused([{ command: 'git push' }, { command: 'echo "git push"' }], ['--preload', preload])).toEqual([])
   })
 
   it('leaves repositories without a heavy hook alone', () => {
