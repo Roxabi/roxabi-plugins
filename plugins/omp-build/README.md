@@ -67,6 +67,8 @@ the marker to turn off this integration.
 Run `omp-heavy git push` for manual pushes. Also prefix full suites, coverage,
 full E2E, `validate:full` and full replays. Use finite foreground commands.
 A surviving Git hook that inherits the lock keeps its slot. Do not wrap it again.
+With the marker present, OMP sessions refuse a bash `git push` that would run a
+heavy hook outside the queue (see [Guards](#guards)).
 
 A direct `git push` skips the queue when its pre-push hook is absent or not an
 executable regular file. To allow a repository with an inexpensive hook to skip
@@ -202,6 +204,9 @@ It used the estimates of the version installed at the time, which learned by dir
 name. Memory stayed below 4 GiB for less than a minute in each case. This replay
 overestimates waits: with 8 GiB, the real mean was 2.8 minutes. It also assumes that
 more commands in parallel do not slow each other down. Reserves below 6 GiB were not tested.
+
+`omp-heavy classify <command>` prints `light` or `heavy` for the current
+directory. It runs nothing and takes no slot.
 
 `omp-heavy simulate` replays the journal through the same admission code without
 running anything. Use it to compare two versions of the policy on the same
@@ -873,6 +878,7 @@ The plugin arms its guard chain **in-process**, through `omp.extensions` → `om
 | Tool | Refusal |
 |---|---|
 | `bash` | bare `bun test` (`bun run test` passes) |
+| `bash` | `git push` that would run a heavy pre-push hook outside the `omp-heavy` queue |
 | `bash` | `git switch`/`checkout` off `staging\|main\|master` **in the principal worktree** — escape hatch `DEV_CORE_ALLOW_PRINCIPAL_SWITCH=1` |
 | `write`, `edit` | content matching the hardcoded-secret / SQL-injection / command-injection table |
 
@@ -880,7 +886,9 @@ The scan **fails open** above `SECURITY_SCAN_MAX_BYTES` (256 KB): a payload larg
 
 The SQL rule blocks an untagged template literal that interpolates and starts with uppercase `SELECT … FROM`, `INSERT [OR …] INTO`, `UPDATE … SET` or `DELETE FROM`. It checks each template a small lexer finds (comments and strings skipped, nested templates followed, hashline `+` prefixes removed), and also the text after every backtick up to the next, so an edit fragment that throws the lexer off rarely hides a later query; such a fragment still hides a `SELECT` whose column list holds a nested template. Templates tagged `sql`, `Prisma.sql` or `sql<T>` are exempt. Lowercase SQL is not scanned. Test files get no exemption: the rule scans content the same way whatever the target path. An installed `dev-core` keeps its older, broader SQL pattern and can still refuse an edit this rule allows.
 
-Guards are **off** unless the project declares the host-neutral contract (`.dev/stack.yml` or `.dev/dev-core.yml`); without it the interceptor is a no-op and warns once per cwd.
+The heavy push rule needs the `omp/omp-heavy.enabled` marker, not a project contract. It refuses only when `git hook list` finds a pre-push hook in the repository the push runs in and `omp-heavy` classes that push as heavy. Queued pushes, deletions, repositories without an executable hook and those in `light-push-repos` pass. So does a push whose directory the command text does not settle (a variable set in an earlier call, a `cd` placed after an `if`, a loop or a function, a script): those still need the prefix by hand. A new repository with an inexpensive hook is refused until it is listed in `light-push-repos`.
+
+The other guards are **off** unless the project declares the host-neutral contract (`.dev/stack.yml` or `.dev/dev-core.yml`); without it they are a no-op and warn once per cwd.
 
 The guards and authored review agents are maintained locally. omp-build does not resolve files through a sibling plugin at runtime.
 
