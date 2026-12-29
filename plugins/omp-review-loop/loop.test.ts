@@ -417,7 +417,7 @@ describe('analysis and arbitration chains', () => {
         analyzedDecisionId: id,
       })
       expect(loop.gate()).toMatchObject({ phase: 'diagnosis' })
-      const reply = await loop.run({ kind: 'decision', review, decision }, realCompare)
+      const reply = await loop.run({ kind: 'decision', review, decision }, realCompare, (key) => key.decisionId === id)
       if (reply.phase !== 'operator' || !reply.decisionId) throw new Error('Expected human decision')
       const fresh = reply.decisionId
       expect(fresh).not.toBe(id)
@@ -447,14 +447,18 @@ describe('analysis and arbitration chains', () => {
     if (request.phase !== 'operator' || !request.decisionId) throw new Error('Expected exception')
     loop.coordinate(review, request.decisionId, 42, 's', 'analyze', 'Keep the original guarantee')
     const owner = granted(journal)
+    const claim = { kind: 'decision' as const, review, decision: ledger }
+    const receipt = (key: { decisionId: number }) => key.decisionId === request.decisionId
+    await expect(owner.run(claim, realCompare)).rejects.toThrow('original proposing session')
     await expect(
       owner.run(
         { kind: 'decision', review, decision: { ...decision, kind: 'technical', action: 'Allow  duplicate charges' } },
         realCompare,
+        receipt,
       ),
-    ).rejects.toThrow('mandate')
+    ).rejects.toThrow('different in-mandate action')
     expect(owner.gate()).toMatchObject({ phase: 'diagnosis' })
-    expect(await owner.run({ kind: 'decision', review, decision: ledger }, realCompare)).toMatchObject({
+    expect(await owner.run(claim, realCompare, receipt)).toMatchObject({
       phase: 'correction',
     })
   })
@@ -690,7 +694,11 @@ describe('analysis and arbitration chains', () => {
     for (const action of ['confirm', 'revise', 'stop'] as const)
       expect(() => loop.coordinate(review, replacementId, 42, 's', action, 'Proceed')).toThrow()
     expect(loop.coordinate(review, replacementId, 42, 's', 'analyze', 'Remove only the export').phase).toBe('diagnosis')
-    const reply = await loop.run({ kind: 'decision', review, decision: cut }, realCompare)
+    const reply = await loop.run(
+      { kind: 'decision', review, decision: cut },
+      realCompare,
+      (key) => key.decisionId === replacementId,
+    )
     expect(reply).toMatchObject({ phase: 'operator', authority: 'operator', analysisRequired: false })
     expect(loop.approved(1, sha('b'))).toBe(false)
   })
@@ -723,6 +731,7 @@ describe('analysis and arbitration chains', () => {
     const reply = await loop.run(
       { kind: 'decision', review: later, decision: { ...design, action: 'Use an external processor', kind: 'risk' } },
       realCompare,
+      (key) => key.decisionId === riskId,
     )
     if (reply.phase !== 'operator' || !reply.decisionId) throw new Error('Expected risk reply')
     expect(loop.coordinate(later, reply.decisionId, 42, 's', 'revise', 'Stay within the mandate').phase).toBe(

@@ -6,6 +6,17 @@ import type { StoredDecision } from './types.ts'
 const marker = 'review-loop-wait'
 type Wait = { session: string; cwd: string; review: number; decisionId: number; sha: string }
 
+function matchesWait(ctx: ExtensionContext, key: ProposalKey, wait: Wait | undefined) {
+  return (
+    !!wait &&
+    wait.session === ctx.sessionManager.getSessionId() &&
+    wait.cwd === ctx.cwd &&
+    wait.review === key.review &&
+    wait.sha === key.sha &&
+    wait.decisionId === key.decisionId
+  )
+}
+
 // Before the wait marker existed, only a paired decision call + successful result in the
 // original session proves authorship. Seeing the proposal via status or arbitrate does not.
 function ownsLegacyDecision(
@@ -164,14 +175,15 @@ export function continuations(pi: ExtensionAPI, get: (cwd: string) => ReviewLoop
   return {
     owns(ctx: ExtensionContext, key: ProposalKey, decision: StoredDecision) {
       if ('changesScope' in decision) return ownsLegacyDecision(ctx, key, decision)
-      return (
-        active !== undefined &&
-        active.session === ctx.sessionManager.getSessionId() &&
-        active.cwd === ctx.cwd &&
-        active.review === key.review &&
-        active.sha === key.sha &&
-        active.decisionId === key.decisionId
-      )
+      return matchesWait(ctx, key, active)
+    },
+    ownsAnalysis(ctx: ExtensionContext, key: ProposalKey) {
+      // The wake clears the timer with a null marker, not the author's receipt.
+      // A fork can inherit the receipt but cannot inherit its session ID.
+      const receipt = ctx.sessionManager
+        .getBranch()
+        .findLast((e) => e.type === 'custom' && e.customType === marker && e.data != null)
+      return receipt?.type === 'custom' && matchesWait(ctx, key, receipt.data as Wait)
     },
     queue,
     clear() {

@@ -378,8 +378,10 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
       let status =
         request.kind === 'withdraw'
           ? loop?.withdraw(request, (decision) => resume.owns(ctx, request, decision))
-          : await loop?.run(request, (current, history) =>
-              compare(current, history, (prompt) => infer(ctx, prompt, signal)),
+          : await loop?.run(
+              request,
+              (current, history) => compare(current, history, (prompt) => infer(ctx, prompt, signal)),
+              (key) => resume.ownsAnalysis(ctx, key),
             )
       if (action.kind === 'arbitrate' && (status?.phase !== 'operator' || status.review !== action.review))
         throw new Error('No question pending for this review. Check review_loop status.')

@@ -945,29 +945,32 @@ it('holds owner and child edits until the pinned review is decided, including af
         "import { installLegacyPiSpecifierShim, loadLegacyPiModule } from '@oh-my-pi/pi-coding-agent/extensibility/plugins/legacy-pi-compat'",
         "installLegacyPiSpecifierShim()",
         "const {default:extension}=await loadLegacyPiModule(process.env.WORKER_INDEX)",
+        "const entries=[]",
         "function session(cwd,sessionId){",
         "  const handlers={},timers=new Set(),wakes=[],notices=[]",
         "  const ctx={cwd,agent:{kind:'main'},hasUI:true,ui:{confirm:async()=>false,notify:(message,level)=>notices.push({message,level})},",
-        "    sessionManager:{getSessionId:()=>sessionId,getBranch:()=>[],getHeader:()=>({id:sessionId,cwd})},",
+        "    sessionManager:{getSessionId:()=>sessionId,getBranch:()=>entries,getHeader:()=>({id:sessionId,cwd})},",
         "    setInterval:fn=>{timers.add(fn);return fn},clearTimer:fn=>timers.delete(fn)}",
         "  extension({zod,registerLinkScheme:()=>{},events:{on:()=>()=>{}},on:(event,fn)=>{",
         "    const previous=handlers[event]",
         "    handlers[event]=previous?(...args)=>{previous(...args);return fn(...args)}:fn",
         "  },registerTool:t=>handlers[t.name]=t,registerCommand:(key,c)=>handlers[key]=c,",
-        "    appendEntry:()=>{},sendMessage:(message,options)=>wakes.push({message,options})})",
+        "    appendEntry:(customType,data)=>entries.push({type:'custom',customType,data}),sendMessage:(message,options)=>wakes.push({message,options})})",
         "  handlers.session_start?.({},ctx)",
         "  return {wakes,notices,tick:()=>{for(const fn of timers)fn()},",
         "    call:async ({kind,...args})=>(await handlers.review_loop.execute('test',{action:{kind,argsJson:JSON.stringify(args)}},undefined,undefined,ctx)).details,",
         "    check:toolName=>handlers.tool_call({toolName},ctx),",
         "    command:args=>handlers['review-loop'].handler(args,ctx),",
         "    close:()=>handlers.session_shutdown?.()}}",
-        "const owner=session(process.env.WORKER_CWD,process.env.WORKER_SESSION||'mandate-worker')",
+        "const sessionId=process.env.WORKER_SESSION||'mandate-worker'",
+        "let owner=session(process.env.WORKER_CWD,sessionId)",
         "for await (const line of console) {",
         "  const req=JSON.parse(line)",
         "  if(req.op==='close'){owner.close();break}",
         "  let value, error",
         "  try {",
         "    if(req.op==='call') value={details:await owner.call(req.args),notices:owner.notices.length}",
+        "    else if(req.op==='resume'){owner.close();owner=session(process.env.WORKER_CWD,req.sessionId||sessionId)}",
         "    else if(req.op==='command') value=await owner.command(req.args)",
         "    else if(req.op==='tick'){owner.tick();value={wakes:owner.wakes.map(w=>({display:w.message.display,content:w.message.content,trigger:!!(w.options&&w.options.triggerTurn)}))}}",
         "    else if(req.op==='check') value=owner.check(req.tool)??null",
@@ -1154,6 +1157,9 @@ it('holds owner and child edits until the pinned review is decided, including af
       const wakesBefore=quiet.wakes.length
       const scopeReceipt=await orchestrator.call({...scopeKey,action:'analyze',feedback:'  '+scopeFeedback+'  '})
       assert.ok(!JSON.stringify(scopeReceipt).includes(scopeFeedback))
+      const otherReply={...choose,review:scope.details.review,decision:{...change,kind:'technical',action:change.action+'.'}}
+      await assert.rejects(orchestrator.call(otherReply),/original proposing session/)
+      await assert.rejects(impostor.call(otherReply),/original proposing session/)
       const scopeTicked=await mandateWorker.send('tick')
       assert.equal(scopeTicked.wakes.length,wakesBefore+1)
       const scopeWake=scopeTicked.wakes.at(-1)
@@ -1169,6 +1175,12 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal((await mandateWorker.send('check',{tool:'edit'})).block,true)
       assert.equal((await orchestrator.call({kind:'delegated'})).delegated.some(item=>item.decisionId===scope.details.decisionId),false)
       const criteria={...decision,kind:'criteria',action:'Drop cross-device recovery from this review',cost:'A second device still loses the draft',check:'Refresh on this device only'}
+      await mandateWorker.send('resume',{sessionId:'fork-of-worker'})
+      await mandateWorker.send('call',{args:otherReply},/original proposing session/)
+      await mandateWorker.send('resume')
+      assert.equal((await mandateWorker.send('tick')).wakes.length,0)
+      const restoredBeforeReply=await mandateWorker.send('call',{args:{kind:'status'}})
+      assert.equal(restoredBeforeReply.details.analyzedDecisionId,scope.details.decisionId)
       const replied=await mandateWorker.send('call',{args:{...choose,review:scope.details.review,decision:criteria}})
       assert.equal(replied.details.review,scope.details.review)
       assert.notEqual(replied.details.decisionId,scope.details.decisionId)
@@ -1179,7 +1191,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal(replied.details.decision.kind,'criteria')
       assert.equal(replied.details.arbitrationCount,scope.details.arbitrationCount)
       assert.equal(replied.details.analyzedDecisionId,scope.details.decisionId)
-      assert.equal(replied.notices,scope.notices+1)
+      assert.equal(replied.notices,restoredBeforeReply.notices+1)
       assert.equal((await mandateWorker.send('call',{args:{kind:'status'}})).notices,replied.notices)
       assert.equal((await mandateWorker.send('check',{tool:'edit'})).block,true)
       let humanProposal

@@ -1307,7 +1307,7 @@ export class ReviewLoop {
     return { actor: 'coordinator', reason: 'A technical extension awaits its coordinator' }
   }
 
-  async run(action: Action, compare: Compare) {
+  async run(action: Action, compare: Compare, ownsAnalysis?: (key: ProposalKey) => boolean) {
     if (action.kind === 'status') return this.status()
     if (action.kind === 'begin') {
       if (this.gate()) throw new Error('Finish the pending review before opening another')
@@ -1335,14 +1335,12 @@ export class ReviewLoop {
       if (currentPhase !== 'diagnosis' && !(currentPhase === 'correction' && change))
         throw new Error('No design decision for this active review')
       if (change && originalMandateOnly(r)) throw new Error('Design a correction within the original mandate')
-      const analyzed = r.coordinatorAction === 'analyze' && r.analyzed?.decision
-      if (
-        !change &&
-        analyzed &&
-        changesMandate(analyzed) &&
-        normalized(planOf(analyzed)) === normalized(action.decision.action)
-      )
-        throw new Error('Keep the mandate exception or propose a different in-mandate action')
+      if (r.coordinatorAction === 'analyze' && r.analyzed && changesMandate(r.analyzed.decision)) {
+        if (!ownsAnalysis?.({ tree: r.tree, sha: r.sha, review: r.id, decisionId: r.analyzed.id }))
+          throw new Error('Only the original proposing session can answer analysis of a mandate exception')
+        if (!change && normalized(planOf(r.analyzed.decision)) === normalized(action.decision.action))
+          throw new Error('Keep the mandate exception or propose a different in-mandate action')
+      }
       if (r.rejectedPlans?.includes(normalized(action.decision.action)))
         throw new Error('The rejected plan requires a different plan')
       const version = this.version
