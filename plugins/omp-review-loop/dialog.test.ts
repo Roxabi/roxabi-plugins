@@ -116,6 +116,16 @@ function terminal(...choices: (Selection | (() => Selection))[]) {
 }
 
 describe('terminal review decisions', () => {
+  it('distinguishes an optional override during analysis from the subsequent human decision', async () => {
+    const { ctx, pages } = terminal({ key: 'pending' }, { key: 'pending' })
+    await askOperator(ctx, { ...change, analysisRequired: true })
+    await askOperator(ctx, { ...change, analysisRequired: false })
+    expect(pages[0].text).toContain('Analyse en cours par l’orchestrateur')
+    expect(pages[0].text).not.toContain('À vous de décider')
+    expect(pages[0].actions).toContain('confirm')
+    expect(pages[1].text).toContain('À vous de décider · Changement de périmètre')
+  })
+
   it('distinguishes an interrupted delegation from a live one and presents the evidence behind repeated holds', async () => {
     const { ctx, pages } = terminal({ key: 'pending' })
     const designReview = {

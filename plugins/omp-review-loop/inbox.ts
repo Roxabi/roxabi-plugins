@@ -10,7 +10,7 @@ import {
 } from './decisions.ts'
 import { askInbox } from './dialog.ts'
 import { openReader, readEntries } from './journal.ts'
-import { delegationTargets, type PendingReview, type ProposalKey, pendingReviews } from './loop.ts'
+import { delegationTargets, nextActor, type PendingReview, type ProposalKey, pendingReviews } from './loop.ts'
 import { dispatcher, type Registry, registry, sameInstance, withRegistry } from './orchestrators.ts'
 import type { Dispatcher, Entry } from './types.ts'
 import { inReviewedTree } from './workspace.ts'
@@ -19,7 +19,7 @@ export function assignedTo(row: PendingReview & { reactivationRequired?: boolean
   return (
     !row.reactivationRequired &&
     row.delegationId !== undefined &&
-    (row.authority === 'coordinator' || row.reviewRiskOnly) &&
+    (nextActor(row) === 'coordinator' || row.reviewRiskOnly) &&
     row.coordinator === who.pid &&
     row.coordinatorSession === who.session
   )
@@ -33,7 +33,7 @@ export function needsReactivation(proposal: PendingReview, view: Registry, who?:
   const { coordinator: pid, coordinatorSession: session, coordinatorOwner: owner } = proposal
   return (
     proposal.delegationId !== undefined &&
-    (proposal.authority === 'coordinator' || proposal.reviewRiskOnly) &&
+    (nextActor(proposal) === 'coordinator' || proposal.reviewRiskOnly) &&
     pid !== undefined &&
     session !== undefined &&
     (!view.reachable({ pid, session }) ||
@@ -63,7 +63,7 @@ function pendingItems(source: Iterable<{ path: string; entries: Entry[] }>, view
         path,
         reference: undefined as string | undefined,
         reactivationRequired: stale || undefined,
-        state: stale ? 'reactivation_required' : `awaiting_${proposal.authority}`,
+        state: stale ? 'reactivation_required' : `awaiting_${nextActor(proposal)}`,
       })
     }
   }
@@ -250,7 +250,7 @@ type Coordination = ProposalKey & { action: 'confirm' | 'revise' | 'stop' | 'ana
 export function coordinate(key: Coordination, sessionId: string, owns?: (proposal: PendingReview) => boolean) {
   const who = dispatcher(sessionId)
   const item = inboxReport(registry(), who).items.find((row) => matchesProposal(row, key) && assignedTo(row, who))
-  if (!item || owns?.(item)) throw new Error('No matching technical decision delegated to this session')
+  if (!item || owns?.(item)) throw new Error('No matching proposal delegated to this session')
   const { tree, sha, review, decisionId, action, feedback } = key
   withRegistry((view) => {
     if (view.offline.has(who.session)) throw new Error('Inactive orchestrator session')
@@ -267,8 +267,6 @@ export function coordinate(key: Coordination, sessionId: string, owns?: (proposa
           current.delegationId !== item.delegationId
         )
           throw new Error('The active delegation or proposal has changed')
-        if (process.env.TERN_PANE && current.analysisRequired && (action === 'confirm' || action === 'revise'))
-          throw new Error('Analyze this technical arbitration and await the owner’s reply before deciding')
         loop.coordinate(review, decisionId, who.pid, who.session, action, feedback)
       },
       view,
@@ -278,7 +276,7 @@ export function coordinate(key: Coordination, sessionId: string, owns?: (proposa
     confirm: 'The review owner resumes the correction. No approval or merge is implied.',
     revise: 'The review owner must submit a different proposal. No edits are authorized.',
     analyze:
-      'The owner must trace callers and code smells before resubmitting for arbitration. No correction is authorized.',
+      'The owner checks your recommendation against the callers and resubmits. No correction or mandate change is authorized.',
     stop: 'The review is stopped without approval.',
   }
   return { coordinated: { tree, sha, review, decisionId }, action, next: next[action] }

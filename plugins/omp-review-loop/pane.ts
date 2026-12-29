@@ -4,7 +4,7 @@ import type { ExtensionAPI } from '@oh-my-pi/pi-coding-agent'
 import { decisionBinding, existingDecisionNumbers } from './decisions.ts'
 import { needsReactivation } from './inbox.ts'
 import { journalPath, readEntries } from './journal.ts'
-import { pendingReviews } from './loop.ts'
+import { nextActor, pendingReviews } from './loop.ts'
 import { dispatcher, type Registry, registry } from './orchestrators.ts'
 
 // Read-only projection of the review journals for omp-identity's pane cards. Identity asks
@@ -13,7 +13,7 @@ import { dispatcher, type Registry, registry } from './orchestrators.ts'
 //
 // Request (set by the asker): { version: 1, repos: { repo, project }[], tree?, sessionId?, result? }
 // Reply (set on `request.result`): { version: 1, ids, cards, missing }
-//   ids      `<journal hash 12>:<review>:<decisionId>` of proposals whose live authority is the operator
+//   ids      `<journal hash 12>:<review>:<decisionId>` of proposals awaiting an operator response
 //            (a stale or unreachable coordinator grant included)
 //   cards    operator-held, then coordinator-held, then confirmed autonomous (newest first); at most 16
 //   missing  pending proposals without a number yet
@@ -111,7 +111,7 @@ export function projectPaneDecisions(scope: PaneScope, view: Registry): PaneProj
         review: row.review,
         at: row.at,
         goal: goalOf(row.decision),
-        delegated: row.authority === 'coordinator' && !needsReactivation(row, view, who),
+        delegated: nextActor(row) === 'coordinator' && !needsReactivation(row, view, who),
       }
       pending.push(item)
     }

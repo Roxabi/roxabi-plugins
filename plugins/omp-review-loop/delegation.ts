@@ -22,9 +22,9 @@ type Owns = (ctx: ExtensionContext, key: ProposalKey, decision: StoredDecision) 
 
 type Identity = Required<Dispatcher>
 const rights =
-  'Pour les nouveaux travaux en mode bounded, l’orchestrateur pourra autoriser les plans structurels, même avant le plafond du tier, et une seule correction technique au-delà de ce plafond par cycle de revue ; il peut aussi demander un autre plan ou arrêter la revue. Un risque hypothétique peut être renvoyé pour révision. Sans orchestrateur, ces décisions vous reviennent. Vous gardez les choix de périmètre, de critères et de risque, et le bilan de sortie. Aucune approbation de PR ni fusion. Exclure une PR : /review-loop revoke <PR>. Révocation : /review-loop revoke session.'
+  'Pour les nouveaux travaux en mode bounded, l’orchestrateur pourra autoriser les plans structurels, même avant le plafond du tier, et une seule correction technique au-delà de ce plafond par cycle de revue ; il peut aussi demander un autre plan ou arrêter la revue. Il analyse les exceptions avant de vous les présenter et peut renvoyer un risque hypothétique pour révision. Sans orchestrateur, ces décisions vous reviennent. Vous gardez les choix de périmètre, de critères et de risque, et le bilan de sortie. Aucune approbation de PR ni fusion. Exclure une PR : /review-loop revoke <PR>. Révocation : /review-loop revoke session.'
 const next =
-  'Check delegated now. Use coordinate with feedback only on listed proposals. Prefer removing or reusing a path if it meets the existing criteria. On recurrence, state what changed and why. For reviewRiskOnly, only revise speculative hardening.'
+  'Check delegated now. Investigate the original criterion and callers yourself. Send the simplest viable recommendation via coordinate feedback. When analysisRequired, use analyze; only the operator can accept an exception.'
 
 // Prompt history is not authority. The fingerprint changes on cold restart, not on a session switch.
 const launchOffers = new Set<string>()
@@ -56,15 +56,16 @@ function staleMandate(view: Registry, who: Identity): Mandate | undefined {
 }
 
 function guidance(item: PendingReview) {
-  if (item.reviewRiskOnly) return 'Risque hypothétique : revise uniquement, jamais accepter de risque.'
-  const advice = 'Recommande l’action la plus simple qui respecte le mandat et dis ce qu’elle résout.'
-  if (!item.arbitrationChain) return `Arbitrage technique. ${advice}`
-  const chain = `Arbitrages en chaîne (${item.arbitrationCount}). Compare les causes et dis ce qui change par rapport au plan précédent`
-  if (!process.env.TERN_PANE) return `${chain} ; analyse facultative avec analyze. ${advice}`
-  const instruction = item.analysisRequired
-    ? 'Demande une analyse d’architecture et des code smells avec analyze avant arbitrage.'
-    : 'Examine la réponse à la demande d’analyse.'
-  return `${chain}. ${instruction} ${advice}`
+  const chain = item.arbitrationChain
+    ? `Arbitrages en chaîne (${item.arbitrationCount}). Compare au plan précédent. `
+    : ''
+  const advice =
+    'Vérifie toi-même le besoin, le propriétaire et les appelants. Compare suppression, réduction et réutilisation sur un cas réel.'
+  if (item.analysisRequired)
+    return `${chain}${advice} Transmets ta solution au bloc par coordinate → analyze avec feedback. Aucun changement de mandat autorisé.`
+  if (item.reviewRiskOnly)
+    return 'Seul un risque hypothétique peut être renvoyé par revise. Ne jamais accepter de risque.'
+  return `${chain}${advice} Tranche la proposition technique avec feedback.`
 }
 
 function targetFor(view: Registry, pr: number, tree?: string) {

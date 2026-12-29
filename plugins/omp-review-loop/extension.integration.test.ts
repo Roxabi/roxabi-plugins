@@ -85,7 +85,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       function session(cwd,kind='main',entries=[],sessionId=cwd,header={id:sessionId,cwd}) {
         const handlers={}, timers=new Set(), wakes=[], notices=[]
         const ctx={cwd,agent:{kind},hasUI:true,ui:{confirm:async()=>false,notify:(message,level)=>notices.push({message,level})},
-          sessionManager:{getSessionId:()=>sessionId,getBranch:()=>entries,getHeader:()=>header},
+          sessionManager:{getSessionId:()=>sessionId,getSessionFile:()=>undefined,getBranch:()=>entries,getHeader:()=>header},
           setInterval:fn=>{timers.add(fn);return fn}, clearTimer:fn=>timers.delete(fn)}
         extension({zod,registerLinkScheme:scheme=>handlers.scheme=scheme,
           events:{on:(channel,fn)=>{handlers[channel]=fn;return ()=>delete handlers[channel]}},
@@ -428,7 +428,7 @@ it('holds owner and child edits until the pinned review is decided, including af
       await assert.rejects(dispatcher.call({...key,feedback:undefined}),/feedback/)
       await assert.rejects(dispatcher.call({...key,feedback:' '}))
       await assert.rejects(dispatcher.call({...key,feedback:'x'.repeat(601)}))
-      await assert.rejects(dispatcher.call(key),/No matching technical/)
+      await assert.rejects(dispatcher.call(key),/No matching/)
       assert.deepEqual((await dispatcher.call({kind:'delegated'})).delegated,[])
       dispatcher.ctx.ui.formDialog=async()=>assert.fail('never fall back to the full inbox when a PR is missing')
       await dispatcher.command('inbox 999')
@@ -945,29 +945,32 @@ it('holds owner and child edits until the pinned review is decided, including af
         "import { installLegacyPiSpecifierShim, loadLegacyPiModule } from '@oh-my-pi/pi-coding-agent/extensibility/plugins/legacy-pi-compat'",
         "installLegacyPiSpecifierShim()",
         "const {default:extension}=await loadLegacyPiModule(process.env.WORKER_INDEX)",
-        "function session(cwd,sessionId){",
+        "const entries=[]",
+        "function session(cwd,sessionId,file='worker.jsonl',parentSession='source.jsonl'){",
         "  const handlers={},timers=new Set(),wakes=[],notices=[]",
         "  const ctx={cwd,agent:{kind:'main'},hasUI:true,ui:{confirm:async()=>false,notify:(message,level)=>notices.push({message,level})},",
-        "    sessionManager:{getSessionId:()=>sessionId,getBranch:()=>[],getHeader:()=>({id:sessionId,cwd})},",
+        "    sessionManager:{getSessionId:()=>sessionId,getSessionFile:()=>file,getBranch:()=>entries,getHeader:()=>({id:sessionId,cwd,parentSession})},",
         "    setInterval:fn=>{timers.add(fn);return fn},clearTimer:fn=>timers.delete(fn)}",
         "  extension({zod,registerLinkScheme:()=>{},events:{on:()=>()=>{}},on:(event,fn)=>{",
         "    const previous=handlers[event]",
         "    handlers[event]=previous?(...args)=>{previous(...args);return fn(...args)}:fn",
         "  },registerTool:t=>handlers[t.name]=t,registerCommand:(key,c)=>handlers[key]=c,",
-        "    appendEntry:()=>{},sendMessage:(message,options)=>wakes.push({message,options})})",
+        "    appendEntry:(customType,data)=>entries.push({type:'custom',customType,data}),sendMessage:(message,options)=>wakes.push({message,options})})",
         "  handlers.session_start?.({},ctx)",
         "  return {wakes,notices,tick:()=>{for(const fn of timers)fn()},",
         "    call:async ({kind,...args})=>(await handlers.review_loop.execute('test',{action:{kind,argsJson:JSON.stringify(args)}},undefined,undefined,ctx)).details,",
         "    check:toolName=>handlers.tool_call({toolName},ctx),",
         "    command:args=>handlers['review-loop'].handler(args,ctx),",
         "    close:()=>handlers.session_shutdown?.()}}",
-        "const owner=session(process.env.WORKER_CWD,process.env.WORKER_SESSION||'mandate-worker')",
+        "const sessionId=process.env.WORKER_SESSION||'mandate-worker'",
+        "let owner=session(process.env.WORKER_CWD,sessionId)",
         "for await (const line of console) {",
         "  const req=JSON.parse(line)",
         "  if(req.op==='close'){owner.close();break}",
         "  let value, error",
         "  try {",
         "    if(req.op==='call') value={details:await owner.call(req.args),notices:owner.notices.length}",
+        "    else if(req.op==='resume'){owner.close();owner=session(process.env.WORKER_CWD,req.sessionId||sessionId,req.file,req.parent)}",
         "    else if(req.op==='command') value=await owner.command(req.args)",
         "    else if(req.op==='tick'){owner.tick();value={wakes:owner.wakes.map(w=>({display:w.message.display,content:w.message.content,trigger:!!(w.options&&w.options.triggerTurn)}))}}",
         "    else if(req.op==='check') value=owner.check(req.tool)??null",
@@ -1117,8 +1120,96 @@ it('holds owner and child edits until the pinned review is decided, including af
       const scope=await mandateWorker.send('call',{args:{...choose,review:scopeStart.details.review,decision:change}})
       assert.equal(scope.details.phase,'operator')
       assert.equal(scope.details.authority,'operator')
-      assert.ok(scope.notices>scopeStart.notices)
-      await assert.rejects(orchestrator.call({kind:'coordinate',action:'confirm',tree:realpathSync(cwd),sha,review:scope.details.review,decisionId:scope.details.decisionId,feedback:'Approve scope'}),/No matching/)
+      assert.equal(scope.details.analysisRequired,true)
+      assert.equal(scope.details.reviewRiskOnly,false)
+      assert.equal(scope.details.state,'awaiting_coordinator')
+      assert.equal(scope.notices,scopeStart.notices)
+      const scopeQueued=(await orchestrator.call({kind:'delegated'})).delegated.find(item=>item.decisionId===scope.details.decisionId)
+      assert.equal(scopeQueued.authority,'operator')
+      assert.equal(scopeQueued.state,'awaiting_coordinator')
+      assert.equal(scopeQueued.analysisRequired,true)
+      const scopeKey={kind:'coordinate',tree:realpathSync(cwd),sha,review:scope.details.review,decisionId:scope.details.decisionId}
+      const scopeFeedback='Reuse the session journal; do not add an account.'
+      await mandateWorker.send('call',{args:{...scopeKey,action:'analyze',feedback:'Worker cannot analyze its own exception'}},/No matching/)
+      await assert.rejects(impostor.call({...scopeKey,action:'analyze',feedback:'Wrong session'}),/No matching/)
+      for (const stale of [
+        {...scopeKey,decisionId:scope.details.decisionId+1},
+        {...scopeKey,sha:sha2},
+        {...scopeKey,review:scope.details.review+1},
+      ]) await assert.rejects(orchestrator.call({...stale,action:'analyze',feedback:'Stale identity'}),/No matching/)
+      for (const action of ['confirm','revise','stop'])
+        await assert.rejects(orchestrator.call({...scopeKey,action,feedback:'A mandate change stays with the operator'}),/No matching/)
+      orchestrator.ctx.ui.select=async()=>assert.fail('an exception under analysis is not a human proposal')
+      await orchestrator.command('pending')
+      assert.match(orchestrator.notices.at(-1).message,/Aucune décision/)
+      let pendingScopeForm
+      orchestrator.ctx.ui.formDialog=async html=>{
+        pendingScopeForm=html
+        return {data:{action0:'pending'}}
+      }
+      await orchestrator.command('inbox')
+      assert.ok(pendingScopeForm.includes(change.action))
+      assert.ok(pendingScopeForm.includes('Accepter ce changement de mandat'))
+      assert.match(pendingScopeForm,/Analyse en cours par l’orchestrateur/)
+      assert.doesNotMatch(pendingScopeForm,/À vous de décider/)
+      assert.equal((await mandateWorker.send('call',{args:{kind:'status'}})).details.decisionId,scope.details.decisionId)
+      const quiet=await mandateWorker.send('tick')
+      const wakesBefore=quiet.wakes.length
+      const scopeReceipt=await orchestrator.call({...scopeKey,action:'analyze',feedback:'  '+scopeFeedback+'  '})
+      assert.ok(!JSON.stringify(scopeReceipt).includes(scopeFeedback))
+      const otherReply={...choose,review:scope.details.review,decision:{...change,kind:'technical',action:change.action+'.'}}
+      await assert.rejects(orchestrator.call(otherReply),/original proposing session/)
+      await assert.rejects(impostor.call(otherReply),/original proposing session/)
+      const scopeTicked=await mandateWorker.send('tick')
+      assert.equal(scopeTicked.wakes.length,wakesBefore+1)
+      const scopeWake=scopeTicked.wakes.at(-1)
+      assert.equal(scopeWake.display,false)
+      assert.equal(scopeWake.trigger,true)
+      assert.ok(!scopeWake.content.includes(scopeFeedback))
+      assert.match(scopeWake.content,/analysis requested/)
+      const analyzed=await mandateWorker.send('call',{args:{kind:'status'}})
+      assert.equal(analyzed.details.phase,'diagnosis')
+      assert.equal(analyzed.details.coordinatorAction,'analyze')
+      assert.equal(analyzed.details.coordinatorFeedback,scopeFeedback)
+      assert.equal(analyzed.notices,scope.notices)
+      assert.equal((await mandateWorker.send('check',{tool:'edit'})).block,true)
+      assert.equal((await orchestrator.call({kind:'delegated'})).delegated.some(item=>item.decisionId===scope.details.decisionId),false)
+      const criteria={...decision,kind:'criteria',action:'Drop cross-device recovery from this review',cost:'A second device still loses the draft',check:'Refresh on this device only'}
+      for (const inherited of [
+        {sessionId:'fork-of-worker'},
+        {file:'copy.jsonl',parent:'worker.jsonl'},
+        {file:'copy.jsonl'},
+        {parent:'worker.jsonl'},
+      ]) {
+        await mandateWorker.send('resume',inherited)
+        await mandateWorker.send('call',{args:otherReply},/original proposing session/)
+      }
+      await mandateWorker.send('resume')
+      assert.equal((await mandateWorker.send('tick')).wakes.length,0)
+      const restoredBeforeReply=await mandateWorker.send('call',{args:{kind:'status'}})
+      assert.equal(restoredBeforeReply.details.analyzedDecisionId,scope.details.decisionId)
+      const replied=await mandateWorker.send('call',{args:{...choose,review:scope.details.review,decision:criteria}})
+      assert.equal(replied.details.review,scope.details.review)
+      assert.notEqual(replied.details.decisionId,scope.details.decisionId)
+      assert.equal(replied.details.phase,'operator')
+      assert.equal(replied.details.authority,'operator')
+      assert.equal(replied.details.analysisRequired,false)
+      assert.equal(replied.details.state,'awaiting_operator')
+      assert.equal(replied.details.decision.kind,'criteria')
+      assert.equal(replied.details.arbitrationCount,scope.details.arbitrationCount)
+      assert.equal(replied.details.analyzedDecisionId,scope.details.decisionId)
+      assert.equal(replied.notices,restoredBeforeReply.notices+1)
+      assert.equal((await mandateWorker.send('call',{args:{kind:'status'}})).notices,replied.notices)
+      assert.equal((await mandateWorker.send('check',{tool:'edit'})).block,true)
+      let humanProposal
+      orchestrator.ctx.ui.select=async(_,options)=>{humanProposal=options;return undefined}
+      await orchestrator.command('pending')
+      assert.equal(humanProposal.length,1)
+      assert.ok(humanProposal[0].includes(criteria.action))
+      await assert.rejects(orchestrator.call({...scopeKey,action:'analyze',feedback:'The analyzed proposal is spent'}),/No matching/)
+      await assert.rejects(orchestrator.call({...scopeKey,decisionId:replied.details.decisionId,action:'analyze',feedback:'An analysis reply is not analyzed again'}),/No matching/)
+      await assert.rejects(orchestrator.call({...scopeKey,decisionId:replied.details.decisionId,action:'confirm',feedback:'The coordinator cannot accept a mandate change'}),/No matching/)
+      assert.equal((await orchestrator.call({kind:'delegated'})).delegated.some(item=>item.decisionId===replied.details.decisionId),false)
       await orchestrator.command('stop '+scope.details.review)
       const riskStart=await mandateWorker.send('call',{args:{...startSmall,pr:85,stream:'mandate-risk',budget:'bounded'}})
       await mandateWorker.send('call',{args:{...block,review:riskStart.details.review}})
@@ -1126,8 +1217,15 @@ it('holds owner and child edits until the pinned review is decided, including af
       const risk=await mandateWorker.send('call',{args:{...choose,review:riskStart.details.review,decision:riskChange}})
       assert.equal(risk.details.authority,'operator')
       assert.equal(risk.details.reviewRiskOnly,true)
+      assert.equal(risk.details.analysisRequired,true)
+      assert.equal(risk.details.state,'awaiting_coordinator')
+      assert.equal(risk.notices,riskStart.notices)
       const riskListed=(await orchestrator.call({kind:'delegated'})).delegated
-      assert.equal(riskListed.find(item=>item.decisionId===risk.details.decisionId).reviewRiskOnly,true)
+      const riskItem=riskListed.find(item=>item.decisionId===risk.details.decisionId)
+      assert.equal(riskItem.reviewRiskOnly,true)
+      assert.equal(riskItem.analysisRequired,true)
+      assert.equal(riskItem.authority,'operator')
+      assert.equal(riskItem.state,'awaiting_coordinator')
       const riskKey={kind:'coordinate',tree:realpathSync(cwd),sha,review:risk.details.review,decisionId:risk.details.decisionId}
       const riskFeedback='No current caller can reach the proposed trigger.'
       await assert.rejects(orchestrator.call({...riskKey,action:'confirm',feedback:riskFeedback}),/No matching/)
@@ -1197,8 +1295,10 @@ it('holds owner and child edits until the pinned review is decided, including af
       const unrelated=session(cwd,'main',[],'unrelated')
       const copied=session(cwd,'main',structuredClone(author.entries),'copied-session')
       const siblingOwner=session(next,'main',structuredClone(author.entries),'withdraw-author')
+      const forkOwner=session(cwd,'main',structuredClone(author.entries),'withdraw-author',{id:'withdraw-author',cwd,parentSession:'source'})
       const sub=session(cwd,'sub',structuredClone(author.entries),'withdraw-author')
-      for (const instance of [unrelated,copied,siblingOwner,sub]) await assert.rejects(instance.call(withdraw))
+      for (const instance of [unrelated,copied,siblingOwner,forkOwner,sub]) await assert.rejects(instance.call(withdraw))
+      forkOwner.close()
       const restoredAuthor=session(cwd,'main',author.entries,'withdraw-author')
       for (const wrong of [
         {...withdraw,tree:next},
@@ -1382,7 +1482,7 @@ function onRepository(source: string) {
         const id='s'+(++sessions)
         const handlers={}
         const ctx={cwd,agent:{kind:'main'},hasUI:true,ui:{confirm,notify(){}},setInterval:fn=>fn,clearTimer(){},
-          sessionManager:{getSessionId:()=>id,getBranch:()=>[],getHeader:()=>({id,cwd})}}
+          sessionManager:{getSessionId:()=>id,getSessionFile:()=>undefined,getBranch:()=>[],getHeader:()=>({id,cwd})}}
         extension({zod,registerLinkScheme(){},events:{on:()=>()=>{}},on:(event,fn)=>{handlers[event]??=fn},
           registerTool:t=>handlers[t.name]=t,registerCommand(){},appendEntry(){},sendMessage(){}})
         return {
