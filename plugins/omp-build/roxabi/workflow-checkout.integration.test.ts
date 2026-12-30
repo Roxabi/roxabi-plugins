@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -81,6 +81,29 @@ describe('adding a checkout worktree', () => {
       const prepared = await prepare(repo, lockedDuringAdd(join(repo, '.git', lock)), attachExisting)
       expect(prepared).toEqual({ status: 'move', path, instruction: `/move ${path}` })
       expect(git(path, 'symbolic-ref', '--short', 'HEAD')).toBe(BRANCH)
+    },
+  )
+
+  it.each(['list', 'add'])(
+    'tries again when unfinished metadata of another worktree breaks its %s',
+    async (command) => {
+      const repo = principal()
+      git(repo, 'branch', BRANCH, 'main')
+      git(repo, 'worktree', 'add', '-q', '-b', 'fix/12-second-child', join(root, 'sibling'))
+      const commondir = join(repo, '.git', 'worktrees', 'sibling', 'commondir')
+      const written = readFileSync(commondir)
+      const run = defaultGit()
+      const succeeded: boolean[] = []
+      const runner: GitRunner = async (cwd, args) => {
+        if (!args.includes('worktree') || !args.includes(command)) return run(cwd, args)
+        if (succeeded.length === 0) writeFileSync(commondir, '')
+        const result = await run(cwd, args)
+        writeFileSync(commondir, written)
+        succeeded.push(result.code === 0)
+        return result
+      }
+      expect(await prepare(repo, runner, true)).toEqual({ status: 'move', path, instruction: `/move ${path}` })
+      expect(succeeded).toEqual([false, true])
     },
   )
 

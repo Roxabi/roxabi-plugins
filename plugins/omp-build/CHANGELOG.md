@@ -2,7 +2,7 @@
 
 ## 0.21.51 (unreleased)
 
-- Two checkout preparations of the same issue, started together, now return the same worktree. The second one used to refuse with `worktree-add-failed` when the first had created the branch but not yet registered its worktree. It now waits up to 5 seconds for it, in `/feature` as well as in `omp_build_prepare_checkout`. A genuine failure still refuses, after that wait.
+- Checkout preparation no longer refuses with `worktree-add-failed` or `worktree-list-unreadable` while Git is still registering the worktree of a sibling preparation. It now tries again for up to 5 seconds, in `/feature` as well as in `omp_build_prepare_checkout`. Two preparations of the same issue return the same worktree. A genuine failure still refuses, after that wait.
 
 ## 0.21.50 (unreleased)
 
