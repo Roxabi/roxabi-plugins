@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -84,33 +84,18 @@ describe('adding a checkout worktree', () => {
     },
   )
 
-  it.each(['list', 'add'])(
-    'tries again when unfinished metadata of another worktree breaks its %s',
-    async (command) => {
-      const repo = principal()
-      git(repo, 'branch', BRANCH, 'main')
-      git(repo, 'worktree', 'add', '-q', '-b', 'fix/12-second-child', join(root, 'sibling'))
-      const commondir = join(repo, '.git', 'worktrees', 'sibling', 'commondir')
-      const written = readFileSync(commondir)
-      const run = defaultGit()
-      const succeeded: boolean[] = []
-      const runner: GitRunner = async (cwd, args) => {
-        if (!args.includes('worktree') || !args.includes(command)) return run(cwd, args)
-        if (succeeded.length === 0) writeFileSync(commondir, '')
-        const result = await run(cwd, args)
-        writeFileSync(commondir, written)
-        succeeded.push(result.code === 0)
-        return result
-      }
-      expect(await prepare(repo, runner, true)).toEqual({ status: 'move', path, instruction: `/move ${path}` })
-      expect(succeeded).toEqual([false, true])
-    },
-  )
-
-  it('refuses with worktree-add-failed when the checkout path is occupied', async () => {
+  // A second add could write the path a sibling is registering, or run for a command that was replaced meanwhile.
+  it('refuses with worktree-add-failed after a single add when the checkout path is occupied', async () => {
     const repo = principal()
     mkdirSync(path, { recursive: true })
     writeFileSync(join(path, 'occupied'), '')
-    expect(await prepare(repo, defaultGit(), false)).toEqual({ status: 'blocked', reason: 'worktree-add-failed' })
+    const run = defaultGit()
+    let adds = 0
+    const runner: GitRunner = (cwd, args) => {
+      if (args.includes('worktree') && args.includes('add')) adds += 1
+      return run(cwd, args)
+    }
+    expect(await prepare(repo, runner, false)).toEqual({ status: 'blocked', reason: 'worktree-add-failed' })
+    expect(adds).toBe(1)
   })
 })

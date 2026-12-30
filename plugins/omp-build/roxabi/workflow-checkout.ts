@@ -13,9 +13,7 @@ export type GitRunner = (cwd: string, args: string[]) => Promise<GitResult>
 const execFileAsync = promisify(execFile)
 const BOOTSTRAP_SCRIPT = fileURLToPath(new URL('../skills/feature/worktree-bootstrap.sh', import.meta.url))
 const SIBLING_WAIT_MS = 5_000
-const SIBLING_POLL_MS = 250
-/** Refusals that a sibling preparation can cause for a moment while Git registers its worktree. */
-const SIBLING_REFUSALS = ['worktree-add-failed', 'worktree-list-unreadable']
+const SIBLING_POLL_MS = 100
 
 export type CheckoutPreparation =
   | { status: 'ready'; cwd: string; principal: boolean }
@@ -219,12 +217,33 @@ async function validateTargetCheckout(
 }
 
 /**
- * Prepare the requested registered checkout without relocating the session.
- *
- * Git registers a worktree in several steps. In between, a sibling preparation
- * of the same issue has a branch but no listed worktree, and one of any issue can
- * make Git fail on its unfinished metadata. Try again until the sibling is done.
+ * Answer a failed `worktree add` with the checkout of a sibling preparation. Git
+ * creates the branch before it registers the worktree, so a sibling can make the
+ * add fail while its checkout is not listed yet: wait for that registration.
  */
+async function siblingCheckout(
+  input: Parameters<typeof prepareFeatureCheckout>[0],
+  principal: string,
+  sessionTop: string,
+  path: string,
+): Promise<CheckoutPreparation> {
+  const deadline = Date.now() + SIBLING_WAIT_MS
+  while (true) {
+    const listed = await input.git(sessionTop, ['worktree', 'list', '--porcelain'])
+    if (listed.code !== 0) return { status: 'blocked', reason: 'worktree-list-unreadable' }
+    const sibling = await validateTargetCheckout(
+      findTargetCheckout(parseWorktrees(listed.stdout), input.target, principal, sessionTop, path),
+      input.target,
+      input.git,
+      principal,
+    )
+    if (sibling) return sibling
+    if (Date.now() >= deadline) return { status: 'blocked', reason: 'worktree-add-failed' }
+    await delay(SIBLING_POLL_MS)
+  }
+}
+
+/** Prepare the requested registered checkout without relocating the session. */
 export async function prepareFeatureCheckout(input: {
   git: GitRunner
   sessionCwd: string
@@ -232,18 +251,6 @@ export async function prepareFeatureCheckout(input: {
   base: string
   repository: string
 }): Promise<CheckoutPreparation> {
-  const deadline = Date.now() + SIBLING_WAIT_MS
-  while (true) {
-    const prepared = await attemptFeatureCheckout(input)
-    if (prepared.status !== 'blocked' || !SIBLING_REFUSALS.includes(prepared.reason)) return prepared
-    if (Date.now() >= deadline) return prepared
-    await delay(SIBLING_POLL_MS)
-  }
-}
-
-async function attemptFeatureCheckout(
-  input: Parameters<typeof prepareFeatureCheckout>[0],
-): Promise<CheckoutPreparation> {
   const top = await input.git(input.sessionCwd, ['rev-parse', '--show-toplevel'])
   if (top.code !== 0) return { status: 'blocked', reason: 'session-not-a-worktree' }
   const sessionTop = top.stdout.trim()
@@ -270,7 +277,7 @@ async function attemptFeatureCheckout(
   if (existing) return existing
   const added = await addTargetCheckout(input, principal, path)
   if (typeof added !== 'string') return added
-  if (added !== '0') return { status: 'blocked', reason: 'worktree-add-failed' }
+  if (added !== '0') return siblingCheckout(input, principal, sessionTop, path)
   return { status: 'move', path, instruction: moveInstruction(path) }
 }
 
