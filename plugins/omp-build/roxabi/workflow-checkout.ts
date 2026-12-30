@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
 import { realpathSync } from 'node:fs'
+import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import type { Scope } from '../engine/record-values.ts'
@@ -11,6 +12,8 @@ export type GitRunner = (cwd: string, args: string[]) => Promise<GitResult>
 
 const execFileAsync = promisify(execFile)
 const BOOTSTRAP_SCRIPT = fileURLToPath(new URL('../skills/feature/worktree-bootstrap.sh', import.meta.url))
+const SIBLING_WAIT_MS = 5_000
+const SIBLING_POLL_MS = 100
 
 export type CheckoutPreparation =
   | { status: 'ready'; cwd: string; principal: boolean }
@@ -213,6 +216,33 @@ async function validateTargetCheckout(
   return result
 }
 
+/**
+ * Answer a failed `worktree add` with the checkout of a sibling preparation. Git
+ * creates the branch before it registers the worktree, so a sibling can make the
+ * add fail while its checkout is not listed yet: wait for that registration.
+ */
+async function siblingCheckout(
+  input: Parameters<typeof prepareFeatureCheckout>[0],
+  principal: string,
+  sessionTop: string,
+  path: string,
+): Promise<CheckoutPreparation> {
+  const deadline = Date.now() + SIBLING_WAIT_MS
+  while (true) {
+    const listed = await input.git(sessionTop, ['worktree', 'list', '--porcelain'])
+    if (listed.code !== 0) return { status: 'blocked', reason: 'worktree-list-unreadable' }
+    const sibling = await validateTargetCheckout(
+      findTargetCheckout(parseWorktrees(listed.stdout), input.target, principal, sessionTop, path),
+      input.target,
+      input.git,
+      principal,
+    )
+    if (sibling) return sibling
+    if (Date.now() >= deadline) return { status: 'blocked', reason: 'worktree-add-failed' }
+    await delay(SIBLING_POLL_MS)
+  }
+}
+
 /** Prepare the requested registered checkout without relocating the session. */
 export async function prepareFeatureCheckout(input: {
   git: GitRunner
@@ -247,21 +277,7 @@ export async function prepareFeatureCheckout(input: {
   if (existing) return existing
   const added = await addTargetCheckout(input, principal, path)
   if (typeof added !== 'string') return added
-  if (added !== '0') {
-    const listedAgain = await input.git(sessionTop, ['worktree', 'list', '--porcelain'])
-    if (listedAgain.code !== 0) return { status: 'blocked', reason: 'worktree-list-unreadable' }
-    return (
-      (await validateTargetCheckout(
-        findTargetCheckout(parseWorktrees(listedAgain.stdout), target, principal, sessionTop, path),
-        target,
-        input.git,
-        principal,
-      )) ?? {
-        status: 'blocked',
-        reason: 'worktree-add-failed',
-      }
-    )
-  }
+  if (added !== '0') return siblingCheckout(input, principal, sessionTop, path)
   return { status: 'move', path, instruction: moveInstruction(path) }
 }
 
