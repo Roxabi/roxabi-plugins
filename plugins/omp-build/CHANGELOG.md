@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.21.51 (unreleased)
+
+- Two checkout preparations of the same issue, started together, now return the same worktree. The second one used to refuse with `worktree-add-failed` when the first had created the branch but not yet registered its worktree. It now waits up to 5 seconds for it, in `/feature` as well as in `omp_build_prepare_checkout`. A genuine failure still refuses, after that wait.
+
 ## 0.21.50 (unreleased)
 
 - OMP sessions now refuse a bash `git push` that would run a heavy pre-push hook outside the `omp-heavy` queue, and name the command to run instead. Light pushes, deletions and already queued pushes pass. The rule applies only where the `omp-heavy.enabled` marker exists. Before upgrading, list repositories with an inexpensive hook in `light-push-repos`. `omp-heavy classify <command>` prints the class of a command without running it.

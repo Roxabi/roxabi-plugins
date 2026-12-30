@@ -84,10 +84,18 @@ describe('adding a checkout worktree', () => {
     },
   )
 
-  it('refuses with worktree-add-failed when the checkout path is occupied', async () => {
+  // A second add could write the path a sibling is registering, or run for a command that was replaced meanwhile.
+  it('refuses with worktree-add-failed after a single add when the checkout path is occupied', async () => {
     const repo = principal()
     mkdirSync(path, { recursive: true })
     writeFileSync(join(path, 'occupied'), '')
-    expect(await prepare(repo, defaultGit(), false)).toEqual({ status: 'blocked', reason: 'worktree-add-failed' })
+    const run = defaultGit()
+    let adds = 0
+    const runner: GitRunner = (cwd, args) => {
+      if (args.includes('worktree') && args.includes('add')) adds += 1
+      return run(cwd, args)
+    }
+    expect(await prepare(repo, runner, false)).toEqual({ status: 'blocked', reason: 'worktree-add-failed' })
+    expect(adds).toBe(1)
   })
 })
