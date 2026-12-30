@@ -2,7 +2,7 @@
 name: issue-triage
 argument-hint: '[list | set <num> | create --title "..." [--parent N] [--size S] [--priority P] [--type T] [--lane L]]'
 description: >-
-  Triage/create GitHub issues — set size/priority/lane/type labels, manage dependencies & parent/child. Run before `/feature` picks an issue up. Triggers: "triage" | "create issue" | "set size" | "set priority" | "blocked by" | "set parent" | "child of" | "sub-issue" | "file an issue" | "log a bug" | "open an issue" | "file a bug" | "add issue" | "new issue" | "set lane" | "set type".
+  Create, file or triage GitHub issues and bugs: set size, priority, lane and type labels; manage blocked-by and parent/sub-issue relations. Run before `/feature` picks an issue up.
 version: 0.6.6
 allowed-tools: Bash, Read, ToolSearch
 ---
