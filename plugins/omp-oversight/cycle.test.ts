@@ -601,7 +601,7 @@ it('keeps the decisions of the work from a replaced session only', () => {
     decide()
     takeOver(1)
   })
-  const message = 'Another session took over this work'
+  const message = 'Session newcomer took over this work: send it what you have. Declare a takeover only'
   expect(decide).toThrow(message)
   const invalidate = (id: number) => record({ kind: 'invalidation', decision: id, reason: 'Wrong' })
   expect(() => invalidate(decision)).toThrow(message)
