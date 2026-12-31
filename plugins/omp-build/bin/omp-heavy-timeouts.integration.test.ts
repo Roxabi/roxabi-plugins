@@ -526,8 +526,8 @@ it.skipIf(process.platform !== 'linux')('rejects invalid flags without creating 
       ['--wait-timeout', '1', 'status'],
       ['--priority', 'status'],
       ['--priority', '--priority', 'true'],
-      ['--wait-timeout', '1', 'priority', 'whoami'],
-      ['--priority', 'priority', 'whoami'],
+      ['--wait-timeout', '1', 'priority', 'repo'],
+      ['--priority', 'priority', 'repo'],
     ]) {
       const result = spawnSync(wrapper, args, { env: { ...process.env, XDG_RUNTIME_DIR: root }, encoding: 'utf8' })
       expect(result.status).toBe(2)

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.21.52 (unreleased)
+
+- `omp-heavy priority whoami` and `priority delegate` are removed: only an operator shell can promote a command. `--priority`, `priority repo` and `priority ticket` are refused to an OMP session, recognised from the variables OMP sets, no longer from those of a review loop. Your promotions, repository windows and the waiters already queued are kept. Reinstall with the command in the README to apply it.
+
 ## 0.21.51 (unreleased)
 
 - Two checkout preparations of the same issue, started together, now return the same worktree. The second one used to refuse with `worktree-add-failed` when the first had created the branch but not yet registered its worktree. It now waits up to 5 seconds for it, in `/feature` as well as in `omp_build_prepare_checkout`. A genuine failure still refuses, after that wait.

@@ -4,12 +4,9 @@ import { expect } from 'vitest'
 import { type Running, start, type TestConfig, waiting } from './omp-heavy-test-fixture'
 
 export const cleanEnv = {
+  OMPCODE: '',
+  PI_SESSION_FILE: '',
   PI_TERMINAL_OWNER_PID: '',
-  PI_SESSION_ID: '',
-  OMP_REVIEW_DISPATCH_INSTANCE: '',
-  OMP_REVIEW_COORDINATOR: '',
-  OMP_REVIEW_COORDINATOR_SESSION: '',
-  OMP_REVIEW_COORDINATOR_INSTANCE: '',
 }
 
 export function git(cwd: string, ...args: string[]) {
