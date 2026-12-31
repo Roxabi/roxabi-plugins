@@ -3,7 +3,7 @@ import type { StepBack } from './progress.ts'
 /** Reviews, step backs and decisions are named by the journal identifier of the event that records them. */
 
 /** What a decision changes. The operator alone answers the ones that are not technical. */
-export const NATURES = ['technical', 'scope', 'criteria', 'risk', 'dead-end'] as const
+export const NATURES = ['technical', 'scope', 'criteria', 'risk'] as const
 export type Nature = (typeof NATURES)[number]
 
 /** One review of one exact commit. */
@@ -11,12 +11,9 @@ export type ReviewEvent = {
   kind: 'review'
   pr: number
   sha: string
-  tier: 'S' | 'M' | 'L'
   workstream: string
   /** What the PR must achieve, for an outside reader. Required on its first review. */
   goal?: string
-  /** The branch checked out where the review was opened. Absent on a detached HEAD. */
-  branch?: string
   /** The refusals this commit corrects, as stated when the review opened. Empty when the author states that there are none. */
   answers: number[]
   /** The decisions this commit applies. An invalid one needs evidence that is new. */
@@ -95,13 +92,6 @@ export type DecisionEvent = {
   reference?: string
 }
 
-/** Holds a decision declared technical until its author withdraws it, with an invalidation, or the operator answers. */
-export type ContestEvent = {
-  kind: 'contest'
-  decision: number
-  reason: string
-}
-
 export type InvalidationEvent = {
   kind: 'invalidation'
   decision: number
@@ -114,20 +104,11 @@ export type TakeoverEvent = {
   pr: number
 }
 
-/** The orchestrator stops a PR, or lifts its stop. No review of the PR, or that answers its refusals, opens meanwhile. */
-export type StopEvent = {
-  kind: 'stop' | 'resume'
+/** The operator gives the direction of a PR to a session. */
+export type AppointmentEvent = {
+  kind: 'appointment'
   pr: number
-  reason: string
-}
-
-/** Ends the role of the orchestrator of a PR. */
-export type ReleaseEvent = {
-  kind: 'release'
-  pr: number
-  reason: string
-  /** The session that takes the role. Only the operator can name one. */
-  successor?: string
+  orchestrator: string
 }
 
 /** The operator rules on a decision. The last ruling counts. It approves neither a PR nor a merge. */
@@ -135,17 +116,8 @@ export type RulingEvent = {
   kind: 'ruling'
   decision: number
   ruling: 'accepted' | 'refused' | 'returned'
-  /** What to propose instead of a returned decision. */
+  /** The condition of an accepted decision, or what to propose instead of a returned one. */
   instruction?: string
-}
-
-/** The operator steps in on a PR. `resume` also lifts the stop of an orchestrator. */
-export type InterventionEvent = {
-  kind: 'intervention'
-  pr: number
-  act: 'hold' | 'stop' | 'instruct' | 'resume'
-  /** The reason, or the instruction. */
-  text: string
 }
 
 /** `session` is the one that records the event: for a review, the author of the PR. */
@@ -157,10 +129,7 @@ export type CycleEvent = { session: string } & (
   | AnswerEvent
   | DecisionEvent
   | InvalidationEvent
-  | ContestEvent
   | TakeoverEvent
-  | StopEvent
-  | ReleaseEvent
+  | AppointmentEvent
   | RulingEvent
-  | InterventionEvent
 )

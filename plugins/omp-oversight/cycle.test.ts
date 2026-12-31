@@ -2,17 +2,17 @@ import { beforeEach, expect, it } from 'vitest'
 import {
   type Actor,
   admit,
-  admitIntervention,
+  admitAppointment,
   admitRuling,
   buildCase,
   describe,
-  type Intervention,
-  operatorHold,
+  describeLast,
   presentDecision,
   presentHistory,
   type Request,
+  reportRuling,
 } from './cycle.ts'
-import type { InterventionEvent, Nature, RulingEvent } from './events.ts'
+import type { Nature, RulingEvent } from './events.ts'
 import type { Entry } from './journal.ts'
 
 let entries: Entry[]
@@ -50,7 +50,6 @@ const open = (pr: number, options: Opening = {}) =>
     kind: 'review',
     pr,
     sha: commit(entries.length + 1),
-    tier: 'M',
     workstream: 'work',
     applies: [],
     goal: `Goal of PR ${pr}`,
@@ -82,23 +81,53 @@ const stepBack = (review: number, step: 'diagnosis' | 'assessment') =>
     nature: 'technical',
     check: 'Test',
   })
-const reviewed = (id: number) => describe(entries, 'work').reviews?.find((review) => review.id === id)
+const recordedIn = (workstream: string) => {
+  const read = describe(entries, workstream)
+  return 'reviews' in read ? read : undefined
+}
+const reviewed = (id: number) => recordedIn('work')?.reviews.find((review) => review.id === id)
 
-it('records the PR, commit, tier, workstream and stated refusals of a review', () => {
+it('records the PR, commit, workstream and stated refusals of a review', () => {
   const first = refuse(1, { answers: [] })
-  const second = open(2, { answers: [first], tier: 'L' })
+  const second = open(2, { answers: [first] })
   expect(entries.at(-1)?.event).toEqual({
     kind: 'review',
     pr: 2,
     sha: commit(second),
-    tier: 'L',
     workstream: 'work',
     answers: [first],
     applies: [],
     goal: 'Goal of PR 2',
     session: 'author',
   })
-  expect(describe(entries).pending).toMatchObject([{ id: second, statement: `PR 2 answers refusals ${first}` }])
+  expect(reviewed(second)?.statement).toBe(`PR 2 answers refusals ${first}`)
+})
+
+it('names what is open in one line each, and gives the history of a known workstream only', () => {
+  const refusal = refuse(1, { answers: [] })
+  const pending = open(2, { answers: [], workstream: 'another name' })
+  const outlined = {
+    pending: [`${pending} (PR 2, another name)`],
+    unanswered: [`${refusal} (PR 1, work)`],
+    waiting: [],
+  }
+  expect(describe(entries)).toEqual(outlined)
+  expect(describe(entries, 'work')).toMatchObject({ ...outlined, reviews: [{ id: refusal }], decisions: [] })
+  // Without this, a wrong name would hide the answers of the operator.
+  expect(describe(entries, 'Work')).toEqual({
+    ...outlined,
+    unknownWorkstream: { asked: 'Work', known: ['work', 'another name'] },
+  })
+})
+
+it('gives back the last review of the PR concerned, and what waits on its workstream only', () => {
+  refuse(9, { answers: [], workstream: 'other' })
+  const elsewhere = record({ kind: 'decision', workstream: 'other', decision: 'Widen it', nature: 'scope' })
+  const refusal = refuse(1, { answers: [] })
+  expect(describeLast(entries)).toMatchObject({ review: { id: refusal, verdict: 'refused', due: [] }, waiting: [] })
+  const here = record({ kind: 'decision', workstream: 'work', decision: 'Drop it', nature: 'scope', review: refusal })
+  expect(describeLast(entries)).toMatchObject({ review: { id: refusal }, waiting: [{ id: here }] })
+  expect(describe(entries).waiting).toMatchObject([{ id: elsewhere }, { id: here }])
 })
 
 it('links a PR to its last refusal, and to nothing after an approval', () => {
@@ -122,7 +151,6 @@ it('requires a new PR to name its refusals or state that there are none, and lis
   const refusal = refuse(1, { answers: [] })
   expect(() => open(2)).toThrow(`Unanswered refusals: ${refusal} (PR 1, work)`)
   open(2, { answers: [], workstream: 'another name' })
-  expect(describe(entries).unanswered).toMatchObject([{ id: refusal }])
 })
 
 it('rejects an answer that is not a refusal', () => {
@@ -368,9 +396,9 @@ it('refuses the opinion of any session with a role in the work', () => {
   actor = { session: 'worker', agent: 'Main', orchestrator: 'lead' }
   const failed = exhaust()
   as('next', () => takeOver(1))
-  as('lead', () => direct('release', 1))
+  appoint(1, 'lead 3')
   as('elsewhere', () => open(2, { answers: [] }), 'lead 2')
-  for (const session of ['worker', 'next', 'lead', 'elsewhere', 'lead 2']) {
+  for (const session of ['worker', 'next', 'lead', 'lead 3', 'elsewhere', 'lead 2']) {
     expect(() => advise(failed, session), session).toThrow('This session has another role in the recorded work')
   }
   advise(failed)
@@ -456,7 +484,7 @@ it('does not count a decision that was never applied as a failed correction', ()
   const decision = record({ kind: 'decision', workstream: 'work', decision: 'Rewrite', nature: 'technical' })
   record({ kind: 'invalidation', decision, reason: 'Too large' })
   expect(reviewed(refusal)).toMatchObject({ failureCount: 0, due: [] })
-  expect(describe(entries, 'work').decisions).toMatchObject([{ id: decision, invalid: 'Too large', appliedBy: [] }])
+  expect(recordedIn('work')?.decisions).toMatchObject([{ id: decision, invalid: 'Too large', appliedBy: [] }])
 })
 
 it('requires evidence that is new each time an invalid decision is applied', () => {
@@ -482,10 +510,11 @@ it('invalidates the decision of a step back like any other', () => {
 })
 
 const takeOver = (pr: number) => record({ kind: 'takeover', pr })
-const direct = (kind: 'stop' | 'resume' | 'release', pr: number) => record({ kind, pr, reason: 'Wrong approach' })
+const appoint = (pr: number, orchestrator: string) =>
+  entries.push({ id: entries.length + 1, at: 0, event: admitAppointment(entries, pr, orchestrator, 'operator') })
 const roles = (id: number) => {
-  const { author, orchestrator, stopped } = reviewed(id) ?? {}
-  return { author, orchestrator, stopped }
+  const { author, orchestrator } = reviewed(id) ?? {}
+  return { author, orchestrator }
 }
 
 it('takes the assessment of a launched worker from its orchestrator only', () => {
@@ -493,7 +522,7 @@ it('takes the assessment of a launched worker from its orchestrator only', () =>
   refuse(1, { answers: [] })
   stepBack(refuse(1), 'diagnosis')
   const failed = refuse(1)
-  expect(roles(failed)).toEqual({ author: 'worker', orchestrator: 'lead', stopped: undefined })
+  expect(roles(failed)).toEqual({ author: 'worker', orchestrator: 'lead' })
   expect(() => open(1)).toThrow('a strategic assessment, owed by the orchestrator, session lead')
   expect(() => stepBack(failed, 'assessment')).toThrow('Only the orchestrator of PR 1 can do this: session lead')
 
@@ -518,8 +547,8 @@ it('does not let the orchestrator do the work of the author', () => {
   refuse(1, { answers: [] })
   const failed = refuse(1)
   as('lead', () => {
-    expect(() => stepBack(failed, 'diagnosis')).toThrow('declare a takeover')
-    expect(() => open(1)).toThrow('declare a takeover')
+    expect(() => stepBack(failed, 'diagnosis')).toThrow('PR 1 is followed by session worker: send it what you have')
+    expect(() => open(1)).toThrow('PR 1 is followed by session worker: send it what you have')
   })
 })
 
@@ -533,7 +562,7 @@ it('lets one session write on a PR, until another declares a takeover', () => {
   next(() => takeOver(1))
   expect(() => next(() => takeOver(1))).toThrow('already follows PR 1')
 
-  expect(roles(failed)).toEqual({ author: 'next', orchestrator: 'lead', stopped: undefined })
+  expect(roles(failed)).toEqual({ author: 'next', orchestrator: 'lead' })
   expect(() => next(() => open(1))).toThrow('a diagnosis, owed by the author, session next')
   expect(() => stepBack(failed, 'diagnosis')).toThrow('PR 1 is followed by session next')
   expect(() => open(1)).toThrow('PR 1 is followed by session next')
@@ -584,9 +613,7 @@ it('leaves the decision of a step back to the author and the orchestrator of its
   const invalidate = () => record({ kind: 'invalidation', decision: diagnosis, reason: 'Wrong' })
   as('worker 2', () => {
     open(2, { answers: [] })
-    expect(invalidate).toThrow(
-      'PR 1 is followed by session worker. To continue it from this session, declare a takeover',
-    )
+    expect(invalidate).toThrow('PR 1 is followed by session worker')
   })
   open(1, { applies: [{ decision: diagnosis }] })
   invalidate()
@@ -611,98 +638,39 @@ it.each([1, 2])('gives the orchestrator back to a PR that hid the refusal it ans
   const hidden = open(2, at === 1 ? { answers: [] } : {})
   close(hidden, 'refused', [refusal])
   expect(roles(hidden)).toMatchObject({ orchestrator: 'lead' })
-  as('lead', () => direct('stop', 2))
-  expect(() => open(2)).toThrow('PR 2 was stopped by its orchestrator, session lead')
 })
 
-it.each([
-  ['stopped', 'stop'],
-  ['released', 'release'],
-] as const)('does not let a contest give away the role on a PR that its own orchestrator has %s', (_name, kind) => {
+it('does not let a contest take a PR from its own orchestrator', () => {
   const refusal = as('worker', () => refuse(1, { answers: [] }), 'lead')
   actor = { session: 'worker 2', agent: 'Main', orchestrator: 'lead 2' }
   const hidden = open(2, { answers: [] })
-  as('lead 2', () => direct(kind, 2))
   close(hidden, 'refused', [refusal])
-  // Once its role has ended, nobody holds it any more: the orchestrator of the refusal answered gets it.
-  expect(roles(hidden)).toMatchObject({ orchestrator: kind === 'stop' ? 'lead 2' : 'lead' })
-  if (kind === 'release') return
-  expect(() => as('lead', () => direct('resume', 2))).toThrow('Only the orchestrator of PR 2 can do this')
-  as('lead 2', () => direct('resume', 2))
-  stepBack(hidden, 'diagnosis')
-  open(2)
+  expect(roles(hidden)).toMatchObject({ orchestrator: 'lead 2' })
 })
 
-it('stops a PR and the new ones that answer it, until its orchestrator resumes it', () => {
-  actor = { session: 'worker', agent: 'Main', orchestrator: 'lead' }
-  const refusal = refuse(1, { answers: [] })
-  expect(() => direct('stop', 1)).toThrow('Only the orchestrator of PR 1 can do this: session lead')
-  as('lead', () => {
-    expect(() => direct('resume', 1)).toThrow('PR 1 is not stopped')
-    direct('stop', 1)
-    expect(() => direct('release', 1)).toThrow('Resume it before leaving it')
-  })
-  as('other', () => takeOver(1))
-  for (const act of [() => as('other', () => open(1)), () => open(2, { answers: [refusal] })]) {
-    expect(act).toThrow(
-      'PR 1 was stopped by its orchestrator, session lead. Only it or the operator can resume it. Reason: Wrong',
-    )
-  }
-  expect(() => direct('resume', 1)).toThrow('Only the orchestrator')
-  open(4, { answers: [] })
-  as('lead', () => direct('resume', 1))
-  open(2, { answers: [refusal] })
-})
-
-it('lets a replacement already open continue until it is stopped itself', () => {
-  actor = { session: 'worker', agent: 'Main', orchestrator: 'lead' }
-  const refusal = refuse(1, { answers: [] })
-  stepBack(refuse(2, { answers: [refusal] }), 'diagnosis')
-  as('lead', () => direct('stop', 1))
-  close(open(2), 'approved')
-  as('lead', () => direct('stop', 2))
-  expect(() => open(2)).toThrow('PR 2 was stopped by its orchestrator, session lead')
-})
-
-it('closes a review that was pending when its PR was stopped', () => {
-  actor = { session: 'worker', agent: 'Main', orchestrator: 'lead' }
-  const review = open(1, { answers: [] })
-  as('lead', () => direct('stop', 1))
-  close(review, 'refused')
-})
-
-it('ends the role of the orchestrator for good, also on the PRs that follow', () => {
-  actor = { session: 'worker', agent: 'Main', orchestrator: 'lead' }
-  refuse(1, { answers: [] })
-  stepBack(refuse(1), 'diagnosis')
-  const failed = refuse(1)
-  expect(() => direct('release', 1)).toThrow('Only the orchestrator')
-  as('lead', () => direct('release', 1))
-  expect(() => as('lead', () => direct('stop', 1))).toThrow('Only the orchestrator of PR 1 can do this: it has none')
-  stepBack(failed, 'assessment')
-  expect(roles(open(1))).toMatchObject({ orchestrator: undefined })
-  const replacement = refuse(2, { answers: [failed] })
-  expect(roles(replacement)).toMatchObject({ orchestrator: undefined })
-})
-
-it.each(['stated', 'contested'])('does not bring back a released orchestrator through a %s link', (link) => {
+it.each(['stated', 'contested'])('does not bring back a replaced orchestrator through a %s link', (link) => {
   const worker = <T>(act: () => T) => as('worker', act, 'lead')
   const refusal = worker(() => refuse(1, { answers: [] }))
-  as('lead', () => direct('release', 1))
+  appoint(1, 'lead 2')
   const middle = open(2, { answers: link === 'stated' ? [refusal] : [] })
   close(middle, 'refused', link === 'stated' ? undefined : [refusal])
   stepBack(middle, 'diagnosis')
   const last = worker(() => open(3, { answers: [middle] }))
-  expect(roles(last)).toEqual({ author: 'worker', orchestrator: undefined, stopped: undefined })
-  expect(() => as('lead', () => direct('stop', 3))).toThrow('Only the orchestrator of PR 3 can do this: it has none')
+  expect(roles(last)).toEqual({ author: 'worker', orchestrator: 'lead 2' })
 })
 
-it('gives the work of a replaced orchestrator to its successor, also on the PRs that follow', () => {
+it('gives the work of a replaced orchestrator to its successor, and back when the operator says so', () => {
   actor = { session: 'worker', agent: 'Main', orchestrator: 'lead' }
-  const refusal = refuse(1, { answers: [] })
-  intervene({ kind: 'release', pr: 1, reason: 'Gone', successor: 'lead 2' })
-  expect(roles(refusal)).toMatchObject({ orchestrator: 'lead 2' })
-  expect(roles(open(2, { answers: [refusal] }))).toMatchObject({ orchestrator: 'lead 2' })
+  refuse(1, { answers: [] })
+  stepBack(refuse(1), 'diagnosis')
+  const failed = refuse(1)
+  appoint(1, 'lead 2')
+  expect(() => as('lead', () => stepBack(failed, 'assessment'))).toThrow('can do this: session lead 2')
+  as('lead 2', () => stepBack(failed, 'assessment'))
+  expect(roles(open(2, { answers: [failed] }))).toMatchObject({ orchestrator: 'lead 2' })
+  expect(() => appoint(1, 'lead 2')).toThrow('PR 1 already has session lead 2 as orchestrator')
+  appoint(1, 'lead')
+  expect(roles(open(3, { answers: [failed] }))).toMatchObject({ orchestrator: 'lead' })
 })
 
 it('rejects a number that names no decision', () => {
@@ -713,7 +681,6 @@ it('rejects a number that names no decision', () => {
 
 const decide = (nature: Nature, review?: number) =>
   record({ kind: 'decision', workstream: 'work', decision: 'Drop it', nature, review })
-const contest = (decision: number) => record({ kind: 'contest', decision, reason: 'Changes the scope' })
 const withdraw = (decision: number) => record({ kind: 'invalidation', decision, reason: 'Another way' })
 const rule = (decision: number, given: RulingEvent['ruling'], instruction?: string) => {
   const reference = `R${decision}`
@@ -721,13 +688,9 @@ const rule = (decision: number, given: RulingEvent['ruling'], instruction?: stri
   const event = admitRuling(entries, reference, text, { ruling: given, instruction }, 'operator')
   entries.push({ id: entries.length + 1, at: 0, event })
 }
-const intervene = (request: Intervention) =>
-  entries.push({ id: entries.length + 1, at: 0, event: admitIntervention(entries, request, 'operator') })
-const act = (kind: InterventionEvent['act'], pr: number) =>
-  intervene({ kind: 'intervention', pr, act: kind, text: `To ${kind}` })
 const waiting = () => describe(entries).waiting.map(({ id }) => id)
 
-it.each(['scope', 'criteria', 'risk', 'dead-end'] as const)(
+it.each(['scope', 'criteria', 'risk'] as const)(
   'waits for the operator on a decision about %s, whatever the PR that answers its refusal',
   (nature) => {
     const refusal = refuse(1, { answers: [] })
@@ -785,13 +748,33 @@ it('does not get around the operator by withdrawing a decision, then applying it
   expect(() => open(1, { answers: [], applies: [{ decision, evidence: 'New' }] })).toThrow('record a new decision')
 })
 
-it('ends the work that an accepted dead end is about, until the operator answers otherwise', () => {
+it('puts the answers of the operator in the statement of every review they concern', () => {
   const refusal = refuse(1, { answers: [] })
-  const decision = decide('dead-end', refusal)
-  rule(decision, 'accepted')
-  expect(() => open(2, { answers: [refusal] })).toThrow('a dead end: this work stops')
-  rule(decision, 'refused')
-  open(2, { answers: [refusal] })
+  const about = decide('scope', refusal)
+  const shared = decide('risk')
+  rule(about, 'accepted', 'Keep the CSV export')
+  rule(shared, 'returned', 'Ask the client')
+  const told = [
+    `R${about} (Drop it), answer of the operator: accepted on this condition: Keep the CSV export`,
+    `R${shared} (Drop it), answer of the operator: returned: Ask the client`,
+  ]
+  // Applied or not, and even in a new PR under another name, the answer about the refusal is there.
+  const applied = open(1, { applies: [{ decision: about }] })
+  expect(reviewed(applied)?.statement.split('\n')).toEqual([`PR 1 answers refusals ${refusal}`, ...told])
+  const renamed = open(2, { answers: [refusal], workstream: 'renamed' })
+  expect(recordedIn('renamed')?.reviews[0].statement).toBe(`PR 2 answers refusals ${refusal}\n${told[0]}`)
+  expect(renamed).toBe(entries.length)
+  expect(reviewed(open(3, { answers: [] }))?.statement).toBe(`PR 3 answers no refusal\n${told[1]}`)
+})
+
+it('names to the agents the answer of the operator, and the sessions that need it', () => {
+  const refusal = as('worker', () => refuse(1, { answers: [] }), 'lead')
+  const decision = as('worker', () => decide('scope', refusal))
+  expect(() => reportRuling(entries, `R${decision}`)).toThrow('has no answer')
+  rule(decision, 'accepted', 'Keep the CSV export')
+  expect(reportRuling(entries, `R${decision}`)).toBe(
+    `Operator answer to R${decision}, accepted on this condition: Keep the CSV export\nDecision, from session worker in work: Drop it\nPR 1: author worker, orchestrator lead`,
+  )
 })
 
 it('holds a technical decision contested by the reviewer, also on the next correction', () => {
@@ -811,15 +794,17 @@ it('holds a technical decision contested by the reviewer, also on the next corre
   expect(() => open(1)).toThrow(`Decision ${decision} (R${decision}) waits for the operator, as it is contested`)
   expect(presentDecision(entries, `R${decision}`).text).toContain(`Contested by review ${review}: Changes the scope`)
   rule(decision, 'accepted')
-  open(1, { applies: [{ decision }] })
-  expect(() => as('lead', () => contest(decision))).toThrow('The operator already answered')
+  const next = open(1, { applies: [{ decision }] })
+  expect(() =>
+    record({ ...verdict, review: next, sha: commit(next), verdict: 'refused', contests: [decision] }),
+  ).toThrow('The operator already answered')
 })
 
 it('does not approve a commit that applies a decision contested since its review opened', () => {
-  actor = { session: 'worker', agent: 'Main', orchestrator: 'lead' }
+  const elsewhere = refuse(2, { answers: [] })
   const decision = decide('technical')
   const review = open(1, { answers: [], applies: [{ decision }] })
-  as('lead', () => contest(decision))
+  advise(elsewhere, undefined, undefined, [decision])
   expect(() => close(review, 'approved')).toThrow('waits for the operator, as it is contested')
   rule(decision, 'accepted')
   close(review, 'approved')
@@ -830,11 +815,9 @@ it('leaves the withdrawal of a held decision to its author, or to the session th
   const refusal = refuse(1, { answers: [] })
   const first = decide('technical', refusal)
   const second = decide('technical', refusal)
-  as('lead', () => {
-    contest(first)
-    contest(second)
-    expect(() => withdraw(second)).toThrow('Only session worker, which took it, can withdraw it')
-  })
+  const opinion = advise(refusal, undefined, undefined, [first, second])
+  as('lead', () => answer(opinion))
+  expect(() => as('lead', () => withdraw(second))).toThrow('Only session worker, which took it, can withdraw it')
   withdraw(first)
   expect(waiting()).toEqual([second])
   as('next', () => {
@@ -852,7 +835,7 @@ it('takes the withdrawal from the PR of the refusal, not from a session active e
   const directed = as('lead', () => decide('risk', refusal))
   const technical = decide('technical', refusal)
   as('next', () => takeOver(1))
-  intervene({ kind: 'release', pr: 1, reason: 'Changed', successor: 'lead 2' })
+  appoint(1, 'lead 2')
   expect(() => withdraw(question)).toThrow('or the one that replaced it on the PR')
   expect(() => as('lead', () => withdraw(directed))).toThrow('or the one that replaced it on the PR')
   expect(() => withdraw(technical)).toThrow('PR 1 is followed by session next')
@@ -876,43 +859,8 @@ it('does not tie a decision already reserved to another PR through a contest', (
   }
   const message = `Decision ${decision} already waits for the operator, as it is about: scope`
   expect(() => record({ ...verdict, contests: [decision] })).toThrow(message)
-  expect(() => as('independent', () => contest(decision))).toThrow(message)
   record(verdict)
   open(2)
-})
-
-it.each(['about a refusal', 'of the workstream'])(
-  'takes the contest of a decision %s from the orchestrator in place only',
-  (about) => {
-    actor = { session: 'worker', agent: 'Main', orchestrator: 'lead' }
-    const refusal = refuse(1, { answers: [] })
-    const decision = decide('technical', about === 'about a refusal' ? refusal : undefined)
-    as('other lead', () => open(9, { answers: [], workstream: 'other' }), 'other lead')
-    as('next', () => takeOver(1))
-    intervene({ kind: 'release', pr: 1, reason: 'Changed', successor: 'lead 2' })
-    // The replaced author, the present one, the replaced orchestrator, that of another workstream, and a stranger.
-    for (const session of ['worker', 'next', 'lead', 'other lead', 'stranger']) {
-      expect(() => as(session, () => contest(decision))).toThrow(
-        `Only the orchestrator of a PR that decision ${decision} concerns can contest it with this action. The reviewer contests in its verdict, and an independent agent in its opinion`,
-      )
-    }
-    expect(waiting()).toEqual([])
-    as('lead 2', () => contest(decision))
-    expect(waiting()).toEqual([decision])
-  },
-)
-
-it('takes the contest from the orchestrator of a PR that applies a decision about the refusal of another', () => {
-  const decision = decide('technical', refuse(1, { answers: [] }))
-  as('worker', () => open(2, { answers: [], applies: [{ decision }] }), 'lead')
-  as('lead', () => contest(decision))
-  expect(waiting()).toEqual([decision])
-
-  const next = as('worker', () => decide('technical'))
-  as('lead', () => {
-    direct('release', 2)
-    expect(() => contest(next)).toThrow(`Only the orchestrator of a PR that decision ${next} concerns`)
-  })
 })
 
 it('takes a decision about a refusal from the author or the orchestrator of its PR only', () => {
@@ -922,61 +870,13 @@ it('takes a decision about a refusal from the author or the orchestrator of its 
 })
 
 it('answers only the decision shown', () => {
-  as('worker', () => open(1, { answers: [] }), 'lead')
+  const refusal = refuse(1, { answers: [] })
   const decision = decide('technical')
   const { text } = presentDecision(entries, `R${decision}`)
-  as('lead', () => contest(decision))
+  advise(refusal, undefined, undefined, [decision])
   const before = entries.length
   expect(() => admitRuling(entries, `R${decision}`, text, { ruling: 'accepted' }, 'operator')).toThrow('Open it again')
   expect(entries).toHaveLength(before)
-})
-
-it.each([
-  ['hold', 'the operator holds PR 1'],
-  ['stop', 'the operator stopped PR 1'],
-] as const)('keeps a PR and the new ones that answer it closed after a %s of the operator', (kind, message) => {
-  actor = { session: 'worker', agent: 'Main', orchestrator: 'lead' }
-  const refusal = refuse(1, { answers: [], branch: 'one' })
-  act(kind, 1)
-  expect(() => open(1)).toThrow(message)
-  expect(() => open(2, { answers: [refusal] })).toThrow(message)
-  expect(operatorHold(entries, 'one')).toContain(message)
-  expect(operatorHold(entries, 'two')).toBe('')
-  // The orchestrator lifts its own stop only.
-  as('lead', () => {
-    expect(() => direct('resume', 1)).toThrow('PR 1 is not stopped')
-    direct('stop', 1)
-    direct('resume', 1)
-  })
-  expect(() => open(1)).toThrow(message)
-  act('resume', 1)
-  expect(operatorHold(entries, 'one')).toBe('')
-  open(1)
-  expect(() => act('resume', 1)).toThrow('PR 1 is neither held nor stopped')
-})
-
-it('lets the operator lift the stop of an orchestrator that it removed', () => {
-  actor = { session: 'worker', agent: 'Main', orchestrator: 'lead' }
-  refuse(1, { answers: [] })
-  as('lead', () => direct('stop', 1))
-  intervene({ kind: 'release', pr: 1, reason: 'Gone' })
-  expect(() => open(1)).toThrow('PR 1 was stopped by its orchestrator. Only the operator can resume it')
-  act('resume', 1)
-  expect(roles(open(1))).toMatchObject({ orchestrator: undefined, stopped: undefined })
-})
-
-it('gives the role back to an orchestrator that the operator had replaced', () => {
-  actor = { session: 'worker', agent: 'Main', orchestrator: 'lead' }
-  const refusal = refuse(1, { answers: [] })
-  for (const successor of ['lead 2', 'lead']) intervene({ kind: 'release', pr: 1, reason: 'Changed', successor })
-  expect(roles(open(2, { answers: [refusal] }))).toMatchObject({ orchestrator: 'lead' })
-})
-
-it('carries the instructions of the operator to the PRs that answer the refusals', () => {
-  const refusal = refuse(1, { answers: [] })
-  act('instruct', 1)
-  const next = open(2, { answers: [refusal] })
-  expect(reviewed(next)).toMatchObject({ operatorInstructions: ['To instruct'] })
 })
 
 it('lets an independent agent contest a technical decision in its opinion only', () => {
@@ -984,7 +884,6 @@ it('lets an independent agent contest a technical decision in its opinion only',
   const decision = decide('technical', refusal)
   const opinion = advise(refusal, undefined, undefined, [decision])
   expect(presentDecision(entries, `R${decision}`).text).toContain(`Contested by opinion ${opinion}: Why?`)
-  expect(() => as('outsider', () => contest(decision))).toThrow('can record nothing else')
   answer(opinion)
   expect(() => open(1)).toThrow(`Decision ${decision} (R${decision}) waits for the operator, as it is contested`)
   withdraw(decision)
@@ -998,10 +897,10 @@ it('lets an independent agent contest a technical decision in its opinion only',
 
 it('waits on the decision that answers an opinion like on any other', () => {
   const refusal = refuse(1, { answers: [] })
-  const decision = answer(advise(refusal), 'dead-end')
+  const decision = answer(advise(refusal), 'scope')
   expect(() => open(2, { answers: [refusal] })).toThrow(`Decision ${decision} (R${decision}) waits for the operator`)
   expect(presentDecision(entries, `R${decision}`).text).toContain('Finding: Agreed\nDecision: Delete\nCheck: Test')
-  expect(buildCase(entries, refusal).decisions).toMatchObject([{ id: decision, nature: 'dead-end' }])
+  expect(buildCase(entries, refusal).decisions).toMatchObject([{ id: decision, nature: 'scope' }])
   rule(decision, 'refused')
   open(2, { answers: [refusal] })
 })
@@ -1009,12 +908,11 @@ it('waits on the decision that answers an opinion like on any other', () => {
 it('does not give the role of orchestrator to a session that filed an opinion', () => {
   const refusal = refuse(1, { answers: [] })
   advise(refusal)
-  const give = (successor: string) => intervene({ kind: 'release', pr: 1, reason: 'Changed', successor })
-  expect(() => give('outsider')).toThrow(
+  expect(() => appoint(1, 'outsider')).toThrow(
     'PR 1 cannot be directed by session outsider, which filed an independent opinion',
   )
   expect(roles(refusal)).toMatchObject({ orchestrator: undefined })
-  give('lead 2')
+  appoint(1, 'lead 2')
 })
 
 it('tells the history of a PR and of the PRs it answers directly, oldest first', () => {
@@ -1024,13 +922,13 @@ it('tells the history of a PR and of the PRs it answers directly, oldest first',
   const scope = decide('scope')
   const elsewhere = record({ kind: 'decision', workstream: 'other', decision: 'Unrelated', nature: 'technical' })
   rule(scope, 'returned', 'Keep it')
-  rule(scope, 'accepted')
+  rule(scope, 'accepted', 'After the demo')
   const child = open(3, { answers: [parent], applies: [{ decision: diagnosis }] })
   refuse(4, { answers: [], workstream: 'other' })
   close(child, 'refused')
   const opinion = advise(child, 'outsider', 'Outsider', [diagnosis])
   const answered = answer(opinion)
-  act('hold', 3)
+  appoint(3, 'lead')
 
   const [linked, ...lines] = presentHistory(entries, 3).split('\n')
   expect(linked).toBe('Linked PRs, by the refusals answered: 2')
@@ -1041,8 +939,8 @@ it('tells the history of a PR and of the PRs it answers directly, oldest first',
     `  R${diagnosis}, technical: Do ${parent}`,
     '  Check: Test',
     `- Decision in work, R${scope}, scope: Drop it`,
-    `- R${scope} returned by you: Keep it`,
-    `- R${scope} accepted by you`,
+    `- R${scope}, your answer: returned: Keep it`,
+    `- R${scope}, your answer: accepted on this condition: After the demo`,
     `- Review ${child} (PR 3) of commit ${commit(child).slice(0, 8)}, answers refusals ${parent} (PR 2), applies R${diagnosis}`,
     `- Review ${child} (PR 3) refused, failed correction: Because`,
     `- Opinion ${opinion} on refusal ${child} (PR 3): Too complex`,
@@ -1052,7 +950,7 @@ it('tells the history of a PR and of the PRs it answers directly, oldest first',
     `- Step back, answer to opinion ${opinion}: Agreed`,
     `  R${answered}, technical: Delete`,
     '  Check: Test',
-    '- PR 3, hold by you: To hold',
+    '- PR 3, direction given by you to session lead',
   ])
   expect(presentHistory(entries, 3)).not.toContain(`R${elsewhere}`)
   // The PR that is replaced shows nothing of its successor, even when an opinion there contests its decision.

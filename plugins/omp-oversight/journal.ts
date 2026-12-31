@@ -67,13 +67,6 @@ export function pinClone(cwd: string): () => void {
   }
 }
 
-/** Separates the clone that holds `cwd` from the journal `id`, which is not modified. Its next action starts another. */
-export function detachJournal(cwd: string, id: string) {
-  const label = labelPath(cwd)
-  if (readLabel(label) !== id) throw new Error(`${label} no longer names journal ${id}. Nothing was detached`)
-  rmSync(label)
-}
-
 // The label sits in the Git directory shared by all worktrees: it follows the repository
 // when it moves, and is absent from a new clone.
 export function labelPath(cwd: string): string {
@@ -86,7 +79,7 @@ export function labelPath(cwd: string): string {
   if (git.status !== 0) {
     throw new Error(`Cannot find the Git directory of ${cwd}: ${git.error?.message ?? git.stderr.trim()}`)
   }
-  return join(git.stdout.replace(/\n$/, ''), 'omp-review-loop-v2')
+  return join(git.stdout.replace(/\n$/, ''), 'omp-oversight')
 }
 
 function directoryIdentity(label: string): string {

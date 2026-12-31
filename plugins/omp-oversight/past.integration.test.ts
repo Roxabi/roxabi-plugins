@@ -20,7 +20,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 
-const label = join('.git', 'omp-review-loop-v2')
+const label = join('.git', 'omp-oversight')
 const currentLabel = join('.git', 'omp-review-loop-journal')
 
 let root: string
@@ -28,7 +28,7 @@ let current: string
 let repo: string
 
 beforeEach(() => {
-  root = realpathSync(mkdtempSync(join(tmpdir(), 'review-loop-v2-past-')))
+  root = realpathSync(mkdtempSync(join(tmpdir(), 'oversight-past-')))
   current = join(root, '.local', 'state', 'omp-review-loop')
   repo = init('repo')
 })
@@ -98,8 +98,8 @@ function play(steps: Step[], extra: NodeJS.ProcessEnv = {}): Result[] {
         const sessionManager = { getSessionId: () => command ? 'operator' : 'author' }
         const ctx = { cwd, hasUI: true, ui, agent: { id: 'Main', kind: 'main' }, sessionManager }
         try {
-          if (command) results.push({ done: await commands.get('review-loop-v2').handler(command, ctx) })
-          else results.push({ details: (await tools.get('review_loop_v2').definition.execute('id', { action }, undefined, undefined, ctx)).details })
+          if (command) results.push({ done: await commands.get('oversight').handler(command, ctx) })
+          else results.push({ details: (await tools.get('oversight').definition.execute('id', { action }, undefined, undefined, ctx)).details })
         } catch (error) {
           results.push({ error: error.message })
         }
@@ -119,7 +119,7 @@ function play(steps: Step[], extra: NodeJS.ProcessEnv = {}): Result[] {
 const state = { action: { kind: 'state' } }
 const decision = { action: { kind: 'decision', workstream: 'work', decision: 'Any', nature: 'technical' } }
 const review = (pr: number, sha: string, answers: number[] | undefined = []) => ({
-  action: { kind: 'review', pr, sha, tier: 'M', workstream: 'work', goal: 'Goal', answers, applies: [] },
+  action: { kind: 'review', pr, sha, workstream: 'work', goal: 'Goal', answers, applies: [] },
 })
 const unfinished = (cwd: string, extra?: NodeJS.ProcessEnv) =>
   play([{ ...state, cwd }], extra)[0].details?.unfinishedInCurrentPlugin
@@ -199,7 +199,7 @@ it('keeps pending and refused PRs in the current plugin, and starts a new chain 
   )
   expect(open.map(({ error }) => error)).toEqual([undefined, undefined, undefined, undefined, undefined])
   expect(open.at(-1)?.details).toMatchObject({
-    pending: [4, 5, 6, 8].map((pr) => ({ pr, statement: `PR ${pr} answers no refusal`, failureCount: 0 })),
+    pending: [4, 5, 6, 8].map((pr, n) => `${n + 1} (PR ${pr}, work)`),
     unanswered: [],
     unfinishedInCurrentPlugin: listed,
   })
@@ -266,7 +266,7 @@ it('shows only its own reviews to the clone in place, and none to an unlabelled 
   expect([opened.error, forgotten.error]).toEqual([undefined, undefined])
 
   // Nothing about the current plugin was written here.
-  const files = join(root, '.local', 'state', 'omp-review-loop-v2')
+  const files = join(root, '.local', 'state', 'omp-oversight')
   expect(readdirSync(files).length).toBeGreaterThan(1)
   for (const file of readdirSync(files)) expect(readFileSync(join(files, file), 'latin1')).not.toContain(journal)
 
@@ -308,7 +308,7 @@ esac
 exit $status
 `
   writeFileSync(join(bin, 'git'), script, { mode: 0o755 })
-  const files = () => contents(join(root, '.local', 'state', 'omp-review-loop-v2'))
+  const files = () => contents(join(root, '.local', 'state', 'omp-oversight'))
   const before = files()
   const [opened] = play([{ ...review(1, sha), cwd: path }], {
     PATH: `${bin}:${process.env.PATH}`,
@@ -331,28 +331,23 @@ it('shares the reviews of a template with a product at its former path, an accep
   expect(play([review(1, head(repo))])[0].error).toBeUndefined()
 })
 
-it('detaches a copied Git directory without changing the original', () => {
+it('separates a copied Git directory from the original once its label is deleted', () => {
   record(repo, [begin(1, head(repo)), verdict(1, 'block')])
-  expect(play([{ command: 'detach' }, review(2, head(repo))]).map(({ error }) => error)).toEqual([
-    expect.stringContaining('No review is recorded'),
-    undefined,
-  ])
+  expect(play([review(2, head(repo))])[0].error).toBeUndefined()
   const copy = join(root, 'copy')
   cpSync(repo, copy, { recursive: true })
-  const files = contents(join(root, '.local', 'state', 'omp-review-loop-v2'))
-  const [shared, removed, detached, read] = play([
-    { ...state, cwd: copy },
-    { command: 'attach .', cwd: copy },
-    { command: 'detach', cwd: copy },
-    { ...state, cwd: copy },
-  ])
+  const files = contents(join(root, '.local', 'state', 'omp-oversight'))
+  const [shared] = play([{ ...state, cwd: copy }])
+  rmSync(join(copy, '.git', 'omp-oversight'))
+  const [separate] = play([{ ...state, cwd: copy }])
   // The copy shares the reviews recorded here, never those of the current plugin at the path of the original.
-  expect(shared.details).toMatchObject({ pending: [{ pr: 2 }], unfinishedInCurrentPlugin: [] })
-  expect(removed.error).toContain('Use /review-loop-v2 alone')
-  expect(detached.error).toBeUndefined()
-  expect(read.details).toMatchObject({ pending: [], unfinishedInCurrentPlugin: [] })
-  expect(contents(join(root, '.local', 'state', 'omp-review-loop-v2'))).toEqual(files)
-  expect(play([state])[0].details).toMatchObject({ pending: [{ pr: 2 }], unfinishedInCurrentPlugin: [{ pr: 1 }] })
+  expect(shared.details).toMatchObject({ pending: ['1 (PR 2, work)'], unfinishedInCurrentPlugin: [] })
+  expect(separate.details).toMatchObject({ pending: [], unfinishedInCurrentPlugin: [] })
+  expect(contents(join(root, '.local', 'state', 'omp-oversight'))).toEqual(files)
+  expect(play([state])[0].details).toMatchObject({
+    pending: ['1 (PR 2, work)'],
+    unfinishedInCurrentPlugin: [{ pr: 1 }],
+  })
 })
 
 it('reads the directory chosen for the current plugin, from a worktree', () => {

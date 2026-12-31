@@ -6,20 +6,23 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { addCommits, commit } from './commits-test-fixture.ts'
 
-// Loads the plugin with the OMP loader, then plays the steps in turn: an action of the tool, a call to `edit`, or a
-// command of the operator. A command receives the given answers from its dialogs; an answer can first run an action of
-// the tool, as an agent working while the dialog is open.
+// Loads the plugin with the OMP loader, then plays the steps in turn: an action of the tool, or a command of the
+// operator. A command receives the given answers from its dialogs; an answer can first run an action of the tool, as
+// an agent working while the dialog is open. The messages that a command sends to its session are kept, with their options.
 const script = `
   import { renameSync } from 'node:fs'
   import { loadExtensions } from '@oh-my-pi/pi-coding-agent/extensibility/extensions/loader'
-  const { extensions, errors } = await loadExtensions([process.env.TEST_ENTRY], process.env.HOME)
+  const { extensions, errors, runtime } = await loadExtensions([process.env.TEST_ENTRY], process.env.HOME)
   if (errors.length > 0) throw new Error(JSON.stringify(errors))
-  const [{ tools, commands, handlers }] = extensions
+  const [{ tools, commands }] = extensions
+  let sent
+  runtime.sendMessage = (message, options) => { sent = { ...message, options } }
   const act = (action, session, cwd, { ui, hasUI, agent } = {}) =>
-    tools.get('review_loop_v2').definition.execute('id', { action }, undefined, undefined, { cwd, ui, hasUI, agent: { id: 'Main', ...agent }, sessionManager: { getSessionId: () => session } })
+    tools.get('oversight').definition.execute('id', { action }, undefined, undefined, { cwd, ui, hasUI, agent: { id: 'Main', ...agent }, sessionManager: { getSessionId: () => session } })
   const results = []
   for (const { cwd, session = 'worker', action, command, answers = [], agent = 'main', hasUI = true } of JSON.parse(process.env.TEST_STEPS)) {
     const shown = []
+    sent = undefined
     const answer = async (...text) => {
       shown.push(text.filter((part) => typeof part === 'string').join('\\n'))
       const next = answers.shift()
@@ -38,8 +41,10 @@ const script = `
     const ctx = { cwd, hasUI, ui, agent: { kind: agent }, sessionManager: { getSessionId: () => 'operator' } }
     try {
       if (action) results.push({ shown, details: (await act(action, session, cwd, ctx)).details })
-      else if (command !== undefined) results.push({ shown, done: await commands.get('review-loop-v2').handler(command, ctx) })
-      else results.push({ blocked: (await handlers.get('tool_call')[0]({ toolName: 'edit', input: {} }, { cwd }))?.reason })
+      else {
+        await commands.get('oversight').handler(command, ctx)
+        results.push({ shown, sent })
+      }
     } catch (error) {
       results.push({ shown, error: error.message })
     }
@@ -49,8 +54,10 @@ const script = `
 
 let home: string
 let repo: string
+let launcher: string
 beforeEach(() => {
-  home = mkdtempSync(join(tmpdir(), 'review-loop-v2-command-'))
+  launcher = 'lead'
+  home = mkdtempSync(join(tmpdir(), 'oversight-command-'))
   repo = newRepository('repo')
 })
 afterEach(() => rmSync(home, { recursive: true, force: true }))
@@ -72,7 +79,12 @@ type Step = {
   agent?: string
   hasUI?: boolean
 }
-type Result = { details?: Record<string, unknown>; shown?: string[]; error?: string; blocked?: string }
+type Result = {
+  details?: Record<string, unknown>
+  shown?: string[]
+  error?: string
+  sent?: { content: string; options: object }
+}
 
 function play(...steps: Step[]): Result[] {
   const result = spawnSync('bun', ['--no-install', '-e', script], {
@@ -83,7 +95,7 @@ function play(...steps: Step[]): Result[] {
       HOME: home,
       OMP_REVIEW_LOOP: '0',
       OMP_REVIEW_LOOP_DIR: '',
-      OMP_REVIEW_COORDINATOR_SESSION: 'lead',
+      OMP_REVIEW_COORDINATOR_SESSION: launcher,
       TEST_ENTRY: fileURLToPath(new URL('./index.ts', import.meta.url)),
       TEST_STEPS: JSON.stringify(steps.map((step) => ({ cwd: repo, ...step }))),
     },
@@ -97,7 +109,6 @@ const review = (n: number, answers?: number[]) => ({
     kind: 'review',
     pr: 1,
     sha: commit(n),
-    tier: 'M',
     workstream: 'work',
     goal: 'Export',
     answers,
@@ -125,7 +136,7 @@ it('holds the correction until the operator answers, from any directory', () => 
   expect(asked.details).toMatchObject({
     recorded: 3,
     reference: 'R001',
-    waiting: [{ id: 3, nature: 'scope', review: 1, operatorCommand: '/review-loop-v2 R001' }],
+    waiting: [{ id: 3, nature: 'scope', review: 1, operatorCommand: '/oversight R001' }],
   })
   expect(held.error).toContain('Decision 3 (R001) waits for the operator, as it is about: scope')
 
@@ -141,8 +152,27 @@ it('holds the correction until the operator answers, from any directory', () => 
     waiting: [],
     decisions: [{ id: 3, ruling: { ruling: 'returned', instruction: 'Keep the CSV export' } }],
   })
-  // The answer opens the next review; it gives no verdict.
-  expect(open.details).toMatchObject({ pending: [{ pr: 1, failureCount: 0 }] })
+  // The answer opens the next review, whose statement gives it; it gives no verdict.
+  expect(open.details).toMatchObject({
+    review: { pr: 1, failureCount: 0, statement: expect.stringContaining('returned: Keep the CSV export') },
+  })
+})
+
+it('wakes the session of the command to tell each agent concerned the answer, and only once it is recorded', () => {
+  play(review(1, []), refusal(1, 1), decision('scope', { review: 1 }))
+  const [cancelled, answered, replaced] = play(
+    { command: 'R001' },
+    { command: '', answers: [0, 'Accept on a condition', 'Keep the CSV export'] },
+    { command: 'replace 1', answers: ['lead 2', true] },
+  )
+  expect(cancelled.sent).toBeUndefined()
+  // Without these options, an idle session would do nothing.
+  expect(answered.sent?.options).toEqual({ deliverAs: 'nextTurn', triggerTurn: true })
+  expect(answered.sent?.content).toContain(
+    'Operator answer to R001, accepted on this condition: Keep the CSV export\nDecision, from session worker in work: Drop the export\nPR 1: author worker, orchestrator lead\nThis is session operator.',
+  )
+  expect(replaced.sent?.content).toContain('The operator gave the direction of PR 1 to session lead 2\n')
+  expect(replaced.sent?.content).toContain('Author: session worker\nOrchestrator: session lead 2\n')
 })
 
 it('records nothing when the decision changes while it is shown', () => {
@@ -173,29 +203,8 @@ it('numbers decisions across the repositories of the machine and never reuses a 
   expect(second.shown?.[0]).toContain(`Recorded from: ${other}`)
   expect(unknown.error).toBe('R004 is not a decision of this machine')
   // Losing a journal gives none of its numbers back.
-  rmSync(join(repo, '.git', 'omp-review-loop-v2'))
+  rmSync(join(repo, '.git', 'omp-oversight'))
   expect(play(decision('technical'))[0].details?.reference).toBe('R004')
-})
-
-it('lets the operator hold a PR, read-only branch included, instruct it and resume it', () => {
-  const [, asked, blocked, instructed, , refused, resumed, free, open] = play(
-    review(1, []),
-    { command: 'hold 1', answers: ['Wait for the demo'] },
-    {},
-    { command: `instruct #1 ${repo}`, cwd: home, answers: ['Reuse the parser'] },
-    refusal(1, 1),
-    review(2),
-    { command: 'resume 1', answers: [true] },
-    {},
-    review(2),
-  )
-  expect(asked.shown?.[0]).toContain('Author: session worker\nOrchestrator: session lead')
-  expect(blocked.blocked).toContain('Branch topic is read-only, so edit is blocked. Now the operator holds PR 1')
-  expect(instructed.error).toBeUndefined()
-  expect(refused.error).toContain('with /review-loop-v2 resume 1. Reason: Wait for the demo')
-  expect(resumed.error).toBeUndefined()
-  expect(free).toEqual({})
-  expect(open.details).toMatchObject({ pending: [{ operatorInstructions: ['Reuse the parser'] }] })
 })
 
 it('records nothing when another repository takes the path of the one shown', () => {
@@ -205,37 +214,34 @@ it('records nothing when another repository takes the path of the one shown', ()
     [repo, away],
     [other, repo],
   ]
-  const [, , held, taken, shown] = play(
+  const [, , replaced, taken, shown] = play(
     review(1, []),
     { ...review(1, []), cwd: other },
-    { command: 'hold 1', answers: [{ moves, answer: 'Wait' }] },
+    { command: 'replace 1', answers: ['lead 2', { moves, answer: true }] },
     state,
     { ...state, cwd: away },
   )
-  expect(held.shown?.[0]).toContain(`Repository: ${repo}`)
-  expect(held.error).toBe(`Another repository took ${repo} while the PR was shown. Nothing was recorded`)
+  expect(replaced.shown?.[1]).toContain(`Repository: ${repo}`)
+  expect(replaced.error).toBe(`Another repository took ${repo} while the PR was shown. Nothing was recorded`)
   for (const { details } of [taken, shown]) {
-    expect(details).toMatchObject({ pending: [{ pr: 1 }] })
-    expect(details?.pending).not.toMatchObject([{ heldByOperator: expect.anything() }])
+    expect(details).toMatchObject({ reviews: [{ pr: 1, orchestrator: 'lead' }] })
   }
 })
 
-it('lets the operator replace or remove the orchestrator', () => {
-  const [, named, first, here, second, removed, third, again] = play(
+it('lets the operator replace the orchestrator, by default with the session of the command', () => {
+  const [, named, first, here, second, again] = play(
     review(1, []),
     { command: 'replace 1', answers: ['lead 2', true] },
     state,
+    { command: `replace #1 ${repo}`, cwd: home, answers: ['', true] },
+    state,
     { command: 'replace 1', answers: ['', true] },
-    state,
-    { command: 'remove 1', answers: [true] },
-    state,
-    { command: 'remove 1', answers: [true] },
   )
-  expect([named, here, removed].map(({ error }) => error)).toEqual([undefined, undefined, undefined])
-  expect(first.details).toMatchObject({ pending: [{ orchestrator: 'lead 2' }] })
-  expect(second.details).toMatchObject({ pending: [{ orchestrator: 'operator' }] })
-  expect(third.details?.pending).not.toMatchObject([{ orchestrator: expect.anything() }])
-  expect(again.error).toBe('PR 1 has no orchestrator')
+  expect([named, here].map(({ error }) => error)).toEqual([undefined, undefined])
+  expect(named.shown?.[1]).toContain('Author: session worker\nOrchestrator: session lead')
+  expect(first.details).toMatchObject({ reviews: [{ orchestrator: 'lead 2' }] })
+  expect(second.details).toMatchObject({ reviews: [{ orchestrator: 'operator' }] })
+  expect(again.error).toBe('PR 1 already has session operator as orchestrator')
 })
 
 it('takes nothing from an agent, a session without interface, a cancelled dialog or an empty text', () => {
@@ -244,15 +250,17 @@ it('takes nothing from an agent, a session without interface, a cancelled dialog
     { command: 'R001', agent: 'sub', answers: ['Accept'] },
     { command: 'R001', hasUI: false, answers: ['Accept'] },
     { action: { kind: 'ruling', decision: 1, ruling: 'accepted' } },
-    { action: { kind: 'intervention', pr: 1, act: 'resume', text: 'Go' } },
+    { action: { kind: 'appointment', pr: 1, orchestrator: 'worker' } },
     { command: 'R001', answers: ['Send back', '  '] },
+    { command: 'R001', answers: ['Accept on a condition', '  '] },
     { command: 'approve 1' },
     state,
   )
   expect(results.slice(1, 3).map(({ error }) => error)).toEqual(Array(2).fill('Only the operator can use this command'))
   for (const { error } of results.slice(3, 5)) expect(error).toBeDefined()
-  expect(results[6].error).toContain('Use /review-loop-v2 alone')
-  expect(results[7].details).toMatchObject({ waiting: [{ id: 1 }] })
+  expect(results.slice(5, 7).map(({ sent }) => sent)).toEqual([undefined, undefined])
+  expect(results[7].error).toContain('Use /oversight alone')
+  expect(results[8].details).toMatchObject({ waiting: [{ id: 1 }] })
 })
 
 const relay = (answer: object, options: Step = {}) => ({
@@ -261,24 +269,31 @@ const relay = (answer: object, options: Step = {}) => ({
   ...options,
 })
 
-const waits = (reference: string) => `${reference} waits for your answer: /review-loop-v2 ${reference}`
+const waits = (reference: string) => `${reference} waits for your answer: /oversight ${reference}`
 const stepBack = (nature: string, stepBack = 'diagnosis') => ({
   action: { kind: 'step-back', review: 1, stepBack, finding: 'Slow', decision: 'Cache', nature, check: 'Time it' },
 })
 
+it('leaves the decisions of a launched worker to its orchestrator, and still lists them', () => {
+  const [asked, listed] = play(decision('scope'), { command: '', answers: [-1] })
+  expect(asked.shown).toEqual([])
+  expect(listed.shown?.[1]).toContain('R001')
+})
+
 it('tells the operator once about each decision that starts to wait, in the session that recorded it', () => {
+  launcher = ''
   const opinion = { kind: 'opinion', review: 1, finding: 'A', recommendation: 'B', objections: 'C' }
   const answer = { kind: 'answer', opinion: 7, answer: 'Accepted', decision: 'Drop it', nature: 'scope', check: 'None' }
   const results = play(
     review(1, []),
     refusal(1, 1),
     stepBack('criteria'),
+    { ...stepBack('technical', 'assessment'), session: 'other' },
     stepBack('technical', 'assessment'),
-    { ...stepBack('technical', 'assessment'), session: 'lead' },
     decision('technical'),
     decision('risk'),
     { action: opinion, session: 'adviser' },
-    { action: answer, session: 'lead' },
+    { action: answer },
     state,
   )
   expect(results[3].error).toBeDefined()
@@ -297,45 +312,30 @@ it('tells the operator once about each decision that starts to wait, in the sess
 })
 
 it('tells the operator about a contested decision, in the session that contested it', () => {
-  const contest = (id: number) => ({
-    action: { kind: 'contest', decision: id, reason: 'Changes the scope' },
-    session: 'lead',
-  })
-  const opinion = { kind: 'opinion', review: 1, finding: 'A', recommendation: 'B', objections: 'C', contests: [5] }
+  launcher = ''
+  // The first one is contested again: it already waits.
+  const opinion = { kind: 'opinion', review: 1, finding: 'A', recommendation: 'B', objections: 'C', contests: [2, 4] }
   const results = play(
     review(1, []),
     decision('technical'),
     decision('technical'),
     decision('technical'),
-    decision('technical'),
     { action: { ...refusal(1, 1).action, contests: [2, 3] } },
-    contest(4),
-    // Contested again: it already waits.
-    contest(2),
     { action: opinion, session: 'adviser' },
   )
   expect(results.filter(({ error }) => error)).toEqual([])
-  expect(results.map(({ shown }) => shown)).toEqual([
-    [],
-    [],
-    [],
-    [],
-    [],
-    [waits('R001'), waits('R002')],
-    [waits('R003')],
-    [],
-    [waits('R004')],
-  ])
+  expect(results.map(({ shown }) => shown)).toEqual([[], [], [], [], [waits('R001'), waits('R002')], [waits('R003')]])
 })
 
 it('records a waiting decision without an interface, with the same result', () => {
+  launcher = ''
   const [seen] = play(decision('scope'))
   rmSync(home, { recursive: true })
   mkdirSync(home)
   newRepository('repo')
   const [unseen] = play({ ...decision('scope'), hasUI: false })
   expect(unseen).toEqual({ details: seen.details, shown: [] })
-  expect(unseen.details).toMatchObject({ waiting: [{ reference: 'R001', operatorCommand: '/review-loop-v2 R001' }] })
+  expect(unseen.details).toMatchObject({ waiting: [{ reference: 'R001', operatorCommand: '/oversight R001' }] })
 })
 
 it('records the answer that the operator wrote to an agent, only once they confirm it', () => {
@@ -355,7 +355,11 @@ it('records the answer that the operator wrote to an agent, only once they confi
   expect(waiting.details).toMatchObject({ waiting: [{ reference: 'R001' }] })
   expect(relayed.shown?.[0]).toContain('R001 · scope · work')
   expect(relayed.shown?.[0]).toContain(`Your answer, as the agent understood it: Send back: ${instruction}`)
-  expect(relayed.details).toEqual({ session: 'lead', reference: 'R001', ...returned })
+  // The turn of the agent goes on, so the result tells it what to pass on.
+  expect(relayed.details).toEqual({
+    session: 'lead',
+    message: expect.stringContaining(`Operator answer to R001, returned: ${instruction}\n`),
+  })
   expect(read.details).toMatchObject({ waiting: [], decisions: [{ ruling: returned }] })
 })
 
@@ -374,7 +378,7 @@ it('relays nothing without the operator, about another text, or on a decision no
     relay(accepted, { session: 'worker', answers: [{ meanwhile: withdrawal, answer: 'Record it' }] }),
     relay(accepted, { answers }),
   )
-  for (const { error } of [sub, headless]) expect(error).toContain('Give them /review-loop-v2 R001')
+  for (const { error } of [sub, headless]) expect(error).toContain('Give them /oversight R001')
   expect(unknown.error).toBe('R009 is not a decision of this machine')
   expect(silent.error).toBeDefined()
   expect(waiting.details).toMatchObject({ waiting: [{ id: 1 }] })
@@ -383,16 +387,12 @@ it('relays nothing without the operator, about another text, or on a decision no
 })
 
 const stateFiles = () => {
-  const directory = join(home, '.local/state/omp-review-loop-v2')
+  const directory = join(home, '.local/state/omp-oversight')
   return readdirSync(directory).map((name) => [name, readFileSync(join(directory, name), 'hex')])
 }
 
 const journal = (cwd: string) =>
-  join(
-    home,
-    '.local/state/omp-review-loop-v2',
-    `${readFileSync(join(cwd, '.git/omp-review-loop-v2'), 'utf8').trim()}.sqlite`,
-  )
+  join(home, '.local/state/omp-oversight', `${readFileSync(join(cwd, '.git/omp-oversight'), 'utf8').trim()}.sqlite`)
 
 /** Kills a writer in the middle of a transaction, once SQLite has already changed the file. */
 function interruptWrite(file: string) {
@@ -416,7 +416,7 @@ it('writes nothing in a view after an interrupted write, and says how to repair 
   interruptWrite(journal(repo))
   const before = stateFiles()
   const [listed, past] = play({ command: '', answers: [-1] }, { command: '1' })
-  const advice = /If a write was interrupted, have an agent read the state with review_loop_v2 in this clone/
+  const advice = /If a write was interrupted, have an agent read the state with oversight in this clone/
   expect(listed.shown).toEqual([
     'Decisions that wait for you: 1\nIncomplete list. Unreadable journals: 1',
     expect.stringMatching(advice),
@@ -438,7 +438,7 @@ it('writes nothing in a view after an interrupted write, and says how to repair 
 
 it('says that nothing can be listed when the registry of numbers is unreadable', () => {
   play(decision('scope'))
-  interruptWrite(join(home, '.local/state/omp-review-loop-v2/decisions.sqlite'))
+  interruptWrite(join(home, '.local/state/omp-oversight/decisions.sqlite'))
   const before = stateFiles()
   const [listed] = play({ command: '' })
   expect(listed.error).toMatch(/^The waiting decisions cannot be listed\. .*decisions\.sqlite.*by its number/)
@@ -488,7 +488,7 @@ it('reports each unreadable journal with its path and still lists the others', (
   rmSync(journal(second))
   // What an interrupted first action leaves: its number, without a journal or a label.
   rmSync(journal(interrupted))
-  rmSync(join(interrupted, '.git/omp-review-loop-v2'))
+  rmSync(join(interrupted, '.git/omp-oversight'))
   const before = stateFiles()
   const [listed] = play({ command: '', answers: [0] })
   expect(listed.shown).toEqual([
@@ -518,14 +518,14 @@ it('shows the history of a PR of the current or named repository, and records no
 })
 
 it('creates nothing when there is nothing to answer or show', () => {
-  const [unknown, hold, list, past] = play(
+  const [unknown, replaced, list, past] = play(
     { command: 'R001' },
-    { command: 'hold 1' },
+    { command: 'replace 1' },
     { command: '' },
     { command: '1' },
   )
   expect(unknown.error).toBe('R001 is not a decision of this machine')
-  expect(hold.error).toBe(`No review is recorded in ${repo}`)
+  expect(replaced.error).toBe(`No review is recorded in ${repo}`)
   expect(list.shown).toEqual(['No decision waits for you'])
   expect(past.error).toBe(`No review is recorded in ${repo}`)
   expect(existsSync(join(home, '.local'))).toBe(false)
