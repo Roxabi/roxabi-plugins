@@ -72,7 +72,9 @@ The operator answers with a command. They can also answer in words, such as "acc
 | `/oversight 12` | Shows the history of PR 12, oldest first, with that of the PRs whose refusals it answers |
 | `/oversight replace 12` | Gives the direction of PR 12 to this session, or to the one named |
 
-- **Waking the agents.** A recorded answer starts a turn in the session of the command, or continues that of the relay. Its agent receives the answer, the decision and the sessions that follow the PRs concerned, those that correct its refusal included, and sends it to the others.
+Another extension of the session can show the waiting decisions, such as [omp-identity](../omp-identity/README.md) in Tern. A click there opens the same dialog as the command, and a new click replaces the dialog of the last one.
+
+- **Waking the agents.** A recorded answer starts a turn in the session where the operator gave it, or continues that of the relay. Its agent receives the answer, the decision and the sessions that follow the PRs concerned, those that correct its refusal included, and sends it to the others.
 - **Stopping a PR.** Nothing here stops one: refuse or send back the decision, or close the PR. A replacement PR stays free.
 
 - **Viewing.** The list and the history record nothing and create no file. They open every file read-only.
@@ -82,6 +84,7 @@ The operator answers with a command. They can also answer in words, such as "acc
 - **Effect of an answer.** An accepted decision can be applied, with its condition if it has one. The plugin does not check the condition: the reviewer reads it in the statement. A refused or returned decision cannot be applied, even with new evidence, and the work continues without it. The operator can open a decision again and change the answer. No answer approves a PR or a merge.
 - **Another repository.** The commands with a PR number act on the repository of the current directory. Add a directory after the PR number to name another one. If another repository takes the directory while the PR is shown, nothing is recorded.
 - **New orchestrator.** A session that filed an independent opinion cannot be one.
+- **Shown elsewhere.** Beside an orchestrator, one session shows each decision: the last author of the last PR that it holds, or the session that took it before any PR. A decision taken before the first review of its PR has no card: it is only counted. Nor are the decisions of an unreadable journal shown: the list of `/oversight` is complete, or says that it is not.
 - **Limits.** A PR is known from its first recorded review. A session that is closed when the operator answers finds the answer in the `state` of the workstream and in the statement of its next review.
 
 ## PRs started in the current plugin

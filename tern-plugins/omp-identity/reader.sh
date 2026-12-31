@@ -1,8 +1,8 @@
 #!/bin/sh
 # Hold the physical directory as cwd while validating and reading it.
-# `--open DIR PANE PID PROCSTART OPENTOKEN D### BINDING` or `... OPENTOKEN history`
+# `--open DIR PANE PID PROCSTART OPENTOKEN REFERENCE BINDING` or `... OPENTOKEN history`
 # instead creates one empty request file
-# `<pane>-<pid>-<procstart>.open-<OPENTOKEN>-D###-<BINDING>` (or `.open-<OPENTOKEN>-history`)
+# `<pane>-<pid>-<procstart>.open-<OPENTOKEN>-<REFERENCE>-<BINDING>` (or `.open-<OPENTOKEN>-history`)
 # beside that live pane's record, which must carry the same OPENTOKEN.
 open=
 code=0
@@ -33,9 +33,8 @@ if test -n "$open"; then
   test "${#reqtoken}" -le 10 || exit 1
   case $reqtoken in
     history) test -z "$reqbinding" || exit 1 ;;
-    D) exit 1 ;;
-    D*[!0-9]*) exit 1 ;;
-    D[0-9][0-9][0-9]*) test "${#reqbinding}" -eq 32 || exit 1 ;;
+    [DR]*[!0-9]*) exit 1 ;;
+    [DR][0-9][0-9][0-9]*) test "${#reqbinding}" -eq 32 || exit 1 ;;
     *) exit 1 ;;
   esac
 fi

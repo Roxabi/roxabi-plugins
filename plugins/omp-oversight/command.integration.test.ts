@@ -8,11 +8,14 @@ import { addCommits, commit } from './commits-test-fixture.ts'
 
 // Loads the plugin with the OMP loader, then plays the steps in turn: an action of the tool, or a command of the
 // operator. A command receives the given answers from its dialogs; an answer can first run an action of the tool, as
-// an agent working while the dialog is open. The messages that a command sends to its session are kept, with their options.
+// an agent working while the dialog is open. `clicks` are decisions opened from another extension, all before the first
+// answer. The messages sent to the session are kept, with their options.
 const script = `
   import { renameSync } from 'node:fs'
   import { loadExtensions } from '@oh-my-pi/pi-coding-agent/extensibility/extensions/loader'
-  const { extensions, errors, runtime } = await loadExtensions([process.env.TEST_ENTRY], process.env.HOME)
+  import { EventBus } from '@oh-my-pi/pi-coding-agent/utils/event-bus'
+  const events = new EventBus()
+  const { extensions, errors, runtime } = await loadExtensions([process.env.TEST_ENTRY], process.env.HOME, events)
   if (errors.length > 0) throw new Error(JSON.stringify(errors))
   const [{ tools, commands }] = extensions
   let sent
@@ -20,11 +23,13 @@ const script = `
   const act = (action, session, cwd, { ui, hasUI, agent } = {}) =>
     tools.get('oversight').definition.execute('id', { action }, undefined, undefined, { cwd, ui, hasUI, agent: { id: 'Main', ...agent }, sessionManager: { getSessionId: () => session } })
   const results = []
-  for (const { cwd, session = 'worker', action, command, answers = [], agent = 'main', hasUI = true } of JSON.parse(process.env.TEST_STEPS)) {
+  for (const { cwd, session = 'worker', action, command, clicks, answers = [], agent = 'main', hasUI = true } of JSON.parse(process.env.TEST_STEPS)) {
     const shown = []
     sent = undefined
     const answer = async (...text) => {
       shown.push(text.filter((part) => typeof part === 'string').join('\\n'))
+      if (clicks) await new Promise(setImmediate)
+      if (text.at(-1)?.signal?.aborted) return
       const next = answers.shift()
       // Chooses a line of a list by its place, and shows the whole list.
       if (typeof next === 'number') {
@@ -41,7 +46,11 @@ const script = `
     const ctx = { cwd, hasUI, ui, agent: { kind: agent }, sessionManager: { getSessionId: () => 'operator' } }
     try {
       if (action) results.push({ shown, details: (await act(action, session, cwd, ctx)).details })
-      else {
+      else if (clicks) {
+        for (const reference of clicks) events.emit('omp-oversight:open', { reference, ctx })
+        for (let turn = 0; turn < 5; turn++) await new Promise(setImmediate)
+        results.push({ shown, sent })
+      } else {
         await commands.get('oversight').handler(command, ctx)
         results.push({ shown, sent })
       }
@@ -75,6 +84,7 @@ type Step = {
   session?: string
   action?: object
   command?: string
+  clicks?: string[]
   answers?: unknown[]
   agent?: string
   hasUI?: boolean
@@ -156,6 +166,20 @@ it('holds the correction until the operator answers, from any directory', () => 
   expect(open.details).toMatchObject({
     review: { pr: 1, failureCount: 0, statement: expect.stringContaining('returned: Keep the CSV export') },
   })
+})
+
+it('opens a decision clicked in another extension like the command does, and only the last one clicked', () => {
+  play(review(1, []), refusal(1, 1), decision('scope', { review: 1 }), decision('risk', { review: 1 }))
+  const [clicked, listed, unknown] = play(
+    { clicks: ['R001', 'R002'], answers: ['Accept'] },
+    { clicks: ['history'], answers: [0, 'Refuse'] },
+    { clicks: ['R009'] },
+  )
+  expect(clicked.sent?.options).toEqual({ deliverAs: 'nextTurn', triggerTurn: true })
+  expect(clicked.sent?.content).toContain('Operator answer to R002, accepted')
+  expect(listed.shown?.[0]).toContain('Decisions that wait for you: 1')
+  expect(listed.sent?.content).toContain('Operator answer to R001, refused')
+  expect(unknown).toEqual({ shown: ['R009 is not a decision of this machine'] })
 })
 
 it('wakes the session of the command to tell each agent concerned the answer, and only once it is recorded', () => {

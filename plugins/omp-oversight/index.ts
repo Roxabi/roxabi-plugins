@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from '@oh-my-pi/pi-coding-agent'
 import { registerOperator } from './command.ts'
+import { registerDisplay } from './display.ts'
 import { registerTool } from './tool.ts'
 
 // OMP runs the factory again for each subagent, on the same module instance.
@@ -9,6 +10,7 @@ export default function oversightExtension(pi: ExtensionAPI) {
   if (process.env.OMP_REVIEW_LOOP === '0') {
     registerTool(pi)
     registerOperator(pi)
+    registerDisplay(pi)
     return
   }
   if (explained) return

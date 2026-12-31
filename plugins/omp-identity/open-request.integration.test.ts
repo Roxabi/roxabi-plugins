@@ -67,7 +67,7 @@ sync()
 out.warned = notes.length
 
 // Listener present: token and cards (with binding) are published.
-const off = events.on('omp-review-loop:open', (data) => got.push(data))
+const off = events.on('omp-review-loop:open', ({ ctx: _, ...data }) => got.push(data))
 sync()
 const first = pane()
 const card = first.decisions[0]
