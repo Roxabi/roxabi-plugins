@@ -107,6 +107,13 @@ def validate_flags(urgent):
         raise ValueError('--priority is only available to an operator shell, not to an OMP session')
 
 
+def validate_change(args):
+    if not operator():
+        raise ValueError('priority commands are only available to an operator shell, not to an OMP session')
+    if len(args) != 3 or args[0] not in ('repo', 'ticket'):
+        raise ValueError('usage: priority repo PATH SECONDS|off; ticket ID on|off')
+
+
 def job_fields(urgent):
     return {'priority_v': 1, 'clone': clone_identity(Path.cwd()), 'urgent': bool(urgent)}
 
@@ -155,8 +162,9 @@ class Policy:
                                and isinstance(entry.get('until'), (int, float))
                                and math.isfinite(entry['until']) and entry['until'] > self.now}
         self.state['grants'] = {}
-        self.state['tickets'] = {key: value for key, value in self.state['tickets'].items()
-                                 if key in waiting and isinstance(value, dict)}
+        self.state['tickets'] = {key: {'operator': value['operator']}
+                                 for key, value in self.state['tickets'].items()
+                                 if key in waiting and isinstance(value, dict) and 'operator' in value}
 
     def label(self, name, job):
         if not isinstance(job, dict) or job.get('priority_v') != 1:
@@ -178,10 +186,6 @@ class Policy:
                 yield f'priority repo {label} {remaining}s remaining'
 
     def change(self, args, waiting):
-        if not operator():
-            raise ValueError('priority commands are only available to an operator shell, not to an OMP session')
-        if len(args) != 3 or args[0] not in ('repo', 'ticket'):
-            raise ValueError('usage: priority repo PATH SECONDS|off; ticket ID on|off')
         action, target, value = args
         self._prune(waiting)
         if action == 'repo':
@@ -208,7 +212,7 @@ class Policy:
                 raise ValueError('waiting ticket not found')
             if job.get('priority_v') != 1:
                 raise ValueError('waiting ticket does not support priority')
-            self.state['tickets'].setdefault(name, {})['operator'] = value == 'on'
+            self.state['tickets'][name] = {'operator': value == 'on'}
             result = f'priority ticket {target} {value}'
         self._write()
         return result

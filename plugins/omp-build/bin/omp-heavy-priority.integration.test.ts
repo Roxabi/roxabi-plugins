@@ -577,6 +577,7 @@ it.skipIf(process.platform !== 'linux')(
       await f.priority('ticket', delegated.id, 'off')
       const written = JSON.parse(readFileSync(file, 'utf8'))
       expect(written.grants).toEqual({})
+      expect(JSON.stringify(written)).not.toContain(handle)
       expect(written.repos).toEqual(state.repos)
       await f.check([
         [promoted, 'repo'],

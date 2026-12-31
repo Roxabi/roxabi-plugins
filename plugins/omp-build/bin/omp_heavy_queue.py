@@ -234,6 +234,8 @@ def attempt(runtime, queue, name, admit, *, slots=None):
 
 
 def change(runtime, args):
+    # A refused command writes nothing, not even the lock file.
+    priority['validate_change'](args)
     queue = open_lock(runtime / QUEUE_NAME)
     try:
         fcntl.flock(queue, fcntl.LOCK_EX)
