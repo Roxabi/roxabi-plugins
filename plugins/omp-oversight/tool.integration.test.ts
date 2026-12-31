@@ -13,7 +13,7 @@ const script = `
   import { loadExtensions } from '@oh-my-pi/pi-coding-agent/extensibility/extensions/loader'
   const { extensions, errors } = await loadExtensions([process.env.TEST_ENTRY], process.env.HOME)
   if (errors.length > 0) throw new Error(JSON.stringify(errors))
-  const { definition } = extensions[0].tools.get('review_loop_v2')
+  const { definition } = extensions[0].tools.get('oversight')
   console.log('ready')
   await Bun.stdin.text()
   const ctx = {
@@ -36,7 +36,7 @@ const script = `
 let home: string
 let repo: string
 beforeEach(() => {
-  home = mkdtempSync(join(tmpdir(), 'review-loop-v2-tool-'))
+  home = mkdtempSync(join(tmpdir(), 'oversight-tool-'))
   repo = join(home, 'repo')
   mkdirSync(repo)
   git('init', '--quiet')
@@ -98,7 +98,6 @@ const review = (n: number, pr = 1) => ({
   kind: 'review',
   pr,
   sha: commit(n),
-  tier: 'M',
   workstream: 'work',
   goal: 'Goal',
   answers: [],
@@ -117,7 +116,7 @@ const refusal = (n: number, id: number) => ({
 it('holds a correction across sessions and worktrees until its step back is recorded', async () => {
   const opened = await run([review(1), refusal(1, 1), review(2), refusal(2, 3)])
   expect(opened.map(({ tier, error }) => [tier, error])).toEqual(opened.map(() => ['write', undefined]))
-  expect(opened.at(-1)?.details).toMatchObject({ recorded: 4, pending: [], unanswered: [{ id: 3, failureCount: 1 }] })
+  expect(opened.at(-1)?.details).toMatchObject({ recorded: 4, review: { id: 3, failureCount: 1 } })
 
   const tree = join(home, 'tree')
   git('worktree', 'add', '--quiet', '-b', 'other-name', tree)
@@ -135,27 +134,32 @@ it('holds a correction across sessions and worktrees until its step back is reco
     cwd: tree,
   })
   expect(held.error).toContain('PR 2 cannot be reviewed before these step backs')
-  expect(recorded.details).toMatchObject({ unanswered: [{ id: 3, due: [] }] })
-  expect(open.details).toMatchObject({ pending: [{ id: 6, statement: 'PR 2 answers refusals 3' }] })
+  expect(recorded.details).toMatchObject({ review: { id: 3, due: [] } })
+  expect(open.details).toMatchObject({ review: { id: 6, statement: 'PR 2 answers refusals 3' } })
   expect(state).toMatchObject({ tier: 'read', details: { reviews: [{ id: 1 }, { id: 3 }, { id: 6 }] } })
 })
 
 it('records the launcher of a worker, which directs it from another directory', async () => {
   const [opened] = await run([review(1)], { session: 'worker', orchestrator: 'lead' })
-  expect(opened.details).toMatchObject({ session: 'worker', pending: [{ author: 'worker', orchestrator: 'lead' }] })
-  const stop = { kind: 'stop', pr: 1, reason: 'Wrong approach', checkout: repo }
-  const successor = { ...stop, kind: 'release', successor: 'worker' }
-  const [stopped, named, read] = await run([stop, successor, { kind: 'state', checkout: 'repo' }], {
-    cwd: home,
-    session: 'lead',
+  expect(opened.details).toMatchObject({ session: 'worker', review: { author: 'worker', orchestrator: 'lead' } })
+  // The same session, restored without its launcher, keeps its place and its orchestrator.
+  const diagnosis = { kind: 'step-back', finding: 'A', decision: 'B', nature: 'technical', check: 'C' }
+  const later = (n: number) => ({ ...review(n), answers: undefined })
+  const recorded = await run(
+    [
+      ...[refusal(1, 1), later(2), refusal(2, 3), { ...diagnosis, review: 3, stepBack: 'diagnosis' }],
+      ...[later(3), refusal(3, 6)],
+    ],
+    { session: 'worker' },
+  )
+  expect(recorded.map(({ error }) => error)).toEqual(recorded.map(() => undefined))
+  expect(recorded.at(-1)?.details).toMatchObject({
+    review: { due: ['a strategic assessment, owed by the orchestrator, session lead'] },
   })
-  expect(stopped.details).toMatchObject({ session: 'lead', pending: [{ stopped: 'Wrong approach' }] })
-  expect(named.error).toContain('successor')
-  expect(read).toMatchObject({ tier: 'read', details: { pending: [{ id: 1 }] } })
-  // The same session, restored without its launcher, keeps its place.
-  const [refused, held] = await run([refusal(1, 1), { ...review(2), answers: undefined }], { session: 'worker' })
-  expect(refused.error).toBeUndefined()
-  expect(held.error).toContain('PR 1 was stopped by its orchestrator, session lead')
+  const assessment = { ...diagnosis, review: 6, stepBack: 'assessment', checkout: repo }
+  const [assessed, read] = await run([assessment, { kind: 'state', checkout: 'repo' }], { cwd: home, session: 'lead' })
+  expect(assessed.details).toMatchObject({ session: 'lead', review: { id: 6, due: [] } })
+  expect(read).toMatchObject({ tier: 'read', details: { unanswered: ['6 (PR 1, work)'] } })
 })
 
 it('gives the case to an independent agent, which files its opinion under its own identity', async () => {
@@ -167,7 +171,7 @@ it('gives the case to an independent agent, which files its opinion under its ow
   expect(read).toMatchObject({ tier: 'read', details: { refusal: 1, goals: [{ goal: 'Goal' }] } })
   expect(filed).toMatchObject({
     tier: 'write',
-    details: { unanswered: [{ id: 1, opinions: [{ id: 3, agent: 'Outsider', session: 'sub 2' }] }] },
+    details: { review: { id: 1, opinions: [{ id: 3, agent: 'Outsider', session: 'sub 2' }] } },
   })
   const answer = { kind: 'answer', opinion: 3, answer: 'D', decision: 'E', nature: 'technical', check: 'F' }
   const next = { ...review(2), answers: undefined }
@@ -188,10 +192,10 @@ it('refuses a commit that the clone does not hold, and records nothing', async (
     `Commit ${commit(10)} is not in the clone of ${repo}. Fetch it there, or name in checkout`,
   )
   expect(existsSync(join(home, '.local'))).toBe(false)
-  expect(existsSync(join(repo, '.git', 'omp-review-loop-v2'))).toBe(false)
+  expect(existsSync(join(repo, '.git', 'omp-oversight'))).toBe(false)
 
   const [opened] = await run([{ ...review(10), checkout: other }])
-  expect(opened.details).toMatchObject({ pending: [{ id: 1, sha: commit(10) }] })
+  expect(opened.details).toMatchObject({ review: { id: 1, sha: commit(10) } })
 })
 
 it('creates nothing when it reads, or refuses the first action', async () => {
@@ -208,7 +212,7 @@ it('creates nothing when it reads, or refuses the first action', async () => {
   expect(refused.error).toBe('Review 1 is not awaiting a verdict')
   expect(invalid.error).toContain('was "   "')
   expect(existsSync(join(home, '.local'))).toBe(false)
-  expect(existsSync(join(repo, '.git', 'omp-review-loop-v2'))).toBe(false)
+  expect(existsSync(join(repo, '.git', 'omp-oversight'))).toBe(false)
 })
 
 it.each([

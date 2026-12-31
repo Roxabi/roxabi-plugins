@@ -1,14 +1,13 @@
 import { resolve } from 'node:path'
 import type { ExtensionAPI } from '@oh-my-pi/pi-coding-agent'
 import { relayAnswer } from './command.ts'
-import { admit, buildCase, describe } from './cycle.ts'
+import { admit, buildCase, describe, describeLast, startedWaiting } from './cycle.ts'
 import { NATURES } from './events.ts'
-import { currentBranch } from './hold.ts'
 import { appendEvent, pinClone, readJournal } from './journal.ts'
 import { readUnfinished, requireCommit, type UnfinishedPr } from './past.ts'
 import { assignReference } from './registry.ts'
 
-export function registerReviewLoop(pi: ExtensionAPI) {
+export function registerTool(pi: ExtensionAPI) {
   const z = pi.zod
   const id = z.number().int().positive()
   const text = z.string().regex(/\S/).max(600)
@@ -18,8 +17,11 @@ export function registerReviewLoop(pi: ExtensionAPI) {
   const nature = z
     .enum(NATURES)
     .describe(
-      'What the decision changes. technical: nothing the operator decided, so it applies at once. Otherwise the operator must answer first: scope, acceptance criteria, accepted risk, or dead-end to give up. State the change and its consequence',
+      'What the decision changes. technical: nothing the operator decided, so it applies at once. Otherwise the operator must answer first: scope, which includes giving up, acceptance criteria or accepted risk',
     )
+  const choice = long.describe(
+    'What to do now. If the operator must answer, write for someone who did not follow the work: the problem in plain words, the options with their cost, and the one you recommend',
+  )
 
   const parameters = z
     .object({
@@ -29,7 +31,6 @@ export function registerReviewLoop(pi: ExtensionAPI) {
             kind: z.literal('review'),
             pr: id,
             sha: sha.describe('Full identifier of the exact commit to review'),
-            tier: z.enum(['S', 'M', 'L']),
             workstream: name.describe('Name shared by the related PRs'),
             goal: text
               .optional()
@@ -91,7 +92,7 @@ export function registerReviewLoop(pi: ExtensionAPI) {
             review: id.describe('The refusal that requires it'),
             stepBack: z.enum(['diagnosis', 'assessment']),
             finding: text.describe('What the failure shows'),
-            decision: text.describe('What to do now'),
+            decision: choice,
             nature,
             check: text.describe('How to verify it'),
           })
@@ -122,7 +123,7 @@ export function registerReviewLoop(pi: ExtensionAPI) {
             kind: z.literal('answer'),
             opinion: id,
             answer: long.describe('For each objection, whether it is accepted, and why'),
-            decision: text.describe('What to do now'),
+            decision: choice,
             nature,
             check: text.describe('How to verify it'),
           })
@@ -131,7 +132,7 @@ export function registerReviewLoop(pi: ExtensionAPI) {
           .object({
             kind: z.literal('decision'),
             workstream: name,
-            decision: text,
+            decision: choice,
             nature,
             review: id
               .optional()
@@ -147,28 +148,10 @@ export function registerReviewLoop(pi: ExtensionAPI) {
           .strict(),
         z
           .object({
-            kind: z.literal('contest'),
-            decision: id.describe(
-              'Decision declared technical, about a PR that this session directs as its orchestrator. For a reviewer, use contests of the verdict; for an independent agent, contests of its opinion',
-            ),
-            reason: text.describe('Why it is not technical, or not sound'),
-          })
-          .strict(),
-        z
-          .object({
             kind: z.literal('takeover'),
-            pr: id.describe('PR to continue from this session. The previous session can no longer write on it'),
-          })
-          .strict(),
-        z
-          .object({
-            kind: z
-              .enum(['stop', 'resume', 'release'])
-              .describe(
-                'Orchestrator only. stop: until resume, no review of the PR opens, nor a new PR that answers its refusals. A replacement already open continues: stop it too. release: ends its own role',
-              ),
-            pr: id,
-            reason: text,
+            pr: id.describe(
+              'PR whose corrections this session writes from now on. The previous session can no longer write on it',
+            ),
           })
           .strict(),
         z
@@ -180,15 +163,30 @@ export function registerReviewLoop(pi: ExtensionAPI) {
               .describe('The waiting decision, such as R001'),
             answer: z
               .union([
-                z.object({ ruling: z.enum(['accepted', 'refused']) }).strict(),
-                z.object({ ruling: z.literal('returned'), instruction: text }).strict(),
+                z
+                  .object({
+                    ruling: z.literal('accepted'),
+                    instruction: long.optional().describe('Their condition, when they accept only under one'),
+                  })
+                  .strict(),
+                z.object({ ruling: z.literal('refused') }).strict(),
+                z
+                  .object({ ruling: z.literal('returned'), instruction: long.describe('What to propose instead') })
+                  .strict(),
               ])
               .describe(
-                'What the operator wrote to you, never your own opinion. returned: the decision cannot be applied as it is, and the instruction says what to propose instead, also when they accept under a condition',
+                'What the operator wrote to you, in their words, never your own opinion. returned: the decision cannot be applied',
               ),
           })
           .strict(),
-        z.object({ kind: z.literal('state'), workstream: name.optional().describe('Adds its whole history') }).strict(),
+        z
+          .object({
+            kind: z.literal('state'),
+            workstream: name
+              .optional()
+              .describe('Exact name. Adds its whole history, with the answers of the operator'),
+          })
+          .strict(),
       ]),
       checkout: z
         .string()
@@ -199,10 +197,10 @@ export function registerReviewLoop(pi: ExtensionAPI) {
     .strict()
 
   pi.registerTool({
-    name: 'review_loop_v2',
-    label: 'Review loop V2',
+    name: 'oversight',
+    label: 'Oversight',
     description:
-      'Record the reviews of a PR, their verdicts, step backs and decisions, one action per call. Open a review before asking for it and give the reviewer its statement, which the reviewer can contest. One session writes on a PR; another declares a takeover first. The orchestrator that launched the author gives its strategic assessments and can stop the PR. An independent opinion comes from a new agent with no other role: it reads the case, which the plugin builds, then files its opinion itself, its only write action. The orchestrator, or the author when there is none, records the answer. The result names this session and lists pending reviews and unanswered refusals, with the step backs due. Open the review from the worktree of the reviewed branch, or name it in checkout. Decisions listed in waiting need the operator: give them the operatorCommand, and never answer in their place. When they answer you in words instead, relay it: they confirm it in a dialog. The answer appears in the state of the workstream. After an error, read the state before retrying: the action may be recorded. It approves no PR and no merge. No code or secrets.',
+      'Record the reviews of a PR, their verdicts, step backs and decisions, one action per call. Read skill://oversight first. Open a review before asking for it and give the reviewer its statement, which the reviewer can contest. One session writes on a PR. The orchestrator that launched it gives the strategic assessments. An independent opinion comes from a new agent with no other role: it reads the case, which the plugin builds, then files its opinion itself, its only write action. The orchestrator, or the author when there is none, records the answer. The result names this session and shows the last review of the PR, with the step backs due. Decisions in waiting need the operator: never answer in their place. Your orchestrator gives them the operatorCommand; without one, you do. When they answer you in words instead, relay it: they confirm it in a dialog. After an error, read the state before retrying: the action may be recorded. It approves no PR and no merge. No code or secrets.',
     loadMode: 'essential',
     approval(input) {
       const parsed = parameters.safeParse(input)
@@ -228,29 +226,29 @@ export function registerReviewLoop(pi: ExtensionAPI) {
       } else if (action.kind === 'case') {
         details = buildCase(readJournal(cwd) ?? [], action.review)
       } else if (action.kind === 'relay') {
-        await relayAnswer(ctx, action.reference, action.answer, signal)
-        details = { session, reference: action.reference, ...action.answer }
+        details = { session, ...(await relayAnswer(ctx, action.reference, action.answer, signal)) }
       } else {
         // Set by the launcher of a worker. The identifier outlives the process of the orchestrator.
-        const orchestrator = process.env.OMP_REVIEW_COORDINATOR_SESSION || undefined
+        const actor = { session, agent, orchestrator: process.env.OMP_REVIEW_COORDINATOR_SESSION || undefined }
         const checkClone = pinClone(cwd)
         if (action.kind === 'review') requireCommit(cwd, action.sha)
-        const request = action.kind === 'review' ? { ...action, branch: currentBranch(cwd) } : action
         const unfinished = action.kind === 'review' ? readUnfinished(cwd) : []
         const entries = appendEvent(cwd, (known, journal) => {
           checkClone()
-          const event = admit(known, request, { session, agent, orchestrator }, unfinished)
+          const event = admit(known, action, actor, unfinished)
           if (event.kind !== 'decision' && event.kind !== 'step-back' && event.kind !== 'answer') return event
           return { ...event, reference: assignReference(journal, cwd) }
         })
         const recorded = entries.at(-1)
-        const known = describe(entries)
-        details = { session, recorded: recorded?.id, reference: recorded?.event.reference, ...known }
+        details = {
+          session,
+          recorded: recorded?.id,
+          reference: recorded?.event.reference,
+          ...describeLast(entries),
+        }
         if (ctx.hasUI) {
-          // Any action can make a decision wait: a verdict or an opinion that contests one does too.
-          const before = new Set(describe(entries.slice(0, -1)).waiting.map(({ reference }) => reference))
-          for (const { reference, operatorCommand } of known.waiting) {
-            if (!before.has(reference)) ctx.ui.notify(`${reference} waits for your answer: ${operatorCommand}`, 'info')
+          for (const reference of startedWaiting(entries, actor)) {
+            ctx.ui.notify(`${reference} waits for your answer: /oversight ${reference}`, 'info')
           }
         }
       }

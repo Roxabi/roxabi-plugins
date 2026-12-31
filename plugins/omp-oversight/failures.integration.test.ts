@@ -28,7 +28,7 @@ let plugin: string
 let current: string
 let repo: string
 beforeEach(() => {
-  root = realpathSync(mkdtempSync(join(tmpdir(), 'review-loop-v2-failures-')))
+  root = realpathSync(mkdtempSync(join(tmpdir(), 'oversight-failures-')))
   plugin = join(root, 'plugins', 'omp-review-loop')
   current = join(root, '.local', 'state', 'omp-review-loop')
   cpSync(join(project, 'plugins', 'omp-review-loop'), plugin, { recursive: true })
@@ -97,7 +97,8 @@ function play(steps: Step[], extra?: NodeJS.ProcessEnv): Result[] {
     `
       import { loadExtensions } from '@oh-my-pi/pi-coding-agent/extensibility/extensions/loader'
       const { entries, steps } = JSON.parse(process.env.TEST_CALL)
-      const { extensions, errors } = await loadExtensions(entries, process.env.HOME)
+      const { extensions, errors, runtime } = await loadExtensions(entries, process.env.HOME)
+      runtime.sendMessage = () => {}
       if (errors.length > 0) throw new Error(JSON.stringify(errors))
       const { tools, commands } = extensions[1]
       const results = []
@@ -107,8 +108,8 @@ function play(steps: Step[], extra?: NodeJS.ProcessEnv): Result[] {
         const sessionManager = { getSessionId: () => session }
         const ctx = { cwd, hasUI: true, ui, agent: { id: 'Main', kind: 'main' }, sessionManager }
         try {
-          if (command) results.push({ done: await commands.get('review-loop-v2').handler(command, ctx) })
-          else results.push({ details: (await tools.get('review_loop_v2').definition.execute('id', { action }, undefined, undefined, ctx)).details })
+          if (command) results.push({ done: await commands.get('oversight').handler(command, ctx) })
+          else results.push({ details: (await tools.get('oversight').definition.execute('id', { action }, undefined, undefined, ctx)).details })
         } catch (error) {
           results.push({ error: error.message })
         }
@@ -121,7 +122,7 @@ function play(steps: Step[], extra?: NodeJS.ProcessEnv): Result[] {
     },
     extra,
   )
-  expect(registered).toEqual([[], ['review_loop_v2']])
+  expect(registered).toEqual([[], ['oversight']])
   expect([contents(plugin), contents(current)]).toEqual(before)
   return results
 }
@@ -145,7 +146,6 @@ const review = (n: number, options: object = {}) => ({
     kind: 'review',
     pr: 1,
     sha: commit(n),
-    tier: 'M',
     workstream: 'work',
     goal: 'Goal',
     applies: [],
@@ -195,9 +195,9 @@ it('keeps the reviews of a clone when its GitHub name changes, and gives none to
     [state, { ...state, cwd: newcomer }, { ...review(2, { answers: [] }), cwd: newcomer }],
     path,
   )
-  expect(kept.details).toMatchObject({ unanswered: [{ id: 1, pr: 1 }] })
+  expect(kept.details).toMatchObject({ unanswered: ['1 (PR 1, work)'] })
   expect(empty.details).toMatchObject({ pending: [], unanswered: [] })
-  expect(opened.details).toMatchObject({ pending: [{ id: 1, pr: 1, statement: 'PR 1 answers no refusal' }] })
+  expect(opened.details).toMatchObject({ review: { id: 1, pr: 1, statement: 'PR 1 answers no refusal' } })
   expect(existsSync(join(bin, 'gh.called'))).toBe(false)
 })
 
@@ -214,7 +214,7 @@ it('follows a PR reviewed from two worktrees, then from a third one once both ar
   ])
   expect(second.error).toContain('PR 1 already has a pending review')
   expect(errors([closed, corrected])).toEqual([undefined, undefined])
-  expect(failed.details).toMatchObject({ pending: [], unanswered: [{ id: 3, failureCount: 1 }] })
+  expect(failed.details).toMatchObject({ review: { id: 3, failureCount: 1 } })
 
   for (const tree of [one, two]) git(repo, 'worktree', 'remove', tree)
   const three = join(root, 'three')
@@ -222,10 +222,10 @@ it('follows a PR reviewed from two worktrees, then from a third one once both ar
   const third = [review(3), stepBack(3, 'diagnosis'), review(3)].map((step) => ({ ...step, cwd: three }))
   const [read, held, recorded, open] = play([state, ...third])
   expect([one, two].filter(existsSync)).toEqual([])
-  expect(read.details).toMatchObject({ pending: [], unanswered: [{ id: 3, pr: 1, failureCount: 1 }] })
+  expect(read.details).toMatchObject({ pending: [], unanswered: ['3 (PR 1, work)'] })
   expect(held.error).toContain('Missing: on refusal 3, a diagnosis')
   expect(recorded.error).toBeUndefined()
-  expect(open.details).toMatchObject({ pending: [{ pr: 1, statement: 'PR 1 answers refusals 3' }] })
+  expect(open.details).toMatchObject({ review: { pr: 1, statement: 'PR 1 answers refusals 3' } })
 })
 
 it('starts without history in an unlabelled clone moved before its first review here, and leaves its former path to the next one', () => {
@@ -243,7 +243,7 @@ it('starts without history in an unlabelled clone moved before its first review 
     state,
     { ...review(1, { answers: [], sha: head(repo) }) },
   ])
-  expect(first.details).toMatchObject({ pending: [{ pr: 1, statement: 'PR 1 answers no refusal' }] })
+  expect(first.details).toMatchObject({ review: { pr: 1, statement: 'PR 1 answers no refusal' } })
   expect(taken.details).toMatchObject({ pending: [], unfinishedInCurrentPlugin: [] })
   expect(unseen.error).toBeUndefined()
 })
@@ -321,16 +321,13 @@ const assessment = stepBack(6, 'assessment')
 
 it('gives a restored orchestrator its role back, without declaring anything', () => {
   awaitAssessment()
-  const lead = { session: 'lead' }
-  expect(errors(play([{ action: { kind: 'stop', pr: 1, reason: 'Wait' }, ...lead }]))).toEqual([undefined])
   // Each call to play is a new process: nothing of the role lives in the session.
-  const [resumed, assessed, opened] = play([
-    { action: { kind: 'resume', pr: 1, reason: 'Go' }, ...lead },
-    { ...assessment, ...lead },
+  const [assessed, opened] = play([
+    { ...assessment, session: 'lead' },
     { ...review(4), session: 'worker' },
   ])
-  expect(errors([resumed, assessed])).toEqual([undefined, undefined])
-  expect(opened.details).toMatchObject({ pending: [{ author: 'worker', orchestrator: 'lead' }] })
+  expect(assessed.error).toBeUndefined()
+  expect(opened.details).toMatchObject({ review: { author: 'worker', orchestrator: 'lead' } })
 })
 
 it('keeps the role of a silent orchestrator until the operator replaces it', () => {
@@ -356,5 +353,5 @@ it('keeps the role of a silent orchestrator until the operator replaces it', () 
     { ...review(4), ...other },
   ])
   expect(errors([replaced, assessed])).toEqual([undefined, undefined])
-  expect(opened.details).toMatchObject({ pending: [{ author: 'other', orchestrator: 'lead 2' }] })
+  expect(opened.details).toMatchObject({ review: { author: 'other', orchestrator: 'lead 2' } })
 })

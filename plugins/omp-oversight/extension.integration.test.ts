@@ -31,7 +31,7 @@ const files = (home: string) =>
 
 // `directory` holds the files of the current plugin; elsewhere than its default, OMP_REVIEW_LOOP_DIR names it.
 function load(reviewLoop?: string, directory = defaultDirectory) {
-  const home = mkdtempSync(join(tmpdir(), 'review-loop-v2-'))
+  const home = mkdtempSync(join(tmpdir(), 'oversight-'))
   try {
     const journal = join(home, directory, 'journal.sqlite')
     mkdirSync(join(home, directory), { recursive: true })
@@ -61,16 +61,16 @@ const nothing = { errors: [], extensions: [['path', 'resolvedPath']] }
 it.each([undefined, '1'])('registers nothing and says why once when OMP_REVIEW_LOOP is %s', (value) => {
   const { registered, stderr } = load(value)
   expect(registered).toEqual([nothing, nothing])
-  expect(stderr.match(/omp-review-loop-v2: inactive/g)).toHaveLength(1)
+  expect(stderr.match(/omp-oversight: inactive/g)).toHaveLength(1)
   expect(stderr).toContain('OMP_REVIEW_LOOP=0')
 })
 
 it.each([defaultDirectory, 'redirected'])(
-  'registers only its tool, its hold and its command, silently, and writes nothing when the current review loop is disabled and keeps its state in %s',
+  'registers only its tool and its command, silently, and writes nothing when the current review loop is disabled and keeps its state in %s',
   (directory) => {
     const { registered, stderr } = load('0', directory)
-    const tool = { errors: [], extensions: [['path', 'resolvedPath', 'handlers', 'tools', 'commands']] }
-    expect(registered).toEqual([tool, tool])
+    const active = { errors: [], extensions: [['path', 'resolvedPath', 'tools', 'commands']] }
+    expect(registered).toEqual([active, active])
     expect(stderr).toBe('')
   },
 )

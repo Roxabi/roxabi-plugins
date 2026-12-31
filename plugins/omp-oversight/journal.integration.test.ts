@@ -15,15 +15,15 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 
 const module = new URL('./journal.ts', import.meta.url).pathname
-const label = join('.git', 'omp-review-loop-v2')
+const label = join('.git', 'omp-oversight')
 
 let root: string
 let state: string
 let repo: string
 
 beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), 'review-loop-v2-journal-'))
-  state = join(root, '.local', 'state', 'omp-review-loop-v2')
+  root = mkdtempSync(join(tmpdir(), 'oversight-journal-'))
+  state = join(root, '.local', 'state', 'omp-oversight')
   repo = init('repo')
 })
 afterEach(() => rmSync(root, { recursive: true, force: true }))
@@ -90,7 +90,7 @@ it('creates nothing when read, then one label and one journal at the first revie
   review(repo, 'one')
   review(repo, 'two')
   expect(names(repo)).toEqual(['one', 'two'])
-  expect(readdirSync(join(repo, '.git')).sort()).toEqual([...before, 'omp-review-loop-v2'].sort())
+  expect(readdirSync(join(repo, '.git')).sort()).toEqual([...before, 'omp-oversight'].sort())
   expect(journals()).toEqual([`${readFileSync(join(repo, label), 'utf8').trim()}.sqlite`])
 })
 
@@ -178,7 +178,7 @@ it('keeps both events and one journal when another first review finishes in betw
   expect(child.status, child.stderr).toBe(0)
   expect(names(repo)).toEqual(['first', 'second'])
   expect(journals()).toHaveLength(1)
-  expect(readdirSync(join(repo, '.git')).filter((name) => name.startsWith('omp-review-loop-v2'))).toHaveLength(1)
+  expect(readdirSync(join(repo, '.git')).filter((name) => name.startsWith('omp-oversight'))).toHaveLength(1)
 })
 
 it('uses the repository that holds the directory, whatever Git variables the session inherited', () => {
