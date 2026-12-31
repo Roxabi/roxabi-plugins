@@ -478,7 +478,8 @@ it('holds owner and child edits until the pinned review is decided, including af
 
       // A bounded launch may name a coordinator. Without a session mandate that was
       // already live at dispatch, the extension stays with the operator.
-      process.env.OMP_REVIEW_COORDINATOR=String(process.pid+1)
+      // Above any Linux PID: a neighbour PID may be a live process, which then counts as the launcher.
+      process.env.OMP_REVIEW_COORDINATOR='99999999'
       process.env.OMP_REVIEW_COORDINATOR_SESSION='supervisor-a'
       process.env.OMP_REVIEW_COORDINATOR_INSTANCE='previous-incarnation'
       const delegated=session(next)
@@ -1115,6 +1116,25 @@ it('holds owner and child edits until the pinned review is decided, including af
       orchestrator.ctx.ui.formDialog=async html=>{closedDossier=html}
       await orchestrator.command('autonomous')
       assert.ok(closedDossier.includes(deliveryPlan.action) && !closedDossier.includes('name="action"'))
+      const launcher=Bun.spawn(['sleep','60'])
+      const attended=launchWorker(cwd,{OMP_REVIEW_COORDINATOR:String(launcher.pid),OMP_REVIEW_COORDINATOR_SESSION:'leaving-orchestrator',OMP_REVIEW_BUDGET:'strict',WORKER_SESSION:'attended-worker'})
+      const attendedStart=await attended.send('call',{args:{...startSmall,pr:90,stream:'attended-scope',budget:'strict'}})
+      await attended.send('call',{args:{...block,review:attendedStart.details.review}})
+      const awaiting=await attended.send('call',{args:{...choose,review:attendedStart.details.review,decision:change}})
+      assert.equal(awaiting.details.state,'awaiting_operator')
+      assert.match(awaiting.details.next,/presented by the live launching orchestrator/)
+      assert.equal(awaiting.notices,attendedStart.notices)
+      const attendedWakes=(await attended.send('tick')).wakes.length
+      launcher.kill()
+      await launcher.exited
+      const abandoned=await attended.send('tick')
+      assert.equal(abandoned.wakes.length,attendedWakes+1)
+      assert.match(abandoned.wakes.at(-1).content,/launching orchestrator is gone/)
+      assert.equal((await attended.send('tick')).wakes.length,attendedWakes+1)
+      assert.doesNotMatch((await attended.send('call',{args:{kind:'status'}})).details.next,/presented by the live launching orchestrator/)
+      await attended.send('call',{args:{kind:'withdraw',tree:realpathSync(cwd),review:awaiting.details.review,sha,decisionId:awaiting.details.decisionId}})
+      assert.equal((await attended.send('call',{args:{...choose,review:awaiting.details.review}})).details.phase,'correction')
+      await attended.close()
       const scopeStart=await mandateWorker.send('call',{args:{...startSmall,pr:84,stream:'mandate-scope',budget:'bounded'}})
       await mandateWorker.send('call',{args:{...block,review:scopeStart.details.review}})
       const scope=await mandateWorker.send('call',{args:{...choose,review:scopeStart.details.review,decision:change}})
@@ -1195,10 +1215,17 @@ it('holds owner and child edits until the pinned review is decided, including af
       assert.equal(replied.details.authority,'operator')
       assert.equal(replied.details.analysisRequired,false)
       assert.equal(replied.details.state,'awaiting_operator')
+      assert.match(replied.details.next,/presented by the live launching orchestrator/)
+      const orphan=launchWorker(cwd,{OMP_REVIEW_COORDINATOR:'99999999',WORKER_SESSION:'orphan-worker'})
+      const orphaned=await orphan.send('call',{args:{kind:'status'}})
+      assert.equal(orphaned.details.decisionId,replied.details.decisionId)
+      assert.equal(orphaned.details.state,'awaiting_operator')
+      assert.doesNotMatch(orphaned.details.next,/presented by the live launching orchestrator/)
+      await orphan.close()
       assert.equal(replied.details.decision.kind,'criteria')
       assert.equal(replied.details.arbitrationCount,scope.details.arbitrationCount)
       assert.equal(replied.details.analyzedDecisionId,scope.details.decisionId)
-      assert.equal(replied.notices,restoredBeforeReply.notices+1)
+      assert.equal(replied.notices,restoredBeforeReply.notices)
       assert.equal((await mandateWorker.send('call',{args:{kind:'status'}})).notices,replied.notices)
       assert.equal((await mandateWorker.send('check',{tool:'edit'})).block,true)
       let humanProposal

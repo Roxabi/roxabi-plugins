@@ -23,7 +23,7 @@
     },
     {
       "name": "omp-review-loop",
-      "version": "0.22.0",
+      "version": "0.22.1",
       "description": "Coordinate technical corrections and analyze proposed exceptions before human arbitration. No GitHub writes.",
       "source": "./plugins/omp-review-loop",
       "category": "development"
