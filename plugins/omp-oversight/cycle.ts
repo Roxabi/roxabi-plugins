@@ -661,22 +661,29 @@ const listWaiting = (history: History) =>
   }))
 
 /**
- * What a session shows of a repository: the decisions that wait, `own` when the session took one or works on its PRs,
- * and the PR that it follows. An approved PR is left once `sha`, where the session works, is another commit.
+ * What a session shows of a repository: the PR that it follows, and the decisions that wait. An approved PR is left once
+ * `sha`, where the session works, is another commit.
  */
 export function summarize(entries: readonly Entry[], session: string, sha?: string) {
   const history = replay(entries)
+  const reviews = [...history.reviews.values()]
   const follows = (pr: number) => history.roles.get(pr)?.authors.at(-1) === session
-  const last = [...history.reviews.values()].findLast(({ pr }) => follows(pr))
+  const last = reviews.findLast(({ pr }) => follows(pr))
   return {
     followed: last?.verdict?.verdict === 'approved' && last.sha !== sha ? undefined : last?.pr,
-    waiting: listWaiting(history).map((waiting) => ({
-      ...waiting,
-      at: entries.find(({ id }) => id === waiting.id)?.at,
-      own:
-        history.decisions.get(waiting.id)?.by === session ||
-        waiting.prs.some((pr) => follows(pr) || history.roles.get(pr)?.orchestrator === session),
-    })),
+    waiting: [...history.decisions.values()].filter(isWaiting).map((waiting) => {
+      const { id, by, reference, decision } = waiting
+      // One author owns each decision, so that a click has one destination: that of the last PR that it holds.
+      const pr = reviews.findLast((review) => isConcerned(history, waiting, review))?.pr
+      return {
+        id,
+        reference,
+        goal: decision,
+        at: entries.find((entry) => entry.id === id)?.at,
+        pr,
+        own: pr === undefined ? by === session : follows(pr),
+      }
+    }),
   }
 }
 

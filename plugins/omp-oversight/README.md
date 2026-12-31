@@ -84,7 +84,7 @@ Another extension of the session can show the waiting decisions, such as [omp-id
 - **Effect of an answer.** An accepted decision can be applied, with its condition if it has one. The plugin does not check the condition: the reviewer reads it in the statement. A refused or returned decision cannot be applied, even with new evidence, and the work continues without it. The operator can open a decision again and change the answer. No answer approves a PR or a merge.
 - **Another repository.** The commands with a PR number act on the repository of the current directory. Add a directory after the PR number to name another one. If another repository takes the directory while the PR is shown, nothing is recorded.
 - **New orchestrator.** A session that filed an independent opinion cannot be one.
-- **Shown elsewhere.** A decision taken before the first review of its PR has no card: it is only counted. Nor are the decisions of an unreadable journal shown: the list of `/oversight` is complete, or says that it is not.
+- **Shown elsewhere.** Beside an orchestrator, one session shows each decision: the last author of the last PR that it holds, or the session that took it before any PR. A decision taken before the first review of its PR has no card: it is only counted. Nor are the decisions of an unreadable journal shown: the list of `/oversight` is complete, or says that it is not.
 - **Limits.** A PR is known from its first recorded review. A session that is closed when the operator answers finds the answer in the `state` of the workstream and in the statement of its next review.
 
 ## PRs started in the current plugin
@@ -133,7 +133,7 @@ Its private directory is `~/.local/state/omp-oversight`. Loading the plugin crea
 
 Each clone has one journal, `<identifier>.sqlite`, in that directory. The first recorded action creates it, then writes its identifier in the label `omp-oversight` of the common Git directory.
 
-One registry, `decisions.sqlite`, gives the numbers of decisions for the whole machine. It is separate from the registry of the current plugin, and holds the journal and directory of each decision, not its text. Deleting it restarts the numbers.
+One registry, `decisions.sqlite`, gives the numbers of decisions for the whole machine. It is separate from the registry of the current plugin, and holds the journal, directory and session of each decision, not its text. Deleting it restarts the numbers.
 
 - All worktrees of a clone share its journal. Moving the repository or a worktree changes nothing.
 - A new clone starts without history. Copying a Git directory shares the journal. To separate the copy, delete its label: the original keeps the journal, unchanged.

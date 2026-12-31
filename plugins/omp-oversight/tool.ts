@@ -237,7 +237,7 @@ export function registerTool(pi: ExtensionAPI) {
           checkClone()
           const event = admit(known, action, actor, unfinished)
           if (event.kind !== 'decision' && event.kind !== 'step-back' && event.kind !== 'answer') return event
-          return { ...event, reference: assignReference(journal, cwd) }
+          return { ...event, reference: assignReference(journal, cwd, session) }
         })
         const recorded = entries.at(-1)
         details = {

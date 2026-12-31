@@ -948,15 +948,47 @@ it('shows a session the PR that it follows, until it leaves the approved commit'
   expect(summarize(entries, 'next').followed).toBe(2)
 })
 
-it('marks the waiting decisions of a session: those it took, and those on the PRs it follows or directs', () => {
-  const refusal = as('worker', () => refuse(1, { answers: [] }), 'lead')
-  as('worker', () =>
-    record({ kind: 'decision', workstream: 'work', decision: 'Cut', nature: 'scope', review: refusal }),
+it('gives each waiting decision to one author: that of the last PR it holds, or the one who took it before any PR', () => {
+  const owners = () =>
+    summarize(entries, '').waiting.map(({ goal, pr }) => [
+      goal,
+      pr,
+      ...['author', 'next', 'lead'].filter((session) =>
+        summarize(entries, session).waiting.some((waiting) => waiting.goal === goal && waiting.own),
+      ),
+    ])
+  record({ kind: 'decision', workstream: 'early', decision: 'Keep', nature: 'scope' })
+  const refusal = as('author', () => refuse(1, { answers: [] }), 'lead')
+  record({ kind: 'decision', workstream: 'work', decision: 'Cut', nature: 'scope', review: refusal })
+  expect(owners()).toEqual([
+    ['Keep', undefined, 'author'],
+    ['Cut', 1, 'author'],
+  ])
+  as('next', () => takeOver(1))
+  expect(owners()).toEqual([
+    ['Keep', undefined, 'author'],
+    ['Cut', 1, 'next'],
+  ])
+})
+
+it('gives a decision contested on a replacement PR to the author of that PR, which it blocks', () => {
+  const refusal = refuse(1, { answers: [] })
+  const taken = stepBack(refusal, 'diagnosis')
+  const replacement = as('next', () => open(2, { answers: [refusal], applies: [{ decision: taken }] }))
+  as('next', () =>
+    record({
+      kind: 'verdict',
+      review: replacement,
+      sha: commit(replacement),
+      verdict: 'refused',
+      reason: 'Changes the scope',
+      reviewers: ['Reviewer'],
+      findings: [],
+      contests: [taken],
+    }),
   )
-  as('solo', () => record({ kind: 'decision', workstream: 'elsewhere', decision: 'Keep', nature: 'scope' }))
-  const own = (session: string) =>
-    summarize(entries, session).waiting.flatMap(({ own, decision }) => (own ? [decision] : []))
-  expect(['worker', 'lead', 'solo', 'reader'].map(own)).toEqual([['Cut'], ['Cut'], ['Keep'], []])
+  expect(summarize(entries, 'next').waiting).toMatchObject([{ id: taken, pr: 2, own: true }])
+  expect(summarize(entries, 'author').waiting).toMatchObject([{ id: taken, pr: 2, own: false }])
 })
 
 it('tells the history of a PR and of the PRs it answers directly, oldest first', () => {

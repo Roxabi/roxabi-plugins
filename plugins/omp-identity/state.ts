@@ -670,7 +670,8 @@ export function projectDecisionCards(
     }
   }
   const repos = new Map(repoKeys.filter(Boolean).map((key) => [real(key), repoNameFromCommonDir(real(key))]))
-  if (repos.size === 0) return { ids: [], cards: [], missing: 0 }
+  // omp-oversight also knows the other clones where the session works.
+  if (repos.size === 0 && source === 'omp-review-loop') return { ids: [], cards: [], missing: 0 }
   const channel = `${source}:projection`
   if (!bus.hasListeners(channel)) return undefined
   const request: DecisionProjectionRequest = {
