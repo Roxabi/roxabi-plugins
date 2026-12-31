@@ -82,7 +82,7 @@ const next = {
   diagnosis:
     'Stop local patches. Submit decision with five short fields: kind, problem (observable failure and reachable trigger), action (the change, naming what it removes or simplifies), cost (concrete downside) and check (a case that fails before and passes after). Weigh deleting, narrowing or reusing the owning path before a new mechanism. technical only if a reachable path already breaks an existing requirement; new risk, scope or criteria stay with the operator. On recurrence, say in action what changed versus the prior plan; that grants no new authority. After revise, submit a different plan with its actual kind. If originalMandateOnly is true, stay within the mandate. Past the tier limit and any bounded extension (exitGate), do not propose another local patch: the operator chooses ship (issue criteria met, every open finding category B; Known limits, final review required) or stop/split; a cut within this PR requires a scope proposal when allowed. Classify each blocking finding category A or B in verdict.',
   operator:
-    'Hold this checkout. Check status. Stay silent for a live coordinator; report only operator decisions. Never poll, repeat the question or arbitrate without an explicit request.',
+    'Hold this checkout. Check status and follow its next. Stay silent for a live coordinator or launching orchestrator; report other operator decisions. Never poll, repeat the question or arbitrate without an explicit request.',
   stopped: 'Review stopped. No approval or permission to resume is implied.',
   approved: 'Verdict recorded. This is not permission to merge.',
   correction:
@@ -454,11 +454,13 @@ export default function reviewLoopExtension(pi: ExtensionAPI) {
             ? 'Hold this checkout silently while the coordinator investigates. No polling or operator question. Check status on wake.'
             : stale
               ? 'Délégation à réactiver dans l’orchestrateur. Arbitrage humain toujours possible. Attendre sans relancer la question.'
-              : state.phase === 'diagnosis' && state.coordinatorAction === 'analyze'
-                ? 'No edits. Check coordinatorFeedback against the original criterion and actual callers. Prefer deletion, narrowing or reuse. Submit one consolidated decision: cause and owning layer in problem, simplest viable change in action, tradeoff in cost and a regression across callers in check. Declare the actual kind; only the operator may change the mandate.'
-                : state.phase === 'correction' && state.operatorExit === 'ship'
-                  ? 'Exit gate: ship. Record accepted non-Cat-A findings in Known limits and request the final approve verdict on the delta review. No new feature edits; this is not approval.'
-                  : next[state.phase],
+              : state.phase === 'operator' && launch && registry().reachable(launch)
+                ? 'Operator decision, presented by the live launching orchestrator. Hold this checkout and end the turn without asking the operator. Check status on wake.'
+                : state.phase === 'diagnosis' && state.coordinatorAction === 'analyze'
+                  ? 'No edits. Check coordinatorFeedback against the original criterion and actual callers. Prefer deletion, narrowing or reuse. Submit one consolidated decision: cause and owning layer in problem, simplest viable change in action, tradeoff in cost and a regression across callers in check. Declare the actual kind; only the operator may change the mandate.'
+                  : state.phase === 'correction' && state.operatorExit === 'ship'
+                    ? 'Exit gate: ship. Record accepted non-Cat-A findings in Known limits and request the final approve verdict on the delta review. No new feature edits; this is not approval.'
+                    : next[state.phase],
       }
       return { content: [{ type: 'text', text: JSON.stringify(details) }], details }
     },
