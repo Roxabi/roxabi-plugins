@@ -32,6 +32,21 @@ The cache directory must be owned by the current user, have mode `0700`, and con
 
 Orchestrators refresh the list of open Tern panes in the background. Only one inspection runs at a time per OMP process. The status line omits WIP until the first valid reply and keeps using the last valid pane list through errors or timeouts. A valid empty list clears the count.
 
+## Review plugin of the session
+
+The pull request, the decision cards and their opening come from the review plugin that is active in the session: [omp-oversight](../omp-oversight/README.md) when it listens, [omp-review-loop](../omp-review-loop/README.md) otherwise. They never run together. Without either, it reads the journals of omp-review-loop itself, and nothing can be opened.
+
+### With omp-oversight
+
+omp-oversight answers everything through the two channels described below, named `omp-oversight:projection` and `omp-oversight:open`. omp-identity never reads its journals.
+
+- **Pull request.** The last one that the session follows, until the session leaves the approved commit. The request carries `head: { repo, sha }`, the reply `pr`.
+- **Cards.** The decisions that wait for the operator, with a reference such as `R001`. An orchestrator shows those of every repository it holds. Another session shows those it took, and those on the pull requests that it follows or directs.
+- **Without a card.** A decision taken before any pull request is only counted. Tern shows it as not listed: open it with `/oversight`.
+- **Opening.** The dialog and the wake of the agent are those of `/oversight R001`. `history` opens the list of waiting decisions. The emission also carries `ctx`, the context of the session.
+
+No decision is delegated or confirmed autonomously there, and none lacks a number. The rest of this page describes omp-review-loop.
+
 ## Decision cards and opening from Tern
 
 Proposals that have a global number in the read-only `decisions.sqlite` of `OMP_REVIEW_LOOP_DIR` (`decisions(number, journal, entry, at)`) are listed in the pane JSON as an optional `decisions` array of at most 16 cards, always in this order: pending proposals awaiting the operator, pending proposals held by a coordinator, then proposals already confirmed autonomously (newest first). A row only labels the journal entry with the same `journal`, `entry` and `at`, so a stale number never labels a recreated database. Card fields:
