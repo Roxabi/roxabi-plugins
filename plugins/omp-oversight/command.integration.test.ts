@@ -280,9 +280,16 @@ it('leaves the decisions of a launched worker to its orchestrator, and still lis
   expect(listed.shown?.[1]).toContain('R001')
   // Restored without its launcher, the worker still has the orchestrator recorded on its PR.
   launcher = ''
-  const [restored, directed] = play(decision('scope'), { ...decision('scope'), session: 'lead' })
+  const [restored, directed, , alone] = play(
+    decision('scope'),
+    { ...decision('scope'), session: 'lead' },
+    // Another author of the same workstream, without an orchestrator, presents its own.
+    { ...review(1, []), action: { ...review(1, []).action, pr: 2 }, session: 'alone' },
+    { ...decision('scope'), session: 'alone' },
+  )
   expect(restored.shown).toEqual([])
   expect(directed.shown).toEqual([waits('R003')])
+  expect(alone.shown).toEqual([waits('R004')])
 })
 
 it('tells the operator once about each decision that starts to wait, in the session that recorded it', () => {

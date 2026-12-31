@@ -696,18 +696,16 @@ export function describeLast(entries: readonly Entry[]) {
 }
 
 /**
- * The numbers of the decisions that the last event makes wait, and that its session presents to the operator: an
- * orchestrator presents those of its PRs. Any action can make one wait: a verdict that contests one does too.
+ * The numbers of the decisions that the last event makes wait, when its session presents them to the operator: with an
+ * orchestrator, it leaves them to it. Any action can make one wait: a verdict that contests one does too.
  */
 export function startedWaiting(entries: readonly Entry[], { session, orchestrator }: Actor): (string | undefined)[] {
-  const before = new Set(listWaiting(replay(entries.slice(0, -1))).map(({ id }) => id))
   const history = replay(entries)
-  return listWaiting(history).flatMap(({ id, reference, prs }) => {
-    if (before.has(id)) return []
-    // The recorded one first: a worker can be restored without its launcher, or its orchestrator replaced.
-    const presenter = prs.map((pr) => findRoles(history, pr).orchestrator).find(Boolean) ?? orchestrator ?? session
-    return presenter === session ? [reference] : []
-  })
+  // The recorded one first: a worker can be restored without its launcher, or its orchestrator replaced.
+  const own = [...history.roles.values()].find((roles) => roles.orchestrator && roles.authors.at(-1) === session)
+  if ((own?.orchestrator ?? orchestrator ?? session) !== session) return []
+  const before = new Set(listWaiting(replay(entries.slice(0, -1))).map(({ id }) => id))
+  return listWaiting(history).flatMap(({ id, reference }) => (before.has(id) ? [] : [reference]))
 }
 
 /**
