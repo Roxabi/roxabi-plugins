@@ -478,7 +478,8 @@ it('holds owner and child edits until the pinned review is decided, including af
 
       // A bounded launch may name a coordinator. Without a session mandate that was
       // already live at dispatch, the extension stays with the operator.
-      process.env.OMP_REVIEW_COORDINATOR=String(process.pid+1)
+      // Above any Linux PID: a neighbour PID may be a live process, which then counts as the launcher.
+      process.env.OMP_REVIEW_COORDINATOR='99999999'
       process.env.OMP_REVIEW_COORDINATOR_SESSION='supervisor-a'
       process.env.OMP_REVIEW_COORDINATOR_INSTANCE='previous-incarnation'
       const delegated=session(next)
