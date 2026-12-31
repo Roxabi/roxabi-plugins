@@ -41,7 +41,7 @@ The pull request, the decision cards and their opening come from the review plug
 omp-oversight answers everything through the two channels described below, named `omp-oversight:projection` and `omp-oversight:open`. omp-identity never reads its journals.
 
 - **Pull request.** The last one that the session follows in the repository of its directory, until the session leaves the approved commit. The request carries `head: { repo, sha }`, the reply `pr`.
-- **Cards.** The decisions that wait for the operator, with a reference such as `R001`. An orchestrator shows those of every repository it holds. Another session shows those that hold a pull request it follows, and those it took before any pull request, also when it records its work in another clone. That card then names the directory where the decision was taken.
+- **Cards.** The decisions that wait for the operator, with a reference such as `R001`. An orchestrator shows those of every repository it holds. Another session shows, in the repository of its directory, those that hold a pull request it follows, and those it took before any pull request. The decisions that it records in another clone are in the list of `/oversight` only.
 - **Without a card.** A decision taken before any pull request is only counted. Tern shows it as not listed: open it with `/oversight`.
 - **Opening.** The dialog and the wake of the agent are those of `/oversight R001`. `history` opens the list of waiting decisions. The emission also carries `ctx`, the context of the session.
 

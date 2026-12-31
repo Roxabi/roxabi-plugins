@@ -133,7 +133,7 @@ Its private directory is `~/.local/state/omp-oversight`. Loading the plugin crea
 
 Each clone has one journal, `<identifier>.sqlite`, in that directory. The first recorded action creates it, then writes its identifier in the label `omp-oversight` of the common Git directory.
 
-One registry, `decisions.sqlite`, gives the numbers of decisions for the whole machine. It is separate from the registry of the current plugin, and holds the journal, directory and session of each decision, not its text. Deleting it restarts the numbers.
+One registry, `decisions.sqlite`, gives the numbers of decisions for the whole machine. It is separate from the registry of the current plugin, and holds the journal and directory of each decision, not its text. Deleting it restarts the numbers.
 
 - All worktrees of a clone share its journal. Moving the repository or a worktree changes nothing.
 - A new clone starts without history. Copying a Git directory shares the journal. To separate the copy, delete its label: the original keeps the journal, unchanged.
