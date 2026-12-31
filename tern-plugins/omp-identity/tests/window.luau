@@ -599,7 +599,7 @@ return function(source, json, viewSource, readerSource)
 	end
 	local c1 = card(B1, 'D001', 'hub', 7)
 	local c1b = card(B2, 'D001', 'other', 7)
-	local c2 = card(B3, 'D002', 'hub', 8, { at = nowAt - 7200000, delegated = true })
+	local c2 = card(B3, 'R002', 'hub', 8, { at = nowAt - 7200000, delegated = true })
 	local function node(pane, role, data, parent)
 		data.role, data.sessionId, data.updatedAt = role, data.sessionId or ('s' .. pane), 100
 		data.repo = data.repo or 'holder-' .. pane
@@ -830,7 +830,7 @@ return function(source, json, viewSource, readerSource)
 	a = panelRow(model, 'decision:' .. B1)
 	assert(action(a, 'orch') and not action(a, 'block'), 'PR alone never establishes a holder')
 
-	local auto = card(hex('e'), 'D010', 'hub', 9, { delegated = true, responder = 'independent' })
+	local auto = card(hex('e'), 'R010', 'hub', 9, { delegated = true, responder = 'independent' })
 	local coordinator = card(hex('f'), 'D011', 'hub', 9, { responder = 'coordinator' })
 	text = node(20, 'orchestrator', { decisions = { c1, c2, auto, coordinator }, openToken = T20 })
 	model = world(text, { 20 }, 20)
@@ -843,7 +843,7 @@ return function(source, json, viewSource, readerSource)
 	assert(not rowById(hover, 'decision:' .. hex('e')) and not rowById(hover, 'decision:' .. B3), 'hover excludes automatic and delegated history')
 
 	-- A confirmed automatic report settles stale copies everywhere, but stays openable.
-	local stale = card(hex('e'), 'D010', 'hub', 9)
+	local stale = card(hex('e'), 'R010', 'hub', 9)
 	local staleIds = { '111122223333:4:9' }
 	local bogus = card(hex('d'), 'D012', 'hub', 9, { responder = 'human' })
 	text = node(20, 'orchestrator', { decisions = { auto, bogus }, openToken = T20 })
@@ -861,7 +861,7 @@ return function(source, json, viewSource, readerSource)
 	assert(action(settledAuto, 'view') and action(settledAuto, 'orch') and action(settledAuto, 'block'), 'automatic report remains inspectable')
 	fire('decision:' .. hex('e'), 'view')
 	argv = opened(text)
-	assert(argv == '--open ' .. DIR .. ' 20 200 200 ' .. T20 .. ' D010 ' .. hex('e'), 'automatic report opens by exact binding')
+	assert(argv == '--open ' .. DIR .. ' 20 200 200 ' .. T20 .. ' R010 ' .. hex('e'), 'automatic report opens by exact binding')
 	while #requests > 0 do reply(text) end
 	assert(target == 20, 'automatic report focuses verified receiver')
 

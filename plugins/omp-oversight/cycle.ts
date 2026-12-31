@@ -660,6 +660,33 @@ const listWaiting = (history: History) =>
     operatorCommand: `/oversight ${waiting.reference}`,
   }))
 
+/**
+ * What a session shows of a repository: the PR that it follows, and the decisions that wait. An approved PR is left once
+ * `sha`, where the session works, is another commit.
+ */
+export function summarize(entries: readonly Entry[], session: string, sha?: string) {
+  const history = replay(entries)
+  const reviews = [...history.reviews.values()]
+  const follows = (pr: number) => history.roles.get(pr)?.authors.at(-1) === session
+  const last = reviews.findLast(({ pr }) => follows(pr))
+  return {
+    followed: last?.verdict?.verdict === 'approved' && last.sha !== sha ? undefined : last?.pr,
+    waiting: [...history.decisions.values()].filter(isWaiting).map((waiting) => {
+      const { id, by, reference, decision } = waiting
+      // One author owns each decision, so that a click has one destination: that of the last PR that it holds.
+      const pr = reviews.findLast((review) => isConcerned(history, waiting, review))?.pr
+      return {
+        id,
+        reference,
+        goal: decision,
+        at: entries.find((entry) => entry.id === id)?.at,
+        pr,
+        own: pr === undefined ? by === session : follows(pr),
+      }
+    }),
+  }
+}
+
 /** Where the work stands. A workstream adds its whole history; the reviewer reads the statement to contest here. */
 export function describe(entries: readonly Entry[], workstream?: string) {
   const history = replay(entries)

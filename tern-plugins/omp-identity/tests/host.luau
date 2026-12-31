@@ -123,6 +123,10 @@ return function(readerSource, hostSource, json)
 		'builds the argv from validated fields and local paths only')
 	queued, ok = open(request({ token = 'history' }, 'binding'))
 	assert(ok == true and #queued == 9 and queued[9] == 'history', 'opens history without a binding')
+	queued, ok = open(request({ token = 'R001' }), line('1-11-111', data({
+		decisions = { { reference = 'R001', binding = binding, pr = 7, goal = 'Choose a colour' } },
+	})))
+	assert(ok == true and queued[9] == 'R001', 'opens a decision of omp-oversight')
 	local _, failed = open(request(), current, 1)
 	assert(failed == false, 'reports a refused request file')
 
@@ -136,7 +140,7 @@ return function(readerSource, hostSource, json)
 	refused(request({ procStart = '112' }), nil, 'refuses another process start')
 	refused(request({ pane = '2' }), nil, 'refuses another pane')
 	refused(request({ binding = string.rep('c', 32) }), nil, 'refuses a card the session does not hold')
-	refused(request({ token = 'D002' }), nil, 'refuses a mismatched card reference')
+	refused(request({ token = 'R002' }), nil, 'refuses a mismatched card reference')
 	refused(request({ token = 'history' }), nil, 'refuses history with a binding')
 	refused(request(nil, 'binding'), nil, 'refuses a card without a binding')
 	refused(request(), current .. line('1-12-122', data({ pid = 12, procStart = '122', updatedAt = 20 })),

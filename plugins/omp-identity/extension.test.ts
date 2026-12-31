@@ -62,7 +62,7 @@ it('refreshes an idle session after an external commit or stop without republish
       handlers[name] = handler
     },
     registerCommand: vi.fn(),
-    events: { emit: vi.fn(), hasListeners: () => true },
+    events: { emit: vi.fn(), hasListeners: (channel: string) => channel.startsWith('omp-review-loop:') },
   } as unknown as ExtensionAPI
   let idle = true
   const ctx = {
@@ -154,7 +154,7 @@ it('prefers claimedRepo for multi-claim orchestrators and blocks headless or nes
       handlers[name] = handler
     },
     registerCommand: vi.fn(),
-    events: { emit: vi.fn(), hasListeners: () => true },
+    events: { emit: vi.fn(), hasListeners: (channel: string) => channel.startsWith('omp-review-loop:') },
   } as unknown as ExtensionAPI
   extension(pi)
 
@@ -224,7 +224,7 @@ it('keeps a review-only wake quiet independently of human requests on other PRs'
       handlers[name] = handler
     },
     registerCommand: vi.fn(),
-    events: { emit: vi.fn(), hasListeners: () => true },
+    events: { emit: vi.fn(), hasListeners: (channel: string) => channel.startsWith('omp-review-loop:') },
   } as unknown as ExtensionAPI)
   const ctx = {
     cwd: '/repo',
@@ -273,7 +273,7 @@ it('dispatches consumed Tern open requests to the review loop listener', () => {
       handlers[name] = handler
     },
     registerCommand: vi.fn(),
-    events: { emit, hasListeners: () => true },
+    events: { emit, hasListeners: (channel: string) => channel.startsWith('omp-review-loop:') },
   } as unknown as ExtensionAPI
   const ctx = {
     cwd: '/repo',
@@ -307,8 +307,8 @@ it('dispatches consumed Tern open requests to the review loop listener', () => {
     cards: [card],
   })
   expect(emit.mock.calls).toEqual([
-    ['omp-review-loop:open', { reference: 'D001', binding: card.binding }],
-    ['omp-review-loop:open', { reference: 'history' }],
+    ['omp-review-loop:open', { reference: 'D001', binding: card.binding, ctx }],
+    ['omp-review-loop:open', { reference: 'history', ctx }],
   ])
   handlers.session_shutdown({}, ctx)
 })
@@ -394,7 +394,7 @@ it('publishes the live review-loop projection instead of the journal scan, count
       handlers[name] = handler
     },
     registerCommand: vi.fn(),
-    events: { emit: vi.fn(), hasListeners: () => true },
+    events: { emit: vi.fn(), hasListeners: (channel: string) => channel.startsWith('omp-review-loop:') },
   } as unknown as ExtensionAPI
   const ctx = {
     cwd: '/repo',
@@ -408,7 +408,14 @@ it('publishes the live review-loop projection instead of the journal scan, count
   vi.mocked(projectDecisionCards).mockReturnValue({ ids: [], cards: [closed], missing: 0 })
   extension(pi)
   handlers.session_start({}, ctx)
-  expect(projectDecisionCards).toHaveBeenCalledWith(pi.events, ['/repo/.git'], '/repo', 'session')
+  expect(projectDecisionCards).toHaveBeenCalledWith(
+    pi.events,
+    'omp-review-loop',
+    ['/repo/.git'],
+    '/repo',
+    'session',
+    expect.objectContaining({ repoKey: '/repo/.git' }),
+  )
   expect(detectPendingOperatorDecisionCards).not.toHaveBeenCalled()
   expect(writePaneState).toHaveBeenLastCalledWith(
     '/cache',

@@ -18,6 +18,7 @@ import {
   processStart,
   projectDecisionCards,
   pruneStalePaneStates,
+  type ReviewSource,
   removeOpenRequests,
   removePaneState,
   resolveRole,
@@ -87,19 +88,22 @@ export default function ompIdentityExtension(pi: ExtensionAPI) {
         : git?.repoKey
           ? [git.repoKey]
           : []
+    const source: ReviewSource = pi.events.hasListeners('omp-oversight:projection')
+      ? 'omp-oversight'
+      : 'omp-review-loop'
+    const tree = resolved.role === 'orchestrator' ? undefined : git?.tree
     const {
       ids: pendingDecisionIds,
       cards: decisions,
       missing,
-    } = projectDecisionCards(
-      pi.events,
-      decisionRepos,
-      resolved.role === 'orchestrator' ? undefined : git?.tree,
-      sessionId,
-    ) ?? detectPendingOperatorDecisionCards(decisionRepos, resolved.role === 'orchestrator' ? undefined : git?.tree)
+      pr: followedPr,
+    } = projectDecisionCards(pi.events, source, decisionRepos, tree, sessionId, git) ??
+    (source === 'omp-review-loop'
+      ? { ...detectPendingOperatorDecisionCards(decisionRepos, tree), pr: undefined }
+      : { ids: [], cards: [], missing: 0, pr: undefined })
     const pendingDecisions = pendingDecisionIds.length
-    // Tern may only offer clicks while a review-loop listener is active in this session.
-    const listening = pi.events.hasListeners('omp-review-loop:open')
+    // Tern may only offer clicks while the review plugin listens in this session.
+    const listening = pi.events.hasListeners(`${source}:open`)
     // Ask the numbering owner to repair unnumbered proposals, at most once per interval; the next tick rescans.
     if (missing === 0) reconcileAt = 0
     else if (pi.events.hasListeners('omp-review-loop:reconcile') && Date.now() - reconcileAt >= RECONCILE_INTERVAL_MS) {
@@ -116,7 +120,7 @@ export default function ompIdentityExtension(pi: ExtensionAPI) {
       repoKey: git?.repoKey ?? claimedRepoKey,
       branch: git?.branch,
       issue: git ? extractIssueFromBranch(git.branch) : undefined,
-      pr: git ? detectReviewLoopPr(git.repoKey, git.tree, git.headSha) : undefined,
+      pr: source === 'omp-review-loop' && git ? detectReviewLoopPr(git.repoKey, git.tree, git.headSha) : followedPr,
       pendingDecisions: pendingDecisions > 0 ? pendingDecisions : undefined,
       quietReview: origin === 'review' && resolved.role === 'orchestrator' ? true : undefined,
       pendingDecisionIds: pendingDecisions > 0 ? pendingDecisionIds.slice(0, 64) : undefined,
@@ -156,10 +160,11 @@ export default function ompIdentityExtension(pi: ExtensionAPI) {
         { pane, pid: process.pid, procStart },
         token ? { token, cards: published?.decisions ?? [] } : undefined,
       )
-      for (const target of targets) pi.events.emit('omp-review-loop:open', target)
+      // omp-oversight keeps no session context of its own.
+      for (const target of targets) pi.events.emit(`${source}:open`, { ...target, ctx })
       if (missed > 0) {
         ctx.ui.notify(
-          'Ouverture depuis Tern impossible : omp-review-loop n’est pas actif dans cette session.',
+          'Ouverture depuis Tern impossible : ni omp-oversight ni omp-review-loop n’est actif dans cette session.',
           'warning',
         )
       }
@@ -206,7 +211,7 @@ export default function ompIdentityExtension(pi: ExtensionAPI) {
     sync(ctx, refreshPanes)
   })
   pi.on('tool_execution_end', (event, ctx) => {
-    if (event.toolName === 'bash' || event.toolName === 'review_loop' || event.toolName === 'eval') sync(ctx)
+    if (['bash', 'eval', 'oversight', 'review_loop'].includes(event.toolName)) sync(ctx)
   })
   pi.on('session_shutdown', (_event, ctx) => {
     if (ctx.agent.kind === 'sub') return

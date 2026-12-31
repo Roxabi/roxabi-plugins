@@ -19,7 +19,7 @@ Run `/omp-identity` for the current identity. Set `OMP_IDENTITY=0` to disable th
 | `OMP_IDENTITY_DIR` | Override the pane cache directory. |
 | `OMP_ORCHESTRATORS_REGISTRY` | Override the read-only orchestrator registry. |
 | `XDG_RUNTIME_DIR`, `XDG_STATE_HOME`, `HOME` | Cache fallback: `$XDG_RUNTIME_DIR/omp-panes`, then `$XDG_STATE_HOME/omp-identity/panes`, then `$HOME/.local/state/omp-identity/panes`. Without any, the cache is disabled; the OMP status remains available. |
-| `OMP_REVIEW_LOOP_DIR` | Override the read-only review journal directory. |
+| `OMP_REVIEW_LOOP_DIR` | Override the read-only journal directory of omp-review-loop. |
 | `OMP_REVIEW_COORDINATOR`, `OMP_REVIEW_COORDINATOR_SESSION`, `OMP_REVIEW_COORDINATOR_INSTANCE` | Parent process, session and dispatch instance for a bound pane. |
 | `OMP_DISPATCH_ORCH_PANE`, `OMP_DISPATCH_SUBJECT`, `OMP_DISPATCH_RUN` | Dispatch metadata. |
 | `OMP_REVIEW_BUDGET` | Binding budget (`strict` or `bounded`). |
@@ -31,6 +31,21 @@ A bound session captures its parent's PID, process start and matching registry i
 The cache directory must be owned by the current user, have mode `0700`, and contain no symlink or `.` / `..` component in its path. Each `<pane>-<pid>-<procStart>.json` is atomically replaced without a shared lock; shutdown removes only that exact owner. Stale owners are pruned on startup using the filename's process identity, even when JSON is malformed. Publishing requires a numeric Linux process start time and interactive UI ownership: headless sessions (`hasUI === false`) and nested child `omp` processes inheriting `TERN_PANE` from a live owner (`OMP_IDENTITY_PANE_OWNER`) do not publish pane files. The version 1 JSON includes `schema`, `pane`, `pid`, `procStart`, `sessionId`, `repo`, `repoKey`, `branch`, `issue`, `pr`, `role`, `orchestratorPid`, `orchestratorPane`, `orchestratorProcStart`, `orchestratorSessionId`, `orchestratorAlive`, `budget`, `subject`, `dispatchState`, `wipActive`, `wipDone`, `wipPanes`, `wipDonePanes`, `wipLimit`, `pendingDecisions`, `pendingDecisionIds` and `updatedAt`; unavailable fields may be omitted. `repoKey` identifies the common Git directory and is never displayed. WIP aggregates open non-exited Tern panes across all claims owned by the orchestrator (surfacing `done`-marked open blocks separately via `wipDone` / `wipDonePanes`); closed and exited `--keep-open` panes do not count. The read-only orchestrator registry defaults to `$XDG_RUNTIME_DIR/omp-orchestrators.json`, or `/tmp/omp-orchestrators.json` without a runtime directory. The review journal is also read-only.
 
 Orchestrators refresh the list of open Tern panes in the background. Only one inspection runs at a time per OMP process. The status line omits WIP until the first valid reply and keeps using the last valid pane list through errors or timeouts. A valid empty list clears the count.
+
+## Review plugin of the session
+
+The pull request, the decision cards and their opening come from the review plugin that is active in the session: [omp-oversight](../omp-oversight/README.md) when it listens, [omp-review-loop](../omp-review-loop/README.md) otherwise. They never run together. Without either, it reads the journals of omp-review-loop itself, and nothing can be opened.
+
+### With omp-oversight
+
+omp-oversight answers everything through the two channels described below, named `omp-oversight:projection` and `omp-oversight:open`. omp-identity never reads its journals.
+
+- **Pull request.** The last one that the session follows in the repository of its directory, until the session leaves the approved commit. The request carries `head: { repo, sha }`, the reply `pr`.
+- **Cards.** The decisions that wait for the operator, with a reference such as `R001`. An orchestrator shows those of every repository it holds. Another session shows, in the repository of its directory, those that hold a pull request it follows, and those it took before any pull request. The decisions that it records in another clone are in the list of `/oversight` only.
+- **Without a card.** A decision taken before any pull request is only counted. Tern shows it as not listed: open it with `/oversight`.
+- **Opening.** The dialog and the wake of the agent are those of `/oversight R001`. `history` opens the list of waiting decisions. The emission also carries `ctx`, the context of the session.
+
+No decision is delegated or confirmed autonomously there, and none lacks a number. The rest of this page describes omp-review-loop.
 
 ## Decision cards and opening from Tern
 

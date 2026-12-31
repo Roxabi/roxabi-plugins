@@ -79,8 +79,10 @@ export function labelPath(cwd: string): string {
   if (git.status !== 0) {
     throw new Error(`Cannot find the Git directory of ${cwd}: ${git.error?.message ?? git.stderr.trim()}`)
   }
-  return join(git.stdout.replace(/\n$/, ''), 'omp-oversight')
+  return labelIn(git.stdout.replace(/\n$/, ''))
 }
+
+export const labelIn = (gitDirectory: string) => join(gitDirectory, 'omp-oversight')
 
 function directoryIdentity(label: string): string {
   const { dev, ino } = statSync(dirname(label))

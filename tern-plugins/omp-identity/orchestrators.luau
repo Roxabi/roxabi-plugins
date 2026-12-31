@@ -78,7 +78,7 @@ local function decisions(ui, groups, waiting)
 		element(ui, "attention", urgent, "div", "caption warn", "À TON ATTENTION  ·  " .. count)
 		for _, card in ipairs(groups[1]) do decision(ui, urgent, card) end
 		if extra > 0 then
-			element(ui, "unlisted", urgent, "div", "note", extra .. (if extra == 1 then " décision non listée" else " décisions non listées") .. " · /review-loop inbox")
+			element(ui, "unlisted", urgent, "div", "note", extra .. (if extra == 1 then " décision non listée" else " décisions non listées") .. " · dans OMP : /oversight ou /review-loop inbox")
 		end
 		for _, pane in ipairs(waiting) do
 			local line = action(ui, urgent, pane.id, pane.focusId, "line waiting", nil, "Ouvrir " .. pane.repo)

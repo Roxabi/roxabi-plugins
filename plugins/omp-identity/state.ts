@@ -567,17 +567,21 @@ export function detectPendingOperatorDecisionCards(
   return { ids, cards: cards.slice(0, MAX_DECISION_CARDS), missing: pending.size - mapped }
 }
 
-// Live projection: an active review-loop answers this request synchronously from its own replay, so the
-// pane never re-implements its authority rules. The reply is data only and is revalidated here.
-export const DECISION_PROJECTION_CHANNEL = 'omp-review-loop:projection'
+// The review plugin of the session. Only one is active, and it listens on `<name>:projection` and `<name>:open`.
+export type ReviewSource = 'omp-oversight' | 'omp-review-loop'
 
-export type DecisionProjection = { ids: string[]; cards: DecisionCard[]; missing: number }
+// Live projection: the review plugin answers this request synchronously from its own replay, so the pane never
+// re-implements its authority rules. The reply is data only and is revalidated here. `pr` is the pull request that
+// the session follows, from omp-oversight only.
+export type DecisionProjection = { ids: string[]; cards: DecisionCard[]; missing: number; pr?: number }
 
 export type DecisionProjectionRequest = {
   version: 1
   repos: { repo: string; project: string }[]
   tree?: string
   sessionId?: string
+  // The checkout of the session.
+  head?: { repo: string; sha?: string }
   // Set synchronously by the listener.
   result?: unknown
 }
@@ -588,7 +592,8 @@ type ProjectionBus = {
 }
 
 const PENDING_ID = /^[a-f0-9]{12}:[1-9]\d*:[1-9]\d*$/
-const CARD_REFERENCE = /^D(?:00[1-9]|0[1-9]\d|[1-9]\d{2,})$/
+// `D001` from omp-review-loop, `R001` from omp-oversight.
+const CARD_REFERENCE = /^[DR](?:00[1-9]|0[1-9]\d|[1-9]\d{2,})$/
 const CARD_BINDING = /^[a-f0-9]{32}$/
 
 function cleanCard(raw: unknown): DecisionCard | undefined {
@@ -643,35 +648,39 @@ export function acceptDecisionProjection(value: unknown): DecisionProjection | u
     ids: [...ids].sort(),
     cards: groups.flat().slice(0, MAX_DECISION_CARDS),
     missing,
+    pr: positive(v.pr),
   }
 }
 
-// undefined: no live review-loop answered (absent, disabled, older, or failed); the caller falls back to
-// the journal scan. Nothing here writes or grants authority.
+// undefined: the review plugin did not answer (absent, disabled, older, or failed); for omp-review-loop, the caller
+// falls back to the journal scan. Nothing here writes or grants authority.
 export function projectDecisionCards(
   bus: ProjectionBus,
+  source: ReviewSource,
   repoKeys: string[],
   tree: string | undefined,
   sessionId: string | undefined,
+  git?: { repoKey: string; headSha?: string },
 ): DecisionProjection | undefined {
-  const repos = new Map<string, string>()
-  for (const key of repoKeys) {
-    if (!key) continue
-    let real = key
+  const real = (key: string) => {
     try {
-      real = realpathSync(key)
-    } catch {}
-    repos.set(real, repoNameFromCommonDir(real))
+      return realpathSync(key)
+    } catch {
+      return key
+    }
   }
+  const repos = new Map(repoKeys.filter(Boolean).map((key) => [real(key), repoNameFromCommonDir(real(key))]))
   if (repos.size === 0) return { ids: [], cards: [], missing: 0 }
-  if (!bus.hasListeners(DECISION_PROJECTION_CHANNEL)) return undefined
+  const channel = `${source}:projection`
+  if (!bus.hasListeners(channel)) return undefined
   const request: DecisionProjectionRequest = {
     version: 1,
     repos: [...repos].map(([repo, project]) => ({ repo, project })),
     ...(tree && { tree }),
     ...(sessionId && { sessionId }),
+    ...(git && { head: { repo: real(git.repoKey), sha: git.headSha } }),
   }
-  bus.emit(DECISION_PROJECTION_CHANNEL, request)
+  bus.emit(channel, request)
   return acceptDecisionProjection(request.result)
 }
 
@@ -964,9 +973,8 @@ export function pruneStalePaneStates(dir: string): void {
   try {
     safeDirectory(dir)
     for (const name of readdirSync(dir)) {
-      const match = /^([1-9]\d*)-([1-9]\d*)-(\d+)\.(?:json|open-[0-9a-f]{32}-(?:D\d{3,}-[0-9a-f]{32}|history))$/.exec(
-        name,
-      )
+      const match =
+        /^([1-9]\d*)-([1-9]\d*)-(\d+)\.(?:json|open-[0-9a-f]{32}-(?:[DR]\d{3,}-[0-9a-f]{32}|history))$/.exec(name)
       if (!match || !positive(match[2]) || processAlive(Number(match[2]), match[3])) continue
       const path = join(dir, name)
       if (regular(path)) {
@@ -978,7 +986,7 @@ export function pruneStalePaneStates(dir: string): void {
   } catch {}
 }
 
-const OPEN_REQUEST = /^([1-9]\d*)-([1-9]\d*)-(\d+)\.open-([0-9a-f]{32})-(?:(D\d{3,})-([0-9a-f]{32})|history)$/
+const OPEN_REQUEST = /^([1-9]\d*)-([1-9]\d*)-(\d+)\.open-([0-9a-f]{32})-(?:([DR]\d{3,})-([0-9a-f]{32})|history)$/
 
 // Changes with the session id, so a click made on a pane file of an earlier session never matches.
 export function openTokenFor(owner: Pick<PaneState, 'pane' | 'pid' | 'procStart'>, sessionId: string | undefined) {
