@@ -234,8 +234,6 @@ def attempt(runtime, queue, name, admit, *, slots=None):
 
 
 def change(runtime, args):
-    if args == ['whoami']:
-        return rules_for(runtime).change(args, {})
     queue = open_lock(runtime / QUEUE_NAME)
     try:
         fcntl.flock(queue, fcntl.LOCK_EX)

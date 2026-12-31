@@ -245,20 +245,16 @@ not its name or path. Moving a clone on the same filesystem preserves the grant.
 Replacing it at the old path does not transfer the grant. A positive
 finite duration applies to existing and future tickets, not other clones with
 the same name. Separate promotions can overlap: removing a repository window
-does not remove an individual choice and vice versa. A ticket's `off` removes
-only the caller's own promotion. Use `--` to run a command named `priority`.
+does not remove an individual choice and vice versa. A ticket's `off` removes its
+individual promotion, including one given by `--priority`. Use `--` to run a
+command named `priority`.
 
-To delegate ticket priority, ask the orchestrator to run `omp-heavy priority whoami`
-and return its handle. In the operator shell run `omp-heavy priority delegate "$handle" on`.
-The orchestrator can now use `priority ticket ID on|off` only on waiters of its
-own Tern blocks, not `--priority`, `priority repo` or `priority delegate`. It cannot
-cancel an operator promotion. Neither a review mandate nor `bounded` grants this
-permission. `omp-heavy priority delegate "$handle" off` removes the grant and its
-pending promotions; regranting does not restore them. A restarted orchestrator
-needs new consent. `status` lists active grants, repository windows and each
-ticket's effective priority. This is a cooperative same-user policy relying on
-the OMP and Tern launch environment, not isolation from other code running as
-the same OS user. State is private to the runtime directory
+`omp-heavy` refuses `--priority` and `priority` to an OMP session: when
+`OMPCODE`, `PI_SESSION_FILE` or `PI_TERMINAL_OWNER_PID` is set, as OMP does for
+what its agents run. `status` lists repository windows and each ticket's
+effective priority. This is a cooperative same-user policy relying on the OMP
+launch environment, not isolation from other code running as the same OS user.
+State is private to the runtime directory
 (`$XDG_RUNTIME_DIR/omp-heavy.priority.json`), not stored in Git or the timing log.
 
 #### Reading the queue

@@ -1,6 +1,5 @@
 """Local, cooperative priority policy for the heavy queue."""
 
-import hashlib
 import json
 import math
 import os
@@ -14,50 +13,12 @@ from pathlib import Path
 STATE = 'omp-heavy.priority.json'
 PREFIX = 'omp-heavy.ticket.'
 TICKET = re.compile(r'[0-9]{20}\.[1-9][0-9]*\Z')
-HANDLE = re.compile(r'h1\.([1-9][0-9]*)\.([0-9]+)\.([0-9a-f]{32})\Z')
-OWN = ('PI_TERMINAL_OWNER_PID', 'PI_SESSION_ID', 'OMP_REVIEW_DISPATCH_INSTANCE')
-LAUNCHER = ('OMP_REVIEW_COORDINATOR', 'OMP_REVIEW_COORDINATOR_SESSION',
-            'OMP_REVIEW_COORDINATOR_INSTANCE')
+# OMP sets one of these for what its agents run: shell, Python kernel, own process.
+OMP = ('OMPCODE', 'PI_SESSION_FILE', 'PI_TERMINAL_OWNER_PID')
 
 
-def process_start(pid):
-    try:
-        text = Path(f'/proc/{pid}/stat').read_text()
-        fields = text[text.rfind(')') + 2:].split()
-        if fields[0] == 'Z':
-            return None
-        return fields[19]
-    except (OSError, IndexError):
-        return None
-
-
-def identity(values):
-    pid, session, instance = values
-    if not pid or not pid.isascii() or not pid.isdecimal() or int(pid) <= 0 or not session or not instance:
-        return None
-    pid = str(int(pid))
-    start = process_start(pid)
-    if start is None:
-        return None
-    data = json.dumps([pid, start, session, instance], separators=(',', ':')).encode()
-    digest = hashlib.sha256(data).hexdigest()[:32]
-    return f'h1.{pid}.{start}.{digest}'
-
-
-def live(handle):
-    match = HANDLE.fullmatch(handle) if isinstance(handle, str) else None
-    return bool(match and process_start(match[1]) == match[2])
-
-
-def caller():
-    own = [os.environ.get(key, '') for key in OWN]
-    related = [os.environ.get(key, '') for key in LAUNCHER]
-    if not any(own + related):
-        return 'operator', None
-    handle = identity(own)
-    if not handle:
-        return 'invalid', None
-    return 'agent', handle
+def operator():
+    return not any(os.environ.get(key) for key in OMP)
 
 
 def control_file(path):
@@ -142,17 +103,16 @@ def clone_identity(path):
 
 
 def validate_flags(urgent):
-    if urgent and caller()[0] != 'operator':
-        raise ValueError('--priority is only available to an operator')
+    if urgent and not operator():
+        raise ValueError('--priority is only available to an operator shell, not to an OMP session')
 
 
 def job_fields(urgent):
-    return {'priority_v': 1, 'clone': clone_identity(Path.cwd()),
-            'launcher': identity([os.environ.get(key, '') for key in LAUNCHER]),
-            'urgent': bool(urgent)}
+    return {'priority_v': 1, 'clone': clone_identity(Path.cwd()), 'urgent': bool(urgent)}
 
 
 def blank():
+    # `grants` stays, empty: an older process that is still waiting refuses a state without it.
     return {'repos': {}, 'grants': {}, 'tickets': {}}
 
 
@@ -194,14 +154,9 @@ class Policy:
                                if isinstance(entry, dict)
                                and isinstance(entry.get('until'), (int, float))
                                and math.isfinite(entry['until']) and entry['until'] > self.now}
-        self.state['grants'] = {key: value for key, value in self.state['grants'].items()
-                                if value is True and live(key)}
+        self.state['grants'] = {}
         self.state['tickets'] = {key: value for key, value in self.state['tickets'].items()
                                  if key in waiting and isinstance(value, dict)}
-        for entry in self.state['tickets'].values():
-            owner = entry.get('delegate')
-            if owner and owner not in self.state['grants']:
-                entry.pop('delegate', None)
 
     def label(self, name, job):
         if not isinstance(job, dict) or job.get('priority_v') != 1:
@@ -213,10 +168,6 @@ class Policy:
         repo = self.state['repos'].get(clone) if isinstance(clone, str) else None
         if isinstance(repo, dict) and isinstance(repo.get('until'), (int, float)) and repo['until'] > self.now:
             return 'repo'
-        owner = entry.get('delegate')
-        if (owner and owner == job.get('launcher') and live(owner)
-                and self.state['grants'].get(owner) is True):
-            return 'delegated'
         return 'normal'
 
     def summary(self):
@@ -225,23 +176,13 @@ class Policy:
                 label = ''.join(c if c.isprintable() else '?' for c in repo.get('path', clone))
                 remaining = math.ceil(repo['until'] - self.now)
                 yield f'priority repo {label} {remaining}s remaining'
-        for handle in sorted(self.state['grants']):
-            if live(handle):
-                yield f'priority delegate {handle}'
 
     def change(self, args, waiting):
-        kind, handle = caller()
-        if args == ['whoami']:
-            if kind != 'agent':
-                raise ValueError('whoami requires a live OMP identity')
-            return handle
-        if kind == 'invalid':
-            raise ValueError('incomplete or unavailable OMP identity')
-        if not args or args[0] not in ('repo', 'ticket', 'delegate') or len(args) != 3:
-            raise ValueError('usage: priority repo PATH SECONDS|off; ticket ID on|off; delegate HANDLE on|off')
+        if not operator():
+            raise ValueError('priority commands are only available to an operator shell, not to an OMP session')
+        if len(args) != 3 or args[0] not in ('repo', 'ticket'):
+            raise ValueError('usage: priority repo PATH SECONDS|off; ticket ID on|off')
         action, target, value = args
-        if action != 'ticket' and kind != 'operator':
-            raise ValueError('operator only')
         self._prune(waiting)
         if action == 'repo':
             clone = clone_identity(target)
@@ -258,40 +199,16 @@ class Policy:
                     raise ValueError('duration must be positive and finite')
                 self.state['repos'][clone] = {'until': self.now + seconds, 'path': target}
             result = f'priority repo {value}'
-        elif action == 'delegate':
-            if value not in ('on', 'off') or not HANDLE.fullmatch(target):
-                raise ValueError('expected a valid handle and on|off')
-            if value == 'on':
-                if not live(target):
-                    raise ValueError('delegate is not live')
-                self.state['grants'][target] = True
-            else:
-                self.state['grants'].pop(target, None)
-                for entry in self.state['tickets'].values():
-                    if entry.get('delegate') == target:
-                        entry.pop('delegate', None)
-            result = f'priority delegate {value}'
         else:
             if value not in ('on', 'off') or not TICKET.fullmatch(target):
                 raise ValueError('expected an exact ticket ID and on|off')
             name = PREFIX + target
             job = waiting.get(name)
-            if kind == 'agent' and (not self.state['grants'].get(handle)
-                                    or not isinstance(job, dict)
-                                    or job.get('priority_v') != 1
-                                    or job.get('launcher') != handle):
-                raise ValueError('not authorized for this ticket')
             if not isinstance(job, dict):
                 raise ValueError('waiting ticket not found')
             if job.get('priority_v') != 1:
                 raise ValueError('waiting ticket does not support priority')
-            entry = self.state['tickets'].setdefault(name, {})
-            if kind == 'operator':
-                entry['operator'] = value == 'on'
-            elif value == 'on':
-                entry['delegate'] = handle
-            else:
-                entry.pop('delegate', None)
+            self.state['tickets'].setdefault(name, {})['operator'] = value == 'on'
             result = f'priority ticket {target} {value}'
         self._write()
         return result

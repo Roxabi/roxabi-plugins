@@ -6,12 +6,9 @@ import { expect, it } from 'vitest'
 import { holdSlot, oneSlot, type Running, settle, start, waiting, wrapper } from './omp-heavy-test-fixture'
 
 const env = {
+  OMPCODE: '',
+  PI_SESSION_FILE: '',
   PI_TERMINAL_OWNER_PID: '',
-  PI_SESSION_ID: '',
-  OMP_REVIEW_DISPATCH_INSTANCE: '',
-  OMP_REVIEW_COORDINATOR: '',
-  OMP_REVIEW_COORDINATOR_SESSION: '',
-  OMP_REVIEW_COORDINATOR_INSTANCE: '',
 }
 const config = { ...oneSlot, env }
 const record = "require('node:fs').appendFileSync(process.argv[1], process.argv[2] + '\\n')"
@@ -536,6 +533,57 @@ it.skipIf(process.platform !== 'linux')(
       ])
       // The non-Git incumbent has released its slot by admission time.
       await f.drain(active, [normal, promoted], ['normal', 'promoted'])
+    } finally {
+      await settle(f.children, f.root)
+    }
+  },
+  30_000,
+)
+
+it.skipIf(process.platform !== 'linux')(
+  'keeps operator promotions from a previous version and ignores its delegation',
+  async () => {
+    const f = fixture()
+    try {
+      const repo = join(f.root, 'project')
+      mkdirSync(repo)
+      git(repo, 'init')
+      const active = await f.holder()
+      const delegated = await f.queue('delegated')
+      const promoted = await f.queue('promoted', repo)
+      const chosen = await f.queue('chosen')
+      await f.priority('repo', repo, '60')
+      await f.priority('ticket', chosen.id, 'on')
+
+      // What the previous version also wrote: a grant, its promotion and the launcher of each ticket.
+      const handle = `h1.${process.pid}.1.${'0'.repeat(32)}`
+      const file = join(f.runtime, 'omp-heavy.priority.json')
+      const state = JSON.parse(readFileSync(file, 'utf8'))
+      state.grants = { [handle]: true }
+      state.tickets[`omp-heavy.ticket.${delegated.id}`] = { delegate: handle }
+      state.tickets[`omp-heavy.ticket.${chosen.id}`].delegate = handle
+      writeFileSync(file, JSON.stringify(state))
+      for (const job of [delegated, promoted, chosen]) {
+        const ticket = join(f.runtime, `omp-heavy.ticket.${job.id}`)
+        writeFileSync(ticket, JSON.stringify({ ...JSON.parse(readFileSync(ticket, 'utf8')), launcher: handle }))
+      }
+
+      const text = await f.check([
+        [promoted, 'repo'],
+        [chosen, 'operator'],
+        [delegated, 'normal'],
+      ])
+      expect(text).not.toContain(handle)
+      await f.priority('ticket', delegated.id, 'off')
+      const written = JSON.parse(readFileSync(file, 'utf8'))
+      expect(written.grants).toEqual({})
+      expect(written.repos).toEqual(state.repos)
+      await f.check([
+        [promoted, 'repo'],
+        [chosen, 'operator'],
+        [delegated, 'normal'],
+      ])
+      await f.drain(active, [delegated, promoted, chosen], ['promoted', 'chosen', 'delegated'])
     } finally {
       await settle(f.children, f.root)
     }

@@ -45,10 +45,8 @@ Heavy commands inherit the caller's CPUs. Admission checks memory, pressure and 
 `omp-heavy classify <command>` prints `light` or `heavy` for the current directory, without running it.
 Before the command, use [--priority] [--exec-timeout <seconds>] [--wait-timeout <seconds>] [--].
 Operator shell: omp-heavy priority repo PATH SECONDS|off
-                omp-heavy priority delegate HANDLE on|off
-OMP orchestrator: omp-heavy priority whoami
-Operator or delegated launcher: omp-heavy priority ticket ID on|off
-Only the operator can use --priority. No command interrupts a running job.'''
+                omp-heavy priority ticket ID on|off
+An OMP session cannot use --priority or `priority`. No command interrupts a running job.'''
 
 
 def announce_wait():

@@ -48,12 +48,9 @@ with older.open('w') as stream:
 `
   try {
     const env = {
+      OMPCODE: '',
+      PI_SESSION_FILE: '',
       PI_TERMINAL_OWNER_PID: '',
-      PI_SESSION_ID: '',
-      OMP_REVIEW_DISPATCH_INSTANCE: '',
-      OMP_REVIEW_COORDINATOR: '',
-      OMP_REVIEW_COORDINATOR_SESSION: '',
-      OMP_REVIEW_COORDINATOR_INSTANCE: '',
     }
     const child = start(root, root, ['-I', '-c', script, wrapper], { env }, 'python3')
     children.push(child)
