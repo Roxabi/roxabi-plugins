@@ -275,9 +275,14 @@ const stepBack = (nature: string, stepBack = 'diagnosis') => ({
 })
 
 it('leaves the decisions of a launched worker to its orchestrator, and still lists them', () => {
-  const [asked, listed] = play(decision('scope'), { command: '', answers: [-1] })
+  const [asked, , listed] = play(decision('scope'), review(1, []), { command: '', answers: [-1] })
   expect(asked.shown).toEqual([])
   expect(listed.shown?.[1]).toContain('R001')
+  // Restored without its launcher, the worker still has the orchestrator recorded on its PR.
+  launcher = ''
+  const [restored, directed] = play(decision('scope'), { ...decision('scope'), session: 'lead' })
+  expect(restored.shown).toEqual([])
+  expect(directed.shown).toEqual([waits('R003')])
 })
 
 it('tells the operator once about each decision that starts to wait, in the session that recorded it', () => {
@@ -356,8 +361,9 @@ it('records the answer that the operator wrote to an agent, only once they confi
   expect(relayed.shown?.[0]).toContain('R001 · scope · work')
   expect(relayed.shown?.[0]).toContain(`Your answer, as the agent understood it: Send back: ${instruction}`)
   // The turn of the agent goes on, so the result tells it what to pass on.
-  expect(relayed.details).toEqual({
+  expect(relayed.details).toMatchObject({
     session: 'lead',
+    waiting: [],
     message: expect.stringContaining(`Operator answer to R001, returned: ${instruction}\n`),
   })
   expect(read.details).toMatchObject({ waiting: [], decisions: [{ ruling: returned }] })

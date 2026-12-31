@@ -200,7 +200,7 @@ export function registerTool(pi: ExtensionAPI) {
     name: 'oversight',
     label: 'Oversight',
     description:
-      'Record the reviews of a PR, their verdicts, step backs and decisions, one action per call. Read skill://oversight first. Open a review before asking for it and give the reviewer its statement, which the reviewer can contest. One session writes on a PR. The orchestrator that launched it gives the strategic assessments. An independent opinion comes from a new agent with no other role: it reads the case, which the plugin builds, then files its opinion itself, its only write action. The orchestrator, or the author when there is none, records the answer. The result names this session and shows the last review of the PR, with the step backs due. Decisions in waiting need the operator: give them the operatorCommand, and never answer in their place. When they answer you in words instead, relay it: they confirm it in a dialog. After an error, read the state before retrying: the action may be recorded. It approves no PR and no merge. No code or secrets.',
+      'Record the reviews of a PR, their verdicts, step backs and decisions, one action per call. Read skill://oversight first. Open a review before asking for it and give the reviewer its statement, which the reviewer can contest. One session writes on a PR. The orchestrator that launched it gives the strategic assessments. An independent opinion comes from a new agent with no other role: it reads the case, which the plugin builds, then files its opinion itself, its only write action. The orchestrator, or the author when there is none, records the answer. The result names this session and shows the last review of the PR, with the step backs due. Decisions in waiting need the operator: never answer in their place. Your orchestrator gives them the operatorCommand; without one, you do. When they answer you in words instead, relay it: they confirm it in a dialog. After an error, read the state before retrying: the action may be recorded. It approves no PR and no merge. No code or secrets.',
     loadMode: 'essential',
     approval(input) {
       const parsed = parameters.safeParse(input)
@@ -226,16 +226,16 @@ export function registerTool(pi: ExtensionAPI) {
       } else if (action.kind === 'case') {
         details = buildCase(readJournal(cwd) ?? [], action.review)
       } else if (action.kind === 'relay') {
-        details = { session, message: await relayAnswer(ctx, action.reference, action.answer, signal) }
+        details = { session, ...(await relayAnswer(ctx, action.reference, action.answer, signal)) }
       } else {
         // Set by the launcher of a worker. The identifier outlives the process of the orchestrator.
-        const orchestrator = process.env.OMP_REVIEW_COORDINATOR_SESSION || undefined
+        const actor = { session, agent, orchestrator: process.env.OMP_REVIEW_COORDINATOR_SESSION || undefined }
         const checkClone = pinClone(cwd)
         if (action.kind === 'review') requireCommit(cwd, action.sha)
         const unfinished = action.kind === 'review' ? readUnfinished(cwd) : []
         const entries = appendEvent(cwd, (known, journal) => {
           checkClone()
-          const event = admit(known, action, { session, agent, orchestrator }, unfinished)
+          const event = admit(known, action, actor, unfinished)
           if (event.kind !== 'decision' && event.kind !== 'step-back' && event.kind !== 'answer') return event
           return { ...event, reference: assignReference(journal, cwd) }
         })
@@ -246,9 +246,8 @@ export function registerTool(pi: ExtensionAPI) {
           reference: recorded?.event.reference,
           ...describeLast(entries),
         }
-        // The orchestrator of a launched worker presents its decisions to the operator.
-        if (ctx.hasUI && !orchestrator) {
-          for (const reference of startedWaiting(entries)) {
+        if (ctx.hasUI) {
+          for (const reference of startedWaiting(entries, actor)) {
             ctx.ui.notify(`${reference} waits for your answer: /oversight ${reference}`, 'info')
           }
         }

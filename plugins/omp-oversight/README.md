@@ -72,7 +72,7 @@ The operator answers with a command. They can also answer in words, such as "acc
 | `/oversight 12` | Shows the history of PR 12, oldest first, with that of the PRs whose refusals it answers |
 | `/oversight replace 12` | Gives the direction of PR 12 to this session, or to the one named |
 
-- **Waking the agents.** A recorded answer starts a turn in the session of the command, or continues that of the relay. Its agent receives the answer, the decision and the sessions that follow the PR, and sends it to the others.
+- **Waking the agents.** A recorded answer starts a turn in the session of the command, or continues that of the relay. Its agent receives the answer, the decision and the sessions that follow the PRs concerned, those that correct its refusal included, and sends it to the others.
 - **Stopping a PR.** Nothing here stops one: refuse or send back the decision, or close the PR. A replacement PR stays free.
 
 - **Viewing.** The list and the history record nothing and create no file. They open every file read-only.

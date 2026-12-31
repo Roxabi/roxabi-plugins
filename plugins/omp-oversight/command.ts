@@ -5,6 +5,7 @@ import {
   admitAppointment,
   admitRuling,
   describe,
+  describeLast,
   presentDecision,
   presentHistory,
   presentPr,
@@ -179,7 +180,7 @@ async function answerDecision(ctx: ExtensionCommandContext, reference: string, f
     if (!instruction) return
     ruling = { ruling: accepted ? 'accepted' : 'returned', instruction }
   } else return
-  return recordRuling(ctx, reference, found, text, ruling)
+  return recordRuling(ctx, reference, found, text, ruling).message
 }
 
 /**
@@ -208,12 +209,12 @@ export async function relayAnswer(ctx: ExtensionContext, reference: string, ruli
   return recordRuling(ctx, reference, found, text, ruling)
 }
 
-/** `shown` is the text of the decision that the operator answered. Returns what the agents must learn. */
+/** `shown` is the text of the decision that the operator answered. `message` is what the agents must learn. */
 function recordRuling(ctx: ExtensionContext, reference: string, { journal }: Source, shown: string, ruling: Ruling) {
   const session = ctx.sessionManager.getSessionId()
   const entries = extendJournal(journal, (known) => admitRuling(known, reference, shown, ruling, session))
   ctx.ui.notify(`${reference} ${ruling.ruling}. This session tells the agents concerned`, 'info')
-  return `${reportRuling(entries, reference)}\n${explainDelivery(session)}`
+  return { message: `${reportRuling(entries, reference)}\n${explainDelivery(session)}`, ...describeLast(entries) }
 }
 
 /** Like `answerDecision`, returns what the agents must learn. */

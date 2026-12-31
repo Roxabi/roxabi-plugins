@@ -300,12 +300,13 @@ function findRoles({ roles }: History, pr: number): Roles {
   return found
 }
 
+const TAKEOVER =
+  'Declare a takeover only to do its work in its place, once it is gone or when its orchestrator or the operator asks you to'
+
 function requireAuthor({ roles }: History, pr: number, session: string) {
   const author = roles.get(pr)?.authors.at(-1)
   if (author !== undefined && author !== session) {
-    throw new Error(
-      `PR ${pr} is followed by session ${author}: send it what you have. Declare a takeover only to do its work in its place, once it is gone or when its orchestrator or the operator asks you to`,
-    )
+    throw new Error(`PR ${pr} is followed by session ${author}: send it what you have. ${TAKEOVER}`)
   }
 }
 
@@ -314,9 +315,10 @@ function requireNotReplaced({ reviews, roles }: History, workstream: string, ses
   const known = [...reviews.values()].flatMap((review) =>
     review.workstream === workstream ? (roles.get(review.pr) ?? []) : [],
   )
-  const active = known.some(({ authors, orchestrator }) => authors.at(-1) === session || orchestrator === session)
-  if (!active && known.some(({ authors }) => authors.includes(session))) {
-    throw new Error('Another session took over this work. To continue it from this session, declare a takeover')
+  if (known.some(({ authors, orchestrator }) => authors.at(-1) === session || orchestrator === session)) return
+  const successor = known.find(({ authors }) => authors.includes(session))?.authors.at(-1)
+  if (successor !== undefined) {
+    throw new Error(`Session ${successor} took over this work: send it what you have. ${TAKEOVER}`)
   }
 }
 
@@ -534,12 +536,23 @@ export function presentDecision(entries: readonly Entry[], reference: string) {
 const describeRuling = ({ ruling, instruction }: Omit<RulingEvent, 'kind' | 'decision'>) =>
   `${ruling}${instruction ? `${ruling === 'accepted' ? ' on this condition' : ''}: ${instruction}` : ''}`
 
+/**
+ * Whether the answer of the operator to a decision matters to a review: the decision is about the whole workstream, or
+ * about a review that this one descends from.
+ */
+function isConcerned(history: History, decision: Decision, { id, workstream }: Review): boolean {
+  if (decision.review === undefined && decision.workstream === workstream) return true
+  const about = involved(decision)
+  return [...findLineage(history, id)].some((review) => about.includes(review.id))
+}
+
 /** The last answer of the operator to a decision, for the agents, with the sessions that need it. */
 export function reportRuling(entries: readonly Entry[], reference: string): string {
   const history = replay(entries)
   const decision = [...history.decisions.values()].find((known) => known.reference === reference)
   if (!decision?.ruling) throw new Error(`${reference} has no answer`)
-  const sessions = decisionPrs(history, decision).map((pr) => {
+  const reviews = [...history.reviews.values()].filter((review) => isConcerned(history, decision, review))
+  const sessions = [...new Set(reviews.map(({ pr }) => pr))].map((pr) => {
     const { authors, orchestrator } = findRoles(history, pr)
     return `PR ${pr}: author ${authors.at(-1)}, orchestrator ${orchestrator ?? 'none'}`
   })
@@ -578,11 +591,13 @@ export function presentHistory(entries: readonly Entry[], pr: number): string {
 function concerned(history: History, id: number, event: CycleEvent): number[] {
   if ('pr' in event) return [event.pr]
   if ('review' in event && event.review !== undefined) return answered(history, [event.review])
-  const decision = history.decisions.get(
-    'decision' in event && typeof event.decision === 'number' ? event.decision : id,
-  )
+  const decision = findSubject(history, id, event)
   return decision ? decisionPrs(history, decision) : []
 }
+
+/** The decision that an event takes, or acts on. */
+const findSubject = ({ decisions }: History, id: number, event: CycleEvent) =>
+  decisions.get('decision' in event && typeof event.decision === 'number' ? event.decision : id)
 
 /** The PR of the refusal a decision names. Without one, the PRs of its workstream and those that apply or contest it. */
 function decisionPrs(history: History, decision: Decision): number[] {
@@ -673,17 +688,26 @@ export function describeLast(entries: readonly Entry[]) {
   const event = last.event as CycleEvent
   const prs = concerned(history, last.id, event)
   const review = prs.length === 1 ? [...history.reviews.values()].findLast(({ pr }) => pr === prs[0]) : undefined
-  const workstream = 'workstream' in event ? event.workstream : review?.workstream
+  const workstream = (findSubject(history, last.id, event) ?? review)?.workstream
   return {
     review: review && describeReview(history, review),
     waiting: listWaiting(history).filter((waiting) => waiting.workstream === workstream),
   }
 }
 
-/** The numbers of the decisions that the last event makes wait. Any action can: a verdict that contests one does too. */
-export function startedWaiting(entries: readonly Entry[]): (string | undefined)[] {
+/**
+ * The numbers of the decisions that the last event makes wait, and that its session presents to the operator: an
+ * orchestrator presents those of its PRs. Any action can make one wait: a verdict that contests one does too.
+ */
+export function startedWaiting(entries: readonly Entry[], { session, orchestrator }: Actor): (string | undefined)[] {
   const before = new Set(listWaiting(replay(entries.slice(0, -1))).map(({ id }) => id))
-  return listWaiting(replay(entries)).flatMap(({ id, reference }) => (before.has(id) ? [] : [reference]))
+  const history = replay(entries)
+  return listWaiting(history).flatMap(({ id, reference, prs }) => {
+    if (before.has(id)) return []
+    // The recorded one first: a worker can be restored without its launcher, or its orchestrator replaced.
+    const presenter = prs.map((pr) => findRoles(history, pr).orchestrator).find(Boolean) ?? orchestrator ?? session
+    return presenter === session ? [reference] : []
+  })
 }
 
 /**
@@ -710,15 +734,13 @@ export function buildCase(entries: readonly Entry[], refusal: number) {
 }
 
 /** What the reviewer checks: the refusals the commit answers, and the answers of the operator on this work. */
-function buildStatement(history: History, { id, pr, workstream, answers }: Review): string {
-  const chain = new Set([...findLineage(history, id)].map((review) => review.id))
-  const rulings = [...history.decisions.values()].flatMap((decision) => {
-    const about = involved(decision)
-    const concerns = about.length > 0 ? about.some((review) => chain.has(review)) : decision.workstream === workstream
-    return decision.ruling && concerns
+function buildStatement(history: History, review: Review): string {
+  const { pr, answers } = review
+  const rulings = [...history.decisions.values()].flatMap((decision) =>
+    decision.ruling && isConcerned(history, decision, review)
       ? `${decision.reference} (${decision.decision}), answer of the operator: ${describeRuling(decision.ruling)}`
-      : []
-  })
+      : [],
+  )
   return [`PR ${pr} answers ${answers.length > 0 ? `refusals ${answers.join(', ')}` : 'no refusal'}`, ...rulings].join(
     '\n',
   )

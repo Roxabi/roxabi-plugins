@@ -128,6 +128,12 @@ it('gives back the last review of the PR concerned, and what waits on its workst
   const here = record({ kind: 'decision', workstream: 'work', decision: 'Drop it', nature: 'scope', review: refusal })
   expect(describeLast(entries)).toMatchObject({ review: { id: refusal }, waiting: [{ id: here }] })
   expect(describe(entries).waiting).toMatchObject([{ id: elsewhere }, { id: here }])
+
+  // An action on a decision that no PR is about still names what waits beside it.
+  const early = () => record({ kind: 'decision', workstream: 'early', decision: 'Start it', nature: 'scope' })
+  const [answered, left] = [early(), early()]
+  rule(answered, 'accepted')
+  expect(describeLast(entries)).toEqual({ review: undefined, waiting: [expect.objectContaining({ id: left })] })
 })
 
 it('links a PR to its last refusal, and to nothing after an approval', () => {
@@ -767,13 +773,22 @@ it('puts the answers of the operator in the statement of every review they conce
   expect(reviewed(open(3, { answers: [] }))?.statement).toBe(`PR 3 answers no refusal\n${told[1]}`)
 })
 
+it('keeps an answer about the workstream in the statement of a PR once another one applied it', () => {
+  const decision = decide('criteria')
+  rule(decision, 'accepted', 'Keep the CSV export')
+  close(open(1, { answers: [], applies: [{ decision }] }), 'approved')
+  expect(reviewed(open(2, { answers: [] }))?.statement).toContain('accepted on this condition: Keep the CSV export')
+})
+
 it('names to the agents the answer of the operator, and the sessions that need it', () => {
   const refusal = as('worker', () => refuse(1, { answers: [] }), 'lead')
+  as('next', () => open(2, { answers: [refusal] }))
+  as('elsewhere', () => open(3, { answers: [] }))
   const decision = as('worker', () => decide('scope', refusal))
   expect(() => reportRuling(entries, `R${decision}`)).toThrow('has no answer')
   rule(decision, 'accepted', 'Keep the CSV export')
   expect(reportRuling(entries, `R${decision}`)).toBe(
-    `Operator answer to R${decision}, accepted on this condition: Keep the CSV export\nDecision, from session worker in work: Drop it\nPR 1: author worker, orchestrator lead`,
+    `Operator answer to R${decision}, accepted on this condition: Keep the CSV export\nDecision, from session worker in work: Drop it\nPR 1: author worker, orchestrator lead\nPR 2: author next, orchestrator lead`,
   )
 })
 
