@@ -29,13 +29,13 @@ Requires `git` and an authenticated `gh` on the host that runs the sessions; onl
 
 ## Remote sessions
 
-Install and enable this Tern plugin on **both** the desktop and each remote host. Place the widget on the desktop. Run the OMP extension and `omp-review-loop` where OMP runs. Use Tern's **Switch host** to choose whose sessions, decisions and history to show. A plain SSH shell is not an attached Tern host.
+Install and enable this Tern plugin on **both** the desktop and each remote host. Place the widget on the desktop. Run the OMP extension and `omp-oversight` or `omp-review-loop` where OMP runs. Use Tern's **Switch host** to choose whose sessions, decisions and history to show. A plain SSH shell is not an attached Tern host.
 
 Requires Tern's plugin messages (`cx.hosts:send`, tested on Tern 1.0.4). The host reads its own live OMP records and verifies requests to open an exact card or history. It never accepts a path or command from the window. The desktop matches sessions by the ID in the OMP session filename reported by Tern; missing or ambiguous matches and registry-only entries are omitted remotely. Switching hosts discards outstanding replies. A disconnected host does not fall back to local decisions.
 
 ## Opening a decision or the history
 
-Opening is a request, never an authorization. `sh reader.sh --open DIR PANE PID PROCSTART OPENTOKEN D### BINDING` or `sh reader.sh --open DIR PANE PID PROCSTART OPENTOKEN history` (fixed argv; digits, 32 lowercase-hex tokens, `D###`/`history`) re-validates the private pane directory, that the pane's identity is live, and that its JSON record carries `OPENTOKEN`. It then creates an empty `0600` file `<pane>-<pid>-<procStart>.open-<OPENTOKEN>-D001-<BINDING>` (or `.open-<OPENTOKEN>-history`) next to that record, without following symlinks or overwriting. The OMP extension consumes it on its next sync.
+Opening is a request, never an authorization. `sh reader.sh --open DIR PANE PID PROCSTART OPENTOKEN REFERENCE BINDING` or `sh reader.sh --open DIR PANE PID PROCSTART OPENTOKEN history` (fixed argv; digits, 32 lowercase-hex tokens; a reference is `D001` from omp-review-loop or `R001` from omp-oversight) re-validates the private pane directory, that the pane's identity is live, and that its JSON record carries `OPENTOKEN`. It then creates an empty `0600` file `<pane>-<pid>-<procStart>.open-<OPENTOKEN>-D001-<BINDING>` (or `.open-<OPENTOKEN>-history`) next to that record, without following symlinks or overwriting. The OMP extension consumes it on its next sync.
 
 Pane records may carry `openToken` (32 lowercase hex, listener-capable session) and `quietReview?: true` (review-only wake), `decisions: [{ binding, reference, project, delegated, responder?, pr, goal, at }]` (`at` in milliseconds; `responder` is `coordinator` or `independent` on closed autonomous cards, which are always `delegated`). Invalid entries, including an unknown `responder`, are ignored.
 

@@ -145,7 +145,7 @@ local function open(request: any, callback: (boolean, any) -> ()): boolean
 		if binding ~= nil then
 			return false
 		end
-	elseif not isDigits(token, "^D%d%d%d+$", 10) or not isHex32(binding) then
+	elseif not isDigits(token, "^[DR]%d%d%d+$", 10) or not isHex32(binding) then
 		return false
 	end
 	local dir = panesDirectory()

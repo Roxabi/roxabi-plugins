@@ -30,6 +30,15 @@ type Ruling = Omit<RulingEvent, 'kind' | 'decision'>
 
 /** The only way to answer a decision without an agent, or to replace an orchestrator: agents cannot run a command. */
 export function registerOperator(pi: ExtensionAPI) {
+  // Neither a command nor a click starts a turn, and the sessions that wait may be in other processes: this agent
+  // tells them.
+  const tell = (recorded: string | undefined) => {
+    if (!recorded) return
+    pi.sendMessage(
+      { customType: 'oversight', content: recorded, display: true },
+      { deliverAs: 'nextTurn', triggerTurn: true },
+    )
+  }
   pi.registerCommand('oversight', {
     description:
       'Operator: lists waiting decisions; R001 answers one; <PR> shows its history; replace <PR> gives its direction to another session',
@@ -48,14 +57,23 @@ export function registerOperator(pi: ExtensionAPI) {
         if (replace) recorded = await replaceOrchestrator(ctx, Number(pr), cwd)
         else showHistory(ctx, Number(pr), cwd)
       }
-      // A command starts no turn, and the sessions that wait may be in other processes: this agent tells them.
-      if (recorded) {
-        pi.sendMessage(
-          { customType: 'oversight', content: recorded, display: true },
-          { deliverAs: 'nextTurn', triggerTurn: true },
-        )
-      }
+      tell(recorded)
     },
+  })
+  // The operator clicked a decision that another extension shows, such as omp-identity in Tern.
+  let opened: AbortController | undefined
+  pi.events.on('omp-oversight:open', async (data) => {
+    const { reference, ctx } = data as { reference: string; ctx: ExtensionContext }
+    // The last click wins: the dialog of the previous one closes without an answer.
+    opened?.abort()
+    opened = new AbortController()
+    const { signal } = opened
+    try {
+      const listed = reference === 'history'
+      tell(await (listed ? answerListed(ctx, signal) : answerDecision(ctx, reference, findSource(reference), signal)))
+    } catch (error) {
+      ctx.ui.notify((error as Error).message, 'error')
+    }
   })
 }
 
@@ -82,7 +100,7 @@ const describeUnreadable = ({ journal, directory }: Source, error: unknown) => (
  * Shows the decisions that wait in every journal that holds a numbered one, then opens the one chosen. An unreadable
  * journal has its own line.
  */
-async function answerListed(ctx: ExtensionCommandContext) {
+async function answerListed(ctx: ExtensionContext, signal?: AbortSignal) {
   const unreadable: { label: string; description: string }[] = []
   const waiting: { label: string; description: string; reference: string; source: Source }[] = []
   for (const [journal, sources] of Map.groupBy(viewReferences(), (source) => source.journal)) {
@@ -112,9 +130,10 @@ async function answerListed(ctx: ExtensionCommandContext) {
   const choice = await ctx.ui.select(
     `Decisions that wait for you: ${waiting.length}${missing}`,
     [...unreadable, ...waiting].map(({ label, description }) => ({ label, description })),
+    { signal },
   )
   const chosen = waiting.find(({ label }) => label === choice)
-  if (chosen) return answerDecision(ctx, chosen.reference, chosen.source)
+  if (chosen) return answerDecision(ctx, chosen.reference, chosen.source, signal)
   const warning = unreadable.find(({ label }) => label === choice)
   if (warning) ctx.ui.notify(`${warning.label}\n${warning.description}`, 'warning')
 }
@@ -163,20 +182,20 @@ function requireJournal(cwd: string): string {
 }
 
 /** Returns what the agents must learn, or nothing when nothing was recorded. */
-async function answerDecision(ctx: ExtensionCommandContext, reference: string, found: Source) {
+async function answerDecision(ctx: ExtensionContext, reference: string, found: Source, signal?: AbortSignal) {
   const { text, invalid } = presentDecision(openJournal(found.journal), reference)
   if (invalid !== undefined) {
     ctx.ui.notify(text, 'info')
     return
   }
-  const choice = await ctx.ui.select(`${text}\nRecorded from: ${found.directory}`, ANSWERS)
+  const choice = await ctx.ui.select(`${text}\nRecorded from: ${found.directory}`, ANSWERS, { signal })
   let ruling: Ruling
   if (choice === 'Accept') ruling = { ruling: 'accepted' }
   else if (choice === 'Refuse') ruling = { ruling: 'refused' }
   else if (choice === 'Accept on a condition' || choice === 'Send back') {
     const accepted = choice !== 'Send back'
     const title = `${accepted ? 'Condition' : 'Instruction'} for ${reference}`
-    const instruction = (await ctx.ui.editor(title, undefined, undefined, { promptStyle: true }))?.trim()
+    const instruction = (await ctx.ui.editor(title, undefined, { signal }, { promptStyle: true }))?.trim()
     if (!instruction) return
     ruling = { ruling: accepted ? 'accepted' : 'returned', instruction }
   } else return

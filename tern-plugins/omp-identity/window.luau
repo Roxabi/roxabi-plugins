@@ -226,7 +226,7 @@ local function parsePaneRecord(raw: any, expectedKey: string): PaneRecord?
 				local binding = item.binding
 				-- An unknown responder is dropped, never shown as a pending card.
 				local responderValid = item.responder == nil or item.responder == "coordinator" or item.responder == "independent"
-				if responderValid and reference and pr and isHex32(binding) and #reference <= 10 and string.match(reference, "^D%d%d%d+$")
+				if responderValid and reference and pr and isHex32(binding) and #reference <= 10 and string.match(reference, "^[DR]%d%d%d+$")
 					and (tonumber(string.sub(reference, 2)) or 0) > 0 and not seen[binding] then
 					seen[binding] = true
 					local goal = trimStr(item.goal)

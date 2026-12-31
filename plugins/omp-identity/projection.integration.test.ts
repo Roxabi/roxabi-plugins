@@ -85,7 +85,7 @@ const events = {
   emit: (c, d) => { for (const h of handlers.get(c) ?? []) h(d) },
   hasListeners: (c) => (handlers.get(c)?.size ?? 0) > 0,
 }
-const ask = (tree) => projectDecisionCards(events, [repo], tree, 'pane-session')
+const ask = (tree) => projectDecisionCards(events, 'omp-review-loop', [repo], tree, 'pane-session')
 const out = { unanswered: ask() }
 const off = registerPaneProjection({ events })
 const unnumbered = ask()

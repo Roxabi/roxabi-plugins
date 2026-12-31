@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { acceptDecisionProjection, DECISION_PROJECTION_CHANNEL, projectDecisionCards } from './state.ts'
+import { acceptDecisionProjection, projectDecisionCards } from './state.ts'
 
 vi.mock('bun:sqlite', () => ({ Database: class {} }))
 
@@ -74,11 +74,16 @@ describe('projectDecisionCards', () => {
   }
 
   it('is unanswered without a listener, or with an invalid reply', () => {
-    expect(projectDecisionCards(bus(), ['/a/repo/.git'], undefined, 's')).toBeUndefined()
-    expect(projectDecisionCards(bus(), [], undefined, 's')).toEqual({ ids: [], cards: [], missing: 0 })
+    expect(projectDecisionCards(bus(), 'omp-review-loop', ['/a/repo/.git'], undefined, 's')).toBeUndefined()
+    expect(projectDecisionCards(bus(), 'omp-review-loop', [], undefined, 's')).toEqual({
+      ids: [],
+      cards: [],
+      missing: 0,
+    })
     expect(
       projectDecisionCards(
         bus((r) => (r.result = { version: 1 })),
+        'omp-review-loop',
         ['/a/repo/.git'],
         undefined,
         's',
@@ -90,9 +95,9 @@ describe('projectDecisionCards', () => {
     const b = bus((r) => {
       r.result = reply([card(9, { delegated: true, responder: 'coordinator' })])
     })
-    const projected = projectDecisionCards(b, ['/a/repo/.git', '/a/repo/.git'], '/tree', 'session')
+    const projected = projectDecisionCards(b, 'omp-review-loop', ['/a/repo/.git', '/a/repo/.git'], '/tree', 'session')
     expect(b.emit).toHaveBeenCalledOnce()
-    expect(b.emit.mock.calls[0][0]).toBe(DECISION_PROJECTION_CHANNEL)
+    expect(b.emit.mock.calls[0][0]).toBe('omp-review-loop:projection')
     expect(b.emit.mock.calls[0][1]).toMatchObject({
       version: 1,
       repos: [{ repo: '/a/repo/.git', project: 'repo' }],

@@ -11,6 +11,7 @@ import {
   presentHistory,
   type Request,
   reportRuling,
+  summarize,
 } from './cycle.ts'
 import type { Nature, RulingEvent } from './events.ts'
 import type { Entry } from './journal.ts'
@@ -928,6 +929,34 @@ it('does not give the role of orchestrator to a session that filed an opinion', 
   )
   expect(roles(refusal)).toMatchObject({ orchestrator: undefined })
   appoint(1, 'lead 2')
+})
+
+it('shows a session the PR that it follows, until it leaves the approved commit', () => {
+  const first = open(1, { answers: [] })
+  expect(summarize(entries, 'author').followed).toBe(1)
+  close(first, 'refused')
+  expect(summarize(entries, 'author').followed).toBe(1)
+  const second = open(1)
+  close(second, 'approved')
+  expect(summarize(entries, 'author', commit(second)).followed).toBe(1)
+  expect(summarize(entries, 'author', commit(99)).followed).toBeUndefined()
+  as('other', () => open(2, { answers: [] }))
+  expect(summarize(entries, 'other').followed).toBe(2)
+  expect(summarize(entries, 'author', commit(second)).followed).toBe(1)
+  as('next', () => takeOver(2))
+  expect(summarize(entries, 'other').followed).toBeUndefined()
+  expect(summarize(entries, 'next').followed).toBe(2)
+})
+
+it('marks the waiting decisions of a session: those it took, and those on the PRs it follows or directs', () => {
+  const refusal = as('worker', () => refuse(1, { answers: [] }), 'lead')
+  as('worker', () =>
+    record({ kind: 'decision', workstream: 'work', decision: 'Cut', nature: 'scope', review: refusal }),
+  )
+  as('solo', () => record({ kind: 'decision', workstream: 'elsewhere', decision: 'Keep', nature: 'scope' }))
+  const own = (session: string) =>
+    summarize(entries, session).waiting.flatMap(({ own, decision }) => (own ? [decision] : []))
+  expect(['worker', 'lead', 'solo', 'reader'].map(own)).toEqual([['Cut'], ['Cut'], ['Keep'], []])
 })
 
 it('tells the history of a PR and of the PRs it answers directly, oldest first', () => {
