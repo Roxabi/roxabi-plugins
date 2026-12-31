@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { ExtensionAPI, ExtensionContext } from '@oh-my-pi/pi-coding-agent'
-import type { ProposalKey, ReviewLoop } from './loop.ts'
+import { nextActor, type ProposalKey, type ReviewLoop } from './loop.ts'
 import type { StoredDecision } from './types.ts'
 
 const marker = 'review-loop-wait'
@@ -102,7 +102,12 @@ function ownsLegacyDecision(
 }
 
 // A journal can be shared by many sessions. Only the owner that queued this exact decision wakes.
-export function continuations(pi: ExtensionAPI, get: (cwd: string) => ReviewLoop | undefined) {
+// `presented` tells whether a live launching orchestrator presents this session's operator decisions.
+export function continuations(
+  pi: ExtensionAPI,
+  get: (cwd: string) => ReviewLoop | undefined,
+  presented: () => boolean,
+) {
   let cancel: (() => void) | undefined
   let active: Wait | undefined
   let ephemeral: string | undefined
@@ -110,6 +115,7 @@ export function continuations(pi: ExtensionAPI, get: (cwd: string) => ReviewLoop
   function arm(ctx: ExtensionContext, wait: Wait) {
     cancel?.()
     active = wait
+    let attended = presented()
     const timer = ctx.setInterval(() => {
       if (!issuedHere(ctx, wait)) {
         cancel?.()
@@ -122,8 +128,21 @@ export function continuations(pi: ExtensionAPI, get: (cwd: string) => ReviewLoop
         gate.review === wait.review &&
         gate.sha === wait.sha &&
         gate.decisionId === wait.decisionId
-      )
+      ) {
+        if (!attended || presented()) return
+        attended = false
+        const pending = loop?.status()
+        if (pending?.phase !== 'operator' || nextActor(pending) !== 'operator') return
+        pi.sendMessage(
+          {
+            customType: 'review-loop',
+            display: false,
+            content: `Review ${wait.review} (#${pending.pr}): the launching orchestrator is gone before the operator answered. No edits authorized. Read review_loop status and report the pending decision once.`,
+          },
+          { deliverAs: 'nextTurn', triggerTurn: true },
+        )
         return
+      }
       const state = loop?.status()
       cancel?.()
       pi.appendEntry(marker, null)
