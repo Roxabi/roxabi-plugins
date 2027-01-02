@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.21.53 (unreleased)
+
+- The plugin loads again on OMP 19.9.2, which refused it with `Export named 'nativeRendering' not found`. Earlier OMP versions keep working.
+
 ## 0.21.52 (unreleased)
 
 - `omp-heavy priority whoami` and `priority delegate` are removed: only an operator shell can promote a command. `--priority`, `priority repo` and `priority ticket` are refused to an OMP session, recognised from the variables OMP sets, no longer from those of a review loop. Your promotions, repository windows and the waiters already queued are kept. Reinstall with the command in the README to apply it.
