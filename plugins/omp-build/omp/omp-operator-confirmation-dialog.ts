@@ -1,7 +1,8 @@
 import type { ExtensionContext } from '@oh-my-pi/pi-coding-agent'
-import type { KeyEvent } from '@oh-my-pi/pi-tui'
+// OMP 19.9.2 moved nativeRendering out of pi-tui/host; only the package root exports it on every version.
+import { type KeyEvent, nativeRendering } from '@oh-my-pi/pi-tui'
 import { jsx } from '@oh-my-pi/pi-tui/element'
-import { nativeRendering, nativeSupports } from '@oh-my-pi/pi-tui/host'
+import { nativeSupports } from '@oh-my-pi/pi-tui/host'
 import { computed, onCleanup, signal as revisionSignal, structural } from '@oh-my-pi/pi-tui/reactive'
 import type { PreparedOperatorProposal } from '../roxabi/uw-contract.ts'
 import { nativeText } from './omp-operator-confirmation-field.ts'

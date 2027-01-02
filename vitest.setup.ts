@@ -49,6 +49,10 @@ vi.mock('@oh-my-pi/pi-tui/host', () => ({
   nativeRendering: vi.fn(() => false),
   nativeSupports: vi.fn(() => false),
 }))
+// The package root loads the whole terminal driver, which needs Bun. Plugins read only this from it.
+vi.mock('@oh-my-pi/pi-tui', async () => ({
+  nativeRendering: (await import('@oh-my-pi/pi-tui/host')).nativeRendering,
+}))
 
 /**
  * Strips the repository-location env git hands to hooks, before any test runs.
